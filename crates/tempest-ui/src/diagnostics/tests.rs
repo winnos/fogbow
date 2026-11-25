@@ -43,9 +43,7 @@ fn framed_diagnostics_reach_the_ui_then_edit_shifts_and_clear_removes_them(
     use std::time::{Duration, Instant};
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command).unwrap().replace(
         "diagnostics=[diagnostic]",
         "diagnostics=[] if method=='textDocument/didChange' else [diagnostic]",
@@ -150,6 +148,7 @@ fn diagnostic_primitives_follow_glyph_ranges_and_severity_in_both_themes(cx: &mu
                     range: 4..9,
                     severity,
                     unnecessary: true,
+                    deprecated: false,
                     source: Some("typescript".into()),
                     code: Some("2322".into()),
                     message: "Type 'string' is not assignable.\n  Details".into(),
@@ -264,6 +263,7 @@ fn measured_hover_card_is_offset_and_input_hides_it(cx: &mut TestAppContext) {
                 range: 6..7,
                 severity: Severity::Error,
                 unnecessary: false,
+                deprecated: false,
                 source: Some("typescript".into()),
                 code: Some("2322".into()),
                 message: "Type 'string' is not assignable.\n  Details".into(),
@@ -346,6 +346,7 @@ fn hover_renders_every_diagnostic_at_the_pointer(cx: &mut TestAppContext) {
                     range: 6..7,
                     severity: Severity::Error,
                     unnecessary: false,
+                    deprecated: false,
                     source: Some("typescript".into()),
                     code: Some(code.into()),
                     message: code.into(),

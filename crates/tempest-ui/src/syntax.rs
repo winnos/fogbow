@@ -64,6 +64,7 @@ impl Foundation {
     }
 
     pub(crate) fn flush_pending_command(&mut self, cx: &mut Context<Self>) {
+        self.drain_pending_accept(cx);
         let now = self.input_now();
         let pending = self
             .documents

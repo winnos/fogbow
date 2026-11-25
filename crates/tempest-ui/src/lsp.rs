@@ -46,56 +46,15 @@ impl Foundation {
             crate::measurement::record(|m| {
                 m.lsp_memory_limit_mb = Some(self.lsp_environment.memory_mb)
             });
+            self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
+            let epoch = self.lsp_epoch;
             self.lsp_session = Some(session);
             self.lsp_status.state = Some(tempest_lsp::lifecycle::State::Starting);
             cx.spawn(async move |this, cx| {
                 while let Some(event) = events.recv().await {
                     if this
                         .update(cx, |this, cx| {
-                            this.lsp_status.update(&event);
-                            match event {
-                                Event::Synced {
-                                    server,
-                                    key,
-                                    local,
-                                    protocol,
-                                } => {
-                                    if this.lsp_attached.values().any(|attached| attached == &key) {
-                                        this.lsp_versions.insert((server, key), (local, protocol));
-                                    }
-                                }
-                                Event::Diagnostics {
-                                    batch,
-                                    key,
-                                    local,
-                                    buffer,
-                                    encoding,
-                                } => this.receive_diagnostics(key, batch, local, buffer, encoding),
-                                Event::State { server, state, .. }
-                                    if !matches!(
-                                        state,
-                                        tempest_lsp::lifecycle::State::Ready { .. }
-                                    ) =>
-                                {
-                                    for doc in &mut this.documents.tabs {
-                                        std::sync::Arc::make_mut(&mut doc.diagnostics.entries)
-                                            .retain(|d| d.server != server);
-                                    }
-                                    this.validate_diagnostic_hover();
-                                }
-                                Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
-                                Event::Progress(progress) if !progress.done => {
-                                    crate::measurement::record(|m| {
-                                        m.lsp_progress.push((
-                                            crate::measurement::now(),
-                                            progress.title.clone(),
-                                            progress.percentage,
-                                        ))
-                                    });
-                                }
-                                _ => (),
-                            }
-                            cx.notify();
+                            this.receive_language_event(epoch, event, cx);
                         })
                         .is_err()
                     {
@@ -143,6 +102,62 @@ impl Foundation {
             }
         }
         self.lsp_attached = current;
+    }
+    pub(crate) fn receive_language_event(
+        &mut self,
+        epoch: u64,
+        event: Event,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lsp_epoch != epoch {
+            return;
+        }
+        self.lsp_status.update(&event);
+        match event {
+            Event::Synced {
+                server,
+                key,
+                local,
+                protocol,
+            } => {
+                if self.lsp_attached.values().any(|attached| attached == &key) {
+                    self.lsp_versions.insert((server, key), (local, protocol));
+                }
+            }
+            Event::Diagnostics {
+                batch,
+                key,
+                local,
+                buffer,
+                encoding,
+            } => self.receive_diagnostics(key, batch, local, buffer, encoding),
+            Event::State { server, state, .. }
+                if !matches!(state, tempest_lsp::lifecycle::State::Ready { .. }) =>
+            {
+                for doc in &mut self.documents.tabs {
+                    doc.diagnostics.remove_server(server);
+                }
+                self.validate_diagnostic_hover();
+                self.stop_hover_documentation();
+                self.close_signature();
+                self.drain_pending_accept(cx);
+                self.close_completion();
+                self.stop_usages();
+                self.stop_symbols(cx);
+            }
+            Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
+            Event::Progress(progress) if !progress.done => {
+                crate::measurement::record(|m| {
+                    m.lsp_progress.push((
+                        crate::measurement::now(),
+                        progress.title.clone(),
+                        progress.percentage,
+                    ))
+                });
+            }
+            _ => (),
+        }
+        cx.notify();
     }
     pub(crate) fn language_server_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.sync_language_server(cx);

@@ -15,6 +15,9 @@ Property names and string values require double quotes. Settings use flat keys
 such as `"editor.fontSize"`, rather than a nested `editor` object. There are no
 project-level settings or keymap files.
 
+See [language features](language-features.md) for completion, snippets, imports,
+hover, signature help, symbols and problem navigation.
+
 ## Settings
 
 Only the keys below are accepted. A file may contain any subset; omitted keys
@@ -34,6 +37,11 @@ use their defaults. For example:
 
 | Setting | Default | Allowed values |
 |---|---|---|
+| `editor.completion.auto` | `true` | Boolean; show completions automatically while typing an identifier or after a trigger character |
+| `editor.completion.delay` | `50` | Integer from 0 through 1000; milliseconds of idle typing before automatic completions are requested; trigger characters ignore it |
+| `editor.usageHighlight` | `true` | Boolean; highlight the usages of the symbol under the caret |
+| `editor.parameterHints.enabled` | `true` | Boolean; show signature help automatically while typing a call |
+| `editor.hover.enabled` | `true` | Boolean; show documentation when the pointer rests on a symbol |
 | `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |
 | `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
 | `editor.fontSize` | `13` | Integer from 10 through 32, in pixels |
@@ -266,12 +274,21 @@ closed with Escape or a selection.
 | `Back` | Back | `cmd-[` | Built |
 | `Forward` | Forward | `cmd-]` | Built |
 | `GoToDefinition` | Go to Definition | `f12` | Built |
+| `GoToTypeDefinition` | Go to Type Definition | `shift-cmd-f12` | Built |
+| `GoToImplementation` | Go to Implementation | `cmd-f12` | Built |
+| `SignatureHelp` | Signature Help | `shift-cmd-space` | Built |
+| `TriggerCompletion` | Trigger Completion | `ctrl-space` | Built |
+| `ShowHover` | Show Hover | `f1` | Built |
+| `RestartLanguageServer` | Restart Language Server | `Unbound` | Built |
 | `GoToFile` | Go to File… | `cmd-p` | Built |
 | `GoToLine` | Go to Line… | `ctrl-g` | Built |
+| `FileStructure` | File Structure… | `shift-cmd-o` | Built |
+| `GoToSymbol` | Go to Symbol… | `cmd-t` | Built |
 | `RecentFiles` | Recent Files | `ctrl-r` | Built |
 | `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
 | `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |
-| `NextProblem` | Next Problem | `Unbound` | Not built |
+| `NextProblem` | Next Problem | `f8` | Built |
+| `PreviousProblem` | Previous Problem | `shift-f8` | Built |
 | `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
 | `ProjectMenu` | Project menu | `Unbound` | Built |
 | `RunConfigurations` | Run configurations | `Unbound` | Not built |

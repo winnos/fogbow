@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 fn setup(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command).unwrap().replace(
         "import json, os, sys",
         "import json, os, sys, threading, time\nsend_lock = threading.Lock()",
@@ -533,5 +531,639 @@ fn definition_flushes_origin_command_before_request_and_activation(cx: &mut Test
         );
     });
     drop(held);
+    shutdown(&owner, &mut v);
+}
+
+fn location_setup(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(false);
+    let command = fixture.server.clone();
+    let source = std::fs::read_to_string(&command).unwrap().replace(
+        "import json, os, sys",
+        "import json, os, sys, threading, time\nsend_lock = threading.Lock()",
+    );
+    let source = source.replace(
+        "capabilities={}",
+        "capabilities={\"typeDefinitionProvider\":True,\"implementationProvider\":True}",
+    );
+    let source = source.replace("    data = json.dumps", "    with send_lock:\n        send_unlocked(value)\n\ndef send_unlocked(value):\n    data = json.dumps");
+    let handler = r#"    if method in ('textDocument/typeDefinition', 'textDocument/implementation'):
+        def respond(request):
+            path = log + '.reply'
+            while not os.path.exists(path): time.sleep(.005)
+            with open(path) as source: result = json.load(source)
+            os.unlink(path)
+            if isinstance(result, dict) and result.get('fail'): send(dict(id=request['id'], error=dict(code=-32603,message='navigation error')))
+            else: send(dict(id=request['id'], result=result))
+        threading.Thread(target=respond, args=(message,), daemon=True).start()
+"#;
+    std::fs::write(
+        command,
+        source.replace(
+            "    if method == 'shutdown':",
+            &(handler.to_owned() + "    if method == 'shutdown':"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(fixture.root.join("a.ts"), "😀const n = 1;\n".repeat(200)).unwrap();
+    std::fs::write(fixture.root.join("b.ts"), "const other = 1;\n").unwrap();
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+        crate::theme_adapter::register_fonts(app);
+        app.bind_keys(crate::actions::key_bindings(app));
+    });
+    let window = cx.add_window(|window, cx| {
+        let mut view = Foundation::new(window, cx);
+        view.lsp_environment = fixture.environment.clone();
+        view.open_project(fixture.root.clone(), cx);
+        view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+        view.open_document(fixture.root.join("a.ts"), cx);
+        view.focus_editor(window, cx);
+        view
+    });
+    cx.run_until_parked();
+    let owner = window.root(cx).unwrap();
+    owner.update(cx, |view, cx| view.answer_folder_trust(true, cx));
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    wait(&owner, &mut v, |view| view.language_server_ready());
+    (fixture, owner, v)
+}
+
+fn location_requested(fixture: &Fixture, v: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        v.run_until_parked();
+        if fixture.messages().iter().any(|m| {
+            matches!(
+                m["method"].as_str(),
+                Some("textDocument/typeDefinition" | "textDocument/implementation")
+            )
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "location request never reached peer"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+fn location_value(fixture: &Fixture, name: &str, line: usize, character: usize) -> Value {
+    json!({"uri":tempest_lsp::sync::path_to_uri(&fixture.root.join(name)).unwrap(),"range":{"start":{"line":line,"character":character},"end":{"line":line,"character":character}}})
+}
+fn run_location(cx: &mut TestAppContext, implementation: bool) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let origin = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    owner.update(&mut v, |view, cx| {
+        assert!(if implementation {
+            view.go_to_implementation(cx)
+        } else {
+            view.go_to_type_definition(cx)
+        })
+    });
+    location_requested(&fixture, &mut v);
+    response(&fixture, location_value(&fixture, "b.ts", 0, 6));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+        assert_eq!(
+            view.documents.active().unwrap().selections,
+            tempest_text::SelectionSet::caret(6)
+        );
+        assert!(
+            view.history
+                .target(crate::state::navigation::Direction::Back)
+                .is_some()
+        );
+        assert_ne!(view.documents.active, Some(origin));
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn type_definition_jumps_to_the_type_and_records_a_back_entry(cx: &mut TestAppContext) {
+    run_location(cx, false);
+}
+#[gpui::test]
+fn implementation_with_one_target_jumps_to_it(cx: &mut TestAppContext) {
+    run_location(cx, true);
+}
+#[gpui::test]
+fn a_target_in_an_unopened_file_is_read_off_the_ui_thread_then_shown(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_type_definition(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, location_value(&fixture, "b.ts", 0, 0));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    let path = std::fs::canonicalize(fixture.root.join("b.ts")).unwrap();
+    assert!(
+        LOCATION_READS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(read, thread)| read == &path && !*thread)
+    );
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.documents.active().unwrap().name()),
+        "b.ts"
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_target_under_node_modules_opens_read_only(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let target = target(&fixture);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, target);
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(owner.read_with(&v, |view, _| {
+        view.documents.active().unwrap().read_only_reason.is_some()
+    }));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn no_target_changes_nothing(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let before = owner.read_with(&v, |view, _| {
+        (
+            view.documents.active,
+            view.documents.active().unwrap().selections.clone(),
+        )
+    });
+    owner.update(&mut v, |view, cx| assert!(view.go_to_type_definition(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, Value::Null);
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(
+        owner.read_with(&v, |view, _| (
+            view.documents.active,
+            view.documents.active().unwrap().selections.clone()
+        )),
+        before
+    );
+    assert!(!owner.read_with(&v, |view, _| view.action_context().can_go_back));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_failed_request_changes_nothing_and_logs_one_line(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let failures = LOCATION_FAILURES.with(|n| n.get());
+    let before = owner.read_with(&v, |view, _| {
+        (
+            view.documents.active,
+            view.documents.active().unwrap().selections.clone(),
+        )
+    });
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, json!({"fail":true}));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(LOCATION_FAILURES.with(|n| n.get()), failures + 1);
+    assert_eq!(
+        owner.read_with(&v, |view, _| (
+            view.documents.active,
+            view.documents.active().unwrap().selections.clone()
+        )),
+        before
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_reply_after_the_caret_moved_is_dropped(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    LOCATION_HOLD.with(|hold| hold.set(true));
+    LOCATION_ARRIVED.with(|arrived| arrived.set(false));
+    owner.update(&mut v, |view, cx| assert!(view.go_to_type_definition(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, location_value(&fixture, "b.ts", 0, 0));
+    wait(&owner, &mut v, |_| {
+        LOCATION_ARRIVED.with(|arrived| arrived.get())
+    });
+    owner.update(&mut v, |view, cx| view.select_at(8, false, false, cx));
+    LOCATION_HOLD.with(|hold| hold.set(false));
+    v.executor().advance_clock(Duration::from_millis(1));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(
+        owner.read_with(&v, |view, _| view
+            .documents
+            .active()
+            .unwrap()
+            .selections
+            .selections[0]
+            .head),
+        8
+    );
+    assert_eq!(owner.read_with(&v, |view, _| view.documents.tabs.len()), 1);
+    let path = std::fs::canonicalize(fixture.root.join("b.ts")).unwrap();
+    assert!(
+        !LOCATION_READS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(read, _)| read == &path)
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_reply_after_a_restart_is_dropped(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let before = owner.read_with(&v, |view, _| view.documents.active);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    owner.update(&mut v, |view, cx| assert!(view.restart_language_server(cx)));
+    wait(&owner, &mut v, |view| {
+        !view.definition_pending() && view.language_server_ready()
+    });
+    assert_eq!(owner.read_with(&v, |view, _| view.documents.active), before);
+    assert!(!owner.read_with(&v, |view, _| view.action_context().can_go_back));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn the_jump_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.syntax.pending_command = Some(crate::state::syntax::PendingCommand {
+            id: crate::state::syntax::SyntaxCommand::MoveToMatchingBracket,
+            version: doc.version,
+            deadline: Duration::from_secs(1000),
+        });
+        assert!(view.go_to_type_definition(cx));
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    location_requested(&fixture, &mut v);
+    response(&fixture, Value::Null);
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn the_jump_hides_tooltips_and_notifies_the_platform_once(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    crate::language::SELECTION_NOTIFICATIONS.with(|count| count.set(0));
+    owner.update(&mut v, |view, cx| assert!(view.go_to_type_definition(cx)));
+    location_requested(&fixture, &mut v);
+    owner.update(&mut v, |view, cx| {
+        view.tooltips = crate::tooltip::TooltipHost::new(0.);
+        cx.notify();
+    });
+    v.run_until_parked();
+    owner.update(&mut v, |view, cx| {
+        view.hover_tooltip(Some("toolbar-settings"), cx);
+        view.tooltips.tick();
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(owner.read_with(&v, |view, _| view.tooltips.visible()));
+    response(&fixture, location_value(&fixture, "b.ts", 0, 0));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(!owner.read_with(&v, |view, _| view.tooltips.visible()));
+    assert_eq!(
+        crate::language::SELECTION_NOTIFICATIONS.with(|count| count.get()),
+        1
+    );
+    assert!(!owner.read_with(&v, |view, _| view.diagnostic_hover.shown()
+        || view.signature.showing.is_some()));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_jump_lands_on_a_grapheme_boundary(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    std::fs::write(fixture.root.join("b.ts"), "e\u{0302}\u{0301}x").unwrap();
+    owner.update(&mut v, |view, cx| assert!(view.go_to_type_definition(cx)));
+    location_requested(&fixture, &mut v);
+    response(&fixture, location_value(&fixture, "b.ts", 0, 1));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(
+        owner.read_with(&v, |view, _| view
+            .documents
+            .active()
+            .unwrap()
+            .selections
+            .selections[0]
+            .head),
+        0
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn both_actions_are_disabled_without_their_capability(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| {
+        let connection = view.lsp_status.connection.as_mut().unwrap();
+        let capabilities = std::sync::Arc::make_mut(&mut connection.capabilities);
+        capabilities.type_definition = false;
+        capabilities.implementation = false;
+        assert!(!view.go_to_type_definition(cx));
+        assert!(!view.go_to_implementation(cx));
+    });
+    assert!(!fixture.messages().iter().any(|m| matches!(
+        m["method"].as_str(),
+        Some("textDocument/typeDefinition" | "textDocument/implementation")
+    )));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn both_actions_are_disabled_in_a_large_file_and_without_a_server(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| {
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 30_000_000,
+        };
+        assert!(!view.go_to_type_definition(cx));
+        assert!(!view.go_to_implementation(cx));
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .mode = Default::default();
+        view.lsp_status.connection = None;
+        assert!(!view.go_to_type_definition(cx));
+        assert!(!view.go_to_implementation(cx));
+    });
+    shutdown(&owner, &mut v);
+}
+#[test]
+fn cmd_f12_and_shift_cmd_f12_are_bound() {
+    assert_eq!(
+        ActionId::GoToImplementation
+            .spec()
+            .shortcut
+            .unwrap()
+            .keystroke(),
+        "cmd-f12"
+    );
+    assert_eq!(
+        ActionId::GoToTypeDefinition
+            .spec()
+            .shortcut
+            .unwrap()
+            .keystroke(),
+        "shift-cmd-f12"
+    );
+}
+
+fn target_list(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, _| {
+        view.project_root = Some(std::fs::canonicalize(&fixture.root).unwrap())
+    });
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "b.ts", 0, 6),
+            location_value(&fixture, "a.ts", 1, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |view| {
+        view.popup.is_some() && !view.definition_pending()
+    });
+    v.update(|window, app| window.simulate_next_frame(app));
+    v.run_until_parked();
+    (fixture, owner, v)
+}
+pub(crate) fn symbol_row_setup(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    location_setup(cx)
+}
+#[gpui::test]
+fn two_implementation_targets_open_a_list_and_enter_jumps_to_the_selected_one(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.documents.active().unwrap().name()),
+        "a.ts"
+    );
+    v.simulate_keystrokes("enter");
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.documents.active().unwrap().name()),
+        "b.ts"
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn typing_filters_the_targets_by_path(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    v.simulate_input("a.ts");
+    owner.read_with(&v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        assert_eq!(p.filtered.len(), 1);
+        assert!(p.items[p.filtered[0].index].text.starts_with("a.ts:"));
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn escape_closes_the_list_and_changes_nothing(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    let before = owner.read_with(&v, |view, _| {
+        view.documents.active().unwrap().selections.clone()
+    });
+    v.simulate_keystrokes("escape");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().selections, before);
+        assert!(!view.action_context().can_go_back);
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn the_list_does_not_open_when_the_caret_moved_before_the_reply(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    LOCATION_HOLD.with(|hold| hold.set(true));
+    LOCATION_ARRIVED.with(|arrived| arrived.set(false));
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "a.ts", 0, 6),
+            location_value(&fixture, "b.ts", 0, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |_| {
+        LOCATION_ARRIVED.with(|arrived| arrived.get())
+    });
+    owner.update(&mut v, |view, cx| view.select_at(8, false, false, cx));
+    LOCATION_HOLD.with(|hold| hold.set(false));
+    v.executor().advance_clock(Duration::from_millis(1));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(owner.read_with(&v, |view, _| view.popup.is_none()));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn accepting_a_target_records_a_back_entry_and_notifies_the_platform_once(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    crate::language::SELECTION_NOTIFICATIONS.with(|n| n.set(0));
+    v.simulate_keystrokes("enter");
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(owner.read_with(&v, |view, _| view.action_context().can_go_back));
+    assert_eq!(
+        crate::language::SELECTION_NOTIFICATIONS.with(|n| n.get()),
+        1
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn duplicate_targets_are_one_row(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    let a = location_value(&fixture, "a.ts", 0, 6);
+    let b = location_value(&fixture, "b.ts", 0, 6);
+    response(&fixture, json!([a, a, b]));
+    wait(&owner, &mut v, |view| {
+        !view.definition_pending() && view.popup.is_some()
+    });
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.popup.as_ref().unwrap().state.items.len()),
+        2
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn go_to_definition_still_uses_the_first_target(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_definition(cx)));
+    requested(&fixture, &mut v, 1);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "b.ts", 0, 6),
+            location_value(&fixture, "a.ts", 1, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_target_row_shows_the_line_text_only_for_open_documents(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.popup.as_ref().unwrap().symbols.as_ref().unwrap().rows;
+        assert!(rows[0].secondary.is_empty());
+        assert_eq!(rows[1].secondary, "😀const n = 1;");
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn building_the_list_reads_no_file(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let path = fixture.root.join("b.ts");
+    let key = tempest_project::DocumentKey::new(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    owner.update(&mut v, |view, _| {
+        let origin = view.navigation.checkpoint(&view.documents, 1);
+        let target = DefinitionTarget {
+            key,
+            position: tempest_lsp::sync::Position {
+                line: 0,
+                character: 0,
+            },
+            encoding: tempest_lsp::lifecycle::Encoding::Utf16,
+        };
+        let root = target.key.path().parent().unwrap().to_owned();
+        let symbols = crate::state::symbols::SymbolSession::targets(
+            vec![target],
+            origin,
+            &view.documents,
+            &root,
+        );
+        assert_eq!(symbols.rows[0].name, "b.ts:1");
+        assert!(symbols.rows[0].secondary.is_empty());
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_location_jump_from_three_carets_lands_one_caret_at_the_target(cx: &mut TestAppContext) {
+    for implementation in [false, true] {
+        let (fixture, owner, mut v) = location_setup(cx);
+        owner.update(&mut v, |view, cx| {
+            let id = view.documents.active.unwrap();
+            view.documents.get_mut(id).unwrap().selections = tempest_text::SelectionSet {
+                selections: vec![
+                    tempest_text::Selection::caret(4),
+                    tempest_text::Selection::caret(20),
+                    tempest_text::Selection::caret(40),
+                ],
+            };
+            assert!(if implementation {
+                view.go_to_implementation(cx)
+            } else {
+                view.go_to_type_definition(cx)
+            })
+        });
+        location_requested(&fixture, &mut v);
+        response(&fixture, location_value(&fixture, "a.ts", 1, 2));
+        wait(&owner, &mut v, |view| !view.definition_pending());
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.documents.active().unwrap().name(), "a.ts");
+            assert_eq!(
+                view.documents.active().unwrap().selections,
+                tempest_text::SelectionSet::caret(21)
+            );
+        });
+        shutdown(&owner, &mut v);
+    }
+}
+#[gpui::test]
+fn targets_with_one_start_and_different_ends_jump_directly(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    let uri = tempest_lsp::sync::path_to_uri(&fixture.root.join("b.ts")).unwrap();
+    response(
+        &fixture,
+        json!([
+            {"uri":uri,"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}}},
+            {"uri":uri,"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":9}}}
+        ]),
+    );
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+        assert_eq!(
+            view.documents.active().unwrap().selections,
+            tempest_text::SelectionSet::caret(6)
+        );
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_server_crash_closes_an_open_target_list(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    let (pid, generation) = owner.read_with(&v, |view, _| {
+        let connection = view.lsp_status.connection.as_ref().unwrap();
+        (connection.process_id, connection.generation)
+    });
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    wait(&owner, &mut v, |view| {
+        view.lsp_status
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.generation != generation)
+    });
+    assert!(owner.read_with(&v, |view, _| view.popup.is_none()));
     shutdown(&owner, &mut v);
 }

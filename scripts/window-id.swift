@@ -10,4 +10,13 @@ guard windows.count == 1, let id = windows[0][kCGWindowNumber as String] as? Int
     fputs("Expected one on-screen application window for pid \(pid), found \(windows.count)\n", stderr)
     exit(1)
 }
-print(id)
+if CommandLine.arguments.contains("--bounds") {
+    guard let bounds = windows[0][kCGWindowBounds as String] as? [String: Any] else {
+        fputs("Missing owned-window bounds for pid \(pid)\n", stderr)
+        exit(1)
+    }
+    let data = try JSONSerialization.data(withJSONObject: ["pid": pid, "window": id, "bounds": bounds], options: [.sortedKeys])
+    print(String(decoding: data, as: UTF8.self))
+} else {
+    print(id)
+}

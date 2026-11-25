@@ -3,10 +3,17 @@ use gpui::{App, Entity, MouseButton, MouseDownEvent, PlatformInput, Window};
 use std::time::{Duration, Instant};
 use tempest_ui::{foundation::Foundation, measurement};
 
+fn trust_folder_for_scene(scene: &str) -> bool {
+    scene == "perf-completion"
+}
+
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
+            let mut deadline = Instant::now() + Duration::from_secs(30);
+            let diagnostics = Diagnostics::from_settings(|name| std::env::var(name).ok());
+            let startup = readiness.map_or_else(|| deadline.into(), WaitBudget::Language);
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(2))
@@ -15,7 +22,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .update(|window, cx| {
                         view.update(cx, |view, cx| {
                             if view.trust_dialog_visible() {
-                                view.answer_folder_trust(false, cx);
+                                view.answer_folder_trust(trust_folder_for_scene(scene), cx);
                             }
                         });
                         let frame =
@@ -38,9 +45,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 if interactive {
                     break;
                 }
-                if Instant::now() >= deadline {
-                    fail("root rows / submitted root frame / handled input");
-                }
+                startup.check("root rows / submitted root frame / handled input");
             }
             measurement::memory("interactive");
             if scene == "perf-file"
@@ -48,10 +53,17 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-palette"
                 || scene == "perf-carets"
                 || scene == "perf-find"
+                || scene == "perf-lsp"
+                || scene == "perf-completion"
             {
                 let path = if matches!(
                     scene,
-                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find"
+                    "perf-busy"
+                        | "perf-palette"
+                        | "perf-carets"
+                        | "perf-find"
+                        | "perf-lsp"
+                        | "perf-completion"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -93,9 +105,19 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         )
                     })
                     .ok();
-                    if Instant::now() >= deadline {
-                        fail("first submitted file text");
+                    startup.check("first submitted file text");
+                }
+                if let Some(readiness) = readiness {
+                    run_language(view.clone(), cx, readiness).await;
+                    return;
+                }
+                if scene == "perf-completion" {
+                    if std::env::var("TEMPEST_PERF_COMPLETION_PHASE").as_deref() == Ok("snippet") {
+                        run_snippet(view.clone(), cx).await;
+                    } else {
+                        run_completion(view.clone(), cx, deadline).await;
                     }
+                    return;
                 }
                 if scene == "perf-find" {
                     run_find(view.clone(), cx, deadline).await;
@@ -201,6 +223,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     cx.update(|_, cx| view.update(cx, |view, cx| view.reveal_longest_line(cx)))
                         .ok();
                 }
+                if diagnostics
+                    .as_ref()
+                    .is_some_and(|diagnostics| diagnostics.wants("before-scroll"))
+                {
+                    measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                }
                 cx.update(|window, cx| {
                     begin_scroll(
                         window,
@@ -268,8 +297,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             if scene == "perf-memory" {
-                let large = std::env::var("TEMPEST_PERF_MEMORY_KIND").as_deref() == Ok("large");
-                if large {
+                let kind = std::env::var("TEMPEST_PERF_MEMORY_KIND");
+                let large = kind.as_deref() == Ok("large");
+                let tree_control = diagnostics.is_some() && kind.as_deref() == Ok("tree-control");
+                if large || tree_control {
                     for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
                         loop {
                             let ready = cx
@@ -289,7 +320,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         }
                     }
                 }
-                let paths: &[&str] = if large {
+                let paths: &[&str] = if tree_control {
+                    &[]
+                } else if large {
                     &[
                         "src/compiler/checker.ts",
                         "src/compiler/types.ts",
@@ -337,11 +370,20 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                measurement::memory(if large {
-                    "source-tabs"
+                if large {
+                    measure_pause_point("source-tabs", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                } else if tree_control {
+                    measure_pause_point(
+                        "closed-tabs-control",
+                        diagnostics.as_ref(),
+                        &mut deadline,
+                        cx,
+                    )
+                    .await;
                 } else {
-                    "performance-tabs"
-                });
+                    measurement::memory("performance-tabs");
+                }
                 if large {
                     cx.update(|_, cx| {
                         view.update(cx, |view, cx| {
@@ -360,7 +402,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if !closed {
                         fail("all source tabs closed");
                     }
-                    measurement::memory("closed-tabs");
+                    measure_pause_point("closed-tabs", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
                 }
             }
             if scene == "perf-tree" {
@@ -409,6 +452,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("huge directory rows submission");
                     }
                 }
+                if diagnostics
+                    .as_ref()
+                    .is_some_and(|diagnostics| diagnostics.wants("before-scroll"))
+                {
+                    measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                }
                 cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
                     .ok();
                 cx.background_executor()
@@ -423,6 +473,229 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         })
         .detach();
 }
+struct Diagnostics {
+    gate: std::path::PathBuf,
+    points: String,
+}
+
+impl Diagnostics {
+    fn from_settings(mut get: impl FnMut(&str) -> Option<String>) -> Option<Self> {
+        if get("TEMPEST_MEASURE").as_deref() != Some("1")
+            || get("TEMPEST_PERF_DIAGNOSTIC").as_deref() != Some("1")
+        {
+            return None;
+        }
+        let gate = get("TEMPEST_PERF_GATE").filter(|path| !path.is_empty())?;
+        Some(Self {
+            gate: gate.into(),
+            points: get("TEMPEST_PERF_PAUSE").unwrap_or_default(),
+        })
+    }
+
+    fn wants(&self, point: &str) -> bool {
+        self.points.split(',').any(|requested| requested == point)
+    }
+
+    async fn hold(
+        &self,
+        point: &str,
+        pause: DiagnosticPause,
+        deadline: &mut Instant,
+        cx: &mut gpui::AsyncWindowContext,
+    ) {
+        let mut sample = pause.started + Duration::from_millis(500);
+        loop {
+            let now = Instant::now();
+            let open =
+                std::fs::read_to_string(&self.gate).is_ok_and(|value| value.trim_end() == point);
+            match pause.release(now, open, deadline) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(message) => fail(message),
+            }
+            if now >= sample {
+                measurement::memory("diagnostic-rss-sample");
+                eprintln!(
+                    "{}",
+                    pause_line(
+                        "tempest-perf-pause-sample",
+                        point,
+                        last_rss("diagnostic-rss-sample")
+                    )
+                );
+                sample = now + Duration::from_millis(500);
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    }
+}
+
+struct DiagnosticPause {
+    started: Instant,
+}
+
+impl DiagnosticPause {
+    fn release(
+        &self,
+        now: Instant,
+        gate_open: bool,
+        deadline: &mut Instant,
+    ) -> Result<bool, &'static str> {
+        let elapsed = now - self.started;
+        if elapsed >= Duration::from_secs(60) {
+            return Err("diagnostic pause expired");
+        }
+        if gate_open {
+            *deadline += elapsed;
+        }
+        Ok(gate_open)
+    }
+}
+
+fn last_rss(name: &str) -> f64 {
+    measurement::record(|m| {
+        m.memory
+            .last()
+            .filter(|mark| mark.name == name)
+            .map(|mark| mark.resident_mb)
+    })
+    .flatten()
+    .expect("diagnostic Mach RSS mark")
+}
+
+fn pause_line(prefix: &str, point: &str, rss: f64) -> String {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos();
+    format!(
+        "{prefix} point={point} pid={} rss_mb={rss:.6} at_ns={at}",
+        std::process::id()
+    )
+}
+
+fn mark_and_announce(
+    point: &str,
+    diagnostics: Option<&Diagnostics>,
+    mark: impl FnOnce(&str),
+    sample: impl FnOnce(&str) -> f64,
+    announce: impl FnOnce(String),
+) -> Option<DiagnosticPause> {
+    mark(point);
+    diagnostics.filter(|diagnostics| diagnostics.wants(point))?;
+    let started = Instant::now();
+    announce(pause_line("tempest-perf-pause", point, sample(point)));
+    Some(DiagnosticPause { started })
+}
+
+async fn measure_pause_point(
+    point: &str,
+    diagnostics: Option<&Diagnostics>,
+    deadline: &mut Instant,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    if let Some(pause) =
+        mark_and_announce(point, diagnostics, measurement::memory, last_rss, |line| {
+            eprintln!("{line}")
+        })
+    {
+        diagnostics
+            .expect("configured diagnostic pause")
+            .hold(point, pause, deadline, cx)
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    fn config() -> Diagnostics {
+        Diagnostics {
+            gate: "/tmp/gate".into(),
+            points: "source-tabs".into(),
+        }
+    }
+
+    #[test]
+    fn diagnostic_pauses_are_off_unless_all_variables_are_set() {
+        let variables = [
+            ("TEMPEST_MEASURE", "1"),
+            ("TEMPEST_PERF_DIAGNOSTIC", "1"),
+            ("TEMPEST_PERF_GATE", "/tmp/gate"),
+        ];
+        for &(missing, _) in &variables {
+            assert!(
+                Diagnostics::from_settings(|name| variables
+                    .iter()
+                    .find(|&&(key, _)| name == key && key != missing)
+                    .map(|&(_, value)| value.into()))
+                .is_none()
+            );
+        }
+        assert!(
+            Diagnostics::from_settings(|name| variables
+                .iter()
+                .find(|&&(key, _)| key == name)
+                .map(|&(_, value)| value.into()))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_pause_comes_after_its_mark_and_announces_pid_and_rss() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let pause = mark_and_announce(
+            "source-tabs",
+            Some(&config()),
+            |name| events.borrow_mut().push(format!("mark {name}")),
+            |_| 127.25,
+            |line| events.borrow_mut().push(line),
+        );
+        assert!(pause.is_some());
+        let events = events.into_inner();
+        assert_eq!(events[0], "mark source-tabs");
+        assert!(
+            events[1].starts_with(&format!(
+                "tempest-perf-pause point=source-tabs pid={} rss_mb=127.250000 at_ns=",
+                std::process::id()
+            )),
+            "{}",
+            events[1]
+        );
+    }
+
+    #[test]
+    fn a_pause_rebases_the_scenario_deadline() {
+        let start = Instant::now();
+        let mut deadline = start + Duration::from_secs(30);
+        let pause = DiagnosticPause {
+            started: start + Duration::from_secs(10),
+        };
+        let now = start + Duration::from_secs(45);
+        assert_eq!(pause.release(now, true, &mut deadline), Ok(true));
+        assert_eq!(deadline - now, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn an_expired_pause_fails_the_diagnostic_run() {
+        let start = Instant::now();
+        let pause = DiagnosticPause { started: start };
+        let mut deadline = start + Duration::from_secs(30);
+        assert_eq!(
+            pause.release(start + Duration::from_secs(59), false, &mut deadline),
+            Ok(false)
+        );
+        assert_eq!(
+            pause.release(start + Duration::from_secs(60), true, &mut deadline),
+            Err("diagnostic pause expired")
+        );
+        assert_eq!(deadline, start + Duration::from_secs(30));
+    }
+}
+
 fn begin_scroll(
     window: &mut Window,
     view: Entity<Foundation>,
@@ -509,6 +782,453 @@ fn picker_frame(window: &mut Window, key: usize) {
     });
 }
 
+fn completion_stroke(key: usize) -> &'static str {
+    if key.is_multiple_of(2) {
+        "d"
+    } else {
+        "backspace"
+    }
+}
+fn completion_frame(window: &mut Window, view: Entity<Foundation>, phase: usize, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let state = view
+            .read(cx)
+            .completion_state()
+            .expect("completion list before stroke");
+        measurement::record(|m| {
+            m.completion_phase = Some(phase);
+            m.completion_expected = Some((state.list, state.revision + 1));
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse(completion_stroke(key)).unwrap(), cx);
+        if phase == 0 && key + 1 < 100 {
+            completion_frame(window, view, phase, key + 1);
+        }
+    });
+}
+
+enum CompletionWait {
+    ServerReadiness,
+    List,
+}
+impl CompletionWait {
+    fn description(self) -> &'static str {
+        match self {
+            Self::ServerReadiness => {
+                "NOT RUN: completion server did not settle within the scenario limit"
+            }
+            Self::List => "completion server did not return a list within the scenario limit",
+        }
+    }
+}
+
+async fn run_completion(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |v| v.language_server_settled() && v.language_server_progress_seen(),
+        CompletionWait::ServerReadiness.description(),
+    )
+    .await;
+    let text = std::fs::read_to_string(
+        std::path::PathBuf::from(std::env::args_os().nth(1).unwrap())
+            .join("src/compiler/checker.ts"),
+    )
+    .expect("pinned completion fixture")
+    .replace("\r\n", "\n");
+    assert_eq!(text.lines().nth(1480), Some(""), "fixed completion line");
+    let caret = text.split_inclusive('\n').take(1480).map(str::len).sum();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(caret, false, false, cx);
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), cx);
+    })
+    .expect("completion seed");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                window.is_action_available(&tempest_ui::actions::TriggerCompletion, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("completion action available after seed");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+    })
+    .expect("completion action");
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| view.completion_state().is_some_and(|state| state.visible),
+        CompletionWait::List.description(),
+    )
+    .await;
+    let count = cx
+        .update(|_, cx| view.read(cx).completion_state().unwrap().item_count)
+        .unwrap();
+    eprintln!("tempest-perf-completion-items: {count}");
+    if count < 1000 {
+        fail("completion list has fewer than 1000 underlying items");
+    }
+    let phase_deadline = Instant::now() + Duration::from_secs(120);
+    cx.update(|window, _| completion_frame(window, view.clone(), 0, 0))
+        .unwrap();
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |_| measurement::record(|m| m.completion_phases[0].samples.len() >= 100).unwrap_or(false),
+        "completion document submissions",
+    )
+    .await;
+    if !measurement::record(|m| m.finish_completion_phase(0)).unwrap_or(false) {
+        fail("completion item count, samples or popup visibility");
+    }
+    measurement::record(|m| m.completion_phase = None);
+    // Settle the final rank before taking the next revision's baseline.
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |view| {
+            view.completion_state().is_some_and(|s| {
+                measurement::record(|m| m.completion_ranked.get(&s.list) == Some(&s.revision))
+                    .unwrap_or(false)
+            })
+        },
+        "last completion rank",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, _| completion_frame(window, view.clone(), 1, key))
+            .unwrap();
+        language_wait(
+            &view,
+            cx,
+            Instant::now() + Duration::from_secs(1),
+            |_| {
+                measurement::record(|m| m.completion_phases[1].samples.len() == key + 1)
+                    .unwrap_or(false)
+            },
+            "completion ranked revision submission within 1 second",
+        )
+        .await;
+    }
+    if !measurement::record(|m| m.finish_completion_phase(1)).unwrap_or(false) {
+        fail("complete revision-tagged completion filter phase");
+    }
+    measurement::record(|m| m.completion_phase = None);
+    run_informational_completion(&mut NativeInformationalCompletion {
+        view: &view,
+        cx,
+        deadline: phase_deadline,
+    })
+    .await;
+}
+
+trait InformationalCompletion {
+    fn retrigger(&mut self) -> Result<Option<u64>, String>;
+    async fn wait_for_row(
+        &mut self,
+        ready: impl Fn(Option<measurement::CompletionState>) -> bool,
+    ) -> Result<(), String>;
+    fn accept(&mut self) -> Result<(), String>;
+    async fn wait_for_submission(&mut self) -> Result<(), String>;
+    fn finish(&mut self, failure: Option<String>);
+}
+
+async fn run_informational_completion(driver: &mut impl InformationalCompletion) {
+    let result = async {
+        let previous = driver.retrigger()?;
+        driver
+            .wait_for_row(|state| {
+                state.is_some_and(|state| {
+                    Some(state.list) != previous && state.visible && state.resolved
+                })
+            })
+            .await?;
+        driver.accept()?;
+        driver.wait_for_submission().await
+    }
+    .await;
+    driver.finish(result.err());
+}
+
+struct NativeInformationalCompletion<'a> {
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+    deadline: Instant,
+}
+
+impl InformationalCompletion for NativeInformationalCompletion<'_> {
+    fn retrigger(&mut self) -> Result<Option<u64>, String> {
+        // The gated strokes can leave the selected row's resolve in a terminal state.
+        self.cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let gated_list = self
+                    .view
+                    .read(cx)
+                    .completion_state()
+                    .map(|state| state.list);
+                window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+                gated_list
+            })
+            .map_err(|error| format!("re-trigger completion: {error}"))
+    }
+
+    async fn wait_for_row(
+        &mut self,
+        ready: impl Fn(Option<measurement::CompletionState>) -> bool,
+    ) -> Result<(), String> {
+        wait_for_language(
+            self.view,
+            self.cx,
+            self.deadline.into(),
+            |view| ready(view.completion_state()),
+            "resolved completion row for informational accept",
+        )
+        .await
+        .map_err(|waiting| format!("timed out waiting for {waiting}"))
+    }
+
+    fn accept(&mut self) -> Result<(), String> {
+        self.cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            })
+            .map_err(|error| format!("accept resolved completion: {error}"))
+    }
+
+    async fn wait_for_submission(&mut self) -> Result<(), String> {
+        wait_for_language(
+            self.view,
+            self.cx,
+            self.deadline.into(),
+            |_| measurement::record(|m| !m.completion_accept_ms.is_empty()).unwrap_or(false),
+            "resolved completion accept submission",
+        )
+        .await
+        .map_err(|waiting| format!("timed out waiting for {waiting}"))
+    }
+
+    fn finish(&mut self, failure: Option<String>) {
+        if let Some(reason) = failure {
+            measurement::record(|m| m.completion_informational_failure = Some(reason));
+        }
+        gpui::AsyncApp::update(self.cx, |cx| cx.quit());
+    }
+}
+
+const SNIPPET_LABEL: &str = "setCachedType";
+const SNIPPET_PREFIX: &str = "setCachedTyp";
+
+async fn run_snippet(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::{SNIPPET_CARETS, SnippetSampleKind};
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| view.language_server_settled() && view.language_server_progress_seen(),
+        "snippet server readiness",
+    )
+    .await;
+    let fixture = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let text = std::fs::read_to_string(fixture.join("src/compiler/checker.ts"))
+        .expect("pinned snippet fixture")
+        .replace("\r\n", "\n");
+    assert_eq!(text.lines().nth(1480), Some(""), "fixed snippet line");
+    let caret = text.split_inclusive('\n').take(1480).map(str::len).sum();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.arrange_perf_snippet_seed(caret, SNIPPET_PREFIX, window, cx);
+            assert_eq!(view.editor_selection_count(), SNIPPET_CARETS);
+        });
+    })
+    .expect("snippet carets and editor seed");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.is_action_available(&tempest_ui::actions::TriggerCompletion, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("snippet completion action available");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+    })
+    .expect("snippet completion request");
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| {
+            view.completion_state().is_some_and(|state| state.visible)
+                && view
+                    .selected_completion_snippet_stops(SNIPPET_LABEL)
+                    .is_some()
+        },
+        "resolved snippet seed selection",
+    )
+    .await;
+    let stop_count = cx
+        .update(|_, cx| {
+            view.read(cx)
+                .selected_completion_snippet_stops(SNIPPET_LABEL)
+                .unwrap()
+        })
+        .expect("resolved snippet stop count");
+    eprintln!(
+        "tempest-perf-snippet-seed label={SNIPPET_LABEL} prefix={SNIPPET_PREFIX} stops={stop_count}"
+    );
+    if stop_count < 3 {
+        fail("snippet seed with two placeholders and a final stop");
+    }
+    measurement::record(|m| m.begin_snippet(SNIPPET_LABEL, stop_count));
+    snippet_frame(&view, cx, "enter", SnippetSampleKind::Accept);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| {
+            measurement::record(|m| {
+                m.snippet
+                    .as_ref()
+                    .is_some_and(|record| record.accept_ms.is_some())
+            })
+            .unwrap_or(false)
+        },
+        "submitted snippet accept",
+    )
+    .await;
+    for key in 0..100 {
+        let stroke = if key % 2 == 0 { "a" } else { "backspace" };
+        snippet_frame(&view, cx, stroke, SnippetSampleKind::Keystroke);
+        language_wait(
+            &view,
+            cx,
+            deadline,
+            |_| {
+                measurement::record(|m| {
+                    m.snippet
+                        .as_ref()
+                        .is_some_and(|record| record.keystroke_ms.len() == key + 1)
+                })
+                .unwrap_or(false)
+            },
+            "submitted snippet key with matching selections",
+        )
+        .await;
+    }
+    snippet_frame(&view, cx, "tab", SnippetSampleKind::Tab);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| {
+            measurement::record(|m| {
+                m.snippet
+                    .as_ref()
+                    .is_some_and(|record| record.stop == 1 && record.tab_ms.is_some())
+            })
+            .unwrap_or(false)
+        },
+        "submitted snippet Tab from the first stop to the second",
+    )
+    .await;
+    cx.update(|_, cx| cx.quit()).ok();
+}
+
+fn snippet_frame(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    key: &'static str,
+    kind: tempest_ui::state::measurement::SnippetSampleKind,
+) {
+    use tempest_ui::state::measurement::{SNIPPET_CARETS, SnippetSampleKind};
+    let view = view.clone();
+    cx.update(|window, _| {
+        window.on_next_frame(move |window, cx| {
+            require_foreground(window);
+            let previous = if matches!(kind, SnippetSampleKind::Accept) {
+                None
+            } else {
+                let probe = view
+                    .read(cx)
+                    .perf_snippet_probe()
+                    .filter(|probe| probe.participants == SNIPPET_CARETS && probe.stop == 0)
+                    .unwrap_or_else(|| fail("live first snippet stop at every caret before input"));
+                Some(probe.stamp.version)
+            };
+            let started = measurement::now();
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            let probe = view.read(cx).perf_snippet_probe();
+            if matches!(kind, SnippetSampleKind::Keystroke)
+                && probe
+                    .as_ref()
+                    .is_some_and(|probe| Some(probe.stamp.version) == previous)
+            {
+                fail("snippet key must edit its document");
+            }
+            if !measurement::record(|m| m.stage_snippet_sample(kind, probe, started))
+                .unwrap_or(false)
+            {
+                fail("live snippet session at every caret with the expected stop");
+            }
+        });
+    })
+    .expect("snippet input frame");
+}
+
+#[cfg(test)]
+mod completion_tests {
+    #[test]
+    fn every_completion_stroke_keeps_a_non_empty_query() {
+        let mut query = String::from("a");
+        for key in 0..200 {
+            match super::completion_stroke(key) {
+                "backspace" => {
+                    query.pop();
+                }
+                stroke => query.push_str(stroke),
+            }
+            assert_eq!(query, if key % 2 == 0 { "ad" } else { "a" });
+        }
+    }
+}
+
 fn picker_result_stroke(key: usize) -> (bool, &'static str) {
     // Type checker, erase back to c, then replace with t and type/erase tsc.
     // Keep one character on every backspace so every sample runs the matcher.
@@ -549,7 +1269,249 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_result_stroke, picker_result_stroke};
+    use super::{CompletionWait, find_result_stroke, picker_result_stroke, trust_folder_for_scene};
+
+    #[test]
+    fn only_completion_trusts_its_perf_folder() {
+        let trusted: Vec<_> = tempest_ui::state::scenes::SCENES
+            .iter()
+            .map(|scene| scene.name)
+            .filter(|scene| scene.starts_with("perf-") && trust_folder_for_scene(scene))
+            .collect();
+        assert_eq!(trusted, ["perf-completion"]);
+    }
+
+    #[test]
+    fn only_server_readiness_labels_a_completion_timeout_not_run() {
+        // The native scenario exits the process on timeout. Check which
+        // descriptions it passes to the waits as well as their wording.
+        let (_, scenario) = include_str!("perf_driver.rs")
+            .split_once("async fn run_completion(")
+            .unwrap();
+        let (scenario, _) = scenario.split_once("#[cfg(test)]").unwrap();
+        let mut wait_descriptions = scenario.split("language_wait(").skip(1).map(|call| {
+            call.split_once(".await;")
+                .unwrap()
+                .0
+                .trim_end()
+                .trim_end_matches(')')
+                .trim_end()
+                .lines()
+                .last()
+                .unwrap()
+                .trim()
+        });
+        assert_eq!(
+            wait_descriptions.next(),
+            Some("CompletionWait::ServerReadiness.description(),")
+        );
+        assert_eq!(
+            wait_descriptions.next(),
+            Some("CompletionWait::List.description(),")
+        );
+        assert!(
+            CompletionWait::ServerReadiness
+                .description()
+                .starts_with("NOT RUN: ")
+        );
+        assert_eq!(
+            CompletionWait::List.description(),
+            "completion server did not return a list within the scenario limit"
+        );
+    }
+
+    #[derive(Default)]
+    struct CompletionProbe {
+        rows: std::collections::VecDeque<tempest_ui::measurement::CompletionState>,
+        seen: Vec<(u64, bool, bool)>,
+        steps: Vec<&'static str>,
+        report: tempest_ui::state::measurement::Measurement,
+    }
+
+    impl super::InformationalCompletion for CompletionProbe {
+        fn retrigger(&mut self) -> Result<Option<u64>, String> {
+            self.steps.push("retrigger");
+            Ok(Some(17))
+        }
+
+        async fn wait_for_row(
+            &mut self,
+            ready: impl Fn(Option<tempest_ui::measurement::CompletionState>) -> bool,
+        ) -> Result<(), String> {
+            self.steps.push("wait for row");
+            while let Some(row) = self.rows.pop_front() {
+                self.seen.push((row.list, row.visible, row.resolved));
+                if ready(Some(row)) {
+                    return Ok(());
+                }
+            }
+            Err("timed out waiting for a resolved row".into())
+        }
+
+        fn accept(&mut self) -> Result<(), String> {
+            self.steps.push("accept");
+            Ok(())
+        }
+
+        async fn wait_for_submission(&mut self) -> Result<(), String> {
+            self.steps.push("wait for submission");
+            Ok(())
+        }
+
+        fn finish(&mut self, failure: Option<String>) {
+            self.steps.push("finish");
+            self.report.completion_informational_failure = failure;
+        }
+    }
+
+    fn run_completion_probe(probe: &mut CompletionProbe) {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+
+        let mut run = std::pin::pin!(super::run_informational_completion(probe));
+        assert_eq!(
+            run.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(())
+        );
+    }
+
+    #[test]
+    fn informational_completion_accept_retriggers_and_waits_for_a_fresh_resolved_list() {
+        let offered = [
+            (17, true, true),
+            (18, false, true),
+            (18, true, false),
+            (18, true, true),
+        ];
+        let mut probe = CompletionProbe {
+            rows: offered
+                .into_iter()
+                .map(
+                    |(list, visible, resolved)| tempest_ui::measurement::CompletionState {
+                        list,
+                        visible,
+                        resolved,
+                        revision: 1,
+                        item_count: 1,
+                    },
+                )
+                .collect(),
+            ..Default::default()
+        };
+        run_completion_probe(&mut probe);
+        assert_eq!(probe.seen, offered);
+        assert_eq!(
+            probe.steps,
+            [
+                "retrigger",
+                "wait for row",
+                "accept",
+                "wait for submission",
+                "finish"
+            ]
+        );
+        assert_eq!(probe.report.completion_informational_failure, None);
+    }
+
+    #[test]
+    fn informational_completion_failure_preserves_the_gated_record() {
+        use tempest_ui::state::measurement::CompletionSample;
+
+        let mut probe = CompletionProbe::default();
+        for (index, phase) in probe.report.completion_phases.iter_mut().enumerate() {
+            phase.complete = true;
+            phase.samples.push(CompletionSample {
+                revision: 1,
+                ms: 2.0 + index as f64,
+            });
+        }
+        run_completion_probe(&mut probe);
+        assert_eq!(probe.steps, ["retrigger", "wait for row", "finish"]);
+        assert_eq!(
+            probe.report.completion_informational_failure.as_deref(),
+            Some("timed out waiting for a resolved row")
+        );
+        let [typing, filter] = &probe.report.completion_phases;
+        assert!(typing.complete && filter.complete);
+        assert_eq!(typing.samples[0].ms, 2.0);
+        assert_eq!(filter.samples[0].ms, 3.0);
+    }
+
+    #[test]
+    fn native_informational_completion_failure_returns_with_the_gated_record() {
+        use super::{InformationalCompletion, NativeInformationalCompletion};
+        use std::{process::Command, time::Instant};
+        use tempest_ui::{
+            foundation::Foundation,
+            measurement,
+            state::{measurement::CompletionSample, theme::Appearance},
+            theme_adapter,
+        };
+
+        const CHILD: &str = "TEMPEST_TEST_NATIVE_COMPLETION_FINISH";
+        const FINISHED: &str = "native informational finish returned with the gated record";
+        if std::env::var_os(CHILD).is_none() {
+            // Run the actual finish path out of process so a hard exit fails only this test.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "perf_driver::tests::native_informational_completion_failure_returns_with_the_gated_record",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TEMPEST_MEASURE", "1")
+                .env_remove("TEMPEST_PROCESS_START_NS")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.lines().any(|line| line == FINISHED),
+                "native informational finish did not return: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        measurement::init(Instant::now());
+        measurement::record(|m| {
+            for (phase, ms) in m.completion_phases.iter_mut().zip([2.0, 3.0]) {
+                phase.complete = true;
+                phase.samples.push(CompletionSample { revision: 1, ms });
+            }
+        })
+        .unwrap();
+
+        let mut cx = gpui::TestAppContext::single();
+        cx.skip_drawing();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(Foundation::new);
+        let (view, mut cx) = window
+            .update(&mut cx, |_, window, cx| (cx.entity(), window.to_async(cx)))
+            .unwrap();
+        let reason = "resolved completion row for informational accept";
+        NativeInformationalCompletion {
+            view: &view,
+            cx: &mut cx,
+            deadline: Instant::now(),
+        }
+        .finish(Some(reason.into()));
+
+        measurement::record(|m| {
+            assert_eq!(m.completion_informational_failure.as_deref(), Some(reason));
+            let [typing, filter] = &m.completion_phases;
+            assert!(typing.complete && filter.complete);
+            assert_eq!(typing.samples[0].ms, 2.0);
+            assert_eq!(filter.samples[0].ms, 3.0);
+        })
+        .unwrap();
+        println!("{FINISHED}");
+    }
 
     #[test]
     fn every_gated_find_key_leaves_a_nonempty_changed_query() {
@@ -990,4 +1952,712 @@ async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, d
         m.find_huge_resident_after_mb = m.memory.last().map(|mark| mark.resident_mb)
     });
     cx.update(|_, cx| cx.quit()).ok();
+}
+
+fn usage_stroke(key: usize) -> (&'static str, usize) {
+    if key.is_multiple_of(2) {
+        ("down", 1)
+    } else {
+        ("up", 0)
+    }
+}
+fn usage_positions(text: &str) -> Option<[usize; 2]> {
+    let needle = "                    if (containerKind === SyntaxKind.InterfaceDeclaration && heritageKind === SyntaxKind.ExtendsKeyword) {";
+    let first = text.find(needle)?;
+    let next = first + text[first..].find('\n')? + 1;
+    let second = &text[next..text[next..].find('\n')? + next];
+    // The same visual column lies strictly inside both fixed identifier tokens.
+    (second.find("Diagnostics") == Some(45)).then_some([first + 46, next + 46])
+}
+fn usage_ready(
+    state: &measurement::LanguageState,
+    head: usize,
+    requests: u64,
+    applied: usize,
+    before: usize,
+) -> bool {
+    applied > before
+        && state.head == head
+        && state.answered
+        && state.range_count >= 1000
+        && state.requests >= requests
+}
+#[derive(Clone, Copy, Debug)]
+enum LanguagePhase {
+    Readiness,
+    Signature,
+    Usage,
+    KeptUsage,
+    Structure,
+    WorkspaceSymbol,
+    Hover,
+}
+
+impl LanguagePhase {
+    fn spec(self) -> (&'static str, u64) {
+        match self {
+            Self::Readiness => ("readiness/adoption", 60),
+            Self::Signature => ("signature", 30),
+            Self::Usage => ("usage", 90),
+            Self::KeptUsage => ("kept-usage", 15),
+            Self::Structure => ("structure", 30),
+            Self::WorkspaceSymbol => ("workspace-symbol", 30),
+            Self::Hover => ("hover", 30),
+        }
+    }
+
+    fn begin(self, now: impl FnOnce() -> Instant) -> LanguageBudget {
+        LanguageBudget {
+            phase: self,
+            until: now() + Duration::from_secs(self.spec().1),
+        }
+    }
+
+    fn start(self) -> LanguageBudget {
+        let budget = self.begin(Instant::now);
+        budget.record("begin");
+        budget
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LanguageBudget {
+    phase: LanguagePhase,
+    until: Instant,
+}
+
+impl LanguageBudget {
+    fn overrun(self, now: Instant, waiting: &str) -> Option<String> {
+        (now >= self.until).then(|| format!("phase {}: {waiting}", self.phase.spec().0))
+    }
+
+    fn record(self, event: &str) {
+        eprintln!(
+            "tempest-perf-language-phase {} {event} at_ms={:.6}",
+            self.phase.spec().0,
+            measurement::now()
+        );
+    }
+}
+
+enum WaitBudget {
+    Scenario(Instant),
+    Language(LanguageBudget),
+}
+
+impl From<Instant> for WaitBudget {
+    fn from(until: Instant) -> Self {
+        Self::Scenario(until)
+    }
+}
+
+impl From<LanguageBudget> for WaitBudget {
+    fn from(budget: LanguageBudget) -> Self {
+        Self::Language(budget)
+    }
+}
+
+impl WaitBudget {
+    fn overrun(&self, waiting: &str) -> Option<String> {
+        let now = Instant::now();
+        match self {
+            Self::Scenario(until) => (now >= *until).then(|| waiting.to_owned()),
+            Self::Language(budget) => budget.overrun(now, waiting),
+        }
+    }
+
+    fn check(&self, waiting: &str) {
+        if let Some(overrun) = self.overrun(waiting) {
+            fail(&overrun);
+        }
+    }
+}
+
+async fn language_wait(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    budget: impl Into<WaitBudget>,
+    ready: impl Fn(&Foundation) -> bool,
+    waiting: &str,
+) {
+    if let Err(overrun) = wait_for_language(view, cx, budget.into(), ready, waiting).await {
+        fail(&overrun);
+    }
+}
+
+async fn wait_for_language(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    budget: WaitBudget,
+    ready: impl Fn(&Foundation) -> bool,
+    waiting: &str,
+) -> Result<(), String> {
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                ready(view.read(cx))
+            })
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        if let Some(overrun) = budget.overrun(waiting) {
+            return Err(overrun);
+        }
+    }
+}
+fn language_keys(
+    window: &mut Window,
+    phase: tempest_ui::state::measurement::LanguagePhaseKind,
+    key: usize,
+) {
+    window.on_next_frame(move |window, cx| {
+        use tempest_ui::state::measurement::LanguagePhaseKind;
+        require_foreground(window);
+        measurement::record(|m| m.language_phase = Some(phase));
+        let stroke = match (phase, key.is_multiple_of(2)) {
+            (LanguagePhaseKind::Signature, true) => "a",
+            (LanguagePhaseKind::Signature, false) => "backspace",
+            (LanguagePhaseKind::Symbol, true) => "a",
+            (LanguagePhaseKind::Symbol, false) => "backspace",
+            (_, true) => "right",
+            (_, false) => "left",
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < 100 {
+            language_keys(window, phase, key + 1);
+        }
+    });
+}
+fn hover_sweep(window: &mut Window, view: Entity<Foundation>, index: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let arranged = view.update(cx, |v, cx| {
+            v.arrange_language_hover(measurement::HoverProbe::Pointer(index), window, cx)
+        });
+        let measurement::HoverArrangement::Pointer(position) = arranged else {
+            fail("pointer point on visible editor text");
+        };
+        window.dispatch_event(
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+        measurement::record(|m| {
+            m.hover_sweep_points += 1;
+            m.hover_sweep_last_point = measurement::now();
+        });
+        view.update(cx, |_, cx| cx.notify());
+        if index + 1 < 200 {
+            hover_sweep(window, view, index + 1);
+        }
+    });
+}
+
+async fn run_language(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    readiness: LanguageBudget,
+) {
+    use tempest_ui::state::measurement::LanguagePhaseKind;
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        let (settled, progress_seen) = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let view = view.read(cx);
+                (
+                    view.language_server_settled(),
+                    view.language_server_progress_seen(),
+                )
+            })
+            .expect("language server readiness state");
+        // A connection can appear before the initial project progress begins.
+        let progress_end = settled && progress_seen;
+        if progress_end {
+            break;
+        }
+        if let Some(overrun) = readiness.overrun(Instant::now(), "initial server readiness") {
+            eprintln!(
+                "tempest-perf-language-readiness settled={settled} progress_seen={progress_seen} progress_end={progress_end}"
+            );
+            fail(&overrun);
+        }
+    }
+    readiness.record("end");
+    let phase = LanguagePhase::Signature.start();
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let text = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned language fixture")
+        .replace("\r\n", "\n");
+    let call = text.find("Debug.assert(").expect("fixed signature call") + "Debug.assert(".len();
+    let positions = usage_positions(&text).expect("fixed adjacent identifiers");
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |v, cx| {
+            v.focus_editor(window, cx);
+            v.select_at(call, false, false, cx);
+        });
+    })
+    .expect("signature caret");
+    // A window action reaches only the listeners of the last drawn frame.
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.is_action_available(&tempest_ui::actions::SignatureHelp, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        WaitBudget::Language(phase).check("signature help action available");
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::SignatureHelp), cx);
+    })
+    .expect("signature action");
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |v| {
+            v.language_feature_state(0)
+                .is_some_and(|s| s.signature_showing)
+                && measurement::record(|m| m.signature_panel_visible).unwrap_or(false)
+        },
+        "signature answer and popup paint",
+    )
+    .await;
+    cx.update(|window, _| language_keys(window, LanguagePhaseKind::Signature, 0))
+        .ok();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.language_phases[0].samples.len() >= 100).unwrap_or(false),
+        "signature submitted frames",
+    )
+    .await;
+    let visible = measurement::record(|m| m.language_phases[0].popup_visible_frames).unwrap_or(0);
+    if visible < 90 {
+        fail("signature popup visible on fewer than 90 percent of sampled frames");
+    }
+    phase.record("end");
+    let phase = LanguagePhase::Usage.start();
+    let initial_paints = measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0);
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        view.update(cx, |v, cx| v.select_at(positions[0], false, false, cx));
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |v| {
+            v.language_feature_state(positions[1]).is_some_and(|s| {
+                usage_ready(
+                    &s,
+                    positions[0],
+                    0,
+                    measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0),
+                    initial_paints,
+                )
+            })
+        },
+        "1000 ranges for the first fixed identifier",
+    )
+    .await;
+    let baseline = cx
+        .update(|_, cx| {
+            let state = view.read(cx).language_feature_state(positions[1]).unwrap();
+            if state.contains_other {
+                fail("fixed identifiers share a highlight range");
+            }
+            state.requests
+        })
+        .unwrap();
+    for key in 0..100 {
+        let applied_before = measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0);
+        let (stroke, target) = usage_stroke(key);
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                measurement::record(|m| m.language_phase = Some(LanguagePhaseKind::Usage));
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            })
+        })
+        .ok();
+        language_wait(
+            &view,
+            cx,
+            phase,
+            |v| {
+                v.language_feature_state(positions[1 - target])
+                    .is_some_and(|s| {
+                        usage_ready(
+                            &s,
+                            positions[target],
+                            baseline + key as u64 + 1,
+                            measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0),
+                            applied_before,
+                        )
+                    })
+            },
+            "1000 ranges in the fixed identifier answer",
+        )
+        .await;
+        cx.update(|_, cx| {
+            let state = view
+                .read(cx)
+                .language_feature_state(positions[1 - target])
+                .unwrap();
+            if state.contains_other {
+                fail("identifier answer includes the other caret");
+            }
+            measurement::record(|m| {
+                m.language_usage_answer(target, state.range_count, state.requests - baseline)
+            });
+        })
+        .ok();
+    }
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.language_phases[1].samples.len() >= 100).unwrap_or(false),
+        "usage selection submitted frames",
+    )
+    .await;
+    phase.record("end");
+    let phase = LanguagePhase::KeptUsage.start();
+    let kept_requests = cx
+        .update(|window, cx| {
+            let count = view.read(cx).language_feature_state(0).unwrap().requests;
+            measurement::record(|m| m.language_phase = None);
+            language_keys(window, LanguagePhaseKind::Kept, 0);
+            count
+        })
+        .unwrap();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.language_phases[2].samples.len() >= 100).unwrap_or(false),
+        "kept usage submitted frames",
+    )
+    .await;
+    cx.update(|_, cx| {
+        if view.read(cx).language_feature_state(0).unwrap().requests != kept_requests {
+            fail("kept usage keys sent requests");
+        }
+        measurement::record(|m| m.language_phase = None);
+    })
+    .ok();
+    phase.record("end");
+    run_language_symbol_pickers(&view, cx).await;
+    let phase = LanguagePhase::Hover.start();
+    let pointer_supported = cx
+        .update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.arrange_language_hover(measurement::HoverProbe::Pointer(199), window, cx)
+            })
+        })
+        .map(|arranged| matches!(arranged, measurement::HoverArrangement::Pointer(_)))
+        .unwrap_or(false);
+    if !pointer_supported {
+        measurement::record(|m| {
+            m.hover_not_run_reason=Some("Fewer than 200 visible text glyphs; the driver cannot place a faithful 200-point sweep.".into())
+        });
+        phase.record("end");
+        cx.update(|_, cx| cx.quit()).ok();
+        return;
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            if !matches!(
+                v.arrange_language_hover(measurement::HoverProbe::Server, window, cx),
+                measurement::HoverArrangement::Ready
+            ) {
+                fail("real hover request");
+            }
+        });
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.hover_show_ms.is_some()).unwrap_or(false),
+        "hover server answer and painted card",
+    )
+    .await;
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            if !matches!(
+                v.arrange_language_hover(measurement::HoverProbe::Large, window, cx),
+                measurement::HoverArrangement::Ready
+            ) {
+                fail("large hover arrangement");
+            }
+        });
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.hover_show_large_ms.is_some()).unwrap_or(false),
+        "large hover painted card",
+    )
+    .await;
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        measurement::record(|m| {
+            m.hover_sweep = true;
+            m.hover_sweep_started = measurement::now();
+            m.hover_sweep_points = 0;
+        });
+        hover_sweep(window, view.clone(), 0);
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        phase,
+        |_| measurement::record(|m| m.hover_sweep_complete()).unwrap_or(false),
+        "200 pointer sweep submissions",
+    )
+    .await;
+    measurement::record(|m| m.hover_sweep = false);
+    phase.record("end");
+    cx.update(|_, cx| cx.quit()).ok();
+}
+fn structure_stroke(key: usize) -> &'static str {
+    if key.is_multiple_of(2) {
+        "h"
+    } else {
+        "backspace"
+    }
+}
+async fn run_language_symbol_pickers(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::LanguagePhaseKind;
+    let phase = LanguagePhase::Structure.start();
+    let started = measurement::now();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::FileStructure), cx);
+    })
+    .expect("file structure action");
+    language_wait(
+        view,
+        cx,
+        phase,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(count, query)| count > 0 && query.is_empty())
+        },
+        "file structure symbols",
+    )
+    .await;
+    cx.update(|window, cx| {
+        let count = view.read(cx).symbol_picker_results().unwrap().0;
+        measurement::record(|m| {
+            m.structure_open_ms = Some(measurement::now() - started);
+            m.symbol_phases[0].symbol_count = count;
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("c").unwrap(), cx);
+    })
+    .expect("structure query seed");
+    language_wait(
+        view,
+        cx,
+        phase,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "c")
+        },
+        "structure query seed results",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            measurement::record(|m| m.language_phase = Some(LanguagePhaseKind::Structure));
+            window.dispatch_keystroke(gpui::Keystroke::parse(structure_stroke(key)).unwrap(), cx);
+        })
+        .expect("structure query key");
+        language_wait(
+            view,
+            cx,
+            phase,
+            |_| {
+                measurement::record(|m| m.symbol_phases[0].result_samples.len() > key)
+                    .unwrap_or(false)
+            },
+            "100 structure result samples",
+        )
+        .await;
+    }
+    phase.record("end");
+    let phase = LanguagePhase::WorkspaceSymbol.start();
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|window, cx| {
+                window.dispatch_action(Box::new(tempest_ui::actions::GoToSymbol), cx);
+            });
+        });
+    })
+    .expect("workspace symbol action");
+    language_wait(
+        view,
+        cx,
+        phase,
+        Foundation::picker_ready,
+        "workspace symbol picker opens after structure closes",
+    )
+    .await;
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx))
+        .expect("workspace query seed");
+    language_wait(
+        view,
+        cx,
+        phase,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "s")
+        },
+        "workspace symbol seed results",
+    )
+    .await;
+    cx.update(|window, _| language_keys(window, LanguagePhaseKind::Symbol, 0))
+        .expect("workspace symbol keys");
+    language_wait(
+        view,
+        cx,
+        phase,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "s")
+                && measurement::record(|m| {
+                    m.symbol_phases[1].samples.len() >= 100
+                        && !m.symbol_phases[1].result_samples.is_empty()
+                })
+                .unwrap_or(false)
+        },
+        "100 submitted symbol keys and workspace symbol results",
+    )
+    .await;
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    })
+    .expect("close workspace symbols");
+    phase.record("end");
+}
+#[cfg(test)]
+mod language_tests {
+    use super::{Duration, Instant, LanguagePhase};
+
+    #[test]
+    fn a_late_phase_leaves_the_next_phase_its_full_budget() {
+        let time = std::cell::Cell::new(Instant::now());
+        let usage = LanguagePhase::Usage.begin(|| time.get());
+        time.set(usage.until);
+        assert!(usage.overrun(time.get(), "requests").is_some());
+        let kept = LanguagePhase::KeptUsage.begin(|| time.get());
+        assert_eq!(kept.until - time.get(), Duration::from_secs(15));
+        assert!(kept.overrun(time.get(), "frames").is_none());
+    }
+
+    #[test]
+    fn an_overrun_names_its_phase() {
+        for (phase, name) in [
+            (LanguagePhase::Readiness, "readiness/adoption"),
+            (LanguagePhase::Signature, "signature"),
+            (LanguagePhase::Usage, "usage"),
+            (LanguagePhase::KeptUsage, "kept-usage"),
+            (LanguagePhase::Structure, "structure"),
+            (LanguagePhase::WorkspaceSymbol, "workspace-symbol"),
+            (LanguagePhase::Hover, "hover"),
+        ] {
+            let budget = phase.begin(Instant::now);
+            assert!(
+                budget
+                    .overrun(budget.until - Duration::from_nanos(1), "endpoint")
+                    .is_none()
+            );
+            assert_eq!(
+                budget.overrun(budget.until, "endpoint").unwrap(),
+                format!("phase {name}: endpoint")
+            );
+        }
+    }
+    #[test]
+    fn every_gated_structure_key_leaves_a_nonempty_changed_query() {
+        let mut query = String::from("c");
+        for key in 0..100 {
+            let previous = query.clone();
+            match super::structure_stroke(key) {
+                "backspace" => {
+                    query.pop();
+                }
+                text => query.push_str(text),
+            }
+            assert!(!query.is_empty());
+            assert_ne!(query, previous);
+        }
+    }
+    #[test]
+    fn the_usage_phase_waits_for_its_mark_paint_before_the_next_key() {
+        let state = tempest_ui::measurement::LanguageState {
+            signature_showing: false,
+            requests: 1,
+            range_count: 1200,
+            answered: true,
+            head: 42,
+            contains_other: false,
+        };
+        assert!(
+            !super::usage_ready(&state, 42, 1, 0, 0),
+            "an answer is not yet a painted mark frame"
+        );
+        assert!(super::usage_ready(&state, 42, 1, 1, 0));
+    }
+
+    #[test]
+    fn the_usage_phase_alternates_between_two_identifiers() {
+        let text = "                    if (containerKind === SyntaxKind.InterfaceDeclaration && heritageKind === SyntaxKind.ExtendsKeyword) {\n                        error(errorLocation, Diagnostics.An_interface_cannot_extend_a_primitive_type);\n";
+        let positions = super::usage_positions(text).unwrap();
+        assert!(text[positions[0] - 4..].starts_with("SyntaxKind"));
+        assert!(text[positions[1] - 1..].starts_with("Diagnostics"));
+        let mut line = 0;
+        for key in 0..100 {
+            let (stroke, target) = super::usage_stroke(key);
+            line = match stroke {
+                "down" => line + 1,
+                "up" => line - 1,
+                _ => panic!("not a vertical key"),
+            };
+            assert_eq!(line, target);
+            assert_ne!(positions[target], positions[1 - target]);
+        }
+        assert_eq!(line, 0);
+    }
 }

@@ -13,6 +13,66 @@ pub(crate) struct Fixture {
     pub root: PathBuf,
     pub environment: Environment,
     pub log: PathBuf,
+    /// The fake server's script, run by the interpreter; edit this, not the link.
+    pub server: PathBuf,
+}
+// macOS checks every newly written executable before its first run, one file at
+// a time across the system, about 0.4 s each. A fresh server executable per test
+// queued parallel tests behind each other until their readiness waits ran out.
+// Every fixture links this launcher, which runs the fixture's script through
+// the interpreter. Warm it once before any fixture's protocol watchdog starts.
+fn launcher() -> PathBuf {
+    use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
+
+    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let directory = tempfile::Builder::new()
+            .prefix("tempest-fake-server-launcher-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let launcher = directory.path().join("server");
+        let mut staged = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        staged
+            .write_all(
+                b"#!/bin/sh\n\
+                if [ \"$1\" = --warm-launcher ]; then\n\
+                    printf 'ready\\n' >> warm-starts\n\
+                    exit 0\n\
+                fi\n\
+                exec /usr/bin/python3 \"${PATH%%:*}/fake-server.py\" \"$@\"\n",
+            )
+            .unwrap();
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o500))
+            .unwrap();
+        staged.persist(&launcher).unwrap();
+
+        let started = Instant::now();
+        let mut child = std::process::Command::new(&launcher)
+            .arg("--warm-launcher")
+            .current_dir(directory.path())
+            .spawn()
+            .unwrap();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(
+                    status.success(),
+                    "fake server launcher warm-up failed: {status}"
+                );
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(60) {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("fake server launcher warm-up timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        directory
+    });
+    directory.path().join("server")
 }
 impl Fixture {
     pub fn new(silent: bool) -> Self {
@@ -28,24 +88,24 @@ impl Fixture {
         let script = include_str!("fake-server.py")
             .replace("LOG_PATH", &serde_json::to_string(&log).unwrap())
             .replace("SILENT_MODE", if silent { "True" } else { "False" });
-        for (name, source) in [
-            ("typescript-language-server", script.as_str()),
-            ("node", "#!/bin/sh\nexit 0\n"),
-        ] {
-            let path = bin.join(name);
-            std::fs::write(&path, source).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let server = bin.join("fake-server.py");
+        std::fs::write(&server, script).unwrap();
+        std::os::unix::fs::symlink(launcher(), bin.join("typescript-language-server")).unwrap();
+        let node = bin.join("node");
+        std::fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
         let environment = Environment {
             path: bin.into_os_string(),
             log: Some(temp.path().join("trace.jsonl")),
             memory_mb: 768,
+            request_timeout: Duration::from_secs(2),
         };
         Self {
             temp,
             root,
             environment,
             log,
+            server,
         }
     }
     pub fn messages(&self) -> Vec<serde_json::Value> {
@@ -68,6 +128,36 @@ fn state_event(state: State) -> Event {
         state,
         connection: None,
     }
+}
+#[test]
+fn fake_servers_share_one_privately_staged_and_warmed_launcher() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let first = Fixture::new(false);
+    let link = |fixture: &Fixture| fixture.server.with_file_name("typescript-language-server");
+    let first_file = std::fs::File::open(link(&first)).unwrap();
+    let second = Fixture::new(true);
+    let first_meta = first_file.metadata().unwrap();
+    let second_meta = std::fs::metadata(link(&second)).unwrap();
+    assert_ne!(first.server, second.server);
+    assert_eq!(
+        (first_meta.dev(), first_meta.ino()),
+        (second_meta.dev(), second_meta.ino())
+    );
+    assert_eq!(first_meta.permissions().mode() & 0o777, 0o500);
+    let path = link(&first).read_link().unwrap();
+    let setup = path.parent().unwrap();
+    assert_eq!(
+        setup.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::read_to_string(setup.join("warm-starts"))
+            .as_deref()
+            .ok(),
+        Some("ready\n"),
+        "the shared launcher must execute exactly once before either fixture enters the protocol"
+    );
 }
 #[test]
 fn status_text_for_each_server_state() {
@@ -252,6 +342,8 @@ fn session_sync_reopens_current_snapshots_and_maps_protocol_versions() {
                 _ => (),
             }
         }
+        // Finish the new peer's progress setup before asserting adjacent shutdown frames.
+        while !matches!(next(&mut rx).await, Event::Progress(progress) if !progress.done) {}
         assert!(second_protocol.unwrap() > first_protocol.unwrap());
         session.send(Command::Save(key.clone()));
         session.send(Command::Close(key));
@@ -326,7 +418,7 @@ fn shutdown_is_bounded_when_a_ready_peer_stops_reading() {
     use std::time::Instant;
     runtime().block_on(async {
         let fixture = Fixture::new(false);
-        let command = fixture.root.join("node_modules/.bin/typescript-language-server");
+        let command = fixture.server.clone();
         let source = std::fs::read_to_string(&command).unwrap().replace(
             "send(dict(id=message['id'], result=dict(capabilities={})))",
             "send(dict(id=message['id'], result=dict(capabilities={})))\n        import time\n        time.sleep(30)"
@@ -361,7 +453,7 @@ fn shutdown_is_bounded_when_a_ready_peer_stops_reading() {
 fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
     runtime().block_on(async {
         let fixture=Fixture::new(false);
-        let command=fixture.root.join("node_modules/.bin/typescript-language-server");
+        let command=fixture.server.clone();
         let source=std::fs::read_to_string(&command).unwrap().replace(
             "send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))",
             "old=dict(diagnostic, message='stale')\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version']-1, diagnostics=[old])))\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))"
@@ -379,4 +471,1082 @@ fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
         assert_eq!(message,"real framed diagnostic");
         assert_eq!(local,42);
     });
+}
+
+fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixture {
+    let mut fixture = Fixture::new(false);
+    fixture.environment.log = None;
+    let command = fixture.server.clone();
+    let capabilities = if capable {
+        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}})
+    } else {
+        serde_json::json!({})
+    };
+    let response_path = fixture.temp.path().join("answer.json");
+    std::fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
+    let source = std::fs::read_to_string(&command).unwrap()
+        .replace("result=dict(capabilities={})", &format!("result=dict(capabilities=json.loads({:?}))", capabilities.to_string()))
+        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
+    std::fs::write(command, source).unwrap();
+    fixture
+}
+async fn open_request_session(fixture: &Fixture, text: &str) -> (Session, DocumentKey, u64) {
+    let path = fixture.root.join("request.ts");
+    std::fs::write(&path, text).unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    let (session, mut events) =
+        Session::start(fixture.root.clone(), true, fixture.environment.clone());
+    session.send(Command::Open {
+        key: key.clone(),
+        language: "typescript".into(),
+        buffer: Buffer::new(text),
+        version: 7,
+    });
+    let generation = loop {
+        if let Event::State {
+            connection: Some(connection),
+            ..
+        } = next(&mut events).await
+        {
+            break connection.generation;
+        }
+    };
+    (session, key, generation)
+}
+async fn query(
+    session: &Session,
+    key: Option<DocumentKey>,
+    version: u64,
+    generation: u64,
+    query: Query,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    let (reply, incoming) = oneshot::channel();
+    session.send(Command::Request {
+        key,
+        version,
+        generation,
+        query,
+        reply,
+    });
+    tokio::time::timeout(Duration::from_secs(5), incoming)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+impl Fixture {
+    pub(crate) fn exit_on(&self, method: &str, count: u64) {
+        assert!(count > 0);
+        std::fs::write(
+            self.log.with_extension("jsonl.exit-on"),
+            serde_json::json!({"method": method, "count": count}).to_string(),
+        )
+        .unwrap();
+    }
+}
+
+async fn next_lifecycle(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+) -> (State, Option<Connection>) {
+    loop {
+        match next(events).await {
+            Event::State {
+                state, connection, ..
+            } => return (state, connection),
+            Event::Error(error) => panic!("session error: {error}"),
+            _ => (),
+        }
+    }
+}
+
+async fn exit_test_generation(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    expected: u64,
+) -> Connection {
+    assert!(matches!(
+        next_lifecycle(events).await,
+        (State::Starting, None)
+    ));
+    let (state, connection) = next_lifecycle(events).await;
+    assert!(
+        matches!(state, State::Ready { generation, .. } if generation == expected),
+        "expected generation {expected} to become ready: {state:?}"
+    );
+    connection.unwrap()
+}
+
+async fn exit_test_request(
+    session: &Session,
+    generation: u64,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    query(
+        session,
+        None,
+        0,
+        generation,
+        Query::WorkspaceSymbols {
+            text: "symbol".into(),
+        },
+    )
+    .await
+}
+
+#[test]
+fn a_server_exiting_mid_request_errors_the_pending_request_and_recovers() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true, Some(serde_json::json!([])));
+        fixture.environment.request_timeout = Duration::from_secs(120);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let first = exit_test_generation(&mut events, 1).await;
+        fixture.exit_on("workspace/symbol", 2);
+        assert!(matches!(
+            exit_test_request(&session, first.generation).await,
+            Ok(Answer::WorkspaceSymbols { .. })
+        ));
+        let retired = exit_test_request(&session, first.generation).await;
+        assert!(
+            matches!(retired, Err(tempest_lsp::rpc::Error::Closed)),
+            "the in-flight request must fail on transport closure"
+        );
+        let restarted = exit_test_generation(&mut events, 2).await;
+        assert_ne!(restarted.process_id, first.process_id);
+        let fresh = exit_test_request(&session, restarted.generation).await;
+        assert!(
+            matches!(fresh, Ok(Answer::WorkspaceSymbols { .. })),
+            "the fresh request must succeed in generation 2"
+        );
+        session.shutdown().await;
+    });
+}
+
+#[test]
+fn two_server_exits_end_in_a_terminal_stop() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true, Some(serde_json::json!([])));
+        fixture.environment.request_timeout = Duration::from_secs(120);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+
+        for generation in 1..=2 {
+            let connection = exit_test_generation(&mut events, generation).await;
+            fixture.exit_on("workspace/symbol", 1);
+            assert!(matches!(
+                exit_test_request(&session, connection.generation).await,
+                Err(tempest_lsp::rpc::Error::Closed)
+            ));
+        }
+
+        let (state, connection) = next_lifecycle(&mut events).await;
+        assert!(matches!(state, State::Stopped(reason) if reason != "shutdown"));
+        assert!(connection.is_none());
+        session.shutdown().await;
+    });
+}
+
+fn protocol_range(start: usize, end: usize) -> serde_json::Value {
+    serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
+}
+
+#[test]
+fn highlight_requests_batch_ranges_at_the_production_conversion_site() {
+    runtime().block_on(async {
+        let response = (0..1_000)
+            .map(|i| serde_json::json!({"range":protocol_range(i,i+1)}))
+            .collect::<Vec<_>>();
+        let answer = counted_request(Query::Highlights { byte: 0 }, response).await;
+        assert!(matches!(answer, Answer::Highlights(ranges) if ranges.len() == 1_000));
+        assert_eq!(
+            RANGE_POINT_QUERIES.with(|n| n.get()),
+            0,
+            "highlight request used per-range rope queries"
+        );
+        assert_eq!(RANGE_SCALARS_SCANNED.with(|n| n.get()), 1_000);
+    });
+}
+#[test]
+fn symbol_requests_batch_ranges_at_the_production_conversion_site() {
+    runtime().block_on(async {
+        let response = (0..1_000).map(|i| serde_json::json!({"name":i.to_string(),"kind":12,"range":protocol_range(i,i+1),"selectionRange":protocol_range(i,i+1)})).collect::<Vec<_>>();
+        let answer = counted_request(Query::DocumentSymbols, response).await;
+        assert!(matches!(answer, Answer::DocumentSymbols {nodes,..} if nodes.len() == 1_000));
+        assert_eq!(RANGE_POINT_QUERIES.with(|n| n.get()), 0, "symbol request used per-range rope queries");
+        assert_eq!(RANGE_SCALARS_SCANNED.with(|n| n.get()), 1_000);
+    });
+}
+// Run the actual request branch on this runtime thread so the conversion counters
+// measure that call site, while the scripted peer still travels through the router.
+async fn counted_request(query: Query, response: Vec<serde_json::Value>) -> Answer {
+    let fixture = request_fixture(true, Some(serde_json::json!(response)));
+    let path = fixture.root.join("request.ts");
+    std::fs::write(&path, "ế".repeat(1_001)).unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    let (session, mut events) =
+        Session::start(fixture.root.clone(), true, fixture.environment.clone());
+    let connection = loop {
+        if let Event::State {
+            connection: Some(connection),
+            ..
+        } = next(&mut events).await
+        {
+            break connection;
+        }
+    };
+    RANGE_POINT_QUERIES.with(|n| n.set(0));
+    RANGE_SCALARS_SCANNED.with(|n| n.set(0));
+    let answer = request(
+        connection,
+        Some(key),
+        Some(Buffer::new(&"ế".repeat(1_001))),
+        query,
+    )
+    .await
+    .unwrap();
+    session.shutdown().await;
+    answer
+}
+#[test]
+fn range_batches_avoid_repeated_rope_position_queries() {
+    let buffer = Buffer::new(&"ế😀".repeat(10_000));
+    let ranges = (0..1_000)
+        .map(|i| tempest_lsp::sync::Range {
+            start: tempest_lsp::sync::Position {
+                line: 0,
+                character: i,
+            },
+            end: tempest_lsp::sync::Position {
+                line: 0,
+                character: i + 1,
+            },
+        })
+        .collect::<Vec<_>>();
+    let expected = ranges
+        .iter()
+        .map(|range| byte_range(&buffer, Encoding::Utf16, *range))
+        .collect::<Vec<_>>();
+    RANGE_POINT_QUERIES.with(|count| count.set(0));
+    let actual = byte_ranges(&buffer, Encoding::Utf16, &ranges);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        RANGE_POINT_QUERIES.with(|count| count.get()),
+        0,
+        "batch conversion must scan each requested line rather than query the rope for each endpoint"
+    );
+}
+
+#[test]
+fn batched_positions_preserve_encoding_clamps_order_and_reversed_ranges() {
+    let buffer = Buffer::new(&format!("ế😀e\u{0302}\n{}\nend", "ế😀".repeat(3_000)));
+    for encoding in [Encoding::Utf8, Encoding::Utf16] {
+        let mut positions = Vec::new();
+        for row in [0, 1, 2, 3, usize::MAX] {
+            for column in [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                31,
+                1023,
+                1024,
+                8191,
+                8192,
+                9000,
+                usize::MAX,
+            ] {
+                positions.push(tempest_lsp::sync::Position {
+                    line: row,
+                    character: column,
+                });
+            }
+        }
+        let ranges = positions
+            .iter()
+            .copied()
+            .zip(positions.iter().copied().rev())
+            .map(|(start, end)| tempest_lsp::sync::Range { start, end })
+            .collect::<Vec<_>>();
+        let expected = ranges
+            .iter()
+            .map(|range| byte_range(&buffer, encoding, *range))
+            .collect::<Vec<_>>();
+        assert_eq!(byte_ranges(&buffer, encoding, &ranges), expected);
+        assert!(byte_ranges(&buffer, encoding, &[]).is_empty());
+    }
+}
+
+#[test]
+fn dense_symbol_ranges_use_a_single_line_scan() {
+    let buffer = Buffer::new(&"ế".repeat(50_001));
+    let ranges = (0..50_000)
+        .flat_map(|i| {
+            let range = tempest_lsp::sync::Range {
+                start: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: i,
+                },
+                end: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: i + 1,
+                },
+            };
+            [range, range]
+        })
+        .collect::<Vec<_>>();
+    RANGE_POINT_QUERIES.with(|count| count.set(0));
+    RANGE_SCALARS_SCANNED.with(|count| count.set(0));
+    let converted = byte_ranges(&buffer, Encoding::Utf16, &ranges);
+    assert_eq!(converted.len(), 100_000);
+    for (index, range) in converted.iter().enumerate() {
+        let i = index / 2;
+        assert_eq!(range, &(i * 3..(i + 1) * 3));
+    }
+    assert_eq!(
+        converted.iter().map(|range| range.end).sum::<usize>(),
+        7_500_150_000
+    );
+    assert_eq!(RANGE_POINT_QUERIES.with(|count| count.get()), 0);
+    assert_eq!(RANGE_SCALARS_SCANNED.with(|count| count.get()), 50_000);
+}
+#[test]
+fn request_for_an_old_document_version_answers_stale() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!({"contents":"current"})));
+        let (session, key, generation) = open_request_session(&fixture, "ếx").await;
+        assert!(matches!(
+            query(
+                &session,
+                Some(key.clone()),
+                6,
+                generation,
+                Query::Hover { byte: 3 }
+            )
+            .await
+            .unwrap(),
+            Answer::Stale
+        ));
+        assert!(matches!(
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 3 })
+                .await
+                .unwrap(),
+            Answer::Hover(Some(_))
+        ));
+        session.shutdown().await;
+        assert_eq!(
+            fixture
+                .messages()
+                .iter()
+                .filter(|m| m["method"] == "textDocument/hover")
+                .count(),
+            1
+        );
+    });
+}
+#[test]
+fn request_for_an_old_generation_answers_stale() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!({"contents":"current"})));
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        assert!(matches!(
+            query(
+                &session,
+                Some(key),
+                7,
+                generation + 1,
+                Query::Hover { byte: 0 }
+            )
+            .await
+            .unwrap(),
+            Answer::Stale
+        ));
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+        );
+    });
+}
+#[test]
+fn request_without_the_capability_answers_unsupported_and_sends_nothing() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, Some(serde_json::json!({"contents":"unused"})));
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        assert!(matches!(
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 0 }).await,
+            Err(tempest_lsp::rpc::Error::Unsupported)
+        ));
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+        );
+    });
+}
+#[test]
+fn hover_position_uses_the_synced_snapshot_and_encoding() {
+    runtime().block_on(async {
+        let fixture = request_fixture(
+            true,
+            Some(serde_json::json!({"contents":"doc","range":protocol_range(1,2)})),
+        );
+        let (session, key, generation) = open_request_session(&fixture, "ếx\n").await;
+        let Answer::Hover(Some(answer)) =
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 3 })
+                .await
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(answer.range, Some(3..4));
+        session.shutdown().await;
+        let messages = fixture.messages();
+        let message = messages
+            .iter()
+            .find(|m| m["method"] == "textDocument/hover")
+            .unwrap();
+        assert_eq!(
+            message["params"]["position"],
+            serde_json::json!({"line":0,"character":1})
+        );
+    });
+}
+#[test]
+fn highlight_ranges_come_back_as_bytes_on_character_boundaries() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!([{"range":protocol_range(1,2),"kind":3},{"range":protocol_range(3,4),"kind":2}])));
+        let (session, key, generation) = open_request_session(&fixture, "ế😀x").await;
+        let Answer::Highlights(answer) = query(&session, Some(key), 7, generation, Query::Highlights {byte:0}).await.unwrap() else {panic!()};
+        assert_eq!(answer, [(3..3, highlight::Kind::Write), (7..8, highlight::Kind::Read)]);
+        session.shutdown().await;
+    });
+}
+#[test]
+fn a_position_past_the_line_end_is_clamped() {
+    runtime().block_on(async {
+        for range in [
+            protocol_range(100, 999),
+            serde_json::json!({"start":{"line":99,"character":99},"end":{"line":0,"character":0}}),
+        ] {
+            let fixture = request_fixture(
+                true,
+                Some(serde_json::json!({"contents":"doc","range":range})),
+            );
+            let (session, key, generation) = open_request_session(&fixture, "ếx").await;
+            let Answer::Hover(Some(answer)) = query(
+                &session,
+                Some(key),
+                7,
+                generation,
+                Query::Hover { byte: 100 },
+            )
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert_eq!(answer.range, Some(4..4));
+            session.shutdown().await;
+        }
+    });
+}
+#[test]
+fn highlights_are_sorted_then_cut_then_converted() {
+    runtime().block_on(async {
+        let response: Vec<_> = (0..20_001)
+            .rev()
+            .map(|i| serde_json::json!({"range":protocol_range(i,i+1)}))
+            .collect();
+        let fixture = request_fixture(true, Some(serde_json::json!(response)));
+        let (session, key, generation) = open_request_session(&fixture, &"ế".repeat(20_001)).await;
+        let Answer::Highlights(answer) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Highlights { byte: 0 },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(answer.len(), 20_000);
+        for (i, (range, _)) in answer.iter().enumerate() {
+            assert_eq!(range, &(i * 3..(i + 1) * 3));
+        }
+        session.shutdown().await;
+    });
+}
+#[test]
+fn document_symbols_are_flattened_depth_first_and_stop_at_the_limit() {
+    runtime().block_on(async {
+        let node = |name: String, start| serde_json::json!({"name":name,"kind":12,"range":protocol_range(start,start+1),"selectionRange":protocol_range(start,start+1)});
+        let mut parent = node("parent".into(), 0);
+        parent["children"] = serde_json::json!([node("child".into(),1)]);
+        let mut response = vec![parent];
+        response.extend((2..50_001).rev().map(|i| node(i.to_string(),i)));
+        let mut fixture = request_fixture(true, Some(serde_json::json!(response)));
+        // The large reply needs a watchdog for the flattening assertions.
+        fixture.environment.request_timeout = Duration::from_secs(60);
+        let (session, key, generation) = open_request_session(&fixture, &"ế".repeat(50_001)).await;
+        let (reply, incoming) = oneshot::channel();
+        let started = std::time::Instant::now();
+        session.send(Command::Request {key:Some(key),version:7,generation,query:Query::DocumentSymbols,reply});
+        let result = tokio::time::timeout(Duration::from_secs(120), incoming).await;
+        println!("50001-symbol reply wait: {:?}", started.elapsed());
+        let Answer::DocumentSymbols {nodes,truncated} = result.unwrap().unwrap().unwrap() else {panic!()};
+        assert!(truncated);
+        assert_eq!(nodes.len(), 50_000);
+        assert_eq!((&*nodes[0].name,nodes[0].depth), ("parent",0));
+        assert_eq!((&*nodes[1].name,nodes[1].depth), ("child",1));
+        assert_eq!((&*nodes[49_999].name,nodes[49_999].depth), ("49999",0));
+        assert_eq!(nodes[1].selection, 3..6);
+        session.shutdown().await;
+    });
+}
+fn workspace_row(name: &str, uri: &str) -> serde_json::Value {
+    serde_json::json!({"name":name,"kind":12,"location":{"uri":uri,"range":protocol_range(0,1)}})
+}
+#[test]
+fn workspace_rows_are_cut_to_the_limit_before_conversion() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let mut response: Vec<_> = (0..500)
+            .map(|i| workspace_row(&i.to_string(), &uri))
+            .collect();
+        response.push(workspace_row("bad", "zipfile:bad"));
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, _, generation) = open_request_session(&fixture, "x").await;
+        let Answer::WorkspaceSymbols { rows, truncated } = query(
+            &session,
+            None,
+            999,
+            generation,
+            Query::WorkspaceSymbols { text: "x".into() },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows[499].name, "499");
+        session.shutdown().await;
+    });
+}
+#[test]
+fn one_bad_uri_drops_only_its_row() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let deleted_path = fixture.root.join("deleted.ts");
+        std::fs::write(&deleted_path, "x").unwrap();
+        let deleted = tempest_lsp::sync::path_to_uri(&deleted_path).unwrap();
+        std::fs::remove_file(deleted_path).unwrap();
+        let mut response = vec![
+            workspace_row("first", &uri),
+            workspace_row("zip", "zipfile:bad"),
+            workspace_row("deleted", &deleted),
+            workspace_row("last", &uri),
+        ];
+        response.extend((4..500).map(|_| workspace_row("padding", "zipfile:bad")));
+        response.push(workspace_row("beyond-cut", &uri));
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, _, generation) = open_request_session(&fixture, "x").await;
+        let Answer::WorkspaceSymbols { rows, truncated } = query(
+            &session,
+            None,
+            0,
+            generation,
+            Query::WorkspaceSymbols { text: "x".into() },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        session.shutdown().await;
+    });
+}
+#[test]
+fn a_location_with_a_bad_uri_is_dropped_and_the_rest_kept() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let good = serde_json::json!({"uri":uri,"range":protocol_range(0,1)});
+        let response =
+            serde_json::json!([{"uri":"zipfile:bad","range":protocol_range(0,1)},good,good]);
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        let Answer::Locations(targets) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Locations {
+                kind: locations::Kind::TypeDefinition,
+                byte: 0,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key.path(), path.canonicalize().unwrap());
+        session.shutdown().await;
+    });
+}
+#[test]
+fn dropping_the_reply_sends_cancel_request() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        let (reply, incoming) = oneshot::channel();
+        session.send(Command::Request {
+            key: Some(key),
+            version: 7,
+            generation,
+            query: Query::Hover { byte: 0 },
+            reply,
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(incoming);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "$/cancelRequest")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let messages = fixture.messages();
+        assert_eq!(
+            messages
+                .iter()
+                .find(|m| m["method"] == "$/cancelRequest")
+                .unwrap()["params"]["id"],
+            messages
+                .iter()
+                .find(|m| m["method"] == "textDocument/hover")
+                .unwrap()["id"]
+        );
+    });
+}
+#[test]
+fn a_request_times_out_as_an_error() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true,None);
+        fixture.environment.request_timeout = Duration::from_millis(50);
+        let (session,key,generation) = open_request_session(&fixture,"x").await;
+        let started=std::time::Instant::now();
+        let answer=query(&session,Some(key),7,generation,Query::Hover {byte:0}).await;
+        assert!(matches!(answer,Err(tempest_lsp::rpc::Error::Protocol(message)) if message.contains("timed out")));
+        assert!(started.elapsed()<Duration::from_secs(1));
+        session.shutdown().await;
+    });
+}
+#[test]
+fn the_definition_request_uses_the_same_timeout() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true,None);
+        fixture.environment.request_timeout = Duration::from_millis(50);
+        let (session,key,generation) = open_request_session(&fixture,"x").await;
+        let (reply,incoming)=oneshot::channel();
+        let started=std::time::Instant::now();
+        session.send(Command::Definition {key,version:7,generation,byte:0,reply});
+        let answer=tokio::time::timeout(Duration::from_secs(1),incoming).await.unwrap().unwrap();
+        assert!(matches!(answer,Err(tempest_lsp::rpc::Error::Protocol(message)) if message.contains("timed out")));
+        assert!(started.elapsed()<Duration::from_secs(1));
+        session.shutdown().await;
+    });
+}
+
+mod completion_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn item() -> completion::Item {
+        completion::Item {
+            label: "name".into(),
+            label_detail: None,
+            label_description: None,
+            kind: 6,
+            detail: None,
+            documentation: None,
+            deprecated: false,
+            preselect: false,
+            sort_text: None,
+            filter_text: None,
+            insert: "name".into(),
+            snippet: false,
+            edit: None,
+            additional: vec![],
+            raw: Arc::new(json!({"label":"name"})),
+        }
+    }
+    fn range(start: usize, end: usize) -> tempest_lsp::sync::Range {
+        serde_json::from_value(protocol_range(start, end)).unwrap()
+    }
+    fn convert(text: &str, byte: usize, items: Vec<completion::Item>) -> CompletionAnswer {
+        convert_completion(
+            &Buffer::new(text),
+            Encoding::Utf16,
+            7,
+            byte,
+            completion::List {
+                items,
+                incomplete: false,
+            },
+        )
+    }
+    fn with_main(text: &str, byte: usize, range: tempest_lsp::sync::Range) -> ItemAnswer {
+        let mut value = item();
+        value.edit = Some((range, "new".into()));
+        convert(text, byte, vec![value]).items.remove(0)
+    }
+    fn invalid(value: ItemAnswer) {
+        assert_eq!(value.ranges.main, MainEdit::Default { invalid: true });
+    }
+    fn fixture(response: Value, wait_for_change: bool) -> Fixture {
+        let fixture = Fixture::new(false);
+        let path = fixture.temp.path().join("completion.json");
+        std::fs::write(&path, serde_json::to_vec(&response).unwrap()).unwrap();
+        let source = std::fs::read_to_string(&fixture.server)
+            .unwrap()
+            .replace(
+                "result=dict(capabilities={})",
+                "result=dict(capabilities={'completionProvider':{'resolveProvider':True}})",
+            )
+            .replacen(
+                "while True:",
+                "pending_completion = None\nchanged = False\nwhile True:",
+                1,
+            )
+            .replace(
+                "    if method == 'shutdown':",
+                &format!(
+                    r#"    if method == 'textDocument/didChange':
+        changed = True
+        if pending_completion is not None:
+            with open({path}) as answer: result = json.load(answer)
+            send(dict(id=pending_completion, result=result))
+            pending_completion = None
+    if method in ('textDocument/completion', 'completionItem/resolve'):
+        if {wait} and not changed:
+            pending_completion = message['id']
+        else:
+            with open({path}) as answer: result = json.load(answer)
+            send(dict(id=message['id'], result=result))
+    if method == 'shutdown':"#,
+                    path = serde_json::to_string(&path).unwrap(),
+                    wait = if wait_for_change { "True" } else { "False" }
+                ),
+            );
+        std::fs::write(&fixture.server, source).unwrap();
+        fixture
+    }
+    #[test]
+    fn completion_ranges_become_byte_ranges_of_the_requested_snapshot() {
+        runtime().block_on(async {
+            let fixture = fixture(
+                json!([{"label":"new","textEdit":{"range":protocol_range(1,3),"newText":"new"}}]),
+                true,
+            );
+            let (session, key, generation) = open_request_session(&fixture, "ếab").await;
+            let (reply, answer) = oneshot::channel();
+            session.send(Command::Request {
+                key: Some(key.clone()),
+                version: 7,
+                generation,
+                query: Query::Completion {
+                    byte: 5,
+                    trigger: completion::Trigger::Invoked,
+                },
+                reply,
+            });
+            let mut buffer = Buffer::new("ếab");
+            let tx = tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(0..3, "longer")],
+                tempest_text::SelectionSet::caret(0),
+                tempest_text::SelectionSet::caret(0),
+            );
+            let record = tx
+                .apply(&mut buffer, &mut tempest_text::SelectionSet::caret(0))
+                .unwrap();
+            session.send(Command::Change {
+                key,
+                records: vec![record],
+                version: 8,
+            });
+            let Answer::Completion(answer) = answer.await.unwrap().unwrap() else {
+                panic!()
+            };
+            assert_eq!(answer.version, 7);
+            assert_eq!(answer.items[0].ranges.main, MainEdit::Range(3..5));
+            session.shutdown().await;
+        });
+    }
+    #[test]
+    fn every_converted_range_is_tagged_with_the_requested_version() {
+        let mut value = item();
+        value.edit = Some((range(2, 3), "x".into()));
+        value.additional = vec![(range(0, 0), "import".into())];
+        let answer = convert("  a", 3, vec![value]);
+        assert_eq!(answer.version, 7);
+        assert_eq!(answer.items[0].ranges.version, 7);
+        assert_eq!(answer.items[0].ranges.main, MainEdit::Range(2..3));
+        assert_eq!(
+            answer.items[0].ranges.additional,
+            Additional::Valid(vec![(0..0, "import".into())])
+        );
+    }
+    #[test]
+    fn a_main_edit_past_the_line_end_is_invalid_not_clamped() {
+        invalid(with_main("ab", 2, range(0, 9)));
+    }
+    #[test]
+    fn a_reversed_main_edit_is_invalid() {
+        invalid(with_main("ab", 1, range(2, 0)));
+    }
+    #[test]
+    fn a_multi_line_main_edit_is_invalid() {
+        let mut r = range(0, 1);
+        r.end.line = 1;
+        invalid(with_main("a\nb", 1, r));
+    }
+    #[test]
+    fn a_main_edit_not_containing_the_request_position_is_invalid() {
+        invalid(with_main("abc", 3, range(0, 1)));
+    }
+    #[test]
+    fn a_main_edit_edge_inside_a_grapheme_is_invalid() {
+        invalid(with_main("e\u{302}x", 3, range(1, 2)));
+        invalid(with_main("😀x", 4, range(1, 2)));
+    }
+    #[test]
+    fn one_invalid_additional_edit_rejects_the_whole_set() {
+        let mut value = item();
+        value.additional = vec![(range(0, 0), "valid".into()), (range(99, 99), "bad".into())];
+        assert_eq!(
+            convert("abc", 3, vec![value]).items[0].ranges.additional,
+            Additional::Rejected(AdditionalReason::InvalidRange)
+        );
+    }
+    #[test]
+    fn two_additional_insertions_at_one_offset_reject_the_set() {
+        let mut value = item();
+        value.additional = vec![(range(0, 0), "a".into()), (range(0, 0), "b".into())];
+        assert_eq!(
+            convert("abc", 3, vec![value]).items[0].ranges.additional,
+            Additional::Rejected(AdditionalReason::Overlap)
+        );
+    }
+    #[test]
+    fn an_additional_edit_touching_the_main_edit_rejects_the_set() {
+        for position in [1, 3] {
+            let mut value = item();
+            value.edit = Some((range(1, 3), "main".into()));
+            value.additional = vec![(range(position, position), "x".into())];
+            assert_eq!(
+                convert("abc", 3, vec![value]).items[0].ranges.additional,
+                Additional::Rejected(AdditionalReason::MainConflict)
+            );
+        }
+    }
+    #[test]
+    fn a_valid_additional_set_is_kept_in_server_order() {
+        let mut value = item();
+        value.additional = vec![(range(2, 3), "b".into()), (range(0, 1), "a".into())];
+        let raw = value.raw.clone();
+        let answer = convert("abcd", 4, vec![value]);
+        assert_eq!(
+            answer.items[0].ranges.additional,
+            Additional::Valid(vec![(2..3, "b".into()), (0..1, "a".into())])
+        );
+        assert!(Arc::ptr_eq(&raw, &answer.items[0].payload.raw));
+    }
+    #[test]
+    fn the_list_is_cut_at_the_item_limit_in_server_order() {
+        let items = (0..20_001)
+            .map(|i| {
+                let mut v = item();
+                v.label = i.to_string();
+                v
+            })
+            .collect();
+        let answer = convert("", 0, items);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), CompletionAnswer::LIMIT);
+        for (i, value) in answer.items.iter().enumerate() {
+            assert_eq!(value.payload.label, i.to_string());
+        }
+    }
+    #[test]
+    fn the_list_is_cut_at_the_payload_budget() {
+        let mut value = item();
+        value.insert = "x".repeat(65_536);
+        let answer = convert("", 0, vec![value; 200]);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), 127);
+    }
+    #[test]
+    fn a_giant_label_is_cut_on_a_character_boundary() {
+        let mut value = item();
+        value.label = "ế".repeat(300);
+        value.detail = Some("x".repeat(5000));
+        let answer = convert("", 0, vec![value]);
+        assert_eq!(answer.items[0].payload.label.len(), 510);
+        assert_eq!(answer.items[0].payload.detail.as_ref().unwrap().len(), 4096);
+    }
+    #[test]
+    fn an_item_with_insert_text_over_the_limit_is_dropped() {
+        let mut value = item();
+        value.insert = "x".repeat(65_537);
+        let answer = convert("", 0, vec![value, item()]);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), 1);
+        let mut value = item();
+        value.edit = Some((range(0, 0), "x".repeat(65_537)));
+        assert!(convert("", 0, vec![value]).items.is_empty());
+    }
+    #[test]
+    fn an_additional_set_over_its_bounds_is_rejected() {
+        for edits in [
+            vec![(range(0, 0), String::new()); 65],
+            vec![(range(0, 0), "x".repeat(65_537))],
+        ] {
+            let mut value = item();
+            value.additional = edits;
+            assert_eq!(
+                convert("", 0, vec![value]).items[0].ranges.additional,
+                Additional::Rejected(AdditionalReason::Bounds)
+            );
+        }
+    }
+    #[test]
+    fn filter_text_defaults_to_the_label() {
+        assert_eq!(
+            convert("", 0, vec![item()]).items[0].payload.filter_text,
+            "name"
+        );
+    }
+    #[test]
+    fn a_stale_version_answers_stale() {
+        runtime().block_on(async {
+            let fixture = fixture(json!([]), false);
+            let (session, key, generation) = open_request_session(&fixture, "a").await;
+            assert!(matches!(
+                query(
+                    &session,
+                    Some(key),
+                    6,
+                    generation,
+                    Query::Completion {
+                        byte: 1,
+                        trigger: completion::Trigger::Invoked
+                    }
+                )
+                .await
+                .unwrap(),
+                Answer::Stale
+            ));
+            session.shutdown().await;
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|m| m["method"] == "textDocument/completion")
+            );
+        });
+    }
+    async fn resolved() -> ResolvedAnswer {
+        let fixture = fixture(
+            json!({"label":"new","insertText":"new($0)","insertTextFormat":2,
+            "textEdit":{"range":protocol_range(1,3),"newText":"new($0)"},
+            "additionalTextEdits":[{"range":protocol_range(0,0),"newText":"import"}]}),
+            false,
+        );
+        let (session, key, generation) = open_request_session(&fixture, "ếab").await;
+        let Answer::Resolved(answer) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Resolve {
+                raw: Arc::new(json!({"label":"new"})),
+                identity: ItemIdentity { list: 42, index: 9 },
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        session.shutdown().await;
+        answer
+    }
+    #[test]
+    fn a_resolve_converts_against_its_sent_version() {
+        runtime().block_on(async {
+            let answer = resolved().await;
+            assert_eq!(answer.version, 7);
+            assert_eq!(answer.edit_range, Some(3..5));
+            assert_eq!(
+                answer.additional,
+                Additional::Valid(vec![(0..0, "import".into())])
+            );
+            assert_eq!(answer.text, Some(("new($0)".into(), true)));
+        });
+    }
+    #[test]
+    fn a_resolve_carries_its_item_identity() {
+        runtime().block_on(async {
+            assert_eq!(
+                resolved().await.identity,
+                ItemIdentity { list: 42, index: 9 }
+            );
+        });
+    }
 }

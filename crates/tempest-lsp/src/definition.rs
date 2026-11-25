@@ -72,7 +72,7 @@ mod tests {
                 let link=json!({"targetUri":"file:///a.ts","targetRange":range(0),"targetSelectionRange":range(2),"originSelectionRange":range(5)});
                 for response in [location.clone(),json!([location.clone(),location.clone()]),json!([link.clone()])] {
                     let(client,mut peer)=FakeServer::pair();let(r,w)=tokio::io::split(client);let(router,_)=Router::start(r,w,None);
-                    let task=tokio::spawn(request(Connection {router,encoding:Encoding::Utf16,generation:1,process_id:0},"file:///source.ts".into(),Position {line:5,character:2}));
+                    let task=tokio::spawn(request(Connection {router,capabilities:std::sync::Arc::default(),encoding:Encoding::Utf16,generation:1,process_id:0},"file:///source.ts".into(),Position {line:5,character:2}));
                     let msg=peer.receive().await.unwrap().unwrap();
                     assert_eq!(msg["method"],"textDocument/definition");assert_eq!(msg["params"],json!({"textDocument":{"uri":"file:///source.ts"},"position":{"line":5,"character":2}}));
                     peer.send(json!({"jsonrpc":"2.0","id":msg["id"],"result":response})).await.unwrap();

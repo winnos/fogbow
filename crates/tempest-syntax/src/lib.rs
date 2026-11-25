@@ -49,6 +49,24 @@ const TYPESCRIPT_SERVERS: &[ServerDefinition] = &[ServerDefinition {
     args: &["--stdio"],
 }];
 
+fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
+    LanguageConfig {
+        id: "javascript",
+        comment_tokens: Some(SCRIPT_COMMENTS),
+        extensions: &["js", "jsx", "mjs", "cjs"],
+        lsp_language_id,
+        grammar: tree_sitter_javascript::LANGUAGE.into(),
+        highlight_query: [
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+        ]
+        .join("\n"),
+        servers: TYPESCRIPT_SERVERS,
+    }
+}
+
+static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
+
 static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
@@ -72,15 +90,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
             highlight_query: [javascript, jsx, typescript].join("\n"),
             servers: TYPESCRIPT_SERVERS,
         },
-        LanguageConfig {
-            id: "javascript",
-            comment_tokens: Some(SCRIPT_COMMENTS),
-            extensions: &["js", "jsx", "mjs", "cjs"],
-            lsp_language_id: "javascript",
-            grammar: tree_sitter_javascript::LANGUAGE.into(),
-            highlight_query: [javascript, jsx].join("\n"),
-            servers: TYPESCRIPT_SERVERS,
-        },
+        javascript_config("javascript"),
         LanguageConfig {
             id: "json",
             comment_tokens: None,
@@ -99,9 +109,28 @@ pub fn languages() -> &'static [LanguageConfig] {
 
 pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConfig> {
     let extension = path.as_ref().extension()?.to_str()?;
+    if extension == "jsx" {
+        return Some(&JSX);
+    }
     languages()
         .iter()
         .find(|language| language.extensions.contains(&extension))
+}
+
+#[cfg(test)]
+#[test]
+fn jsx_files_announce_javascriptreact_to_the_server() {
+    let jsx = language_for_path("view.jsx").unwrap();
+    assert_eq!(jsx.lsp_language_id, "javascriptreact");
+    for extension in ["js", "mjs", "cjs"] {
+        let js = language_for_path(format!("view.{extension}")).unwrap();
+        assert_eq!(js.lsp_language_id, "javascript", "{extension}");
+        assert_eq!(jsx.id, js.id);
+        assert_eq!(jsx.comment_tokens, js.comment_tokens);
+        assert_eq!(jsx.grammar, js.grammar);
+        assert_eq!(jsx.highlight_query, js.highlight_query);
+        assert_eq!(jsx.servers, js.servers);
+    }
 }
 
 /// Config identities are resolved on the configuration/document I/O path.

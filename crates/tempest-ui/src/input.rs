@@ -17,6 +17,7 @@ use tempest_text::{
 
 pub(crate) struct EditorInput {
     pub(crate) epoch: Instant,
+    executor_epoch: Instant,
     blink: CaretBlink,
     #[cfg(test)]
     pub(crate) caret_clock: Option<Duration>,
@@ -31,10 +32,11 @@ pub(crate) struct EditorInput {
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
     pub line_bounds: Option<Bounds<Pixels>>,
 }
-impl Default for EditorInput {
-    fn default() -> Self {
+impl EditorInput {
+    pub(crate) fn new(executor_epoch: Instant) -> Self {
         Self {
             epoch: Instant::now(),
+            executor_epoch,
             blink: Default::default(),
             #[cfg(test)]
             caret_clock: None,
@@ -55,17 +57,25 @@ impl Foundation {
     #[cfg(test)]
     pub(crate) fn freeze_caret_blink_off(&mut self, cx: &App) {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
-        self.input.blink.reset(Duration::ZERO);
-        self.input.caret_clock = Some(Duration::from_secs_f32(
-            (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
-        ));
+        let now = self.executor_now(cx);
+        self.input.blink.reset(now);
+        self.input.caret_clock = Some(
+            now + Duration::from_secs_f32(
+                (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
+            ),
+        );
     }
-    fn caret_now(&self) -> Duration {
+    pub(crate) fn executor_now(&self, cx: &App) -> Duration {
+        cx.background_executor()
+            .now()
+            .duration_since(self.input.executor_epoch)
+    }
+    fn caret_now(&self, cx: &App) -> Duration {
         #[cfg(test)]
         if let Some(now) = self.input.caret_clock {
             return now;
         }
-        self.input.epoch.elapsed()
+        self.executor_now(cx)
     }
     pub(crate) fn input_started(&self) -> f64 {
         self.input
@@ -124,7 +134,7 @@ impl Foundation {
         {
             self.input.selection_cap = None;
         }
-        self.input.blink.reset(self.caret_now());
+        self.input.blink.reset(self.caret_now(cx));
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let pause = Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.);
         let period = Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.);
@@ -153,7 +163,7 @@ impl Foundation {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         (self.document_scene_ready && (self.text_target().is_none() || self.find_focused()))
             || self.input.blink.visible(
-                self.caret_now(),
+                self.caret_now(cx),
                 Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
                 Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
             )

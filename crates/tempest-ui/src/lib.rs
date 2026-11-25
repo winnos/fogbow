@@ -1,6 +1,14 @@
 pub mod actions;
+pub mod anchored;
 pub mod assets;
+mod completion;
+#[cfg(test)]
+mod completion_tests;
 pub mod foundation;
+mod language;
+mod snippet;
+#[cfg(test)]
+mod snippet_tests;
 pub mod specimen;
 pub mod state;
 pub mod theme_adapter;
@@ -26,11 +34,26 @@ mod input;
 
 mod diagnostics;
 mod history;
+mod hover;
+#[cfg(test)]
+mod hover_tests;
 mod ime;
 mod lsp;
 mod navigation;
+mod problems;
+#[cfg(test)]
+mod problems_tests;
+mod signature;
+#[cfg(test)]
+mod signature_tests;
+mod symbols;
+#[cfg(test)]
+mod symbols_tests;
 mod syntax;
 mod trust;
+mod usages;
+#[cfg(test)]
+mod usages_tests;
 
 #[cfg(test)]
 mod quit_tests;

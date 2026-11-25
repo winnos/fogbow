@@ -1136,6 +1136,7 @@ fn find_navigation_hides_tooltips_and_diagnostic_hover(cx: &mut TestAppContext) 
                         range: 0..1,
                         severity: crate::state::diagnostics::Severity::Error,
                         unnecessary: false,
+                        deprecated: false,
                         source: None,
                         code: None,
                         message: "test error".into(),

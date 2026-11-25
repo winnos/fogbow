@@ -9,100 +9,880 @@ import tempfile
 import time
 import threading
 import re
+import math
+import hashlib
+import argparse
+import fcntl
+import queue
+import signal
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
 LARGE = ROOT / 'fixtures/large/TypeScript'
 
 
+def binary_digest(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as executable:
+        for chunk in iter(lambda: executable.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def frozen_binary(variable):
+    release = ROOT / 'target/release'
+    default = release / 'tempest'
+    selected = Path(os.environ.get(variable, str(default))).expanduser()
+    binary = selected.resolve()
+    if ((Path(os.path.abspath(selected)).is_relative_to(release)
+         and Path(os.path.abspath(selected)) != default)
+            or (binary.is_relative_to(release.resolve()) and binary != release.resolve() / 'tempest')):
+        raise RuntimeError(f'only tempest may be selected inside {release}')
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f'{variable}: executable is unavailable: {binary}')
+    identity = {'binary': str(binary), 'sha256': binary_digest(binary)}
+    try:
+        yield identity
+    finally:
+        if not binary.is_file() or binary_digest(binary) != identity['sha256']:
+            raise RuntimeError(f'binary changed during the set: {binary}')
+
+
+def inherited_names():
+    selectors = {'TEMPEST_PERF_BINARY', 'TEMPEST_SHOTS_BINARY'}
+    prefixes = ('TEMPEST_PERF_', 'Malloc', 'DYLD_', 'MIMALLOC_', '_RJEM_')
+    names = sorted(os.environ)
+    forbidden = [name for name in names if name not in selectors
+                 and (name in {'TEMPEST_PROFILE', 'MALLOC_CONF'} or name.startswith(prefixes))]
+    if forbidden:
+        raise RuntimeError('perturbing environment: ' + ', '.join(forbidden))
+    return names
+
+
 def command(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def main_display(text):
-    blocks = re.split(r'(?m)^        ([^\n]+):\n', text)
-    for i in range(1,len(blocks),2):
-        body=blocks[i+1]
-        if 'Main Display: Yes' in body:
-            rate=re.search(r'@\s*([0-9.]+)Hz',body)
-            if not rate or float(rate[1]) <= 0: raise RuntimeError('main display refresh rate is unavailable')
-            return blocks[i].strip(),float(rate[1])
+def main_display(snapshot):
+    for adapter in json.loads(snapshot)['SPDisplaysDataType']:
+        for display in adapter.get('spdisplays_ndrvs', []):
+            if display.get('spdisplays_main') == 'spdisplays_yes':
+                # Use the current mode, since the nominal mode can advertise an
+                # upper refresh rate even when the current cadence is unknown.
+                rate = re.search(r'@\s*([0-9.]+)Hz', display.get('spdisplays_resolution', ''))
+                hz = float(rate[1]) if rate else None
+                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 0),
+                        'hz': hz if hz and hz > 0 else None}
     raise RuntimeError('main display is unavailable')
 
 
-def machine_snapshot(pid=None):
-    # ucomm is the kernel accounting name; comm can contain rewritten argv.
-    result = {'at_ns': time.time_ns(),
-            'load': command('/usr/sbin/sysctl', '-n', 'vm.loadavg'),
-            'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,ucomm')}
-    if pid:
-        result['window'] = json.loads(command(str(ROOT/'target/perf-window-state'),str(pid)))
-    return result
+def check_display(expected, observed):
+    if (observed['name'] != expected['name'] or observed['id'] != expected['id']
+            or observed['hz'] is None or abs(1000 / observed['hz'] - 1000 / expected['hz']) > 0.1):
+        raise Interrupted('display')
 
 
-def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
+class NotRun(RuntimeError):
+    def __init__(self, reason, detail):
+        self.reason = reason
+        super().__init__(f'NOT RUN ({reason}): {detail}')
+
+
+class Interrupted(RuntimeError):
+    def __init__(self, reason):
+        super().__init__(f'INVALID ({reason})')
+
+
+class Window:
+    def __init__(self, name, minutes):
+        self.path = ROOT / 'target/perf/windows' / f'{name}.jsonl'
+        self.seconds = minutes * 60
+        self.start = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger = self.path.open('a+')
+        try:
+            fcntl.flock(self.ledger, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.ledger.seek(0)
+            self.events = [json.loads(line) for line in self.ledger]
+            if self.events:
+                opening = next((row for row in self.events if row["event"] == "open"), None)
+                if opening is None:
+                    return self
+                if opening['seconds'] != self.seconds:
+                    raise RuntimeError('measurement window budget differs from its ledger')
+                self.start = opening['monotonic']
+        except BaseException:
+            self.ledger.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.ledger.close()
+
+    def record(self, event, **data):
+        row = {'event': event, 'at_ns': time.time_ns(), 'monotonic': time.monotonic(), **data}
+        self.events.append(row)
+        self.ledger.write(json.dumps(row) + '\n')
+        self.ledger.flush()
+        return row
+
+    def open(self):
+        if self.start is None:
+            self.start = self.record('open', seconds=self.seconds)['monotonic']
+
+    def remaining(self):
+        if self.start is None:
+            return self.seconds
+        elapsed = time.monotonic() - self.start
+        return max(0, self.seconds - elapsed) if elapsed >= 0 else 0
+
+    def require(self, seconds, unit):
+        if self.remaining() < seconds:
+            self.record('not-run', unit=unit, reason='budget', expected_seconds=seconds)
+            raise NotRun('budget', f'{unit} requires {seconds:g} s')
+
+    def check_unit(self, kind):
+        durations = [row['seconds'] for row in self.events
+                     if row['event'] == 'complete' and row['kind'] == kind]
+        self.require(1.5 * max(durations) if durations else 300, kind)
+
+    @contextmanager
+    def unit(self, kind, label):
+        self.check_unit(kind)
+        started = time.monotonic()
+        try:
+            yield
+        except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+            self.record('incomplete', kind=kind, label=label, status=str(error))
+            raise
+        else:
+            self.record('complete', kind=kind, label=label, seconds=time.monotonic() - started)
+
+    def wait(self, seconds, reason):
+        if self.remaining() < seconds:
+            self.record('not-run', reason=reason)
+            raise NotRun(reason, 'no time to complete preflight before window expires')
+        threading.Event().wait(seconds)
+
+
+def window_state(*args):
+    return json.loads(command(str(ROOT / 'target/perf-window-state'), *map(str, args)))
+
+
+def load_average():
+    raw = command('/usr/sbin/sysctl', '-n', 'vm.loadavg')
+    return float(raw.strip('{} ').split()[0]), raw
+
+
+def hid_idle_ns():
+    raw = command('/usr/sbin/ioreg', '-c', 'IOHIDSystem')
+    match = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', raw)
+    if not match:
+        raise RuntimeError('IOHIDSystem has no HIDIdleTime')
+    return int(match[1])
+
+
+def launch_snapshot():
+    displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
+    thermal = command('/usr/bin/pmset', '-g', 'therm')
+    disk = command('/bin/df', '-h', '/')
+    idle = hid_idle_ns()
+    hid_at_ns = time.time_ns()
+    monitor = window_state('--preflight')
+    load1, load = load_average()
+    return {'at_ns': time.time_ns(), 'load1': load1, 'load': load,
+            'hid_idle_ns': idle, 'hid_at_ns': hid_at_ns, 'monitor': monitor, 'display': main_display(displays),
+            'displays': displays, 'thermal': thermal, 'disk': disk}
+
+
+def preflight(window, context, fresh_since=None):
+    window.open()
+    while True:
+        window.require(0.001, context['attempt'])
+        try:
+            state = launch_snapshot()
+            context.setdefault('preflight', []).append(state)
+            if abs(state['hid_idle_ns'] - state['monitor']['hid_idle_ns']) > 2_000_000_000:
+                raise RuntimeError('HID idle sources differ by more than 2 s')
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as error:
+            raise NotRun('monitor', str(error)) from error
+        if state['load1'] >= 30:
+            window.wait(120, 'load')
+            continue
+        fresh = 45 - (time.monotonic() - fresh_since) if fresh_since is not None else 0
+        idle_remaining = 45 - min(state['hid_idle_ns'], state['monitor']['hid_idle_ns']) / 1e9
+        wait = max(fresh, idle_remaining)
+        if wait > 0:
+            window.wait(wait, 'idle')
+            continue
+        window.require(0.001, context['attempt'])
+        return state
+
+
+def trip(previous, current, pid, active):
+    if current is None:
+        return 'monitor'
+    if current['hid_idle_ns'] < previous['hid_idle_ns']:
+        return 'hid'
+    if active or current['frontmost_pid'] == pid:
+        if current['frontmost_pid'] != pid:
+            return 'focus'
+        if not current['onscreen'] or current['higher_window_bounds_overlap_percent'] > 0:
+            return 'occlusion'
+    return None
+
+
+def terminate_group(process):
+    stop = time.monotonic() + 5
+
+    def signal_group(sig):
+        try:
+            os.killpg(process.pid, sig)
+            return True
+        except ProcessLookupError:
+            process.poll()
+        except PermissionError:
+            if sys.platform != 'darwin':
+                raise
+            # Darwin can report EPERM before the exiting leader is reapable.
+            if process.poll() is not None:
+                return False
+            if time.monotonic() >= stop:
+                raise
+            return True
+        return False
+
+    if not signal_group(signal.SIGTERM):
+        return
+    while time.monotonic() < stop:
+        process.poll()
+        if not signal_group(0):
+            return
+        threading.Event().wait(0.05)
+    signal_group(signal.SIGKILL)
+    process.wait()
+
+
+def watch_lines(pipe, ticks):
+    try:
+        for line in pipe:
+            ticks.put(line)
+    finally:
+        ticks.put(None)
+
+
+def guarded_wait(process, log, before, window, timeout, pauses=None):
+    ticks = queue.Queue()
+    with log.with_suffix('.monitor.stderr').open('xb') as errors, \
+            log.with_suffix('.monitor.jsonl').open('x') as trace:
+        try:
+            probe = subprocess.Popen([str(ROOT / 'target/perf-window-state'), '--watch',
+                                      str(process.pid), '250'], stdout=subprocess.PIPE,
+                                     stderr=errors, text=True, start_new_session=True)
+        except OSError as error:
+            raise Interrupted('monitor') from error
+        observer = threading.Thread(target=watch_lines, args=(probe.stdout, ticks))
+        observer.start()
+        previous = before['monitor']
+        active = False
+        last = time.monotonic()
+        deadline = last + timeout
+        try:
+            while True:
+                try:
+                    line = ticks.get(timeout=0.05)
+                except queue.Empty:
+                    if time.monotonic() - last > 1:
+                        raise Interrupted('monitor') from None
+                else:
+                    if line is None:
+                        raise Interrupted('monitor')
+                    trace.write(line)
+                    trace.flush()
+                    try:
+                        current = json.loads(line)
+                        reason = trip(previous, current, process.pid, active)
+                        if reason:
+                            # An ordinary process exit can remove its window between ticks.
+                            if reason in {'focus', 'occlusion'} and process.poll() is not None:
+                                return
+                            raise Interrupted(reason)
+                        active |= current['frontmost_pid'] == process.pid
+                        previous = current
+                        last = time.monotonic()
+                    except (ValueError, KeyError, TypeError) as error:
+                        raise Interrupted('monitor') from error
+                if process.poll() is not None:
+                    if not active:
+                        raise Interrupted('monitor')
+                    return
+                window.require(0.001, log.stem)
+                if pauses:
+                    pauses.poll(process.pid)
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f'{log.stem}: process exceeded {timeout:g} s')
+        finally:
+            terminate_group(probe)
+            observer.join()
+            probe.stdout.close()
+
+
+def run_pair(run_attempt, destination, stem, window, retry_allowed=True):
+    original = destination.name
+    retry = 0
+    fresh_since = None
+    while True:
+        try:
+            for attempt in [1, 2]:
+                record = run_attempt(destination / f'{stem}-{attempt}.log', fresh_since)
+                fresh_since = None
+            return record
+        except Interrupted as error:
+            window.record('invalid', label=destination.name, set_label=original,
+                          scenario=stem, status=str(error))
+            fresh_since = time.monotonic()
+            if not retry_allowed:
+                raise
+            window.check_unit('warm/read retry')
+            retry += 1
+            destination = destination.parent / f'{original}-i{retry}'
+            while destination.exists():
+                retry += 1
+                destination = destination.parent / f'{original}-i{retry}'
+            destination.mkdir()
+
+
+PAUSE_LINE = re.compile(r'tempest-perf-pause(-sample)? point=([a-z-]+) pid=(\d+) '
+                        r'rss_mb=([0-9.]+) at_ns=(\d+)')
+TOOL_OUTPUT_LIMIT = 5_000_000
+
+
+def pair_pause_samples(pauses, record, pid):
+    for pause in pauses:
+        point = pause['point']
+        marks = [mark['resident_mb'] for mark in record['memory'] if mark['name'] == point]
+        if (pause['pid'] != pid or len(marks) != 1
+                or abs(pause['rss_mb'] - marks[0]) > 0.000001):
+            raise RuntimeError(f'{point}: pause lacks its same-process Mach RSS mark')
+        readings = [(pause['at_ns'], pause['rss_mb']), *pause['rss_samples']]
+        for tool in pause['tools']:
+            for event in ['start', 'end']:
+                at = tool[f'{event}_ns']
+                if at is not None:
+                    closest = min(readings, key=lambda sample: abs(sample[0] - at))
+                    tool[f'{event}_rss_mb'] = closest[1]
+                    tool[f'{event}_rss_at_ns'] = closest[0]
+                    tool[f'{event}_rss_drift_mb'] = closest[1] - pause['rss_mb']
+    return pauses
+
+
+class DiagnosticTool:
+    def __init__(self, name, args, destination, runtime, data=None):
+        self.name = name
+        self.destination = destination
+        self.raw = runtime / f'{name}.stdout'
+        self.data = data
+        self.start_ns = time.time_ns()
+        self.process = None
+        self.error = None
+        try:
+            with self.raw.open('wb') as output:
+                self.process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
+                                                start_new_session=True)
+        except OSError as error:
+            self.error = str(error)
+
+    def output_size(self, path):
+        return path.stat().st_size if path and path.is_file() else 0
+
+    def bounded_output(self, source, destination):
+        if source and source.is_file():
+            with source.open('rb') as raw:
+                destination.write_bytes(raw.read(TOOL_OUTPUT_LIMIT))
+
+    def started_trace(self):
+        if not self.process or self.process.poll() is not None:
+            return False
+        with self.raw.open('rb') as output:
+            return b'Starting recording' in output.read(4096)
+
+    def result(self, cutoff=False):
+        code = self.process.poll() if self.process else None
+        oversized = max(self.output_size(self.raw), self.output_size(self.data)) > TOOL_OUTPUT_LIMIT
+        if self.process and code is None:
+            if not cutoff and not oversized:
+                return None
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.process.wait()
+        self.bounded_output(self.raw, self.destination)
+        if self.data:
+            self.bounded_output(self.data, self.destination.with_suffix('.json'))
+        error = self.error
+        if oversized:
+            error = 'tool output exceeded 5 MB'
+        elif cutoff and code is None:
+            error = 'tool exceeded its time budget'
+        elif code not in (None, 0):
+            error = f'exit={code}'
+        elif self.data and not self.output_size(self.data):
+            error = 'no JSON output'
+        return {'name': self.name, 'start_ns': self.start_ns, 'end_ns': time.time_ns(),
+                'output': str(self.destination), 'error': error}
+
+
+class DiagnosticPauses:
+    def __init__(self, options, runtime, log):
+        self.options = options
+        self.runtime = Path(runtime)
+        self.gate = self.runtime / 'gate'
+        self.log = log
+        self.pauses = []
+        self.tool = None
+        self.trace = None
+        self.waiting = None
+        self.offset = 0
+        self.pending_lines = b''
+
+    def settings(self):
+        return {'TEMPEST_PERF_GATE': str(self.gate),
+                'TEMPEST_PERF_PAUSE': ','.join(self.options.pause)}
+
+    def release(self):
+        self.waiting['released_ns'] = time.time_ns()
+        temporary = self.gate.with_suffix('.tmp')
+        temporary.write_text(self.waiting['point'] + '\n')
+        temporary.replace(self.gate)
+        self.waiting = None
+
+    def read_messages(self, pid):
+        with self.log.with_suffix('.stderr').open('rb') as stderr:
+            stderr.seek(self.offset)
+            data = self.pending_lines + stderr.read()
+            self.offset = stderr.tell()
+        *lines, self.pending_lines = data.split(b'\n')
+        for line in lines:
+            entry = PAUSE_LINE.fullmatch(line.decode(errors='replace'))
+            if not entry:
+                continue
+            sample, point, owner, rss, at = entry.groups()
+            if point not in self.options.pause or int(owner) != pid:
+                raise RuntimeError(f'{point}: mismatched diagnostic point or process')
+            rss, at = float(rss), int(at)
+            if sample:
+                pause = next((pause for pause in reversed(self.pauses) if pause['point'] == point), None)
+                if not pause:
+                    raise RuntimeError(f'{point}: diagnostic RSS sample preceded its pause')
+                pause['rss_samples'].append((at, rss))
+                continue
+            if self.waiting is not None or any(pause['point'] == point for pause in self.pauses):
+                raise RuntimeError(f'{point}: overlapping or repeated diagnostic pause')
+            self.waiting = {'point': point, 'pid': pid, 'rss_mb': rss, 'at_ns': at,
+                            'rss_samples': [], 'tools': []}
+            self.pauses.append(self.waiting)
+            self.wait_started = time.monotonic()
+
+    def start_tool(self, pid):
+        point = self.waiting['point']
+        base = self.log.with_suffix(f'.{point}')
+        if self.options.trace_seconds and point == 'before-scroll':
+            if shutil.disk_usage('/').free < 20 * 1024 ** 3:
+                raise NotRun('tool', 'less than 20 GiB free before trace')
+            bundle = base.with_suffix(f'.{point}.trace')
+            self.trace = DiagnosticTool(
+                'xctrace', ['/usr/bin/xctrace', 'record', '--template', 'System Trace',
+                           '--attach', str(pid), '--time-limit', f'{self.options.trace_seconds}s',
+                           '--output', str(bundle)], base.with_suffix(f'.{point}.xctrace.log'),
+                self.runtime)
+            self.trace.bundle = bundle
+            self.tool = self.trace
+        elif self.options.inspect:
+            commands = [('vmmap', ['/usr/bin/vmmap', '-summary', str(pid)], None),
+                        ('heap', ['/usr/bin/heap', '-z', str(pid)], None),
+                        ('footprint', ['/usr/bin/footprint', '-j',
+                                       str(self.runtime / 'footprint.json'), str(pid)],
+                         self.runtime / 'footprint.json')]
+            name, args, json_file = commands[len(self.waiting['tools'])]
+            if json_file:
+                json_file.unlink(missing_ok=True)
+            self.tool = DiagnosticTool(name, args, base.with_suffix(f'.{point}.{name}.log'),
+                                       self.runtime, json_file)
+
+    def poll(self, pid):
+        self.read_messages(pid)
+        if self.waiting is None:
+            return
+        if self.tool is None:
+            self.start_tool(pid)
+        if self.tool is None:
+            self.release()
+            return
+        if self.tool is self.trace and self.tool.started_trace():
+            self.trace.attached_ns = time.time_ns()
+            self.trace.pause = self.waiting
+            self.tool = None
+            self.release()
+            return
+        result = self.tool.result(cutoff=time.monotonic() - self.wait_started >= 58)
+        if result is None:
+            return
+        if self.tool is self.trace and result['error'] is None:
+            result['error'] = 'trace ended before attachment was observed'
+        self.waiting['tools'].append(result)
+        self.tool = None
+        if result['error'] or len(self.waiting['tools']) == 3:
+            self.release()
+
+    def finish(self, pid, window):
+        self.read_messages(pid)
+        if self.trace is None or not hasattr(self.trace, 'pause'):
+            return
+        trace = self.trace
+        wait = min(window.remaining(), self.options.trace_seconds + 5)
+        if trace.process and trace.process.poll() is None:
+            try:
+                trace.process.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                pass
+        result = trace.result(cutoff=True)
+        result['attached_ns'] = trace.attached_ns
+        result['bundle'] = str(trace.bundle)
+        trace.pause['tools'].append(result)
+        if result['error'] is None:
+            summary = trace.destination.with_suffix('.summary.xml')
+            export = DiagnosticTool('xctrace-export', ['/usr/bin/xctrace', 'export', '--input',
+                                    str(trace.bundle), '--toc'], summary, self.runtime)
+            if export.process:
+                try:
+                    export.process.wait(timeout=min(window.remaining(), 10))
+                except subprocess.TimeoutExpired:
+                    pass
+            trace.pause['tools'].append(export.result(cutoff=True))
+
+    def close(self):
+        for tool in (self.tool, self.trace if self.trace is not self.tool else None):
+            if tool and tool.process and tool.process.poll() is None:
+                terminate_group(tool.process)
+                result = tool.result()
+                pause = self.waiting or getattr(tool, 'pause', None)
+                if pause:
+                    pause['tools'].append(result)
+
+
+LANGUAGE_PHASE_BUDGETS = {
+    'readiness/adoption': 60, 'signature': 30, 'usage': 90, 'kept-usage': 15,
+    'structure': 30, 'workspace-symbol': 30, 'hover': 30,
+}
+LANGUAGE_PROCESS_OVERHEAD = 15
+
+
+def process_limit(scenario, snippet=False):
+    if snippet:
+        return 120
+    if scenario == 'perf-lsp':
+        return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
+    return 180 if scenario == 'perf-completion' else 45
+
+
+def language_readiness_delayed(stderr, trace):
+    state = re.search(r'^tempest-perf-language-readiness settled=(true|false) '
+                      r'progress_seen=(true|false) progress_end=(true|false)$', stderr, re.M)
+    if (state is None or state[3] != 'false'
+            or 'panicked at' in stderr or 'tempest-lsp-failed:' in stderr
+            or not trace.is_file()):
+        return False
+    pending_initialize = set()
+    active_progress = set()
+    try:
+        with trace.open() as wire:
+            for line in wire:
+                entry = json.loads(line)
+                message = entry.get('message', {})
+                method = message.get('method')
+                if entry.get('direction') == 'Sent' and method == 'initialize':
+                    pending_initialize.add(message['id'])
+                if entry.get('direction') != 'Received':
+                    continue
+                if method is None and 'id' in message:
+                    pending_initialize.discard(message['id'])
+                if method == '$/progress':
+                    params = message['params']
+                    token = params['token']
+                    kind = params['value']['kind']
+                    if kind == 'begin':
+                        active_progress.add(token)
+                    elif kind == 'end':
+                        active_progress.discard(token)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    return bool(active_progress or (state[1] == 'false' and pending_initialize))
+
+
+def language_process_overhead(stderr, process_ms):
+    start = re.search(r'^tempest-perf-language-phase readiness/adoption begin at_ms=([0-9.]+)$',
+                      stderr, re.M)
+    end = re.search(r'^tempest-perf-language-phase hover end at_ms=([0-9.]+)$', stderr, re.M)
+    if start and end:
+        return float(start[1]) + max(0, process_ms - float(end[1]))
+    return None
+
+
+def run(scenario, fixture, log, identity, file=None, memory=None,
+        *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
-        env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
-               'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
-               'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
-               'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
+        settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
+                    'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
+                    'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
+                    'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
         if file:
-            env['TEMPEST_PERF_FILE'] = file
+            settings['TEMPEST_PERF_FILE'] = file
         if memory:
-            env['TEMPEST_PERF_MEMORY_KIND'] = memory
-        context = {'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
-                   'top_before': command('/usr/bin/top', '-l', '1', '-n', '15', '-o', 'cpu',
-                                         '-stats', 'pid,cpu,time,threads,state'),
-                   'samples': [machine_snapshot()]}
-        finished = threading.Event()
-        def monitor():
-            try:
-                while not finished.is_set():
-                    context['samples'].append(machine_snapshot(context.get('pid')))
-                    finished.wait(2)
-            except (OSError, subprocess.SubprocessError) as error:
-                context['monitor_error'] = str(error)
-        env['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
-        context['process_start_ns'] = int(env['TEMPEST_PROCESS_START_NS'])
-        process = subprocess.Popen([str(ROOT / 'target/release/tempest'), str(fixture)],
-                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        context['pid'] = process.pid
-        observer = threading.Thread(target=monitor)
-        observer.start()
+            settings['TEMPEST_PERF_MEMORY_KIND'] = memory
+        if snippet:
+            settings['TEMPEST_PERF_COMPLETION_PHASE'] = 'snippet'
+        pauses = None
+        if diagnostic:
+            settings['TEMPEST_PERF_DIAGNOSTIC'] = '1'
+            if diagnostic.pause:
+                pauses = DiagnosticPauses(diagnostic, runtime, log)
+                settings.update(pauses.settings())
+            if diagnostic.profile:
+                settings['TEMPEST_PROFILE'] = '1'
+        context = {**identity, 'label': log.parent.name, 'attempt': log.stem, 'expected_display': display,
+                   'inherited_names': inherited_names(), 'settings': settings}
+        machine_path = log.with_suffix('.machine.json')
+        out_path, err_path = log.with_suffix('.stdout'), log.with_suffix('.stderr')
         try:
-            stdout, stderr = process.communicate(timeout=45)
-            result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+            before = preflight(window, context, fresh_since)
+            if display is not None:
+                check_display(display, before['display'])
+            settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
+            context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+            interruption = None
+            with out_path.open('xb') as out, err_path.open('xb') as err:
+                process = subprocess.Popen([identity['binary'], str(fixture)],
+                                           env={**os.environ, **settings}, stdout=out, stderr=err,
+                                           start_new_session=True)
+                context['pid'] = process.pid
+                try:
+                    timeout = process_limit(scenario, snippet) + (60 * len(diagnostic.pause) if pauses else 0)
+                    try:
+                        guarded_wait(process, log, before, window, timeout, pauses)
+                    except Interrupted as error:
+                        if process.poll() is None:
+                            raise
+                        # Classify the natural exit before a guard trip can mask a crash.
+                        interruption = error
+                    context['process_end_ns'] = time.time_ns()
+                    if pauses and not process.returncode and interruption is None:
+                        pauses.finish(process.pid, window)
+                finally:
+                    terminate_group(process)
+                    if pauses:
+                        pauses.close()
+                        log.with_suffix('.pauses.json').write_text(json.dumps(pauses.pauses, indent=2) + '\n')
+                    context.setdefault('process_end_ns', time.time_ns())
+                    try:
+                        context['postflight'] = launch_snapshot()
+                    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+                        context['postflight_error'] = str(error)
+                    stderr = err_path.read_text(errors='replace')
+                    log.write_text(out_path.read_text(errors='replace') + stderr)
+            if (process.returncode == 1 and 'panicked at' not in stderr
+                    and 'tempest-perf-failed: foreground lost before scripted input' in stderr.splitlines()):
+                raise Interrupted('focus')
+            if scenario == 'perf-lsp':
+                context['language_process_overhead_ms'] = language_process_overhead(
+                    stderr, (context['process_end_ns'] - context['process_start_ns']) / 1e6)
+                if process.returncode == 1 and language_readiness_delayed(
+                        stderr, log.with_suffix('.lsp.jsonl')):
+                    raise NotRun('server readiness', f'phase readiness/adoption: see {log}')
+            if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
+                raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
+            if interruption is not None:
+                raise interruption
+            if 'postflight_error' in context:
+                raise Interrupted('monitor')
+            postflight = context['postflight']
+            if postflight['hid_at_ns'] - postflight['hid_idle_ns'] >= context['process_start_ns']:
+                raise Interrupted('hid')
+            lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
+                     if line.startswith('tempest-measure-json ')]
+            if len(lines) != 1:
+                raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
+            value = json.loads(lines[0])
+            if value['submission_errors']:
+                raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+            if pauses:
+                measured = pair_pause_samples(pauses.pauses, value, process.pid)
+                if {pause['point'] for pause in measured} != set(diagnostic.pause):
+                    raise RuntimeError(f'{scenario}: requested pause point was not reached')
+                log.with_suffix('.pauses.json').write_text(json.dumps(measured, indent=2) + '\n')
+                value['diagnostic_pauses'] = measured
+                errors = [tool for pause in measured for tool in pause['tools'] if tool['error']]
+                if errors:
+                    error = errors[0]
+                    raise NotRun('tool', f'{error["name"]}: {error["error"]}; see {error["output"]}')
+            if display is not None:
+                ids = value.get('window_display_ids')
+                refresh = value['refresh_ms']
+                context['window_display'] = {'ids': ids, 'refresh_ms': refresh}
+                check_display(display, postflight['display'])
+                if ids != [display['id']] or refresh is None or abs(refresh - 1000 / display['hz']) > 0.1:
+                    raise Interrupted('display')
+                value['window_display'] = {'id': ids[0], 'name': before['display']['name'], 'refresh_ms': refresh}
+                context['window_display'] = value['window_display']
+        except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+            context['status'] = str(error)
+            raise
+        else:
+            context['status'] = 'complete'
+            log.with_suffix('.record.json').write_text(json.dumps(value, indent=2) + '\n')
+            return value
         finally:
-            if process.poll() is None:
-                process.kill()
-                stdout, stderr = process.communicate()
-                log.write_text(stdout + stderr)
-            finished.set()
-            observer.join()
-            context['samples'].append(machine_snapshot(context.get('pid')))
-            context['thermal_after'] = command('/usr/bin/pmset', '-g', 'therm')
-            log.with_suffix('.machine.json').write_text(json.dumps(context, indent=2) + '\n')
-        if 'monitor_error' in context:
-            raise RuntimeError(f'machine load monitoring failed: {context["monitor_error"]}')
-        log.write_text(result.stdout + result.stderr)
-        if result.returncode or 'panicked at' in result.stderr or 'tempest-perf-failed' in result.stderr:
-            raise RuntimeError(f'{scenario}: exit={result.returncode}\n{result.stderr}')
-        lines = [line.removeprefix('tempest-measure-json ') for line in result.stderr.splitlines()
-                 if line.startswith('tempest-measure-json ')]
-        if len(lines) != 1:
-            raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
-        value = json.loads(lines[0])
-        if value['submission_errors']:
-            raise RuntimeError(f'submission failed: {value["submission_errors"]}')
-        refresh = value['refresh_ms']
-        if refresh is None or refresh_ms is None or abs(refresh - refresh_ms) > 0.1:
-            raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
-        return value
+            machine_path.write_text(json.dumps(context, indent=2) + '\n')
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None):
+COMPLETION_INFORMATIONAL_ROWS = {
+    'completion_response_ms': 500, 'completion_show_ms': 16, 'completion_accept_ms': 16,
+    'completion_resolve_ms': 500, 'completion_doc_show_ms': 16,
+}
+
+
+def completion_readings(record):
+    def malformed(message):
+        raise RuntimeError('malformed completion record: ' + message)
+
+    def numbers(samples):
+        if not isinstance(samples, list) or any(
+                type(value) not in (int, float) or value > sys.float_info.max or not math.isfinite(value) or value < 0
+                for value in samples):
+            malformed('samples must be finite nonnegative numbers')
+        return sorted(samples)
+
+    if not isinstance(record, dict):
+        malformed('expected an object')
+    phases = record.get('completion_phases')
+    if not isinstance(phases, list) or len(phases) != 2:
+        malformed('requires two separate phases')
     values = {}
+    for index, name in enumerate(['completion_keystroke_p95', 'completion_filter_p95']):
+        phase = phases[index]
+        if not isinstance(phase, dict):
+            malformed('phase must be an object')
+        count = phase.get('item_count')
+        if type(count) is not int:
+            malformed('item count must be an integer')
+        if count < 1000:
+            raise RuntimeError('completion phase requires at least 1000 underlying items')
+        samples = phase.get('samples')
+        if not isinstance(samples, list):
+            malformed('phase samples must be an array')
+        if len(samples) < 100:
+            raise RuntimeError('completion phase requires at least 100 samples')
+        expected = phase.get('expected_revisions')
+        if (not isinstance(expected, list) or len(expected) != len(samples)
+                or any(type(revision) is not int or revision < 1 for revision in expected)):
+            malformed('missing or invalid expected revisions')
+        revisions, durations = [], []
+        for sample in samples:
+            if not isinstance(sample, dict) or type(sample.get('revision')) is not int:
+                malformed('each sample requires a query revision')
+            revisions.append(sample['revision'])
+            durations.append(sample.get('ms'))
+        durations = numbers(durations)
+        if (any(left >= right for left, right in zip(expected, expected[1:]))
+                or revisions != expected):
+            raise RuntimeError('completion samples have duplicate or wrong query revisions')
+        visible = phase.get('popup_visible_frames')
+        if type(visible) is not int or visible < 0 or visible > len(samples):
+            malformed('invalid popup-visible frame count')
+        if visible < .9 * len(samples) or (index == 1 and visible != len(samples)):
+            raise RuntimeError('completion phase requires a visible popup on sampled frames (at least 90 percent for keystrokes)')
+        if phase.get('complete') is not True:
+            raise RuntimeError('completion phase is incomplete')
+        if index == 1 and durations[-1] > 1000:
+            raise RuntimeError('completion filter sample exceeded its 1 second deadline')
+        values[name] = durations[(len(durations) * 95 + 99) // 100 - 1]
+    failure = record.get('completion_informational_failure')
+    statuses = {}
+    for name in COMPLETION_INFORMATIONAL_ROWS:
+        try:
+            samples = numbers(record.get(name, []))
+        except RuntimeError:
+            statuses[name] = 'FAILED (invalid informational samples)'
+        else:
+            if samples:
+                values[name] = max(samples)
+            else:
+                statuses[name] = f'FAILED ({failure})' if failure else 'NOT MEASURED'
+    if statuses:
+        values['completion_informational_statuses'] = statuses
+    return values
+
+
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None, lsp=None, completion=None):
+    values = {}
+    if completion is not None:
+        values.update(completion_readings(completion))
+    if lsp is not None:
+        phases = lsp.get('language_phases', [])
+        for index, name in enumerate(['signature_keystroke_p95', 'usage_keystroke_p95', 'usage_kept_keystroke_p95']):
+            samples = sorted(phases[index].get('samples', [])) if index < len(phases) else []
+            if len(samples) < 100:
+                raise RuntimeError('language phase ' + name + ' requires at least 100 samples')
+            values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
+        visible = phases[0].get('popup_visible_frames', 0)
+        if visible < .9 * len(phases[0]['samples']) or visible > len(phases[0]['samples']):
+            raise RuntimeError('signature phase requires a visible popup on at least 90 percent of sampled frames')
+        counts = phases[1].get('range_counts', [])
+        if len(counts) != 2 or min(counts) < 1000:
+            raise RuntimeError('usage phase requires at least 1000 ranges for each of two identifiers')
+        if phases[1].get('request_count', 0) < len(phases[1]['samples']):
+            raise RuntimeError('usage phase has fewer requests than keys')
+        symbol_phases = lsp.get('symbol_phases')
+        if symbol_phases is not None:
+            if len(symbol_phases) != 2:
+                raise RuntimeError('missing workspace symbol phase')
+            if symbol_phases[0].get('symbol_count', 0) <= 0:
+                raise RuntimeError('structure phase requires a non-zero symbol count')
+            for phase, field, name in [(0, 'result_samples', 'structure_results_p95'),
+                                       (1, 'samples', 'symbol_keystroke_p95')]:
+                samples = sorted(symbol_phases[phase].get(field, []))
+                if len(samples) < 100:
+                    raise RuntimeError(name + ' requires at least 100 samples')
+                values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
+            samples = sorted(symbol_phases[1].get('result_samples', []))
+            if not samples:
+                raise RuntimeError('workspace symbol phase requires result samples')
+            values['workspace_symbol_results_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
+            if lsp.get('structure_open_ms') is None:
+                raise RuntimeError('missing structure_open_ms')
+            values['structure_open_ms'] = lsp['structure_open_ms']
+        for name in ['signature_show_ms', 'usage_apply_ms', 'usage_response_ms']:
+            samples = lsp.get(name, [])
+            if not samples:
+                raise RuntimeError('missing language informational reading: ' + name)
+            values[name] = max(samples)
+        reason = lsp.get('hover_not_run_reason')
+        if reason:
+            values['hover_not_run_reason'] = reason
+        else:
+            for name in ['hover_show_ms', 'hover_show_large_ms']:
+                if lsp.get(name) is None:
+                    raise RuntimeError('missing language informational reading: ' + name)
+                values[name] = lsp[name]
+            frames = lsp.get('hover_sweep_frames', [])
+            if len(frames) < 200 or lsp.get('hover_sweep_points', 0) < 200:
+                raise RuntimeError('hover sweep requires 200 actual pointer inputs and submitted frames')
+            values['hover_sweep_frame_max'] = max(frames)
     if carets is not None:
         phases = carets.get('caret_phases', [])
         if not phases or len(phases[0].get('samples', [])) < 100:
@@ -217,17 +997,99 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
     return values
 
 
-def compare(limits, values):
+SNIPPET_ROWS = {'snippet_keystroke_p95': 10, 'snippet_accept_ms': 16, 'snippet_tab_ms': 16}
+
+
+def snippet_readings(record):
+    if record is None:
+        return {}
+
+    def valid(value):
+        return (type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                and math.isfinite(value))
+
+    snippet = record.get('snippet')
+    if not isinstance(snippet, dict):
+        raise RuntimeError('missing snippet record')
+    if (snippet.get('session_live') is not True or snippet.get('participant_count') != 100
+            or snippet.get('stop') != 1 or type(snippet.get('stop_count')) is not int
+            or snippet['stop_count'] < 3 or not snippet.get('seed')):
+        raise RuntimeError('snippet requires all 100 participants at the second stop')
+    times, submissions = snippet.get('keystroke_ms'), snippet.get('submissions_ms')
+    if (not isinstance(times, list) or not isinstance(submissions, list)
+            or len(times) != 100 or len(submissions) != 100
+            or not all(map(valid, times + submissions))
+            or any(a >= b for a, b in zip(submissions, submissions[1:]))):
+        raise RuntimeError('snippet requires 100 uniquely matched submissions')
+    accept, tab = snippet.get('accept_ms'), snippet.get('tab_ms')
+    if not valid(accept) or not valid(tab):
+        raise RuntimeError('snippet accept and Tab require matched submissions')
+    return {'snippet_keystroke_p95': sorted(times)[94], 'snippet_accept_ms': accept, 'snippet_tab_ms': tab}
+
+
+def snippet_rows(values, error):
+    rows = []
+    for name, threshold in SNIPPET_ROWS.items():
+        if error:
+            rows.append(f'{name} | informational | n/a | {error}')
+        elif name not in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED')
+        else:
+            value = values[name]
+            note = 'above report threshold' if value > threshold else 'report above'
+            rows.append(f'{name} | informational | {value:.3f} ms | informational; {note} {threshold} ms')
+    return rows
+
+
+def run_snippet_invocation(destination, identity, window, display):
+    label = destination.name
+    artifact = destination.parent / f'{label}.snippet.json'
+    record, values, status, exit_status = None, {}, None, 0
+    try:
+        with window.unit('snippet invocation', label):
+            record = run('perf-completion', LARGE, destination / 'perf-completion-snippet-1.log',
+                         identity, display=display, window=window, snippet=True)
+            values = snippet_readings(record)
+    except NotRun as error:
+        status, exit_status = str(error), 2
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        lines = str(error).splitlines()
+        reason = next((line.removeprefix('tempest-perf-failed: ') for line in lines
+                       if line.startswith('tempest-perf-failed: ')), lines[0] if lines else type(error).__name__)
+        status, exit_status = f'FAILED ({reason})', 1
+    try:
+        artifact.write_text(json.dumps({**identity, 'label': label, 'record': record,
+                                        'values': values, 'status': status}, indent=2) + '\n')
+    except OSError as error:
+        status, exit_status = f'FAILED ({error})', 1
+    return values, status, exit_status
+
+
+def compare(limits, values, snippet=None):
     rows, missed = [], False
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            status = 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
+            status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
             rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
+                            ('usage_apply_ms', 16), ('usage_response_ms', 500),
+                            ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
+                            ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
+                            *COMPLETION_INFORMATIONAL_ROWS.items()]:
+        if name in values:
+            note = 'informational'
+            if threshold is not None:
+                note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} ms'
+            rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
+        elif name in {'hover_show_ms', 'hover_show_large_ms', 'hover_sweep_frame_max'} and values.get('hover_not_run_reason'):
+            rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
+        elif name in values.get('completion_informational_statuses', {}):
+            rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -249,49 +1111,189 @@ def compare(limits, values):
             rows.append(f'{name}_ms | informational | {values[name + "_ms"]:.3f} ms | {note}')
             rows.append(f'{name}_undo_ms | informational | {values[name + "_undo_ms"]:.3f} ms | informational')
             rows.append(f'{name}_match_count | informational | {values[name + "_match_count"]:g} matches | informational')
+    if snippet is not None:
+        rows.extend(snippet_rows(*snippet))
     return rows, missed
 
 
+SCENARIOS = ('perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy',
+             'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion')
+
+
+def arguments():
+    parser = argparse.ArgumentParser(prog='scripts/perf.sh')
+    parser.add_argument('label')
+    parser.add_argument('scenarios', nargs='*', metavar='scenario')
+    parser.add_argument('--window')
+    parser.add_argument('--budget-min', type=float)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--diagnostic', action='store_true')
+    mode.add_argument('--guard-smoke', action='store_true')
+    mode.add_argument('--snippet-only', action='store_true')
+    parser.add_argument('--file')
+    parser.add_argument('--memory-kind', choices=['large', 'sample', 'tree-control'])
+    parser.add_argument('--pause', choices=['source-tabs', 'closed-tabs', 'closed-tabs-control', 'before-scroll'],
+                        action='append', default=[])
+    parser.add_argument('--inspect', action='store_true')
+    parser.add_argument('--trace-seconds', type=int, choices=range(1, 31), metavar='1..30')
+    parser.add_argument('--profile', action='store_true')
+    options = parser.parse_intermixed_args()
+    for label in (options.label, options.window or options.label):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
+            parser.error('invalid label or window name')
+    if not set(options.scenarios) <= set(SCENARIOS):
+        parser.error('invalid scenario')
+    if bool(options.window) != (options.budget_min is not None):
+        parser.error('--window and --budget-min must be supplied together')
+    if options.budget_min is not None and not (0 < options.budget_min <= 90):
+        parser.error('--budget-min must be greater than zero and at most 90')
+    if options.diagnostic:
+        if re.fullmatch(r'final-.*|pr.*-[abc]|prp-[abc].*', options.label):
+            parser.error('diagnostic labels cannot be formal labels')
+        if len(options.scenarios) != 1:
+            parser.error('diagnostic mode requires one scenario')
+        scenario = options.scenarios[0]
+        if options.file and (scenario != 'perf-file' or Path(options.file).is_absolute()
+                             or '..' in Path(options.file).parts):
+            parser.error('--file requires a relative perf-file path')
+        if options.memory_kind and scenario != 'perf-memory':
+            parser.error('--memory-kind requires perf-memory')
+        if len(set(options.pause)) != len(options.pause):
+            parser.error('duplicate pause point')
+        points = {
+            ('perf-memory', 'large'): {'source-tabs', 'closed-tabs'},
+            ('perf-memory', 'tree-control'): {'closed-tabs-control'},
+            ('perf-tree', 'large'): {'before-scroll'},
+            ('perf-file', 'large'): {'before-scroll'},
+            ('perf-busy', 'large'): {'before-scroll'},
+        }
+        if not set(options.pause) <= points.get((scenario, options.memory_kind or 'large'), set()):
+            parser.error('pause point is unavailable for this workload')
+        if options.inspect and (scenario != 'perf-memory' or not options.pause):
+            parser.error('--inspect requires a memory pause')
+        if options.trace_seconds and 'before-scroll' not in options.pause:
+            parser.error('--trace-seconds requires --pause before-scroll')
+    elif options.file or options.memory_kind or options.pause or options.inspect or options.trace_seconds or options.profile:
+        parser.error('file, memory, pause, tools and profile require --diagnostic')
+    if options.guard_smoke and options.scenarios != ['perf-tree']:
+        parser.error('--guard-smoke requires perf-tree')
+    if options.snippet_only and options.scenarios != ['perf-completion']:
+        parser.error('--snippet-only requires perf-completion')
+    return options
+
+
+def ensure_monitor():
+    helper = ROOT / 'target/perf-window-state'
+    source = ROOT / 'scripts/perf-window-state.swift'
+    if not helper.exists() or helper.stat().st_mtime < source.stat().st_mtime:
+        try:
+            subprocess.run(['/usr/bin/swiftc', str(source), '-o', str(helper)], check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise NotRun('monitor', str(error)) from error
+    return helper
+
+
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find'}:
-        raise SystemExit('invalid label or scenario')
+    options = arguments()
+    label = options.label
+    scenarios = options.scenarios or SCENARIOS
     destination = ROOT / 'target/perf' / label
-    destination.mkdir(parents=True, exist_ok=True)
-    display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
-    (destination / 'displays.txt').write_text(display + '\n')
-    display_name, hz = main_display(display)
-    refresh_ms = 1000 / hz
-    if not (ROOT/'target/perf-window-state').exists() or (ROOT/'target/perf-window-state').stat().st_mtime < (ROOT/'scripts/perf-window-state.swift').stat().st_mtime:
-        subprocess.run(['/usr/bin/swiftc',str(ROOT/'scripts/perf-window-state.swift'),'-o',str(ROOT/'target/perf-window-state')],check=True)
+    destination.mkdir(parents=True)
+    table_path = destination.parent / f'{label}.txt'
+    try:
+        inherited_names()
+        with frozen_binary('TEMPEST_PERF_BINARY') as identity, \
+                Window(options.window or label, options.budget_min or 60) as window:
+            helper = ensure_monitor()
+            smoke = helper.with_name('perf-window-state-smoke.json')
+            monitor_hash = binary_digest(helper)
+            if options.diagnostic and (not smoke.is_file() or
+                                       json.loads(smoke.read_text())['monitor_sha256'] != monitor_hash):
+                raise NotRun('monitor', 'the window monitor has no passing native smoke')
+            if options.snippet_only:
+                result = run_set(destination, scenarios, identity, window, options)
+            else:
+                with window.unit('diagnostic' if options.diagnostic else 'scenario set', label):
+                    result = run_set(destination, scenarios, identity, window, options)
+        if options.snippet_only:
+            values, status, exit_status = result
+            print(status or json.dumps(values), file=sys.stderr if status else sys.stdout)
+            return exit_status
+        if options.diagnostic:
+            diagnostic_path = destination.parent / f'{label}.diagnostic.json'
+            diagnostic_path.write_text(json.dumps(result, indent=2) + '\n')
+            return 0
+        table, missed = result
+        table_path.write_text(table)
+        if options.guard_smoke:
+            smoke.write_text(json.dumps({**identity, 'label': label, 'monitor_sha256': monitor_hash}) + '\n')
+    except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+        (destination.parent / f'{label}.failed.txt').write_text(f'no table: {error}\n')
+        if options.diagnostic:
+            (destination.parent / f'{label}.diagnostic.json').write_text(
+                json.dumps({'label': label, 'status': str(error)}, indent=2) + '\n')
+        raise
+    print(table, end='')
+    return int(missed)
+
+
+def run_diagnostic(destination, fixture, identity, window, options, display):
+    scenario, = options.scenarios
+    file = (options.file or 'src/compiler/checker.ts') if scenario == 'perf-file' else None
+    memory = (options.memory_kind or 'large') if scenario == 'perf-memory' else None
+    path = fixture if memory == 'sample' or (file and file.startswith('perf/')) else LARGE
+    record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
+                                             display=display, window=window, fresh_since=fresh, diagnostic=options),
+                      destination, scenario, window)
+    return {**identity, 'scenario': scenario, 'file': file, 'memory_kind': memory,
+            'record': record}
+
+
+def run_set(destination, scenarios, identity, window, options):
+    snapshot = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
+    (destination / 'displays.txt').write_text(snapshot + '\n')
+    display = main_display(snapshot)
+    if display['hz'] is None:
+        raise RuntimeError('main display refresh rate is unavailable')
+    if not LARGE.is_dir():
+        raise NotRun('fixture', f'large fixture is missing: {LARGE}')
     if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
-        raise SystemExit('large fixture commit mismatch')
+        raise RuntimeError('large fixture commit mismatch')
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
-        raise SystemExit('large fixture is modified')
-    limits = {name: (float(value), unit) for name, value, unit in
-              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = palette = carets = find = None
+        raise RuntimeError('large fixture is modified')
+    if options.snippet_only:
+        result = run_snippet_invocation(destination, identity, window, display)
+        if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+            raise RuntimeError('large fixture changed during scenario')
+        return result
+    large = sample = tree = busy = palette = carets = find = lsp = completion = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        if options.diagnostic:
+            diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
+            if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+                raise RuntimeError('large fixture changed during scenario')
+            return diagnostic
         for scenario in scenarios:
             if scenario == 'perf-file':
                 for name, path, file in [('checker', LARGE, 'src/compiler/checker.ts'),
                                          ('typescript', fixture, 'perf/typescript.js'),
                                          ('minified', fixture, 'perf/min.js'),
                                          ('huge', fixture, 'perf/huge.js')]:
-                    for attempt in [1, 2]:
-                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file, refresh_ms=refresh_ms)
+                    result = run_pair(lambda log, fresh: run(scenario, path, log, identity, file,
+                                                               display=display, window=window,
+                                                               fresh_since=fresh),
+                                      destination, f'{scenario}-{name}', window)
                     files.append((name, result))
                 continue
             for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
-                for attempt in [1, 2]:
-                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log',
-                                 memory=kind if scenario == 'perf-memory' else None, refresh_ms=refresh_ms)
+                result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
+                                                         memory=kind if scenario == 'perf-memory' else None,
+                                                         display=display, window=window, fresh_since=fresh),
+                                  destination, f'{scenario}-{kind}', window, retry_allowed=not options.guard_smoke)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
                     else: sample = result
@@ -300,18 +1302,34 @@ def main():
                 elif scenario == 'perf-palette': palette = result
                 elif scenario == 'perf-carets': carets = result
                 elif scenario == 'perf-find': find = result
+                elif scenario == 'perf-lsp': lsp = result
+                elif scenario == 'perf-completion': completion = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
-        raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find))
-    table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
-    (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
-    print(table, end='')
-    return int(missed)
+        raise RuntimeError('large fixture changed during scenario')
+    limits = {name: (float(value), unit) for name, value, unit in
+              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+    values = readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (),
+                      busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
+    snippet = None
+    if completion is not None:
+        snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
+        snippet = snippet_values, status
+    rows, missed = compare(limits, values, snippet)
+    return table_header(display['name'], display['hz'], identity) + '\n'.join(rows) + '\n', missed
+
+
+def table_header(display, hz, identity):
+    return (f'{display} main {hz:g} Hz; warm second run; '
+            f'binary={identity["binary"]}; sha256={identity["sha256"]}\n'
+            'name | limit | measured | verdict\n')
 
 
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except NotRun as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)
     except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
         raise SystemExit(str(error))

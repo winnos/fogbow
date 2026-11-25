@@ -3,6 +3,26 @@ import json, os, sys
 log = LOG_PATH
 silent = SILENT_MODE
 
+def take_exit_request(message):
+    if 'method' not in message or 'id' not in message:
+        return False
+    marker = log + '.exit-on'
+    try:
+        with open(marker) as source:
+            mode = json.load(source)
+    except FileNotFoundError:
+        return False
+    if message['method'] != mode['method']:
+        return False
+    if mode['count'] > 1:
+        mode['count'] -= 1
+        with open(marker, 'w') as destination:
+            json.dump(mode, destination)
+        return False
+    os.remove(marker)
+    return True
+
+
 def send(value):
     data = json.dumps(dict(jsonrpc='2.0', **value)).encode()
     sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(data)).encode() + data)
@@ -16,7 +36,9 @@ while True:
         if line == b'\r\n': break
         if line.lower().startswith(b'content-length:'): length = int(line.split(b':')[1])
     message = json.loads(sys.stdin.buffer.read(length))
+    exiting = take_exit_request(message)
     with open(log, 'a') as out: out.write(json.dumps(message) + '\n')
+    if exiting: os._exit(9)
     if silent: continue
     method = message.get('method')
     if method == 'initialize':

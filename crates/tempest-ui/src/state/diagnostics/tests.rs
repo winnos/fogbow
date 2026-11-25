@@ -48,6 +48,65 @@ fn target() -> Target {
     }
 }
 #[test]
+fn deprecated_and_unnecessary_tags_combine() {
+    for (tags, unnecessary, deprecated) in [
+        (vec![1], true, false),
+        (vec![2], false, true),
+        (vec![1, 2], true, true),
+        (vec![], false, false),
+    ] {
+        let mut value = batch(1, 1, 0, 1);
+        value.diagnostics[0].tags = tags;
+        let mut store = Diagnostics::default();
+        store.receive(value, 0, 0, &Buffer::new("abc"), Encoding::Utf16);
+        assert_eq!(
+            (store.entries[0].unnecessary, store.entries[0].deprecated),
+            (unnecessary, deprecated)
+        );
+    }
+}
+#[test]
+fn revision_changes_on_receive_edit_server_removal_and_clear() {
+    let mut buffer = Buffer::new("abc");
+    let mut store = Diagnostics::default();
+    let mut previous = store.revision;
+    store.receive(batch(1, 1, 1, 2), 0, 0, &buffer, Encoding::Utf16);
+    assert_ne!(store.revision, previous);
+    previous = store.revision;
+    let mut selections = SelectionSet::caret(0);
+    let tx = Transaction::new(
+        vec![Change::new(0..0, "x")],
+        selections.clone(),
+        selections.clone(),
+    );
+    store.edited(&[tx.apply(&mut buffer, &mut selections).unwrap()]);
+    assert_ne!(store.revision, previous);
+    previous = store.revision;
+    store.remove_server(ServerId(1));
+    assert!(store.entries.is_empty());
+    assert_ne!(store.revision, previous);
+    store.receive(batch(2, 2, 0, 1), 0, 0, &buffer, Encoding::Utf16);
+    previous = store.revision;
+    store.clear();
+    assert!(store.entries.is_empty());
+    assert_ne!(store.revision, previous);
+}
+#[test]
+fn an_edit_that_touches_no_entry_keeps_the_revision() {
+    let mut buffer = Buffer::new("abc tail");
+    let mut store = Diagnostics::default();
+    store.receive(batch(1, 1, 0, 2), 0, 0, &buffer, Encoding::Utf16);
+    let before = store.revision;
+    let mut selections = SelectionSet::caret(8);
+    let tx = Transaction::new(
+        vec![Change::new(8..8, "x")],
+        selections.clone(),
+        selections.clone(),
+    );
+    store.edited(&[tx.apply(&mut buffer, &mut selections).unwrap()]);
+    assert_eq!(store.revision, before);
+}
+#[test]
 fn diagnostics_for_stale_version_are_dropped() {
     let buffer = Buffer::new("abc");
     let mut store = Diagnostics::default();

@@ -1,25 +1,194 @@
 """Comparator checks use supplied readings; native scenario evidence remains app-owned."""
 import importlib.util
+import json
 from pathlib import Path
 import unittest
+import copy
 
 spec = importlib.util.spec_from_file_location('perf', Path(__file__).with_name('perf.py'))
 perf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(perf)
 
 
+def display_snapshot(name, display_id, mode):
+    return json.dumps({'SPDisplaysDataType': [{'spdisplays_ndrvs': [
+        {'_name': 'Other Display', '_spdisplays_displayID': '2',
+         'spdisplays_resolution': '1920 x 1080 @ 60Hz'},
+        {'_name': name, '_spdisplays_displayID': str(display_id),
+         'spdisplays_resolution': mode, '_spdisplays_resolution': '1920 x 1080 @ 120Hz',
+         'spdisplays_main': 'spdisplays_yes'},
+    ]}]})
+
+
 class ComparatorTests(unittest.TestCase):
+    def completion_record(self):
+        record = {'completion_phases': [], 'keystroke_samples': [9999] * 100}
+        for phase in range(2):
+            revisions = list(range(phase * 100 + 1, phase * 100 + 101))
+            record['completion_phases'].append({
+                'item_count': 1234, 'popup_visible_frames': 100, 'complete': True,
+                'expected_revisions': revisions,
+                'samples': [{'revision': revision, 'ms': phase + 2} for revision in revisions]})
+        for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
+                     'completion_resolve_ms', 'completion_doc_show_ms']:
+            record[name] = [4]
+        return record
+
+    def test_completion_keystroke_p95_uses_its_phase_samples(self):
+        record = self.completion_record()
+        for sample, ms in zip(record['completion_phases'][0]['samples'], range(100, 0, -1)):
+            sample['ms'] = ms
+        values = perf.readings(None, None, None, completion=record)
+        self.assertEqual(values['completion_keystroke_p95'], 95)
+        self.assertEqual(values['completion_filter_p95'], 3)
+
+    def test_completion_filter_p95_uses_its_revision_samples(self):
+        record = self.completion_record()
+        for sample, ms in zip(record['completion_phases'][1]['samples'], range(100, 0, -1)):
+            sample['ms'] = ms
+        values = perf.readings(None, None, None, completion=record)
+        self.assertEqual(values['completion_filter_p95'], 95)
+        self.assertEqual(values['completion_keystroke_p95'], 2)
+
+    def test_completion_phase_with_too_few_items_is_rejected(self):
+        for index in range(2):
+            record = self.completion_record()
+            record['completion_phases'][index]['item_count'] = 999
+            with self.assertRaisesRegex(RuntimeError, '1000 underlying items'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_completion_phase_without_a_visible_popup_is_rejected(self):
+        record = self.completion_record()
+        record['completion_phases'][0]['popup_visible_frames'] = 90
+        perf.readings(None, None, None, completion=record)
+        for index, visible in [(0, 89), (1, 99)]:
+            record = self.completion_record()
+            record['completion_phases'][index]['popup_visible_frames'] = visible
+            with self.assertRaisesRegex(RuntimeError, 'visible popup'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_duplicate_or_wrong_revision_filter_samples_are_rejected(self):
+        for wrong in [101, 999]:
+            record = self.completion_record()
+            record['completion_phases'][1]['samples'][1]['revision'] = wrong
+            with self.assertRaisesRegex(RuntimeError, 'revision'):
+                perf.readings(None, None, None, completion=record)
+        record = self.completion_record()
+        record['completion_phases'][1]['samples'][1]['revision'] = 101
+        record['completion_phases'][1]['expected_revisions'][1] = 101
+        with self.assertRaisesRegex(RuntimeError, 'revision'):
+            perf.readings(None, None, None, completion=record)
+
+    def test_zero_completion_samples_are_rejected(self):
+        for index in range(2):
+            for count in [0, 99]:
+                record = self.completion_record()
+                record['completion_phases'][index]['samples'] = record['completion_phases'][index]['samples'][:count]
+                with self.assertRaisesRegex(RuntimeError, 'at least 100'):
+                    perf.readings(None, None, None, completion=record)
+
+    def test_missing_completion_rows_read_not_measured_not_met(self):
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        rows, missed = perf.compare(limits, perf.readings(None, None, None))
+        self.assertFalse(missed, rows)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+
+    def test_a_completion_row_at_its_target_is_met_and_above_is_missed(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        for index, (row, limit) in enumerate([('completion_keystroke_p95', 10), ('completion_filter_p95', 50)]):
+            self.assertEqual(targets[row], (limit, 'ms'))
+            for ms, miss in [(limit, False), (limit + .001, True)]:
+                record = self.completion_record()
+                for sample in record['completion_phases'][index]['samples']:
+                    sample['ms'] = ms
+                rows, missed = perf.compare({row: targets[row]}, perf.readings(None, None, None, completion=record))
+                self.assertEqual(missed, miss, rows)
+
+    def test_a_malformed_completion_record_is_rejected(self):
+        record = self.completion_record()
+        malformed = [[], {}, {'completion_phases': {}}, {'completion_phases': [None, None]}]
+        for field, value in [('item_count', '1234'), ('item_count', True), ('popup_visible_frames', 101),
+                             ('popup_visible_frames', -1), ('popup_visible_frames', True),
+                             ('samples', {}), ('expected_revisions', None), ('expected_revisions', [1] * 99)]:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][0][field] = value
+            malformed.append(candidate)
+        for value in [None, 'fast', True, float('nan'), float('inf'), -1, 10 ** 400]:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][0]['samples'][0]['ms'] = value
+            malformed.append(candidate)
+        for value in [None, True, '101']:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][1]['samples'][0]['revision'] = value
+            malformed.append(candidate)
+        for candidate in malformed:
+            with self.subTest(record=candidate), self.assertRaisesRegex(RuntimeError, 'malformed completion'):
+                perf.readings(None, None, None, completion=candidate)
+
+    def test_informational_completion_values_do_not_gate(self):
+        record = self.completion_record()
+        for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
+                     'completion_resolve_ms', 'completion_doc_show_ms']:
+            record[name] = [9999]
+        rows, missed = perf.compare({'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')},
+                                   perf.readings(None, None, None, completion=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 5)
+        self.assertEqual(sum('500 ms' in row for row in rows), 2)
+        self.assertEqual(sum('16 ms' in row for row in rows), 3)
+
+    def test_a_failed_informational_accept_leaves_the_gated_rows(self):
+        record = self.completion_record()
+        reason = 'timed out waiting for resolved completion row for informational accept'
+        record['completion_informational_failure'] = reason
+        failed = ['completion_accept_ms', 'completion_resolve_ms', 'completion_doc_show_ms']
+        for name in failed:
+            record[name] = []
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        values = perf.readings(None, None, None, completion=record)
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed, rows)
+        self.assertIn('completion_keystroke_p95 | 10 ms | 2.000 ms | met', rows)
+        self.assertIn('completion_filter_p95 | 50 ms | 3.000 ms | met', rows)
+        for name in failed:
+            self.assertIn(f'{name} | informational | n/a | FAILED ({reason})', rows)
+        self.assertIn('completion_response_ms | informational | 4.000 ms | informational; report above 500 ms', rows)
+        limits['completion_keystroke_p95'] = (1, 'ms')
+        self.assertTrue(perf.compare(limits, values)[1])
+
+    def test_missing_and_invalid_informational_completion_readings_do_not_gate(self):
+        record = self.completion_record()
+        del record['completion_show_ms']
+        record['completion_doc_show_ms'] = []
+        record['completion_resolve_ms'] = [-1]
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        rows, missed = perf.compare(limits, perf.readings(None, None, None, completion=record))
+        self.assertFalse(missed, rows)
+        for name in ['completion_show_ms', 'completion_doc_show_ms']:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+        self.assertIn('completion_resolve_ms | informational | n/a | FAILED (invalid informational samples)', rows)
+
+    def test_incomplete_completion_phase_is_rejected(self):
+        for index in range(2):
+            record = self.completion_record()
+            record['completion_phases'][index]['complete'] = False
+            with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_completion_filter_sample_over_one_second_is_rejected(self):
+        record = self.completion_record()
+        record['completion_phases'][1]['samples'][0]['ms'] = 1000
+        perf.readings(None, None, None, completion=record)
+        record['completion_phases'][1]['samples'][0]['ms'] = 1000.001
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            perf.readings(None, None, None, completion=record)
+
     def test_main_display_uses_the_measuring_display_and_its_real_cadence(self):
-        snapshot = """        GIGABYTE G24F:
-          UI Looks like: 1920 x 1080 @ 60.00Hz
-          Main Display: Yes
-        DELL P2419H:
-          UI Looks like: 1920 x 1080 @ 60.00Hz
-"""
-        self.assertEqual(perf.main_display(snapshot),('GIGABYTE G24F',60.0))
-        self.assertEqual(perf.main_display(snapshot.replace('60.00Hz','100.00Hz')),('GIGABYTE G24F',100.0))
-        with self.assertRaisesRegex(RuntimeError,'refresh rate'):
-            perf.main_display(snapshot.replace('60.00Hz','unknown'))
+        for hz in [60, 100, None]:
+            snapshot = display_snapshot('GIGABYTE G24F', 5, f'1920 x 1080 @ {hz}Hz')
+            self.assertEqual(perf.main_display(snapshot), {'name': 'GIGABYTE G24F', 'id': 5, 'hz': hz})
         self.assertIn('pending user run',perf.compare({'keystroke_submitted_p95':(10,'ms')},{})[0][0])
 
     def test_missed_limit_and_exact_listing_count_fail(self):
@@ -276,6 +445,828 @@ class ComparatorTests(unittest.TestCase):
                 perf.readings(None, None, None, find=record)
             record[name]['match_count'] = count
 
+    def language_record(self):
+        return {'language_phases': [
+                    {'samples': [2] * 100, 'popup_visible_frames': 100},
+                    {'samples': [3] * 100, 'range_counts': [1200, 1400], 'request_count': 100},
+                    {'samples': [4] * 100}],
+                'keystroke_samples': [999] * 100,
+                'signature_show_ms': [5], 'usage_apply_ms': [6] * 101, 'usage_response_ms': [7] * 101,
+                'hover_show_ms': 8, 'hover_show_large_ms': 9,
+                'hover_sweep_frames': [10] * 200, 'hover_sweep_points': 200}
+
+    def test_signature_keystroke_p95_uses_its_phase_samples(self):
+        record = self.language_record()
+        record['language_phases'][0]['samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['signature_keystroke_p95'], 95)
+
+    def symbol_record(self):
+        record = self.language_record()
+        record['symbol_phases'] = [
+            {'samples': [9999] * 100, 'result_samples': [5] * 100, 'symbol_count': 2400},
+            {'samples': [6] * 100, 'result_samples': [8] * 20}]
+        record['structure_open_ms'] = 40
+        return record
+
+    def test_structure_results_p95_uses_its_result_samples(self):
+        record = self.symbol_record()
+        record['symbol_phases'][0]['result_samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['structure_results_p95'], 95)
+
+    def test_symbol_keystroke_p95_uses_the_line_input_samples(self):
+        record = self.symbol_record()
+        record['symbol_phases'][1]['samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['symbol_keystroke_p95'], 95)
+
+    def test_structure_phase_without_symbols_is_rejected(self):
+        record = self.symbol_record()
+        record['symbol_phases'][0]['symbol_count'] = 0
+        with self.assertRaisesRegex(RuntimeError, 'non-zero symbol count'):
+            perf.readings(None, None, None, lsp=record)
+
+    def test_symbol_picker_phase_with_incomplete_samples_is_rejected(self):
+        for phase, field, samples in [(0, 'result_samples', [1] * 99),
+                                       (1, 'samples', [1] * 99), (1, 'result_samples', [])]:
+            record = self.symbol_record()
+            record['symbol_phases'][phase][field] = samples
+            with self.assertRaises(RuntimeError):
+                perf.readings(None, None, None, lsp=record)
+
+    def test_symbol_limits_gate_and_server_time_is_informational(self):
+        record = self.symbol_record()
+        record['symbol_phases'][1]['samples'] = [11] * 100
+        record['symbol_phases'][1]['result_samples'] = [2000] * 10
+        record['structure_open_ms'] = 2000
+        values = perf.readings(None, None, None, lsp=record)
+        rows, missed = perf.compare({'symbol_keystroke_p95': (10, 'ms')}, values)
+        self.assertTrue(missed, rows)
+        record['symbol_phases'][1]['samples'] = [6] * 100
+        rows, missed = perf.compare({'symbol_keystroke_p95': (10, 'ms')}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+
+    def test_usage_keystroke_p95_uses_its_phase_samples(self):
+        record = self.language_record()
+        record['language_phases'][1]['samples'] = list(range(101, 0, -1))
+        record['language_phases'][1]['request_count'] = 101
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['usage_keystroke_p95'], 96)
+
+    def test_signature_phase_without_a_visible_popup_is_rejected(self):
+        for count in [0, 89]:
+            record = self.language_record()
+            record['language_phases'][0]['popup_visible_frames'] = count
+            with self.assertRaisesRegex(RuntimeError, 'visible popup'):
+                perf.readings(None, None, None, lsp=record)
+        record['language_phases'][0]['popup_visible_frames'] = 90
+        perf.readings(None, None, None, lsp=record)
+
+    def test_usage_phase_with_too_few_ranges_is_rejected(self):
+        for counts in [[], [999, 1200], [1200, 999]]:
+            record = self.language_record()
+            record['language_phases'][1]['range_counts'] = counts
+            with self.assertRaisesRegex(RuntimeError, '1000 ranges'):
+                perf.readings(None, None, None, lsp=record)
+
+    def test_usage_phase_with_fewer_requests_than_keys_is_rejected(self):
+        record = self.language_record()
+        record['language_phases'][1]['request_count'] = 99
+        with self.assertRaisesRegex(RuntimeError, 'fewer requests than keys'):
+            perf.readings(None, None, None, lsp=record)
+
+    def test_language_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase in range(3):
+            for count in [0, 99]:
+                record = self.language_record()
+                record['language_phases'][phase]['samples'] = [1] * count
+                with self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+                    perf.readings(None, None, None, lsp=record)
+
+    def test_language_miss_fails_the_comparison(self):
+        limits = {'signature_keystroke_p95': (10, 'ms'), 'usage_keystroke_p95': (10, 'ms'),
+                  'symbol_keystroke_p95': (10, 'ms'), 'structure_results_p95': (150, 'ms')}
+        for index in [0, 1]:
+            record = self.language_record()
+            record['language_phases'][index]['samples'] = [11] * 100
+            rows, missed = perf.compare(limits, perf.readings(None, None, None, lsp=record))
+            self.assertTrue(missed, rows)
+            self.assertTrue(any('NOT MEASURED' in row and row.startswith('symbol_keystroke_p95') for row in rows))
+            self.assertTrue(any('NOT MEASURED' in row and row.startswith('structure_results_p95') for row in rows))
+
+    def test_informational_language_values_do_not_gate(self):
+        record = self.language_record()
+        record['language_phases'][2]['samples'] = [9999] * 100
+        for name in ['signature_show_ms', 'usage_apply_ms', 'usage_response_ms', 'hover_sweep_frames']:
+            record[name] = [9999] * len(record[name])
+        record['hover_show_ms'] = record['hover_show_large_ms'] = 9999
+        rows, missed = perf.compare({'signature_keystroke_p95': (10, 'ms'), 'usage_keystroke_p95': (10, 'ms')}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 6)
+        self.assertTrue(any(row.startswith('usage_kept_keystroke_p95 | informational | 9999.000 ms') for row in rows))
+
+    def test_hover_not_run_is_printed_with_its_reason(self):
+        record = self.language_record()
+        record['hover_not_run_reason'] = 'Pointer geometry unavailable'
+        record['hover_show_ms'] = record['hover_show_large_ms'] = None
+        record['hover_sweep_frames'] = []
+        rows, missed = perf.compare({}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('NOT RUN | Pointer geometry unavailable' in row for row in rows), 3)
+
+
+class FrozenBinaryTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        self.patch = patch
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(perf, 'ROOT', self.root))
+        self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.display = {'name': 'DELL P2425H', 'id': 5, 'hz': 100}
+        self.state = {'display': self.display, 'hid_at_ns': 50_000_000_000, 'hid_idle_ns': 50_000_000_000}
+        self.before = self.enterContext(patch.object(perf, 'preflight', return_value=self.state))
+        self.after = self.enterContext(patch.object(perf, 'launch_snapshot', return_value=self.state))
+        self.enterContext(patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()))
+
+    def test_default_binary_is_the_release_build(self):
+        release = self.root / 'target/release/tempest'
+        release.parent.mkdir(parents=True)
+        release.write_bytes(b'release executable fixture')
+        release.chmod(0o700)
+        with perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+            self.assertEqual(identity['binary'], str(release.resolve()))
+        other = release.with_name('other')
+        other.symlink_to(release)
+        self.env['TEMPEST_PERF_BINARY'] = str(other)
+        with self.assertRaisesRegex(RuntimeError, 'only tempest'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            pass
+
+    def test_selected_binary_is_launched_and_hashed(self):
+        import hashlib
+
+        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        script = self.root / 'scenario.sh'
+        script.write_text("""printf 'launched\n'
+printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"window_display_ids":[5]}' >&2
+""")
+        log = self.root / 'scenario.log'
+        with self.patch.object(perf, 'command', return_value='snapshot'), \
+                perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+            perf.run('perf-tree', script, log, identity, display=self.display)
+        self.assertEqual(log.with_suffix('.stdout').read_text(), 'launched\n')
+        self.assertEqual(identity['sha256'], hashlib.sha256(Path('/bin/sh').read_bytes()).hexdigest())
+
+    def test_each_attempt_requires_the_set_display_and_records_the_windows_display(self):
+        script = self.root / 'scenario.sh'
+        identity = {'binary': '/bin/sh'}
+        cases = [
+            ('name', {**self.display, 'name': 'Other Display'}, self.display, [5], 10),
+            ('id', {**self.display, 'id': 7}, self.display, [5], 10),
+            ('cadence', {**self.display, 'hz': 60}, self.display, [5], 10),
+            ('postflight', self.display, {**self.display, 'id': 7}, [5], 10),
+            ('window', self.display, self.display, [7], 10),
+            ('window-moved', self.display, self.display, [5, 7, 5], 10),
+            ('window-cadence', self.display, self.display, [5], 16.67),
+            ('matching', self.display, self.display, [5], 10),
+        ]
+        for name, before, after, ids, refresh in cases:
+            with self.subTest(name=name):
+                self.before.return_value = {**self.state, 'display': before}
+                self.after.return_value = {**self.state, 'display': after}
+                sample = {'submission_errors': [], 'refresh_ms': refresh, 'window_display_ids': ids}
+                script.write_text(f"printf '%s\\n' 'tempest-measure-json {json.dumps(sample)}' >&2\n")
+                log = self.root / f'{name}.log'
+                if name == 'matching':
+                    record = perf.run('perf-tree', script, log, identity, display=self.display)
+                    self.assertEqual(record['window_display'], {'name': 'DELL P2425H', 'id': 5, 'refresh_ms': 10})
+                else:
+                    with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(display\)'):
+                        perf.run('perf-tree', script, log, identity, display=self.display)
+                    self.assertFalse(log.with_suffix('.record.json').exists())
+                    self.assertIn('INVALID (display)', log.with_suffix('.machine.json').read_text())
+
+    def test_table_header_names_the_binary_hash(self):
+        header = perf.table_header('Display', 100, {'binary': '/frozen/tempest', 'sha256': 'abc123'})
+        self.assertIn('binary=/frozen/tempest; sha256=abc123', header)
+
+    def test_a_missing_selected_binary_is_an_error(self):
+        self.env['TEMPEST_PERF_BINARY'] = str(self.root / 'absent')
+        with self.assertRaisesRegex(RuntimeError, 'executable is unavailable'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            pass
+
+    def test_a_changed_binary_during_a_set_is_an_error(self):
+        selected = self.root / 'selected'
+        selected.write_bytes(b'initial')
+        selected.chmod(0o700)
+        self.env['TEMPEST_PERF_BINARY'] = str(selected)
+        with self.assertRaisesRegex(RuntimeError, 'binary changed'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            selected.write_bytes(b'changed')
+
+    def test_a_perturbing_environment_variable_refuses_the_run(self):
+        import sys
+
+        with self.patch.object(sys, 'argv', ['perf.py', 'perturbed']), self.patch.object(perf, 'run_set') as run:
+            self.env['MallocNanoZone'] = '0'
+            with self.assertRaisesRegex(RuntimeError, 'perturbing environment: MallocNanoZone'):
+                perf.main()
+            run.assert_not_called()
+
+    def test_a_failed_attempt_keeps_its_output_and_reason(self):
+        import sys
+
+        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        script = self.root / 'fail.sh'
+        script.write_text("printf 'stdout\n'; printf 'stderr\n' >&2; exit 3\n")
+        with self.patch.object(sys, 'argv', ['perf.py', 'failed']), \
+                self.patch.object(perf, 'command', return_value='snapshot'), \
+                self.patch.object(perf, 'ensure_monitor', return_value=Path('/bin/sh')), \
+                self.patch.object(perf, 'run_set', side_effect=lambda destination, scenarios, identity, window, options:
+                                  perf.run('perf-tree', script, destination / 'attempt.log', identity)):
+            with self.assertRaisesRegex(RuntimeError, 'exit=3'):
+                perf.main()
+        destination = self.root / 'target/perf/failed'
+        self.assertEqual((destination / 'attempt.stdout').read_text(), 'stdout\n')
+        self.assertEqual((destination / 'attempt.stderr').read_text(), 'stderr\n')
+        self.assertIn('no table: perf-tree: exit=3', destination.with_suffix('.failed.txt').read_text())
+        self.assertFalse(destination.with_suffix('.txt').exists())
+
+    def test_shots_selects_and_records_the_binary(self):
+        import json
+        import sys
+        from unittest.mock import MagicMock
+
+        with self.patch.dict(sys.modules, {'perf': perf}):
+            import shots
+        self.env['TEMPEST_SHOTS_BINARY'] = '/bin/sh'
+        fixture = self.root / 'fixtures/ts-sample'
+        fixture.mkdir(parents=True)
+        process = MagicMock(pid=42)
+        process.poll.return_value = None
+
+        def start(args, **options):
+            self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
+            options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
+            options['stderr'].flush()
+            return process
+
+        def command(args, **options):
+            if args[1] == '--list-scenes':
+                self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
+                return 'shell\n'
+            return json.dumps({'window': 7, 'pid': 42, 'bounds': {'Width': 1440, 'Height': 900}})
+
+        def capture(args, **options):
+            Path(args[-1]).touch()
+            return MagicMock(returncode=0)
+
+        with self.patch.object(sys, 'argv', ['shots.py', 'selected', 'shell']), \
+                self.patch.object(shots, 'ROOT', self.root), \
+                self.patch.object(shots.subprocess, 'check_output', side_effect=command), \
+                self.patch.object(shots.subprocess, 'Popen', side_effect=start), \
+                self.patch.object(shots.subprocess, 'run', side_effect=capture), \
+                self.patch.object(shots, 'check_size', return_value=(2880, 1800)):
+            shots.main()
+        path = self.root / 'target/shots/selected/shell-dark.capture.json'
+        metadata = json.loads(path.read_text())
+        self.assertEqual(metadata['binary'], str(Path('/bin/sh').resolve()))
+        self.assertEqual(metadata['sha256'], perf.binary_digest(Path('/bin/sh')))
+        self.assertEqual(metadata['pixels'], [2880, 1800])
+
+
+class GuardTests(unittest.TestCase):
+    def test_group_cleanup_waits_for_a_leader_still_exiting(self):
+        import errno
+        import os
+        import select
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        if sys.platform != 'darwin':
+            self.skipTest('Darwin reports EPERM while a group leader exits')
+
+        child_code = (
+            'import signal, sys\n'
+            'def stop(*_):\n'
+            '    sys.stdin.readline()\n'
+            '    sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            'print("ready", flush=True)\n'
+            'signal.pause()\n'
+        )
+        killpg = os.killpg
+        probed = False
+        with subprocess.Popen([sys.executable, '-c', child_code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, start_new_session=True) as child:
+            def probe_exiting_group(pid, sig):
+                nonlocal probed
+                if sig == 0 and not probed:
+                    # Reproduce the kernel observation while the real leader still cannot be reaped.
+                    probed = True
+                    self.assertIsNone(child.poll())
+                    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+                if sig == 0 and not child.stdin.closed:
+                    child.stdin.close()
+                killpg(pid, sig)
+
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 10)[0], 'child did not start')
+                self.assertEqual(child.stdout.readline(), b'ready\n')
+                with patch.object(perf.os, 'killpg', side_effect=probe_exiting_group):
+                    try:
+                        perf.terminate_group(child)
+                    except PermissionError as error:
+                        self.fail(f'cleanup raised while the leader was still exiting: {error}')
+                self.assertTrue(probed)
+                self.assertEqual(child.returncode, 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def test_group_cleanup_reaps_a_child_that_exits_between_poll_and_killpg(self):
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        if sys.platform != 'darwin':
+            self.skipTest('Darwin reports EPERM for a zombie-only group')
+
+        killpg = os.killpg
+        with subprocess.Popen(['/bin/sleep', '5'], start_new_session=True) as child:
+            def exit_between_poll_and_probe(pid, sig):
+                if sig == perf.signal.SIGTERM:
+                    # Deliver TERM at the probe, after the preceding poll.
+                    return
+                if sig == 0:
+                    killpg(pid, perf.signal.SIGTERM)
+                    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                killpg(pid, sig)
+
+            with patch.object(perf.os, 'killpg', side_effect=exit_between_poll_and_probe):
+                try:
+                    perf.terminate_group(child)
+                except PermissionError as error:
+                    self.fail(f'cleanup raised for an exited child: {error}')
+            self.assertEqual(child.returncode, -perf.signal.SIGTERM)
+
+    @staticmethod
+    def tick(idle=50_000_000_000, front=42, onscreen=True, overlap=0):
+        return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
+                'higher_window_bounds_overlap_percent': overlap}
+
+    def test_preflight_samples_hid_sources_together_after_slow_metadata(self):
+        from unittest.mock import MagicMock, patch
+
+        now = 70_000_000_000
+        last_input = 15_000_000_000
+        probe = str(perf.ROOT / 'target/perf-window-state')
+
+        def command(*args):
+            nonlocal now
+            if args == ('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json'):
+                now += 2_500_000_000
+                return display_snapshot('Main Display', 1, '1920 x 1080 @ 100Hz')
+            if args == ('/usr/sbin/ioreg', '-c', 'IOHIDSystem'):
+                return f'"HIDIdleTime" = {now - last_input}'
+            if args == (probe, '--preflight'):
+                now += 25_000_000
+                return json.dumps(self.tick(idle=now - last_input))
+            return {('/usr/bin/pmset', '-g', 'therm'): 'nominal',
+                    ('/bin/df', '-h', '/'): 'adequate',
+                    ('/usr/sbin/sysctl', '-n', 'vm.loadavg'): '{ 20 20 20 }'}[args]
+
+        window = MagicMock()
+        with patch.object(perf, 'command', side_effect=command), \
+                patch.object(perf.time, 'time_ns', side_effect=lambda: now):
+            try:
+                state = perf.preflight(window, {'attempt': 'tree'})
+            except perf.NotRun as error:
+                self.fail(f'slow metadata skewed the HID comparison: {error}')
+        self.assertEqual(state['monitor']['hid_idle_ns'] - state['hid_idle_ns'], 25_000_000)
+        self.assertEqual(state['hid_at_ns'] - state['hid_idle_ns'], last_input)
+        window.wait.assert_not_called()
+
+    def observed_launches(self, exits, *, front=42):
+        import io
+        from unittest.mock import MagicMock
+
+        def launch(args, **options):
+            if '--watch' in args:
+                tick = self.tick(idle=50_250_000_000, front=front)
+                return MagicMock(stdout=io.StringIO(json.dumps(tick) + '\n'))
+            code, stderr = next(exits)
+            options['stderr'].write(stderr.encode())
+            options['stderr'].flush()
+            process = MagicMock(pid=42, returncode=code)
+            process.poll.return_value = code
+            return process
+
+        return launch
+
+    def test_driver_reported_focus_loss_retries_after_fresh_idle(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        marker = 'tempest-perf-failed: foreground lost before scripted input\n'
+        sample = 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n'
+        exits = iter([(1, marker), (0, sample), (0, sample)])
+        clock = [100.0]
+        window = MagicMock()
+        window.wait.side_effect = lambda seconds, _: clock.__setitem__(0, clock[0] + seconds)
+        state = {'load1': 20, 'hid_at_ns': 0, 'hid_idle_ns': 50_000_000_000,
+                 'monitor': self.tick(front=7)}
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'launch_snapshot', return_value=state), \
+                patch.object(perf.subprocess, 'Popen', side_effect=self.observed_launches(exits)), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'monotonic', side_effect=lambda: clock[0]):
+            destination = Path(root) / 'capture'
+            destination.mkdir()
+
+            def run(log, fresh):
+                return perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window, fresh_since=fresh)
+
+            try:
+                result = perf.run_pair(run, destination, 'tree', window)
+            except RuntimeError as error:
+                self.fail(f'driver focus loss bypassed the idle retry: {error}')
+            self.assertEqual(result['refresh_ms'], 10)
+            window.wait.assert_called_once_with(45, 'idle')
+            window.record.assert_called_once_with('invalid', label='capture', set_label='capture',
+                                                  scenario='tree', status='INVALID (focus)')
+            self.assertEqual((destination / 'tree-1.stderr').read_text(), marker)
+            retry = destination.with_name('capture-i1')
+            self.assertTrue((retry / 'tree-1.record.json').is_file())
+            self.assertTrue((retry / 'tree-2.record.json').is_file())
+
+    def test_startup_crash_is_a_failure_before_window_activation(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        panic = "thread 'main' panicked at startup\n"
+        exits = iter([(101, panic), (0, '')])
+        state = {'hid_at_ns': 0, 'hid_idle_ns': 50_000_000_000, 'monitor': self.tick(front=7)}
+        window = MagicMock()
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'preflight', return_value=state), \
+                patch.object(perf, 'launch_snapshot', return_value=state), \
+                patch.object(perf.subprocess, 'Popen', side_effect=self.observed_launches(exits, front=7)), \
+                patch.object(perf, 'terminate_group'):
+            log = Path(root) / 'tree.log'
+            with self.assertRaisesRegex(RuntimeError, r'exit=101\n.*panicked at startup'):
+                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
+            machine = json.loads(log.with_suffix('.machine.json').read_text())
+            self.assertIn('exit=101', machine['status'])
+            self.assertEqual(log.with_suffix('.stderr').read_text(), panic)
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
+                perf.run('perf-tree', root, Path(root) / 'no-window.log', {'binary': '/tempest'}, window=window)
+
+    def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
+        import io
+        import json
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        start = 100_000_000_000
+        active = {**self.tick(idle=50_250_000_000), 'at_ns': start + 250_000_000}
+        input_at = active['at_ns'] + 10_000_000
+        before = {'hz': 100, 'monitor': self.tick(front=7)}
+        postflight = {**before, 'hid_at_ns': input_at + 150_000, 'hid_idle_ns': 150_000}
+        process = MagicMock(pid=42, returncode=0)
+        process.poll.return_value = 0
+        probe = MagicMock(stdout=io.StringIO(json.dumps(active) + '\n'))
+
+        def launch(args, **options):
+            if '--watch' in args:
+                return probe
+            options['stderr'].write(b'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n')
+            options['stderr'].flush()
+            return process
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'preflight', return_value=before), \
+                patch.object(perf, 'launch_snapshot', return_value=postflight), \
+                patch.object(perf.subprocess, 'Popen', side_effect=launch), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'time_ns', side_effect=[start, input_at + 100_000, postflight['hid_at_ns']]):
+            log = Path(root) / 'attempt.log'
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
+                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=MagicMock())
+            self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), json.dumps(active) + '\n')
+            self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
+
+    def test_trip_on_hid_return(self):
+        previous = self.tick()
+        self.assertEqual(perf.trip(previous, self.tick(idle=0), 42, True), 'hid')
+
+    def test_trip_on_focus_loss_after_activation(self):
+        self.assertEqual(perf.trip(self.tick(), self.tick(front=7), 42, True), 'focus')
+
+    def test_no_focus_trip_before_activation(self):
+        previous = self.tick(front=7)
+        self.assertIsNone(perf.trip(previous, self.tick(front=7, onscreen=False), 42, False))
+
+    def test_trip_on_occlusion(self):
+        for state in [self.tick(overlap=1), self.tick(onscreen=False)]:
+            self.assertEqual(perf.trip(self.tick(), state, 42, True), 'occlusion')
+
+    def test_trip_on_monitor_stall(self):
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        from itertools import count
+
+        process = MagicMock(pid=42)
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(perf.subprocess, 'Popen'), patch.object(perf, 'watch_lines'), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'monotonic', side_effect=count(step=0.6)):
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
+                perf.guarded_wait(process, Path(root) / 'attempt.log', {'monitor': self.tick()},
+                                  MagicMock(), 45)
+
+    def test_tripped_attempt_is_invalid_and_kept(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'attempt.log'
+            process = MagicMock(pid=42)
+            process.poll.return_value = None
+            before = {'monitor': self.tick(), 'hz': 100}
+            window = MagicMock()
+
+            def launch(args, **options):
+                options['stdout'].write(b'prior stdout')
+                options['stderr'].write(b'prior stderr')
+                options['stdout'].flush()
+                options['stderr'].flush()
+                self.assertTrue(options['start_new_session'])
+                return process
+
+            with patch.dict(os.environ, {}, clear=True), patch.object(perf, 'preflight', return_value=before), \
+                    patch.object(perf, 'launch_snapshot', return_value=before), \
+                    patch.object(perf.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(perf, 'guarded_wait', side_effect=perf.Interrupted('hid')), \
+                    patch.object(perf, 'terminate_group') as terminate:
+                with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
+                    perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
+                terminate.assert_called_once_with(process)
+            self.assertEqual(log.with_suffix('.stdout').read_bytes(), b'prior stdout')
+            self.assertEqual(log.with_suffix('.stderr').read_bytes(), b'prior stderr')
+            self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
+
+    def test_relaunch_waits_for_a_fresh_idle_window_without_activation(self):
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / 'capture'
+            destination.mkdir()
+            window = MagicMock()
+            events = []
+            state = {'load1': 20, 'hid_idle_ns': 50_000_000_000, 'monitor': self.tick()}
+            clock = [100.0]
+
+            def wait(seconds, reason):
+                events.append(('wait', seconds, reason))
+                clock[0] += seconds
+            window.wait.side_effect = wait
+
+            def launch(log, fresh_since):
+                perf.preflight(window, {'attempt': log.stem}, fresh_since)
+                events.append(('launch', log.parent.name, log.stem))
+                if log.parent == destination and log.stem.endswith('-2'):
+                    raise perf.Interrupted('focus')
+                return log.stem
+
+            with patch.object(perf.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(perf, 'launch_snapshot', return_value=state), \
+                    patch.object(perf.subprocess, 'Popen') as commands:
+                self.assertEqual(perf.run_pair(launch, destination, 'tree', window), 'tree-2')
+                commands.assert_not_called()
+            self.assertEqual(events, [('launch', 'capture', 'tree-1'), ('launch', 'capture', 'tree-2'),
+                                      ('wait', 45, 'idle'),
+                                      ('launch', 'capture-i1', 'tree-1'), ('launch', 'capture-i1', 'tree-2')])
+
+    def test_budget_refuses_a_unit_that_does_not_fit(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root, patch.object(perf, 'ROOT', Path(root)), \
+                patch.object(perf.time, 'monotonic', return_value=100):
+            with perf.Window('window', 15) as window:
+                window.open()
+                window.record('complete', kind='trace', seconds=400)
+            with perf.Window('window', 15) as window, patch.object(perf.time, 'monotonic', return_value=401):
+                with self.assertRaisesRegex(perf.NotRun, r'NOT RUN \(budget\).*600 s'):
+                    window.check_unit('trace')
+
+    def test_diagnostic_mode_writes_no_comparator_table(self):
+        import json
+        import os
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            helper = base / 'perf-window-state'
+            helper.write_bytes(b'monitor binary')
+            helper.with_name('perf-window-state-smoke.json').write_text(
+                json.dumps({'monitor_sha256': perf.binary_digest(helper)}))
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+
+            def command(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            with patch.dict(os.environ, TEMPEST_PERF_BINARY='/bin/sh', clear=True), \
+                    patch.object(sys, 'argv', ['perf.py', '--diagnostic', 'audit', 'perf-tree']), \
+                    patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=command), \
+                    patch.object(perf, 'ensure_monitor', return_value=helper), \
+                    patch.object(perf, 'run', return_value={'sample': 1}) as launch, \
+                    patch.object(perf, 'compare') as compare:
+                self.assertEqual(perf.main(), 0)
+                compare.assert_not_called()
+                self.assertEqual(launch.call_count, 2)
+                self.assertTrue(all(call.kwargs['diagnostic'].diagnostic for call in launch.call_args_list))
+            self.assertFalse((base / 'target/perf/audit.txt').exists())
+            record = json.loads((base / 'target/perf/audit.diagnostic.json').read_text())
+            self.assertEqual(record['record'], {'sample': 1})
+            self.assertEqual(record['scenario'], 'perf-tree')
+
+
+class LanguageProcessTests(unittest.TestCase):
+    def test_perf_lsp_process_limit_covers_its_phase_budgets_and_overhead(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        phases = dict((name, int(seconds)) for name, seconds in re.findall(
+            r'Self::\w+ => \("([a-z/-]+)", (\d+)\)', driver))
+        self.assertEqual(len(phases), 7)
+        self.assertEqual(phases, perf.LANGUAGE_PHASE_BUDGETS)
+        self.assertEqual(perf.process_limit('perf-lsp'), sum(phases.values()) + 15)
+
+    def test_readiness_requires_driver_and_trace_evidence(self):
+        import json
+        import tempfile
+
+        marker = 'tempest-perf-language-readiness settled=false progress_seen=true progress_end=false\n'
+        with tempfile.TemporaryDirectory() as root:
+            trace = Path(root) / 'wire.jsonl'
+
+            def write(*kinds):
+                rows = [{'direction': 'Received', 'message': {'method': '$/progress',
+                         'params': {'token': 1, 'value': {'kind': kind}}}} for kind in kinds]
+                trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+            write('begin')
+            self.assertTrue(perf.language_readiness_delayed(marker, trace))
+            self.assertFalse(perf.language_readiness_delayed('NOT RUN: symbols missing', trace))
+            self.assertFalse(perf.language_readiness_delayed(marker + 'panicked at ...', trace))
+            write('begin', 'end')
+            self.assertFalse(perf.language_readiness_delayed(marker, trace))
+
+    def test_language_process_overhead_excludes_the_phase_span(self):
+        stderr = ('tempest-perf-language-phase readiness/adoption begin at_ms=200.000000\n'
+                  'tempest-perf-language-phase hover end at_ms=10000.000000\n')
+        self.assertEqual(perf.language_process_overhead(stderr, 10210), 410)
+        self.assertIsNone(perf.language_process_overhead('', 10210))
+
+
+class PauseTests(unittest.TestCase):
+    def test_pause_samples_are_paired_with_their_mark(self):
+        mark = {'name': 'source-tabs', 'resident_mb': 110.5}
+        pause = {'point': 'source-tabs', 'pid': 42, 'rss_mb': 110.5, 'at_ns': 100,
+                 'rss_samples': [(200, 111.0), (300, 115.0)],
+                 'tools': [{'name': 'vmmap', 'start_ns': 195, 'end_ns': 290}]}
+        actual, = perf.pair_pause_samples([pause], {'memory': [mark]}, 42)
+        tool, = actual['tools']
+        self.assertEqual(tool['start_rss_drift_mb'], 0.5)
+        self.assertEqual(tool['end_rss_drift_mb'], 4.5)
+        for pid, candidate in [(7, mark), (42, {**mark, 'name': 'closed-tabs'}),
+                               (42, {**mark, 'resident_mb': 109.5})]:
+            with self.assertRaisesRegex(RuntimeError, 'same-process Mach RSS mark'):
+                perf.pair_pause_samples([pause], {'memory': [candidate]}, pid)
+
+
+class SnippetTests(unittest.TestCase):
+    def test_snippet_readings_are_informational(self):
+        record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,
+                             'stop_count': 3, 'stop': 1, 'session_live': True,
+                             'keystroke_ms': list(range(1, 101)), 'submissions_ms': list(range(100)),
+                             'accept_ms': 17, 'tab_ms': 16}}
+        values = perf.snippet_readings(record)
+        self.assertEqual(values['snippet_keystroke_p95'], 95)
+        rows, missed = perf.compare({}, {}, (values, None))
+        self.assertFalse(missed)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 2)
+        self.assertEqual(perf.process_limit('perf-completion', snippet=True), 120)
+
+    def test_a_failed_snippet_invocation_leaves_the_gated_rows(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            destination = base / 'target/perf/isolated'
+            destination.mkdir(parents=True)
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').write_text(
+                'completion_keystroke_p95 10 ms\ncompletion_filter_p95 50 ms\n')
+            display = display_snapshot('Test Display', 5, '1440 x 900 @ 100Hz')
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run(*args, snippet=False, **kwargs):
+                if snippet:
+                    raise RuntimeError('no snippet session')
+                return ComparatorTests().completion_record()
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run):
+                with perf.Window('test', 15) as window:
+                    table, missed = perf.run_set(destination, ['perf-completion'],
+                                                {'binary': '/frozen/tempest', 'sha256': '1234'},
+                                               window, SimpleNamespace(snippet_only=False, diagnostic=False,
+                                                                       guard_smoke=False))
+            self.assertFalse(missed)
+            self.assertIn('completion_keystroke_p95 | 10 ms | 2.000 ms | met', table)
+            self.assertIn('completion_filter_p95 | 50 ms | 3.000 ms | met', table)
+            self.assertIn('snippet_keystroke_p95 | informational | n/a | FAILED (no snippet session)', table)
+            evidence = json.loads(destination.with_suffix('.snippet.json').read_text())
+            self.assertEqual(evidence['status'], 'FAILED (no snippet session)')
+
+    def test_missing_snippet_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, {}, (perf.snippet_readings(None), None))
+        self.assertFalse(missed)
+        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+        self.assertEqual(len(rows), 3)
+
+
+def check_foreground_trace(ticks, target_pid, next_pid=None):
+    active = False
+    for tick in ticks:
+        if tick['target_pid'] != target_pid:
+            raise AssertionError(f'wrong watched process, expected PID {target_pid}')
+        foreground = tick['frontmost_pid']
+        active |= foreground == target_pid and tick['onscreen']
+        if active and next_pid is not None and foreground == next_pid:
+            return
+    if not active:
+        raise AssertionError(f'Tempest PID {target_pid} never appeared as frontmost and onscreen')
+    if next_pid is not None:
+        raise AssertionError(f'foreground never changed from Tempest to PID {next_pid}')
+
+
+class ForegroundTraceTests(unittest.TestCase):
+    def test_foreground_trace_rejects_a_stale_pid(self):
+        stale = {'target_pid': 42, 'frontmost_pid': 7, 'onscreen': True}
+        active = {**stale, 'frontmost_pid': 42}
+        departed = {**stale, 'frontmost_pid': 11}
+        with self.assertRaisesRegex(AssertionError, 'never appeared as frontmost'):
+            check_foreground_trace([stale, stale], 42)
+        with self.assertRaisesRegex(AssertionError, 'foreground never changed'):
+            check_foreground_trace([stale, active, active], 42, 11)
+        check_foreground_trace([stale, active, departed], 42, 11)
+
 
 if __name__ == '__main__':
-    unittest.main()
+    import sys
+
+    if sys.argv[1:2] == ['--check-foreground-trace']:
+        import argparse
+        import json
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--check-foreground-trace', type=Path, required=True)
+        parser.add_argument('target_pid', type=int)
+        parser.add_argument('--next-pid', type=int)
+        args = parser.parse_args()
+        with args.check_foreground_trace.open() as trace:
+            check_foreground_trace(map(json.loads, trace), args.target_pid, args.next_pid)
+        print('foreground trace matches the observed activation')
+    else:
+        unittest.main()

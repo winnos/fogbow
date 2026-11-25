@@ -7,7 +7,7 @@ use crate::{
         navigation::Request,
     },
 };
-use gpui::Context;
+use gpui::{AppContext, Context};
 
 #[derive(Default)]
 pub(crate) enum DefinitionScene {
@@ -195,10 +195,180 @@ impl Foundation {
         .detach();
         true
     }
+    pub fn go_to_type_definition(&mut self, cx: &mut Context<Self>) -> bool {
+        self.go_to_locations(
+            tempest_lsp::locations::Kind::TypeDefinition,
+            ActionId::GoToTypeDefinition,
+            cx,
+        )
+    }
+    pub fn go_to_implementation(&mut self, cx: &mut Context<Self>) -> bool {
+        self.go_to_locations(
+            tempest_lsp::locations::Kind::Implementation,
+            ActionId::GoToImplementation,
+            cx,
+        )
+    }
+    fn go_to_locations(
+        &mut self,
+        kind: tempest_lsp::locations::Kind,
+        action: ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !action.spec().enabled(&self.action_context(), true) || self.menu.is_some() {
+            return false;
+        }
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        self.sync_language_server(cx);
+        let connection = self.lsp_status.connection.as_ref().unwrap();
+        let Some(request) = self
+            .navigation
+            .request(&self.documents, connection.generation)
+        else {
+            return false;
+        };
+        let doc = self.documents.active().unwrap();
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        self.lsp_session.as_ref().unwrap().send(Command::Request {
+            key: Some(doc.key().unwrap().clone()),
+            version: doc.version,
+            generation: request.generation,
+            query: crate::state::lsp::Query::Locations {
+                kind,
+                byte: doc.selections.selections[0].head,
+            },
+            reply,
+        });
+        self.definition_pending += 1;
+        self.tooltips.hide_on_input();
+        let root = self.project_root.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome =
+                match futures::future::select(Box::pin(incoming), Box::pin(request.cancelled()))
+                    .await
+                {
+                    futures::future::Either::Left((result, _)) => Some(result),
+                    futures::future::Either::Right(_) => None,
+                };
+            #[cfg(test)]
+            if LOCATION_HOLD.with(|hold| hold.get()) {
+                LOCATION_ARRIVED.with(|arrived| arrived.set(true));
+                while LOCATION_HOLD.with(|hold| hold.get()) {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1))
+                        .await;
+                }
+            }
+            let target = match outcome {
+                Some(Ok(Ok(crate::state::lsp::Answer::Locations(targets)))) => {
+                    let targets = crate::state::symbols::distinct_targets(targets);
+                    if targets.len() > 1 {
+                        let request = request.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            let symbols = crate::state::symbols::SymbolSession::targets(
+                                targets,
+                                request,
+                                &this.documents,
+                                this.project_root
+                                    .as_deref()
+                                    .unwrap_or(std::path::Path::new("")),
+                            );
+                            let owner = cx.entity().downgrade();
+                            cx.defer(move |cx| {
+                                let mut symbols = Some(symbols);
+                                for handle in cx.windows() {
+                                    let _ = cx.update_window(handle, |_, window, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            if this.focus_handle.is_focused(window)
+                                                && let Some(symbols) = symbols.take()
+                                            {
+                                                this.open_target_list(symbols, window, cx);
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        });
+                        None
+                    } else {
+                        targets.into_iter().next()
+                    }
+                }
+                None => None,
+                _ => {
+                    location_failed();
+                    None
+                }
+            };
+            match target {
+                Some(target) => {
+                    let needs_read = this
+                        .update(cx, |this, cx| {
+                            if !this.definition_current(&request) {
+                                return false;
+                            }
+                            if this
+                                .documents
+                                .tabs
+                                .iter()
+                                .any(|doc| doc.key() == Some(&target.key))
+                            {
+                                this.finish_location(&request, &target, None, cx);
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .unwrap_or(false);
+                    if needs_read {
+                        let path = target.key.path().to_owned();
+                        let executor = cx.background_executor().clone();
+                        let opened = executor
+                            .clone()
+                            .spawn(async move {
+                                #[cfg(test)]
+                                LOCATION_READS
+                                    .lock()
+                                    .unwrap()
+                                    .push((path.clone(), executor.is_main_thread()));
+                                crate::document_view::read_document(path, root)
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !this.definition_current(&request) {
+                                return;
+                            }
+                            match opened {
+                                Ok((opened, config)) => {
+                                    this.finish_location(&request, &target, Some(opened), cx);
+                                    this.documents.configure_open(&target.key, config);
+                                }
+                                Err(error) => {
+                                    this.dialog = Some(crate::state::dialog::Dialog::notice(
+                                        "Could not open definition".into(),
+                                        error.to_string(),
+                                    ));
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    }
+                }
+                _ => (),
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.definition_pending -= 1;
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
     pub fn definition_pending(&self) -> bool {
         self.definition_pending != 0
     }
-    fn definition_current(&self, request: &Request) -> bool {
+    pub(crate) fn definition_current(&self, request: &Request) -> bool {
         self.dialog.is_none()
             && self.menu.is_none()
             && self.navigation.current(
@@ -235,6 +405,78 @@ impl Foundation {
         }
         self.place_navigation(id, byte, cx);
     }
+    fn finish_location(
+        &mut self,
+        request: &Request,
+        target: &DefinitionTarget,
+        opened: Option<tempest_project::OpenedFile>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.definition_current(request) {
+            return;
+        }
+        self.finish_definition(request, target, opened, cx);
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        self.close_signature();
+        self.notify_selection_changed(cx);
+    }
+    pub(crate) fn navigate_symbol_target(
+        &mut self,
+        request: Request,
+        target: DefinitionTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.definition_current(&request) {
+            return;
+        }
+        self.flush_pending_command(cx);
+        if self
+            .documents
+            .tabs
+            .iter()
+            .any(|doc| doc.key() == Some(&target.key))
+        {
+            self.finish_location(&request, &target, None, cx);
+            return;
+        }
+        let root = self.project_root.clone();
+        self.definition_pending += 1;
+        cx.spawn(async move |this, cx| {
+            let path = target.key.path().to_owned();
+            let executor = cx.background_executor().clone();
+            let opened = executor
+                .clone()
+                .spawn(async move {
+                    #[cfg(test)]
+                    LOCATION_READS
+                        .lock()
+                        .unwrap()
+                        .push((path.clone(), executor.is_main_thread()));
+                    crate::document_view::read_document(path, root)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.definition_current(&request) {
+                    match opened {
+                        Ok((opened, config)) => {
+                            this.finish_location(&request, &target, Some(opened), cx);
+                            this.documents.configure_open(&target.key, config);
+                        }
+                        Err(error) => {
+                            this.dialog = Some(crate::state::dialog::Dialog::notice(
+                                "Could not open definition".into(),
+                                error.to_string(),
+                            ));
+                        }
+                    }
+                }
+                this.definition_pending -= 1;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub(crate) fn place_navigation(
         &mut self,
         id: crate::state::documents::DocumentId,
@@ -244,7 +486,7 @@ impl Foundation {
         self.flush_pending_syntax(cx);
         let doc = self.documents.get_mut(id).unwrap();
         let buffer = doc.buffer.as_ref().unwrap();
-        let byte = buffer.utf8_position_to_byte(buffer.byte_to_utf8_position(byte));
+        let byte = crate::state::input::landing(buffer, byte);
         doc.selections = tempest_text::SelectionSet::caret(byte);
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;
@@ -257,4 +499,22 @@ impl Foundation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+#[cfg(test)]
+thread_local! { static LOCATION_FAILURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+fn location_failed() {
+    #[cfg(test)]
+    LOCATION_FAILURES.with(|n| n.set(n.get() + 1));
+    eprintln!("tempest-lsp-failed: navigation request did not complete");
+}
+
+#[cfg(test)]
+pub(crate) static LOCATION_READS: std::sync::Mutex<Vec<(std::path::PathBuf, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+thread_local! {
+    static LOCATION_HOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOCATION_ARRIVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}

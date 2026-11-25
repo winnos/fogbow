@@ -19,6 +19,59 @@ fn connection(trace: Option<TraceSink>) -> (Router, mpsc::UnboundedReceiver<Even
     let (router, events) = Router::start(reader, writer, trace);
     (router, events, server)
 }
+
+#[test]
+fn response_payload_moves_to_the_waiter_without_copying() {
+    run(async {
+        let (router, _, _peer) = connection(None);
+        let (reply, incoming) = oneshot::channel();
+        router
+            .state
+            .pending
+            .lock()
+            .unwrap()
+            .requests
+            .insert(1, reply);
+        let message = json!({"jsonrpc":"2.0", "id":1, "result":{"text":"x".repeat(100_000)}});
+        let allocation = message["result"]["text"].as_str().unwrap().as_ptr();
+        router.state.dispatch(message).unwrap();
+        let result = incoming.await.unwrap().unwrap();
+        assert_eq!(
+            result["text"].as_str().unwrap().as_ptr(),
+            allocation,
+            "an owned response payload must not allocate a second copy"
+        );
+    });
+}
+
+#[test]
+fn disabled_tracing_does_not_copy_received_payloads() {
+    run(async {
+        for traced in [false, true] {
+            let records = Arc::new(Mutex::new(Vec::new()));
+            let sink = records.clone();
+            let trace = traced
+                .then(|| Arc::new(move |record| sink.lock().unwrap().push(record)) as TraceSink);
+            let (router, _, mut peer) = connection(trace);
+            RECEIVED_TRACE_COPIES.with(|count| count.set(0));
+            let pending = tokio::spawn(async move { router.request("example", Value::Null).await });
+            peer.receive().await.unwrap().unwrap();
+            peer.send(json!({"jsonrpc":"2.0", "id":1, "result":{"value":"response"}}))
+                .await
+                .unwrap();
+            assert_eq!(pending.await.unwrap().unwrap(), json!({"value":"response"}));
+            assert_eq!(
+                RECEIVED_TRACE_COPIES.with(|count| count.get()),
+                usize::from(traced)
+            );
+            if traced {
+                assert!(records.lock().unwrap().iter().any(|record| matches!(record,
+                    TraceRecord::Message { direction: Direction::Received, message }
+                    if message["result"]["value"] == "response")));
+            }
+        }
+    });
+}
 #[test]
 fn oversized_frames_close_with_an_explicit_protocol_error() {
     use tokio::io::AsyncWriteExt;

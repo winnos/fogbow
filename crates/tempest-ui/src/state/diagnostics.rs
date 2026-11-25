@@ -71,6 +71,7 @@ pub struct Diagnostic {
     pub range: Range<usize>,
     pub severity: Severity,
     pub unnecessary: bool,
+    pub deprecated: bool,
     pub source: Option<String>,
     pub code: Option<String>,
     pub message: String,
@@ -87,6 +88,7 @@ impl Diagnostic {
 #[derive(Default)]
 pub struct Diagnostics {
     pub entries: Arc<Vec<Diagnostic>>,
+    pub revision: u64,
 }
 impl Diagnostics {
     /// The owning document supplies its canonical key and local version before this boundary.
@@ -115,6 +117,7 @@ impl Diagnostics {
                 range: start..end,
                 severity: Severity::from_protocol(d.severity),
                 unnecessary: d.tags.contains(&1),
+                deprecated: d.tags.contains(&2),
                 source: d.source,
                 code: d.code.map(|code| match code {
                     serde_json::Value::String(text) => text,
@@ -125,6 +128,7 @@ impl Diagnostics {
         }));
         entries.sort_by_key(|d| (d.range.start, d.severity, d.server.0));
         self.entries = Arc::new(entries);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
@@ -132,6 +136,7 @@ impl Diagnostics {
             return;
         }
         let entries = Arc::make_mut(&mut self.entries);
+        let mut changed = false;
         for record in records {
             for edit in &record.edits {
                 for d in entries.iter_mut() {
@@ -139,6 +144,7 @@ impl Diagnostics {
                     if d.range.end <= edit.old_range.start {
                         continue;
                     }
+                    let before = d.range.clone();
                     if d.range.start >= edit.old_range.end {
                         d.range = shift(d.range.start)..shift(d.range.end);
                     } else {
@@ -151,13 +157,28 @@ impl Diagnostics {
                             edit.old_range.start
                         };
                     }
+                    changed |=
+                        d.range != before || edit.old_end_position.row != edit.new_end_position.row;
                 }
+                let before = entries.len();
                 entries.retain(|d| {
                     d.range.start <= d.range.end
                         && (!d.range.is_empty() || edit.old_range.is_empty())
                 });
+                changed |= entries.len() != before;
             }
         }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+    pub fn remove_server(&mut self, server: ServerId) {
+        Arc::make_mut(&mut self.entries).retain(|d| d.server != server);
+        self.revision = self.revision.wrapping_add(1);
+    }
+    pub fn clear(&mut self) {
+        self.entries = Arc::default();
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 pub fn gutter_marker(entries: &[Diagnostic], buffer: &Buffer, line: usize) -> Option<Severity> {
@@ -181,32 +202,56 @@ pub struct Target {
 #[derive(Default)]
 pub struct Hover {
     target: Option<Target>,
+    word: Option<super::hover::WordKey>,
+    caret_anchored: bool,
     since: u64,
     left: Option<u64>,
     visible: bool,
 }
 impl Hover {
     pub fn point(&mut self, target: Option<Target>, over_card: bool, now: u64) -> bool {
+        self.point_at(target, None, over_card, now)
+    }
+    pub fn point_at(
+        &mut self,
+        target: Option<Target>,
+        word: Option<super::hover::WordKey>,
+        over_card: bool,
+        now: u64,
+    ) -> bool {
+        if self.caret_anchored {
+            return false;
+        }
         if over_card && self.visible {
             self.left = None;
             return false;
         }
-        if let Some(target) = target {
-            let same = self.target.as_ref().is_some_and(|old| {
-                old.document == target.document
-                    && old.version == target.version
-                    && old.diagnostic == target.diagnostic
-                    && old.related == target.related
-            });
+        if target.is_some() || word.is_some() {
+            let same_word = word.is_some() && self.word == word;
+            let same_target = match (&self.target, &target) {
+                (Some(old), Some(target)) => {
+                    old.document == target.document
+                        && old.version == target.version
+                        && old.diagnostic == target.diagnostic
+                        && old.related == target.related
+                }
+                (None, None) => true,
+                (Some(_), None) => same_word,
+                _ => false,
+            };
+            let same = same_target && self.word == word;
             if !same {
                 self.since = now;
                 self.visible = false;
             }
             let schedule = !same;
-            self.target = Some(target);
+            if target.is_some() || !same_word {
+                self.target = target;
+            }
+            self.word = word;
             self.left = None;
             return schedule;
-        } else if self.target.is_some() && self.left.is_none() {
+        } else if (self.target.is_some() || self.word.is_some()) && self.left.is_none() {
             self.left = Some(now);
             return true;
         }
@@ -219,7 +264,7 @@ impl Hover {
         {
             self.hide();
         } else if self.left.is_none()
-            && self.target.is_some()
+            && (self.target.is_some() || self.word.is_some())
             && now.saturating_sub(self.since) >= delay
         {
             self.visible = true;
@@ -228,11 +273,50 @@ impl Hover {
     pub fn hide(&mut self) {
         *self = Self::default();
     }
+    pub fn hide_on_scroll(&mut self) {
+        if !self.caret_anchored {
+            self.hide();
+        }
+    }
     pub fn target(&self) -> Option<&Target> {
         self.target.as_ref()
     }
     pub fn visible(&self) -> Option<&Target> {
         self.target.as_ref().filter(|_| self.visible)
+    }
+    pub fn shown(&self) -> bool {
+        self.visible
+    }
+    pub fn word(&self) -> Option<&super::hover::WordKey> {
+        self.word.as_ref()
+    }
+    pub fn caret_anchored(&self) -> bool {
+        self.caret_anchored
+    }
+    pub fn show_at_caret(
+        &mut self,
+        target: Option<Target>,
+        word: Option<super::hover::WordKey>,
+        now: u64,
+    ) {
+        self.hide();
+        self.target = target;
+        self.word = word;
+        self.since = now;
+        self.visible = true;
+        self.caret_anchored = true;
+    }
+    pub fn remove_word(&mut self) {
+        self.word = None;
+        if self.target.is_none() {
+            self.hide();
+        }
+    }
+    pub fn remove_target(&mut self) {
+        self.target = None;
+        if self.word.is_none() {
+            self.hide();
+        }
     }
 }
 pub fn place_hover(

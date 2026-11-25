@@ -92,6 +92,13 @@ impl Popup {
             self.refilter();
         }
     }
+    pub fn set_ranked(&mut self, query: &str, matched: Vec<RankedMatch>) {
+        self.query = query.to_owned();
+        self.filtered = matched.into();
+        self.selected = (0..self.filtered.len()).find(|row| self.enabled(*row));
+        self.visible = 0..self.filtered.len().min(self.max_visible);
+        self.reveal_selection();
+    }
     fn refilter(&mut self) {
         self.filtered = rank(
             &self.query,

@@ -22,6 +22,49 @@ pub fn distribution(samples: &[f64]) -> Distribution {
         max: *sorted.last().unwrap(),
     }
 }
+
+#[cfg(test)]
+mod symbol_phase_tests {
+    use super::*;
+    fn query(revision: u64) -> Target {
+        Target::LineInput {
+            session: 1,
+            revision,
+            generation: 0,
+        }
+    }
+    #[test]
+    fn structure_results_end_at_application_and_ignore_query_paint() {
+        let mut m = Measurement::default();
+        m.language_phase = Some(LanguagePhaseKind::Structure);
+        m.edited(1., Target::Document(1, 1, 0));
+        m.edited(1., query(1));
+        m.edit_painted(query(1), 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.symbol_phases[0].result_samples.is_empty());
+        m.results_applied(query(1), 7.);
+        assert_eq!(m.symbol_phases[0].result_samples, [6.]);
+        assert!(m.symbol_phases[0].samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn symbol_keys_require_line_input_paint_and_keep_results_separate() {
+        let mut m = Measurement::default();
+        m.language_phase = Some(LanguagePhaseKind::Symbol);
+        m.edited(1., Target::Document(1, 1, 0));
+        m.edited(1., query(1));
+        m.edit_painted(Target::Document(1, 1, 0), 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.symbol_phases[1].samples.is_empty());
+        m.edit_painted(query(1), 4.);
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.symbol_phases[1].samples, [4.]);
+        m.results_applied(query(1), 9.);
+        assert_eq!(m.symbol_phases[1].result_samples, [8.]);
+        assert!(m.quick_open_results_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Listing {
     pub path: String,
@@ -211,6 +254,47 @@ pub enum FindPhaseKind {
     Editor,
     Huge,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguagePhaseKind {
+    Signature,
+    Usage,
+    Kept,
+    Structure,
+    Symbol,
+}
+impl LanguagePhaseKind {
+    fn index(self) -> usize {
+        match self {
+            Self::Signature => 0,
+            Self::Usage => 1,
+            Self::Kept => 2,
+            Self::Structure => 3,
+            Self::Symbol => 4,
+        }
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub struct LanguagePhase {
+    pub samples: Vec<f64>,
+    pub result_samples: Vec<f64>,
+    pub symbol_count: usize,
+    pub popup_visible_frames: usize,
+    pub range_counts: [usize; 2],
+    pub request_count: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageFeature {
+    Signature,
+    Usage,
+    Hover,
+    HoverLarge,
+}
+#[derive(Debug)]
+struct PendingLanguage {
+    feature: LanguageFeature,
+    ticket: super::requests::Ticket,
+    received: f64,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
@@ -218,10 +302,368 @@ struct PendingKey {
     phase: Option<PickerPhase>,
     caret_phase: Option<(usize, usize)>,
     find_phase: Option<usize>,
+    language_phase: Option<usize>,
+    visible_paints: Vec<f64>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
+pub struct CompletionPhase {
+    pub item_count: usize,
+    pub popup_visible_frames: usize,
+    pub expected_revisions: Vec<u64>,
+    pub samples: Vec<CompletionSample>,
+    pub complete: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct CompletionSample {
+    pub revision: u64,
+    pub ms: f64,
+}
+#[derive(Debug)]
+struct CompletionKey {
+    start: f64,
+    target: Target,
+    phase: usize,
+    list: u64,
+    revision: u64,
+    painted: Vec<f64>,
+}
+#[derive(Debug, Clone)]
+pub struct CompletionPaint {
+    pub target: Target,
+    pub list: Option<u64>,
+    pub revision: Option<u64>,
+    pub item_count: usize,
+    pub visible: bool,
+    pub documentation: Option<(u64, u32)>,
+}
+impl Measurement {
+    pub fn completion_request(&mut self, list: u64, at: f64) {
+        self.completion_requests.insert(list, at);
+    }
+    pub fn completion_reply(&mut self, list: u64, at: f64) {
+        if let Some(start) = self.completion_requests.remove(&list) {
+            self.completion_response_ms.push(at - start);
+            self.completion_replies.insert(list, at);
+        }
+    }
+    pub fn completion_resolve_requested(&mut self, identity: (u64, u32), at: f64) {
+        self.completion_resolves.insert(identity, at);
+    }
+    pub fn completion_resolved(&mut self, identity: (u64, u32), at: f64) {
+        if let Some(start) = self.completion_resolves.remove(&identity) {
+            self.completion_resolve_ms.push(at - start);
+            self.completion_docs.insert(identity, at);
+        }
+    }
+    pub fn completion_accepted(&mut self, target: Target, at: f64) {
+        self.completion_accept = Some((target, at));
+    }
+    pub fn completion_painted(&mut self, paint: CompletionPaint, at: f64) {
+        self.completion_paints.push((paint, at));
+    }
+    fn completion_submitted(&mut self, draw_start: f64, submitted: f64) {
+        for (paint, at) in &self.completion_paints {
+            if *at < draw_start || *at > submitted {
+                continue;
+            }
+            self.completion_keys.retain(|key| {
+                if key.target != paint.target
+                    || key.start > *at
+                    || !key
+                        .painted
+                        .iter()
+                        .any(|at| *at >= draw_start && *at <= submitted)
+                {
+                    return true;
+                }
+                if key.phase == 1
+                    && (paint.list != Some(key.list)
+                        || paint.revision != Some(key.revision)
+                        || !paint.visible)
+                {
+                    return true;
+                }
+                let phase = &mut self.completion_phases[key.phase];
+                phase.item_count = if phase.samples.is_empty() {
+                    paint.item_count
+                } else {
+                    phase.item_count.min(paint.item_count)
+                };
+                phase.popup_visible_frames += usize::from(paint.visible);
+                phase.samples.push(CompletionSample {
+                    revision: key.revision,
+                    ms: submitted - key.start,
+                });
+                false
+            });
+            if paint.visible
+                && let Some(list) = paint.list
+                && let Some(received) = self.completion_replies.remove(&list)
+            {
+                self.completion_show_ms.push(submitted - received);
+            }
+            if let Some(identity) = paint.documentation
+                && let Some(received) = self.completion_docs.remove(&identity)
+            {
+                self.completion_doc_show_ms.push(submitted - received);
+            }
+            if let Some((target, start)) = self.completion_accept
+                && target == paint.target
+            {
+                self.completion_accept_ms.push(submitted - start);
+                self.completion_accept = None;
+            }
+        }
+        self.completion_paints.retain(|(_, at)| *at > submitted);
+    }
+    pub fn finish_completion_phase(&mut self, phase: usize) -> bool {
+        let record = &mut self.completion_phases[phase];
+        record.complete = record.samples.len() >= 100
+            && record.samples.len() == record.expected_revisions.len()
+            && record
+                .expected_revisions
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            && (phase == 0 || record.samples.iter().all(|sample| sample.ms <= 1000.))
+            && record.item_count >= 1000
+            && record.popup_visible_frames * 10 >= record.samples.len() * 9
+            && !self.completion_keys.iter().any(|key| key.phase == phase)
+            && record
+                .samples
+                .iter()
+                .map(|sample| sample.revision)
+                .eq(record.expected_revisions.iter().copied());
+        record.complete
+    }
+}
+pub const SNIPPET_CARETS: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetStamp {
+    pub document: u64,
+    pub version: u64,
+    pub selections: tempest_text::SelectionSet,
+}
+
+pub struct SnippetProbe {
+    pub stamp: SnippetStamp,
+    pub participants: usize,
+    pub stop_count: usize,
+    pub stop: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SnippetSampleKind {
+    Accept,
+    Keystroke,
+    Tab,
+}
+
+#[derive(Debug)]
+struct PendingSnippetSample {
+    kind: SnippetSampleKind,
+    stamp: SnippetStamp,
+    start: f64,
+    stop: usize,
+    paints: Vec<f64>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SnippetReadings {
+    pub seed: &'static str,
+    pub participant_count: usize,
+    pub stop_count: usize,
+    pub session_live: bool,
+    pub stop: usize,
+    pub keystroke_ms: Vec<f64>,
+    pub submissions_ms: Vec<f64>,
+    pub accept_ms: Option<f64>,
+    pub tab_ms: Option<f64>,
+}
+
+impl Measurement {
+    pub fn begin_snippet(&mut self, seed: &'static str, stop_count: usize) {
+        self.snippet = Some(SnippetReadings {
+            seed,
+            stop_count,
+            ..SnippetReadings::default()
+        });
+    }
+
+    pub fn stage_snippet_sample(
+        &mut self,
+        kind: SnippetSampleKind,
+        probe: Option<SnippetProbe>,
+        start: f64,
+    ) -> bool {
+        let Some(probe) = probe else {
+            return false;
+        };
+        let Some(readings) = &mut self.snippet else {
+            return false;
+        };
+        let stop = usize::from(matches!(kind, SnippetSampleKind::Tab));
+        if self.snippet_pending.is_some()
+            || probe.participants != SNIPPET_CARETS
+            || probe.stop_count != readings.stop_count
+            || probe.stop != stop
+        {
+            return false;
+        }
+        readings.participant_count = probe.participants;
+        readings.session_live = true;
+        self.snippet_pending = Some(PendingSnippetSample {
+            kind,
+            stamp: probe.stamp,
+            start,
+            stop,
+            paints: Vec::new(),
+        });
+        true
+    }
+
+    pub(crate) fn snippet_painted(&mut self, stamp: &SnippetStamp, at: f64) {
+        if let Some(sample) = &mut self.snippet_pending
+            && sample.stamp == *stamp
+            && sample.start <= at
+        {
+            sample.paints.push(at);
+        }
+    }
+
+    fn snippet_submitted(&mut self, draw_start: f64, submitted: f64) {
+        if !self.snippet_pending.as_ref().is_some_and(|sample| {
+            sample
+                .paints
+                .iter()
+                .any(|at| (draw_start..=submitted).contains(at))
+        }) {
+            return;
+        }
+        let sample = self.snippet_pending.take().expect("painted snippet sample");
+        let record = self.snippet.as_mut().expect("snippet readings");
+        let duration = submitted - sample.start;
+        record.stop = sample.stop;
+        match sample.kind {
+            SnippetSampleKind::Accept => record.accept_ms = Some(duration),
+            SnippetSampleKind::Keystroke => {
+                record.keystroke_ms.push(duration);
+                record.submissions_ms.push(submitted);
+            }
+            SnippetSampleKind::Tab => record.tab_ms = Some(duration),
+        }
+    }
+}
+
+#[cfg(test)]
+mod snippet_measurement_tests {
+    use super::*;
+
+    fn probe(version: u64, head: usize) -> SnippetProbe {
+        SnippetProbe {
+            stamp: SnippetStamp {
+                document: 1,
+                version,
+                selections: tempest_text::SelectionSet::caret(head),
+            },
+            participants: SNIPPET_CARETS,
+            stop_count: 3,
+            stop: 0,
+        }
+    }
+
+    #[test]
+    fn snippet_phase_requires_a_live_session_at_every_caret() {
+        let mut m = Measurement::default();
+        m.begin_snippet("seed", 3);
+        assert!(!m.stage_snippet_sample(SnippetSampleKind::Accept, None, 1.));
+        let mut state = probe(1, 7);
+        state.participants -= 1;
+        assert!(!m.stage_snippet_sample(SnippetSampleKind::Accept, Some(state), 1.));
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Accept, Some(probe(1, 7)), 1.));
+        assert!(m.snippet.unwrap().session_live);
+    }
+
+    #[test]
+    fn snippet_samples_close_only_on_a_matching_version_and_selection() {
+        let mut m = Measurement::default();
+        m.begin_snippet("seed", 3);
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Keystroke, Some(probe(4, 7)), 1.));
+        m.snippet_painted(&probe(3, 7).stamp, 2.);
+        m.snippet_painted(&probe(4, 5).stamp, 2.5);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.snippet.as_ref().unwrap().keystroke_ms.is_empty());
+        m.snippet_painted(&probe(4, 7).stamp, 4.);
+        m.submitted(4.5, 5., None, None);
+        assert!(m.snippet.as_ref().unwrap().keystroke_ms.is_empty());
+        m.snippet_painted(&probe(4, 7).stamp, 6.);
+        m.submitted(5.5, 7., None, None);
+        m.submitted(7.5, 8., None, None);
+        assert_eq!(m.snippet.as_ref().unwrap().keystroke_ms, [6.]);
+        assert_eq!(m.snippet.unwrap().submissions_ms, [7.]);
+    }
+
+    #[test]
+    fn snippet_samples_do_not_enter_the_completion_buckets() {
+        let mut m = Measurement {
+            completion_phase: Some(0),
+            completion_expected: Some((7, 1)),
+            ..Measurement::default()
+        };
+        m.begin_snippet("seed", 3);
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Keystroke, Some(probe(1, 7)), 1.));
+        m.edited(1., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 2.);
+        m.snippet_painted(&probe(1, 7).stamp, 2.);
+        m.submitted(1.5, 3., None, None);
+        assert_eq!(m.snippet.unwrap().keystroke_ms, [2.]);
+        assert!(m.completion_keys.is_empty());
+        assert!(
+            m.completion_phases
+                .iter()
+                .all(|phase| phase.samples.is_empty())
+        );
+        assert!(m.keystroke_samples.is_empty());
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<SnippetReadings>,
+    #[serde(skip)]
+    snippet_pending: Option<PendingSnippetSample>,
+    pub completion_phases: [CompletionPhase; 2],
+    pub completion_response_ms: Vec<f64>,
+    pub completion_show_ms: Vec<f64>,
+    pub completion_accept_ms: Vec<f64>,
+    pub completion_resolve_ms: Vec<f64>,
+    pub completion_doc_show_ms: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_informational_failure: Option<String>,
+    #[serde(skip)]
+    pub completion_phase: Option<usize>,
+    #[serde(skip)]
+    pub completion_expected: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub completion_accept_started: Option<f64>,
+    #[serde(skip)]
+    completion_keys: Vec<CompletionKey>,
+    #[serde(skip)]
+    pub completion_ranked: std::collections::HashMap<u64, u64>,
+    #[serde(skip)]
+    completion_requests: std::collections::HashMap<u64, f64>,
+    #[serde(skip)]
+    completion_replies: std::collections::HashMap<u64, f64>,
+    #[serde(skip)]
+    completion_resolves: std::collections::HashMap<(u64, u32), f64>,
+    #[serde(skip)]
+    completion_docs: std::collections::HashMap<(u64, u32), f64>,
+    #[serde(skip)]
+    completion_accept: Option<(Target, f64)>,
+    #[serde(skip)]
+    completion_paints: Vec<(CompletionPaint, f64)>,
     pub definition_requests: Vec<(f64, Option<f64>)>,
     pub lsp_progress: Vec<(f64, String, Option<u32>)>,
     pub lsp_memory_limit_mb: Option<u32>,
@@ -241,8 +683,36 @@ pub struct Measurement {
     pub memory: Vec<MemoryMark>,
     pub peak_resident_mb: f64,
     pub refresh_ms: Option<f64>,
+    pub window_display_ids: Vec<Option<u64>>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
+    pub language_phases: [LanguagePhase; 3],
+    pub symbol_phases: [LanguagePhase; 2],
+    pub structure_open_ms: Option<f64>,
+    #[serde(skip)]
+    pending_symbol_results: Vec<(Target, f64, LanguagePhaseKind)>,
+    pub signature_show_ms: Vec<f64>,
+    pub usage_apply_ms: Vec<f64>,
+    pub usage_response_ms: Vec<f64>,
+    pub hover_not_run_reason: Option<String>,
+    pub hover_show_ms: Option<f64>,
+    pub hover_show_large_ms: Option<f64>,
+    pub hover_sweep_frames: Vec<f64>,
+    pub hover_sweep_points: usize,
+    #[serde(skip)]
+    pub language_phase: Option<LanguagePhaseKind>,
+    #[serde(skip)]
+    pub signature_panel_visible: bool,
+    #[serde(skip)]
+    pub hover_sweep: bool,
+    #[serde(skip)]
+    pub hover_sweep_started: f64,
+    #[serde(skip)]
+    pub hover_sweep_last_point: f64,
+    #[serde(skip)]
+    hover_sweep_last_draw: f64,
+    #[serde(skip)]
+    pending_language: Vec<PendingLanguage>,
     pub caret_phases: [CaretPhase; 3],
     pub find_phases: [FindPhase; 3],
     pub replace_all: Option<ReplaceTiming>,
@@ -297,6 +767,141 @@ pub struct WorkProfile {
     pub wall_ms: f64,
     pub cpu_ms: f64,
 }
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    fn paint(m: &mut Measurement, revision: u64, count: usize, visible: bool) {
+        m.edit_painted(Target::Document(1, 1, 0), 3.);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(revision),
+                item_count: count,
+                visible,
+                documentation: None,
+            },
+            3.,
+        );
+        m.submitted(2., 4., None, None);
+    }
+    fn stroke(phase: usize) -> Measurement {
+        let mut m = Measurement::default();
+        m.completion_phase = Some(phase);
+        m.completion_expected = Some((7, 2));
+        m.edited(1., Target::Document(1, 1, 0));
+        m
+    }
+    #[test]
+    fn completion_phase_records_item_count_and_visibility() {
+        let mut m = stroke(0);
+        paint(&mut m, 1, 1234, true);
+        assert_eq!(m.completion_phases[0].item_count, 1234);
+        assert_eq!(m.completion_phases[0].popup_visible_frames, 1);
+        assert_eq!(m.completion_phases[0].samples[0].ms, 3.);
+        m.completion_expected = Some((7, 3));
+        m.edited(1., Target::Document(1, 1, 0));
+        paint(&mut m, 2, 1200, false);
+        assert_eq!(m.completion_phases[0].item_count, 1200);
+        assert_eq!(m.completion_phases[0].popup_visible_frames, 1);
+        assert_eq!(m.completion_phases[0].samples.len(), 2);
+        assert!(!m.finish_completion_phase(0));
+    }
+    #[test]
+    fn completion_samples_do_not_enter_the_document_bucket() {
+        for phase in 0..2 {
+            let mut m = stroke(phase);
+            paint(&mut m, 2, 1000, true);
+            assert_eq!(m.completion_phases[phase].samples.len(), 1);
+            assert!(m.keystroke_samples.is_empty());
+            assert!(m.completion_phases[1 - phase].samples.is_empty());
+        }
+    }
+    #[test]
+    fn filter_samples_carry_their_query_revision() {
+        let mut m = stroke(1);
+        paint(&mut m, 1, 1000, true);
+        assert!(m.completion_phases[1].samples.is_empty());
+        paint(&mut m, 3, 1000, true);
+        assert!(m.completion_phases[1].samples.is_empty());
+        paint(&mut m, 2, 1000, true);
+        let samples = &m.completion_phases[1].samples;
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].revision, 2);
+        assert_eq!(samples[0].ms, 3.);
+        paint(&mut m, 2, 1000, true);
+        assert_eq!(m.completion_phases[1].samples.len(), 1);
+    }
+    #[test]
+    fn a_completed_filter_phase_requires_unique_revisions_within_the_deadline() {
+        let mut m = Measurement::default();
+        m.completion_phases[1] = CompletionPhase {
+            item_count: 1000,
+            popup_visible_frames: 100,
+            expected_revisions: (1..=100).collect(),
+            samples: (1..=100)
+                .map(|revision| CompletionSample {
+                    revision,
+                    ms: 1000.,
+                })
+                .collect(),
+            complete: false,
+        };
+        assert!(m.finish_completion_phase(1));
+        m.completion_phases[1].samples[99].ms = 1000.001;
+        assert!(!m.finish_completion_phase(1));
+        m.completion_phases[1].samples[99].ms = 1.;
+        m.completion_phases[1].samples[99].revision = 99;
+        m.completion_phases[1].expected_revisions[99] = 99;
+        assert!(!m.finish_completion_phase(1));
+    }
+    #[test]
+    fn completion_samples_require_document_paint_and_its_submission() {
+        let mut m = stroke(0);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 1000,
+                visible: true,
+                documentation: None,
+            },
+            3.,
+        );
+        m.submitted(2., 4., None, None);
+        assert!(m.completion_phases[0].samples.is_empty());
+        paint(&mut m, 2, 1000, true);
+        assert_eq!(m.completion_phases[0].samples.len(), 1);
+    }
+    #[test]
+    fn completion_informational_times_end_at_their_own_submission() {
+        let mut m = Measurement::default();
+        m.completion_request(7, 1.);
+        m.completion_reply(7, 2.);
+        m.completion_resolve_requested((7, 0), 2.);
+        m.completion_resolved((7, 0), 3.);
+        m.completion_accepted(Target::Document(1, 1, 0), 1.);
+        assert_eq!(m.completion_response_ms, [1.]);
+        assert_eq!(m.completion_resolve_ms, [1.]);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 1000,
+                visible: true,
+                documentation: Some((7, 0)),
+            },
+            4.,
+        );
+        assert!(m.completion_show_ms.is_empty());
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.completion_show_ms, [3.]);
+        assert_eq!(m.completion_doc_show_ms, [2.]);
+        assert_eq!(m.completion_accept_ms, [4.]);
+    }
+}
 impl Measurement {
     #[cfg(test)]
     pub(crate) fn staged_inputs(&self) -> (usize, usize) {
@@ -310,6 +915,54 @@ impl Measurement {
     }
     pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
         let target = target.into();
+        if self.snippet.is_some() && matches!(target, Target::Document(..)) {
+            return;
+        }
+        if let Some(phase) = self.completion_phase {
+            if matches!(target, Target::Document(..))
+                && let Some((list, revision)) = self.completion_expected
+            {
+                if let Some(key) = self
+                    .completion_keys
+                    .iter_mut()
+                    .find(|key| key.start == start)
+                {
+                    key.target = target;
+                } else {
+                    self.completion_phases[phase]
+                        .expected_revisions
+                        .push(revision);
+                    self.completion_keys.push(CompletionKey {
+                        start,
+                        target,
+                        phase,
+                        list,
+                        revision,
+                        painted: Vec::new(),
+                    });
+                }
+            }
+            return;
+        }
+        if let Some(phase @ (LanguagePhaseKind::Structure | LanguagePhaseKind::Symbol)) =
+            self.language_phase
+        {
+            if !matches!(target, Target::LineInput { .. }) {
+                return;
+            }
+            if let Some(entry) = self
+                .pending_symbol_results
+                .iter_mut()
+                .find(|(_, at, _)| *at == start)
+            {
+                entry.0 = target;
+            } else {
+                self.pending_symbol_results.push((target, start, phase));
+            }
+            if phase == LanguagePhaseKind::Structure {
+                return;
+            }
+        }
         let phase = matches!(target, Target::LineInput { .. })
             .then_some(self.picker_phase)
             .flatten();
@@ -361,12 +1014,24 @@ impl Measurement {
                     (Some(FindPhaseKind::Editor), Target::Document(..)) => Some(2),
                     _ => None,
                 },
+                language_phase: (matches!(target, Target::Document(..))
+                    || (matches!(target, Target::LineInput { .. })
+                        && self.language_phase == Some(LanguagePhaseKind::Symbol)))
+                .then_some(self.language_phase)
+                .flatten()
+                .map(LanguagePhaseKind::index),
+                visible_paints: Vec::new(),
                 painted: Vec::new(),
             });
         }
     }
     pub fn edit_painted(&mut self, target: impl Into<Target>, at: f64) {
         let target = target.into();
+        for key in &mut self.completion_keys {
+            if key.target == target && key.start <= at {
+                key.painted.push(at);
+            }
+        }
         for key in &mut self.pending_keys {
             if key.target.painted_by(target) && key.start <= at {
                 key.painted.push(at);
@@ -374,7 +1039,7 @@ impl Measurement {
         }
     }
     pub fn has_pending_results(&self) -> bool {
-        !self.pending_results.is_empty()
+        !self.pending_results.is_empty() || !self.pending_symbol_results.is_empty()
     }
     pub fn find_results_applied(&mut self, target: Target, at: f64, matches: usize) {
         self.find_match_count = matches;
@@ -406,6 +1071,15 @@ impl Measurement {
         });
     }
     pub fn results_applied(&mut self, target: Target, at: f64) {
+        self.pending_symbol_results
+            .retain(|(pending, start, phase)| {
+                if *pending == target {
+                    self.symbol_phases[phase.index() - 3]
+                        .result_samples
+                        .push(at - start);
+                }
+                !pending.painted_by(target)
+            });
         self.pending_results.retain(|(pending, start)| {
             if *pending == target {
                 let elapsed = at - start;
@@ -448,6 +1122,11 @@ impl Measurement {
         signal: Option<f64>,
         refresh: Option<f64>,
     ) {
+        if self.snippet.is_some() {
+            self.snippet_submitted(draw_start, submitted);
+        } else {
+            self.completion_submitted(draw_start, submitted);
+        }
         self.pending_keys.retain_mut(|key| {
             if key
                 .painted
@@ -455,7 +1134,22 @@ impl Measurement {
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
                 let elapsed = submitted - key.start;
-                if let Some(phase) = key.find_phase {
+                if let Some(phase) = key.language_phase {
+                    let record = if phase < 3 {
+                        &mut self.language_phases[phase]
+                    } else {
+                        &mut self.symbol_phases[phase - 3]
+                    };
+                    record.samples.push(elapsed);
+                    if phase == 0
+                        && key
+                            .visible_paints
+                            .iter()
+                            .any(|at| *at >= draw_start && *at <= submitted)
+                    {
+                        record.popup_visible_frames += 1;
+                    }
+                } else if let Some(phase) = key.find_phase {
                     self.find_phases[phase].keystroke_samples.push(elapsed);
                     self.find_phases[phase].match_count = self.find_phases[phase]
                         .match_count
@@ -483,6 +1177,10 @@ impl Measurement {
                 true
             }
         });
+        if self.hover_sweep && draw_start >= self.hover_sweep_started {
+            self.hover_sweep_frames.push(submitted - draw_start);
+            self.hover_sweep_last_draw = draw_start;
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -867,5 +1565,147 @@ mod caret_tests {
             serde_json::json!([4., 4.])
         );
         assert_eq!(record["caret_phases"][2]["selection_count"], 1000);
+    }
+}
+
+impl Measurement {
+    pub fn hover_sweep_complete(&self) -> bool {
+        self.hover_sweep_points >= 200
+            && self.hover_sweep_frames.len() >= 200
+            && self.hover_sweep_last_draw >= self.hover_sweep_last_point
+    }
+    pub fn language_answer(
+        &mut self,
+        feature: LanguageFeature,
+        ticket: super::requests::Ticket,
+        received: f64,
+    ) {
+        self.pending_language.retain(|p| p.feature != feature);
+        self.pending_language.push(PendingLanguage {
+            feature,
+            ticket,
+            received,
+        });
+    }
+    pub fn language_usage_answer(&mut self, identifier: usize, ranges: usize, requests: u64) {
+        let record = &mut self.language_phases[1];
+        let count = &mut record.range_counts[identifier];
+        *count = if *count == 0 {
+            ranges
+        } else {
+            (*count).min(ranges)
+        };
+        record.request_count = requests;
+    }
+    pub fn language_painted(
+        &mut self,
+        current: Option<&super::requests::Current>,
+        signature: bool,
+        usages: bool,
+        hover: bool,
+        at: f64,
+    ) {
+        self.signature_panel_visible = signature;
+        if signature {
+            for key in &mut self.pending_keys {
+                if key.language_phase == Some(0) {
+                    key.visible_paints.push(at);
+                }
+            }
+        }
+        for pending in std::mem::take(&mut self.pending_language) {
+            if !current.is_some_and(|c| {
+                c.session == pending.ticket.session
+                    && c.generation == Some(pending.ticket.generation)
+                    && c.document == pending.ticket.document
+                    && c.version == pending.ticket.version
+            }) {
+                continue;
+            }
+            let visible = match pending.feature {
+                LanguageFeature::Signature => signature,
+                LanguageFeature::Usage => usages,
+                _ => hover,
+            };
+            if !visible {
+                self.pending_language.push(pending);
+                continue;
+            }
+            let elapsed = at - pending.received;
+            match pending.feature {
+                LanguageFeature::Signature => self.signature_show_ms.push(elapsed),
+                LanguageFeature::Usage => self.usage_apply_ms.push(elapsed),
+                LanguageFeature::Hover => self.hover_show_ms = Some(elapsed),
+                LanguageFeature::HoverLarge => self.hover_show_large_ms = Some(elapsed),
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    fn sample(m: &mut Measurement, phase: LanguagePhaseKind, visible: bool) {
+        m.language_phase = Some(phase);
+        m.edited(1., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 2.);
+        m.language_painted(None, visible, false, false, 2.5);
+        m.submitted(1.5, 3., None, None);
+    }
+    #[test]
+    fn hover_sweep_uses_only_its_own_submitted_frames_and_finishes_after_its_last_point() {
+        let mut m = Measurement::default();
+        m.hover_sweep = true;
+        m.hover_sweep_started = 2.;
+        m.hover_sweep_points = 200;
+        m.hover_sweep_last_point = 4.;
+        m.submitted(1., 1.5, None, None);
+        assert!(
+            m.hover_sweep_frames.is_empty(),
+            "a buffered pre-sweep frame is outside this phase"
+        );
+        for _ in 0..200 {
+            m.submitted(3., 3.5, None, None);
+        }
+        assert!(
+            !m.hover_sweep_complete(),
+            "the last pointer input has no submitted frame yet"
+        );
+        m.submitted(4.1, 4.5, None, None);
+        assert!(m.hover_sweep_complete());
+    }
+    #[test]
+    fn signature_phase_records_how_often_the_popup_was_showing() {
+        let mut m = Measurement::default();
+        sample(&mut m, LanguagePhaseKind::Signature, true);
+        sample(&mut m, LanguagePhaseKind::Signature, false);
+        assert_eq!(m.language_phases[0].samples, [2., 2.]);
+        assert_eq!(m.language_phases[0].popup_visible_frames, 1);
+    }
+    #[test]
+    fn usage_phase_records_its_range_counts_and_request_count() {
+        let mut m = Measurement::default();
+        sample(&mut m, LanguagePhaseKind::Usage, false);
+        m.language_usage_answer(0, 1500, 1);
+        m.language_usage_answer(1, 1200, 2);
+        m.language_usage_answer(0, 1400, 3);
+        assert_eq!(m.language_phases[1].range_counts, [1400, 1200]);
+        assert_eq!(m.language_phases[1].request_count, 3);
+        assert_eq!(
+            serde_json::to_value(&m).unwrap()["language_phases"][1]["samples"],
+            serde_json::json!([2.])
+        );
+    }
+    #[test]
+    fn language_samples_do_not_enter_the_document_keystroke_bucket() {
+        let mut m = Measurement::default();
+        for phase in [
+            LanguagePhaseKind::Signature,
+            LanguagePhaseKind::Usage,
+            LanguagePhaseKind::Kept,
+        ] {
+            sample(&mut m, phase, true);
+        }
+        assert!(m.keystroke_samples.is_empty());
+        assert!(m.language_phases.iter().all(|p| p.samples == [2.]));
     }
 }

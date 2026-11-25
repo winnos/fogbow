@@ -163,11 +163,16 @@ pub const MENUS: &[Menu] = &[
             A(Forward),
             S,
             A(GoToDefinition),
+            A(GoToTypeDefinition),
+            A(GoToImplementation),
             S,
             A(GoToFile),
             A(GoToLine),
+            A(FileStructure),
+            A(GoToSymbol),
             A(RecentFiles),
             A(NextProblem),
+            A(PreviousProblem),
         ],
     },
     Menu {
@@ -283,10 +288,15 @@ mod tests {
                 Back,
                 Forward,
                 GoToDefinition,
+                GoToTypeDefinition,
+                GoToImplementation,
                 GoToFile,
                 GoToLine,
+                FileStructure,
+                GoToSymbol,
                 RecentFiles,
                 NextProblem,
+                PreviousProblem,
                 KeyboardShortcuts
             ]
         );

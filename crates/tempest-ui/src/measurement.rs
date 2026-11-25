@@ -74,6 +74,7 @@ fn profiled_with_frame(
             inner,
             scopes,
             frame_scope,
+            language: None,
         }
         .into_any()
     } else {
@@ -84,6 +85,7 @@ struct Profiled {
     inner: gpui::AnyElement,
     scopes: [&'static str; 3],
     frame_scope: Option<&'static str>,
+    language: Option<LanguagePaint>,
 }
 impl gpui::IntoElement for Profiled {
     type Element = Self;
@@ -135,6 +137,32 @@ impl gpui::Element for Profiled {
     ) {
         let _span = WorkSpan::new(self.scopes[2]);
         self.inner.paint(window, cx);
+        if let Some(frame) = &self.language {
+            record(|m| {
+                m.language_painted(
+                    frame.current.as_ref(),
+                    frame.signature,
+                    frame.usages,
+                    frame.hover,
+                    now(),
+                );
+                if let Some((paint, bounds, documentation_bounds, snippet)) = &frame.completion {
+                    let mut paint = paint.clone();
+                    paint.visible = paint.visible
+                        && bounds.get().width > 0.
+                        && bounds.get().height > 0.
+                        && paint.item_count > 0;
+                    if !paint.visible || documentation_bounds.get().width <= 0. {
+                        paint.documentation = None;
+                    }
+                    if let Some(stamp) = snippet {
+                        m.snippet_painted(stamp, now());
+                    } else if m.snippet.is_none() {
+                        m.completion_painted(paint, now());
+                    }
+                }
+            });
+        }
         drop(frame_span.take());
     }
 }
@@ -145,6 +173,7 @@ struct Session {
     detailed: bool,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
+static SNIPPET_MEASUREMENT: OnceLock<bool> = OnceLock::new();
 #[cfg(test)]
 thread_local! { static TEST_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) }; }
 fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
@@ -161,6 +190,8 @@ fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
         .map(|s| f.take().unwrap()(s))
 }
 pub fn init(_entry: Instant) {
+    SNIPPET_MEASUREMENT
+        .get_or_init(|| std::env::var("TEMPEST_PERF_COMPLETION_PHASE").as_deref() == Ok("snippet"));
     let enabled = std::env::var("TEMPEST_MEASURE").as_deref() == Ok("1");
     if enabled {
         log::set_logger(&DiagnosticLogger).expect("measurement logger");
@@ -287,6 +318,7 @@ struct SubmissionJournal {
     collector: gpui::profiler::FrameTimingCollector,
     drawn: Option<gpui::profiler::FrameTiming>,
     window_id: gpui::WindowId,
+    _display_observer: gpui::Subscription,
 }
 impl gpui::Global for SubmissionJournal {}
 pub fn collect(cx: &mut App) {
@@ -334,10 +366,20 @@ pub fn start(window: &mut Window, cx: &mut App) {
         return;
     }
     gpui::profiler::set_trace_enabled(true);
+    let record_display = |window: &mut Window, cx: &mut App| {
+        let id = window.display(cx).map(|display| u64::from(display.id()));
+        record(|m| {
+            if m.window_display_ids.last() != Some(&id) {
+                m.window_display_ids.push(id);
+            }
+        });
+    };
+    record_display(window, cx);
     cx.set_global(SubmissionJournal {
         collector: gpui::profiler::FrameTimingCollector::new(),
         drawn: None,
         window_id: window.window_handle().window_id(),
+        _display_observer: window.observe_window_display(record_display),
     });
     window
         .spawn(cx, async move |cx| {
@@ -434,7 +476,7 @@ pub fn report() {
 #[cfg(test)]
 mod tests {
     use super::{Session, TEST_SESSION, record};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use std::{sync::Mutex, time::Instant};
     struct SessionGuard;
     impl SessionGuard {
@@ -453,6 +495,60 @@ mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+    #[gpui::test]
+    fn a_language_phase_caret_key_closes_its_sample_on_the_submitted_frame(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::state::measurement::LanguagePhaseKind;
+        let _session = SessionGuard::new();
+        let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"ab\ncd\nef\n");
+        v.run_until_parked();
+        for (phase, index, key) in [
+            (LanguagePhaseKind::Signature, 0, "a"),
+            (LanguagePhaseKind::Usage, 1, "down"),
+            (LanguagePhaseKind::Kept, 2, "right"),
+        ] {
+            let head = |v: &VisualTestContext| {
+                owner.read_with(v, |view, _| {
+                    view.documents.active().unwrap().selections.selections[0].head
+                })
+            };
+            let moved_from = head(&v);
+            record(|m| m.language_phase = Some(phase));
+            let before = super::now();
+            v.simulate_keystrokes(key);
+            let after = super::now();
+            assert_ne!(head(&v), moved_from, "{key} reached the editor");
+            record(|m| {
+                m.submitted(before, after, None, None);
+                assert_eq!(
+                    m.language_phases[index].samples.len(),
+                    1,
+                    "{phase:?} key {key} has no sample after its submitted frame"
+                );
+            });
+        }
+    }
+    #[gpui::test]
+    fn completion_document_samples_follow_the_platform_input_and_frame_path(
+        cx: &mut TestAppContext,
+    ) {
+        let (_temp, _owner, mut visual) = crate::input::tests::setup(cx, b"a");
+        let _session = SessionGuard::new();
+        record(|m| {
+            m.completion_phase = Some(0);
+            m.completion_expected = Some((7, 2));
+        });
+        let before = super::now();
+        visual.simulate_keystrokes("d");
+        let after = super::now();
+        record(|m| {
+            assert!(m.completion_phases[0].samples.is_empty());
+            m.submitted(before, after, None, None);
+            assert_eq!(m.completion_phases[0].samples.len(), 1);
+            assert!(m.keystroke_samples.is_empty());
+        });
     }
     #[gpui::test]
     fn find_field_edit_records_a_keystroke_sample(cx: &mut TestAppContext) {
@@ -620,5 +716,244 @@ mod tests {
             assert_eq!(m.staged_inputs().1, 20, "navigation adds no edit samples");
         });
         super::report();
+    }
+}
+
+pub(crate) struct LanguagePaint {
+    pub completion: Option<CompletionFrame>,
+    pub current: Option<crate::state::requests::Current>,
+    pub signature: bool,
+    pub usages: bool,
+    pub hover: bool,
+}
+type CompletionFrame = (
+    crate::state::measurement::CompletionPaint,
+    std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    Option<crate::state::measurement::SnippetStamp>,
+);
+pub(crate) fn language_frame(element: impl IntoElement, frame: LanguagePaint) -> gpui::AnyElement {
+    use gpui::Element as _;
+    let inner = element.into_any_element();
+    if enabled() {
+        Profiled {
+            inner,
+            scopes: ["shell.layout", "shell.prepaint", "shell.paint"],
+            frame_scope: Some("shell.draw"),
+            language: Some(frame),
+        }
+        .into_any()
+    } else {
+        inner
+    }
+}
+pub struct LanguageState {
+    pub signature_showing: bool,
+    pub requests: u64,
+    pub range_count: usize,
+    pub answered: bool,
+    pub head: usize,
+    pub contains_other: bool,
+}
+pub enum HoverArrangement {
+    Ready,
+    Pointer(gpui::Point<gpui::Pixels>),
+    Unavailable,
+}
+pub enum HoverProbe {
+    Server,
+    Large,
+    Pointer(usize),
+}
+impl crate::foundation::Foundation {
+    pub(crate) fn record_language_caret_key(&self) {
+        use crate::state::measurement::LanguagePhaseKind;
+
+        // GPUI consumes these bindings before notifying key-down listeners.
+        record(|m| {
+            if matches!(
+                m.language_phase,
+                Some(LanguagePhaseKind::Usage | LanguagePhaseKind::Kept)
+            ) && let Some(doc) = self.documents.active()
+            {
+                m.edited(
+                    now(),
+                    (doc.id, doc.version, self.input.composition_generation),
+                );
+            }
+        });
+    }
+
+    pub(crate) fn completion_paint(&self, overlays: bool) -> CompletionFrame {
+        let doc = self.documents.active();
+        let list = doc.and_then(|doc| doc.completion.showing.as_ref());
+        let revision =
+            list.and_then(|list| record(|m| m.completion_ranked.get(&list.id).copied()).flatten());
+        let documentation =
+            self.completion_ui
+                .resolved_view
+                .as_ref()
+                .and_then(|(identity, answer)| {
+                    (list.is_some_and(|list| {
+                        list.id == identity.list
+                            && list
+                                .view
+                                .get(list.selected)
+                                .is_some_and(|row| row.item == identity.index)
+                    }) && (answer
+                        .detail
+                        .as_ref()
+                        .is_some_and(|detail| !detail.is_empty())
+                        || self
+                            .completion_ui
+                            .documentation
+                            .as_ref()
+                            .is_some_and(|document| !document.blocks.is_empty())))
+                    .then_some((identity.list, identity.index))
+                });
+        (
+            crate::state::measurement::CompletionPaint {
+                target: crate::state::measurement::Target::Document(
+                    doc.map_or(0, |doc| doc.id),
+                    doc.map_or(0, |doc| doc.version),
+                    self.input.composition_generation,
+                ),
+                list: list.map(|list| list.id),
+                revision,
+                item_count: list.map_or(0, |list| list.payload.len()),
+                visible: overlays && list.is_some_and(|list| !list.view.is_empty()),
+                documentation,
+            },
+            self.completion_ui.bounds.clone(),
+            self.completion_ui.documentation_bounds.clone(),
+            if SNIPPET_MEASUREMENT.get() == Some(&true) {
+                self.perf_snippet_probe().map(|probe| probe.stamp)
+            } else {
+                None
+            },
+        )
+    }
+    pub fn arrange_perf_snippet_seed(
+        &mut self,
+        caret: usize,
+        seed: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::SNIPPET_CARETS;
+        use gpui::EntityInputHandler as _;
+        use tempest_text::{Selection, SelectionSet};
+
+        self.focus_editor(window, cx);
+        self.select_at(caret, false, false, cx);
+        self.replace_text_in_range(None, &"\n".repeat(SNIPPET_CARETS), window, cx);
+        let doc = self
+            .documents
+            .get_mut(self.documents.active.unwrap())
+            .unwrap();
+        doc.selections = SelectionSet {
+            selections: (caret..caret + SNIPPET_CARETS)
+                .map(Selection::caret)
+                .collect(),
+        };
+        doc.selections.normalize();
+        self.notify_selection_changed(cx);
+        self.replace_text_in_range(None, seed, window, cx);
+    }
+
+    pub fn selected_completion_snippet_stops(&self, label: &str) -> Option<usize> {
+        let doc = self.documents.active()?;
+        let list = doc.completion.showing.as_ref()?;
+        let row = list.view.get(list.selected)?;
+        if list.payload[row.item as usize].label != label {
+            return None;
+        }
+        let crate::state::completion::ResolveState::Resolved(answer) =
+            list.resolve.get(&row.item)?
+        else {
+            return None;
+        };
+        let (text, is_snippet) = answer.text.as_ref()?;
+        if !is_snippet {
+            return Some(0);
+        }
+        let insertion = answer.edit_text.as_deref().unwrap_or(text);
+        Some(crate::state::snippet::parse(insertion).stops.len())
+    }
+
+    pub fn perf_snippet_probe(&self) -> Option<crate::state::measurement::SnippetProbe> {
+        use crate::state::measurement::{SnippetProbe, SnippetStamp};
+        let doc = self.documents.active()?;
+        let session = doc.snippet.as_ref()?;
+        let participants = doc.selections.selections.len();
+        if !session.mirror_complete(&doc.selections)
+            || !session.stops.iter().all(|stop| stop.len() == participants)
+        {
+            return None;
+        }
+        Some(SnippetProbe {
+            stamp: SnippetStamp {
+                document: doc.id,
+                version: doc.version,
+                selections: doc.selections.clone(),
+            },
+            participants,
+            stop_count: session.stops.len(),
+            stop: session.current,
+        })
+    }
+
+    pub fn completion_state(&self) -> Option<CompletionState> {
+        let doc = self.documents.active()?;
+        let list = doc.completion.showing.as_ref()?;
+        let resolved = list.view.get(list.selected).is_some_and(|row| {
+            matches!(
+                list.resolve.get(&row.item),
+                Some(crate::state::completion::ResolveState::Resolved(_))
+            )
+        });
+        Some(CompletionState {
+            list: list.id,
+            revision: list.query_revision,
+            item_count: list.payload.len(),
+            visible: !list.view.is_empty() && self.completion_ui.bounds.get().width > 0.,
+            resolved,
+        })
+    }
+    pub fn language_feature_state(&self, other: usize) -> Option<LanguageState> {
+        let doc = self.documents.active()?;
+        let head = doc.selections.selections[0].head;
+        Some(LanguageState {
+            signature_showing: self.signature.showing.is_some(),
+            requests: self.usage.requests,
+            range_count: doc.usages.ranges.len(),
+            answered: doc.usages.answered == doc.version && doc.usages.contains(head),
+            head,
+            contains_other: doc.usages.contains(other),
+        })
+    }
+}
+pub struct CompletionState {
+    pub list: u64,
+    pub revision: u64,
+    pub item_count: usize,
+    pub visible: bool,
+    pub resolved: bool,
+}
+
+#[cfg(test)]
+mod language_probe_tests {
+    use gpui::TestAppContext;
+    #[gpui::test]
+    fn pointer_probe_skips_blank_visible_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = crate::input::tests::setup(cx, b"\nfoo\n\nbar\n");
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                assert!(matches!(
+                    view.arrange_language_hover(super::HoverProbe::Pointer(0), window, cx),
+                    super::HoverArrangement::Pointer(_)
+                ))
+            })
+        });
     }
 }

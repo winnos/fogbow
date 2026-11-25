@@ -25,3 +25,9 @@ quick_open_results_p95 150 ms
 multi_caret_keystroke_p95 10 ms
 find_keystroke_p95 10 ms
 find_results_p95 50 ms
+signature_keystroke_p95 10 ms
+usage_keystroke_p95 10 ms
+symbol_keystroke_p95 10 ms
+structure_results_p95 150 ms
+completion_keystroke_p95 10 ms
+completion_filter_p95 50 ms

@@ -84,6 +84,19 @@ pub struct Foundation {
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
+    pub(crate) hover_documentation: crate::state::hover::Hover,
+    pub(crate) hover_request: Option<Task<()>>,
+    pub(crate) usage: crate::state::usages::Controller,
+    pub(crate) usage_request: Option<Task<()>>,
+    pub(crate) usage_timer: Option<Task<()>>,
+    pub(crate) signature: crate::state::signature::Signature,
+    pub(crate) completion_ui: crate::completion::Controller,
+    pub(crate) signature_request: Option<Task<()>>,
+    pub(crate) signature_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    pub(crate) signature_scroll: ScrollHandle,
+    pub(crate) hover_scroll: ScrollHandle,
+    pub(crate) hover_window_active: bool,
+    _hover_activation: Subscription,
     pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
     pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) definition_scene: crate::navigation::DefinitionScene,
@@ -96,6 +109,8 @@ pub struct Foundation {
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
+    pub(crate) lsp_epoch: u64,
+    pub(crate) lsp_restart_running: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
     pub(crate) lsp_status: crate::state::lsp::Status,
     pub(crate) lsp_attached: std::collections::HashMap<
@@ -111,6 +126,7 @@ pub struct Foundation {
     >,
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
+    pub(crate) problems: std::rc::Rc<std::cell::RefCell<crate::state::problems::Cache>>,
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
     pub(crate) tab_scroll: ScrollHandle,
     pub(crate) project_root: Option<PathBuf>,
@@ -146,6 +162,7 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut shell = Self {
+            problems: Default::default(),
             occurrences: None,
             config_directory: None,
             config_comment_paths: None,
@@ -156,7 +173,7 @@ impl Foundation {
             keymap_error: None,
             config_notes: Default::default(),
             focus: FocusState::default(),
-            input: Default::default(),
+            input: crate::input::EditorInput::new(cx.background_executor().now()),
             line_input: None,
             find: None,
             #[cfg(test)]
@@ -179,10 +196,25 @@ impl Foundation {
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
+            hover_documentation: Default::default(),
+            hover_request: None,
+            usage: Default::default(),
+            usage_request: None,
+            usage_timer: None,
+            signature: Default::default(),
+            completion_ui: Default::default(),
+            signature_request: None,
+            signature_cancel: None,
+            signature_scroll: ScrollHandle::new(),
+            hover_scroll: ScrollHandle::new(),
+            hover_window_active: window.is_window_active(),
+            _hover_activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             diagnostic_targets: Vec::new(),
             diagnostic_card_bounds: Default::default(),
             lsp_session: None,
             lsp_shutdown_started: false,
+            lsp_epoch: 0,
+            lsp_restart_running: false,
             lsp_status: Default::default(),
             lsp_attached: Default::default(),
             lsp_versions: Default::default(),
@@ -731,6 +763,12 @@ impl Foundation {
                     };
                     let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
                         "Line or line:column"
+                    } else if let Some(symbols) = &popup.symbols {
+                        match symbols.kind {
+                            crate::state::symbols::SymbolList::Structure => "Filter symbols",
+                            crate::state::symbols::SymbolList::Workspace => "Type a symbol name",
+                            crate::state::symbols::SymbolList::Targets => "Filter targets",
+                        }
                     } else if popup.files.as_ref().is_some_and(|files| files.recent) {
                         "Filter recent files"
                     } else if popup.files.is_some() {
@@ -970,7 +1008,7 @@ impl Foundation {
             can_undo: self
                 .documents
                 .active()
-                .is_some_and(|d| d.history.can_undo())
+                .is_some_and(|d| d.history.can_undo() || d.completion.pending.is_some())
                 || self.composition().is_some(),
             can_redo: self
                 .documents
@@ -993,6 +1031,8 @@ impl Foundation {
                 && self.documents.active().is_some_and(|doc| {
                     self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
                 }),
+            server_connected: self.language_server_ready(),
+            can_complete: self.completion_server_available(),
             large_file: self
                 .documents
                 .active()
@@ -1001,6 +1041,25 @@ impl Foundation {
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
         };
+        if let Some(connection) = &self.lsp_status.connection {
+            let capabilities = &connection.capabilities;
+            context.can_hover = capabilities.hover;
+            context.can_signature = capabilities.signature_help.is_some();
+            context.can_type_definition = capabilities.type_definition;
+            context.can_implementation = capabilities.implementation;
+            context.can_document_symbols = capabilities.document_symbol;
+            context.can_workspace_symbols = capabilities.workspace_symbol;
+        }
+        context.has_problems = self
+            .documents
+            .active()
+            .is_some_and(|doc| !doc.diagnostics.entries.is_empty());
+        context.server_restartable = self.server_trust().is_some()
+            && self.project_root.is_some()
+            && !self.quit_started
+            && !self.lsp_shutdown_started
+            && self.lsp_session.is_some()
+            && !self.lsp_restart_running;
         crate::state::find::line_action_context(&mut context, self.text_target());
         context
     }
@@ -1070,6 +1129,7 @@ impl Render for Foundation {
         self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
+        self.sync_language_features(window, cx);
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }
@@ -1088,14 +1148,39 @@ impl Render for Foundation {
             return specimen::render(a).into_any_element();
         }
         let context = self.action_context();
+        let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
+        let signature_panel = self.render_signature(a, window, cx);
+        let has_signature = signature_panel.is_some();
+        let caret_panels = self.render_caret_overlays(signature_panel, a, window, cx);
+        let hover_panel = self.render_diagnostic_hover(a, window, cx);
+        let language_paint = crate::measurement::LanguagePaint {
+            completion: measuring.then(|| self.completion_paint(caret_panels.is_some())),
+            current: self
+                .documents
+                .active()
+                .map(|doc| crate::state::requests::Current {
+                    session: self.lsp_epoch,
+                    generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+                    document: Some(doc.id),
+                    version: doc.version,
+                    anchor: crate::state::requests::Anchor::None,
+                }),
+            signature: has_signature,
+            usages: self
+                .documents
+                .active()
+                .is_some_and(|d| d.usages.version == d.version && !d.usages.ranges.is_empty()),
+            hover: hover_panel.is_some(),
+        };
         let element = div()
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
-            .map(|el| crate::editor_commands::register(el, &context, cx))
+            .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
+            .map(|el| crate::language::register(el, &context, cx))
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {
@@ -1309,11 +1394,22 @@ impl Render for Foundation {
                     }))
                 },
             )
-            .when(crate::measurement::enabled(), |el| {
+            .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
                     this.input.key_started = Some(start);
-                    crate::measurement::record(|m| m.input(start));
+                    let target = this
+                        .documents
+                        .active()
+                        .map(|d| (d.id, d.version, this.input.composition_generation));
+                    crate::measurement::record(|m| {
+                        m.input(start);
+                        if m.language_phase.is_some()
+                            && let Some(target) = target
+                        {
+                            m.edited(start, target);
+                        }
+                    });
                 }))
                 .capture_key_up(cx.listener(|this, _, _, _| {
                     // Release ends the input event; it starts no editor work.
@@ -1325,17 +1421,25 @@ impl Render for Foundation {
                     // An occluding child can stop hovering the parent while
                     // the pointer is still inside the diagnostic card.
                     let position = window.mouse_position();
-                    if this.diagnostic_hover.visible().is_some()
+                    if this.diagnostic_hover.shown()
                         && this
                             .diagnostic_card_bounds
                             .get()
                             .contains(position.x.into(), position.y.into())
                     {
-                        this.hover_diagnostic_at(position.x.into(), position.y.into(), cx);
+                        this.hover_at(position, window, cx);
+                        let id = this
+                            .tooltips
+                            .target_at(position.x.into(), position.y.into());
+                        this.hover_tooltip(id.as_deref(), cx);
                     } else {
-                        this.hover_diagnostic_at(f32::NEG_INFINITY, f32::NEG_INFINITY, cx);
+                        this.hover_at(
+                            point(length(f32::NEG_INFINITY), length(f32::NEG_INFINITY)),
+                            window,
+                            cx,
+                        );
+                        this.hover_tooltip(None, cx);
                     }
-                    this.hover_tooltip(None, cx);
                 }
             }))
             .on_mouse_down(
@@ -1374,7 +1478,7 @@ impl Render for Foundation {
                     return;
                 }
                 if this.popup.is_none() {
-                    this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                    this.hover_at(event.position, window, cx);
                 }
                 let id = this
                     .tooltips
@@ -1399,19 +1503,36 @@ impl Render for Foundation {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.tooltips.hide_on_input();
+                    if !this
+                        .diagnostic_card_bounds
+                        .get()
+                        .contains(event.position.x.into(), event.position.y.into())
+                    {
+                        this.diagnostic_hover.hide();
+                    }
                     cx.notify();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.tooltips.hide_on_input();
+                    if !this
+                        .diagnostic_card_bounds
+                        .get()
+                        .contains(event.position.x.into(), event.position.y.into())
+                    {
+                        this.diagnostic_hover.hide();
+                    }
                     cx.notify();
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.drain_pending_accept(cx);
+                let hover_was_shown =
+                    this.diagnostic_hover_visible() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();
@@ -1429,6 +1550,25 @@ impl Render for Foundation {
                     ) {
                         this.respond_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.completion_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.composition().is_none()
+                    && hover_was_shown
+                {
+                    this.close_signature();
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.composition().is_none()
+                    && this.end_snippet(cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -1465,7 +1605,7 @@ impl Render for Foundation {
             .font_family(a.ui_family())
             .text_size(length(a.scales.typography.ui_md.size))
             .line_height(length(a.scales.typography.ui_md.line))
-            .when(crate::measurement::enabled(), |el| {
+            .when(measuring, |el| {
                 el.child(crate::measurement::input_observer())
             })
             .when(crate::ime::logging(), |el| {
@@ -1517,6 +1657,8 @@ impl Render for Foundation {
                             .child(
                                 div()
                                     .id("editor-region")
+                                    .debug_selector(|| "editor-region".into())
+                                    .relative()
                                     .flex_1()
                                     .min_h(length(a.scales.space.step_0))
                                     .overflow_hidden()
@@ -1527,7 +1669,8 @@ impl Render for Foundation {
                                             && self.menu.is_none()
                                             && self.line_input.is_none(),
                                         cx,
-                                    )),
+                                    ))
+                                    .children(self.problem_widget(a, cx)),
                             ),
                     ),
             )
@@ -1582,7 +1725,8 @@ impl Render for Foundation {
             .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
-            .children(self.render_diagnostic_hover(a, cx))
+            .children(caret_panels)
+            .children(hover_panel)
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
             .when_some(
@@ -1597,11 +1741,7 @@ impl Render for Foundation {
                 }))
             })
             .into_any_element();
-        crate::measurement::profiled_frame(
-            element,
-            ["shell.layout", "shell.prepaint", "shell.paint"],
-            "shell.draw",
-        )
+        crate::measurement::language_frame(element, language_paint)
     }
 }
 

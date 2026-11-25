@@ -9,6 +9,7 @@ use crate::{
     state::{
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
+        snippet::VisibleSnippet,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -32,6 +33,88 @@ pub(crate) struct EditorElement {
     syntax: Arc<Vec<tempest_syntax::Span>>,
     diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
     find: Option<FindPaint>,
+    usages: UsagePaint,
+}
+struct UsagePaint {
+    marks: crate::state::usages::Usages,
+    preview: Option<tempest_text::AppliedTransaction>,
+}
+impl UsagePaint {
+    fn visible(
+        &self,
+        bytes: std::ops::Range<usize>,
+    ) -> Arc<Vec<(std::ops::Range<usize>, tempest_lsp::highlight::Kind)>> {
+        let mut source = bytes.clone();
+        if let Some(record) = &self.preview {
+            for edit in record.edits.iter().rev() {
+                let inverse = |byte: usize, end: bool| {
+                    if byte < edit.new_range.start {
+                        byte
+                    } else if byte <= edit.new_range.end {
+                        if end {
+                            edit.old_range.end
+                        } else {
+                            edit.old_range.start
+                        }
+                    } else {
+                        byte - edit.new_range.len() + edit.old_range.len()
+                    }
+                };
+                source = inverse(source.start, false)..inverse(source.end, true);
+            }
+        }
+        let mut marks = crate::state::usages::Usages {
+            ranges: Arc::new(self.marks.intersecting(source)),
+            ..Default::default()
+        };
+        if let Some(record) = &self.preview {
+            marks.edited(std::slice::from_ref(record), marks.version);
+        }
+        Arc::new(
+            marks
+                .ranges
+                .iter()
+                .filter(|(r, _)| {
+                    #[cfg(test)]
+                    crate::state::usages::MARK_VISITS.with(|n| n.set(n.get() + 1));
+                    r.start < bytes.end && r.end > bytes.start
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+}
+#[cfg(test)]
+thread_local! { pub(crate) static USAGE_ROW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+fn usage_row_ranges<'a>(
+    ranges: &'a [(std::ops::Range<usize>, tempest_lsp::highlight::Kind)],
+    rows: &'a [Row],
+    buffer: &'a Buffer,
+) -> impl Iterator<
+    Item = (
+        &'a std::ops::Range<usize>,
+        tempest_lsp::highlight::Kind,
+        &'a Row,
+    ),
+> {
+    let mut first = 0;
+    ranges.iter().flat_map(move |(range, kind)| {
+        // Starts are ordered; ends may be nested. Advance rows by each start,
+        // then visit only the rows the range actually intersects.
+        while first < rows.len() && buffer.line_to_byte(rows[first].index + 1) <= range.start {
+            #[cfg(test)]
+            USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
+            first += 1;
+        }
+        rows[first..]
+            .iter()
+            .take_while(move |row| {
+                #[cfg(test)]
+                USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
+                row.start < range.end
+            })
+            .map(move |row| (range, *kind, row))
+    })
 }
 struct FindPaint {
     ranges: Arc<Vec<std::ops::Range<usize>>>,
@@ -142,6 +225,7 @@ impl Row {
 }
 pub(crate) struct Layout {
     rows: Vec<Row>,
+    snippet: VisibleSnippet,
     hitbox: Hitbox,
     gutter: f32,
     line_height: f32,
@@ -258,6 +342,7 @@ impl Foundation {
                 find_preview = Some(record.clone());
                 let mut preview = crate::state::diagnostics::Diagnostics {
                     entries: diagnostics,
+                    ..Default::default()
                 };
                 preview.edited(&[record]);
                 diagnostics = preview.entries;
@@ -282,6 +367,14 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
+            usages: UsagePaint {
+                marks: if doc.usages.version == doc.version {
+                    doc.usages.clone()
+                } else {
+                    Default::default()
+                },
+                preview: find_preview.clone(),
+            },
             find: self.find_open().then(|| FindPaint {
                 ranges: doc.find.ranges.clone(),
                 current: doc.find.current.clone(),
@@ -320,7 +413,7 @@ impl Foundation {
         }
     }
     pub fn scroll_editor(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.diagnostic_hover.hide();
+        self.diagnostic_hover.hide_on_scroll();
         if let Some(doc) = self.documents.active() {
             doc.viewport.borrow_mut().scroll_to(x, y);
             cx.notify();
@@ -464,6 +557,66 @@ fn diagnostic_code_runs(
     result
 }
 
+fn deprecated_code_runs(
+    text: &str,
+    source: std::ops::Range<usize>,
+    tabs: &[(usize, usize)],
+    entries: &[crate::state::diagnostics::Diagnostic],
+    runs: Vec<TextRun>,
+    a: &ThemeAdapter,
+) -> Vec<TextRun> {
+    let mut ranges = Vec::new();
+    for d in entries.iter().filter(|d| d.deprecated) {
+        let start = d.range.start.max(source.start);
+        let end = d.range.end.min(source.end);
+        if start >= end {
+            continue;
+        }
+        let start = display_byte(start - source.start, tabs);
+        let end = display_byte(end - source.start, tabs);
+        let start = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .take_while(|i| *i <= start)
+            .last()
+            .unwrap_or(0);
+        let end = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .find(|i| *i >= end)
+            .unwrap_or(text.len());
+        ranges.push(start..end);
+    }
+    let mut boundaries: Vec<_> = ranges.iter().flat_map(|r| [r.start, r.end]).collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut result = Vec::new();
+    let mut offset = 0;
+    for run in runs {
+        let end = offset + run.len;
+        let mut cursor = offset;
+        for boundary in boundaries
+            [boundaries.partition_point(|b| *b <= offset)..boundaries.partition_point(|b| *b < end)]
+            .iter()
+            .copied()
+            .chain(std::iter::once(end))
+        {
+            let mut part = run.clone();
+            part.len = boundary - cursor;
+            if ranges.iter().any(|r| r.contains(&cursor)) {
+                part.strikethrough = Some(StrikethroughStyle {
+                    thickness: length(a.scales.metric.squiggle_thickness),
+                    color: Some(part.color),
+                });
+            }
+            result.push(part);
+            cursor = boundary;
+        }
+        offset = end;
+    }
+    result
+}
+
 fn shape_code(
     text: String,
     source: std::ops::Range<usize>,
@@ -475,10 +628,12 @@ fn shape_code(
 ) -> ShapedLine {
     #[cfg(test)]
     SHAPED_TEXT.with(|calls| calls.borrow_mut().push(text.len()));
+    let runs = diagnostic_code_runs(source.clone(), tabs, spans, diagnostics, a);
+    let runs = deprecated_code_runs(&text, source, tabs, diagnostics, runs, a);
     window.text_system().shape_line(
         text.into(),
         length(a.scales.typography.code_md.size),
-        &diagnostic_code_runs(source, tabs, spans, diagnostics, a),
+        &runs,
         None,
     )
 }
@@ -869,6 +1024,16 @@ impl Element for EditorElement {
         }
         let top = s.space.step_1;
         drop(v);
+        let snippet = rows
+            .first()
+            .zip(rows.last())
+            .and_then(|(first, last)| {
+                let doc = self.owner.read(cx).documents.get(self.document)?;
+                let session = doc.snippet.as_ref()?;
+                let bytes = first.start..last.start + last.len + 1;
+                Some(session.paint_ranges(bytes, self.usages.preview.as_ref()))
+            })
+            .unwrap_or_default();
         let coloured = self
             .owner
             .read(cx)
@@ -882,6 +1047,7 @@ impl Element for EditorElement {
         }
         Layout {
             rows,
+            snippet,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             gutter,
             line_height,
@@ -949,29 +1115,69 @@ impl Element for EditorElement {
                         let visible = visible_selections(&self.selections, bytes.clone());
                         let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
                         if let Some(find) = &find {
-                            for (ranges, ink) in [
-                                (find.scope.as_slice(), c.editor_find_scope),
-                                (find.ranges.as_slice(), c.editor_find_match),
-                            ] {
-                                for (range, row) in
-                                    find_row_ranges(ranges, &layout.rows, &self.buffer)
-                                {
-                                    if ink == c.editor_find_match
-                                        && find.current.as_ref() == Some(range)
-                                    {
-                                        continue;
-                                    }
-                                    if let Some(rect) = find_bounds(
-                                        range,
-                                        row,
-                                        &self.buffer,
-                                        &v,
-                                        layout,
-                                        bounds,
-                                        text_left,
-                                    ) {
-                                        window.paint_quad(fill(rect, color(ink)));
-                                    }
+                            for (range, row) in
+                                find_row_ranges(&find.scope, &layout.rows, &self.buffer)
+                            {
+                                if let Some(rect) = find_bounds(
+                                    range,
+                                    row,
+                                    &self.buffer,
+                                    &v,
+                                    layout,
+                                    bounds,
+                                    text_left,
+                                ) {
+                                    window.paint_quad(fill(rect, color(c.editor_find_scope)));
+                                }
+                            }
+                        }
+                        let usages = self.usages.visible(bytes.clone());
+                        for (range, kind, row) in
+                            usage_row_ranges(&usages, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                let ink = match kind {
+                                    tempest_lsp::highlight::Kind::Write => c.editor_usage_write,
+                                    _ => c.editor_usage_read,
+                                };
+                                window.paint_quad(quad(
+                                    rect,
+                                    length(s.radius.xs),
+                                    color(ink),
+                                    length(s.space.step_0),
+                                    color(ink),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        }
+                        for (range, row) in
+                            find_row_ranges(&layout.snippet.fills, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                window.paint_quad(fill(rect, color(c.editor_snippet_placeholder)));
+                            }
+                        }
+                        if let Some(find) = &find {
+                            for (range, row) in
+                                find_row_ranges(&find.ranges, &layout.rows, &self.buffer)
+                            {
+                                if find.current.as_ref() == Some(range) {
+                                    continue;
+                                }
+                                if let Some(rect) = find_bounds(
+                                    range,
+                                    row,
+                                    &self.buffer,
+                                    &v,
+                                    layout,
+                                    bounds,
+                                    text_left,
+                                ) {
+                                    window.paint_quad(fill(rect, color(c.editor_find_match)));
                                 }
                             }
                             if let Some(current) = &find.current {
@@ -1061,6 +1267,22 @@ impl Element for EditorElement {
                                         BorderStyle::Solid,
                                     ));
                                 }
+                            }
+                        }
+                        for (range, row) in
+                            find_row_ranges(&layout.snippet.active, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                window.paint_quad(
+                                    outline(
+                                        rect,
+                                        color(c.editor_snippet_placeholder_active),
+                                        BorderStyle::Solid,
+                                    )
+                                    .border_widths(length(s.border.hairline)),
+                                );
                             }
                         }
                         if let Some(find) = &find
@@ -1193,6 +1415,49 @@ impl Element for EditorElement {
                         )
                         .expect("gutter paint");
                 }
+                if let Some(doc) = self.owner.read(cx).documents.get(self.document)
+                    && let Some(buffer) = &doc.buffer
+                {
+                    let owner = self.owner.read(cx);
+                    let mut cache = owner.problems.borrow_mut();
+                    let marks = cache.marks(
+                        doc.id,
+                        &doc.diagnostics,
+                        buffer,
+                        (v.height - s.metric.scrollbar_inset * 2.).max(0.),
+                        s.metric.scrollbar_mark_height,
+                    );
+                    // Higher severities paint last, so they keep the pixels that marks share.
+                    use crate::state::diagnostics::Severity;
+                    for mark in [
+                        Severity::Hint,
+                        Severity::Info,
+                        Severity::Warning,
+                        Severity::Error,
+                    ]
+                    .into_iter()
+                    .flat_map(|severity| marks.iter().filter(move |m| m.severity == severity))
+                    {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                origin
+                                    + point(
+                                        length(
+                                            f32::from(bounds.size.width)
+                                                - s.metric.scrollbar_inset
+                                                - s.metric.scrollbar_mark_width,
+                                        ),
+                                        length(layout.top + s.metric.scrollbar_inset + mark.y),
+                                    ),
+                                size(
+                                    length(s.metric.scrollbar_mark_width),
+                                    length(s.metric.scrollbar_mark_height),
+                                ),
+                            ),
+                            color(mark.severity.color(c)),
+                        ));
+                    }
+                }
                 if v.hovered || v.scrolling {
                     let inset = s.metric.scrollbar_inset;
                     let thickness = s.metric.scrollbar_width - inset;
@@ -1287,7 +1552,7 @@ impl Element for EditorElement {
                     if this.dialog.is_some() || this.menu.is_some() {
                         return;
                     }
-                    this.diagnostic_hover.hide();
+                    this.diagnostic_hover.hide_on_scroll();
                     if let Some(doc) = this.documents.active() {
                         let mut v = doc.viewport.borrow_mut();
                         let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));
@@ -1329,6 +1594,18 @@ impl Element for EditorElement {
                 {
                     return;
                 }
+                let version = this.documents.active().unwrap().version;
+                let byte = if this.drain_pending_accept(cx) {
+                    this.documents
+                        .active()
+                        .unwrap()
+                        .completion
+                        .log
+                        .map_anchor(byte, version)
+                        .expect("completion drain retains its edit mapping")
+                } else {
+                    byte
+                };
                 this.focus_editor(window, cx);
                 if event.button == MouseButton::Right || event.modifiers.control {
                     this.request_editor_menu(byte, event.position, cx);
@@ -1402,6 +1679,72 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::{TestAppContext, VisualTestContext};
     use tempest_text::SelectionSet;
+    #[test]
+    fn usage_viewport_maps_only_nearby_marks_with_and_without_composition() {
+        use tempest_lsp::highlight::Kind;
+        use tempest_text::{Buffer, Change, Transaction};
+        let mut marks = crate::state::usages::Usages::default();
+        marks.replace(
+            (0..20_000)
+                .map(|i| (i * 4..i * 4 + 3, Kind::Read))
+                .collect(),
+        );
+        for composing in [true, false] {
+            let mut buffer = Buffer::new(&"foo ".repeat(20_000));
+            let mut selections = SelectionSet::caret(0);
+            let preview = composing.then(|| {
+                Transaction::new(
+                    vec![Change::new(0..0, "ế")],
+                    selections.clone(),
+                    selections.clone(),
+                )
+                .apply(&mut buffer, &mut selections)
+                .unwrap()
+            });
+            let paint = super::UsagePaint {
+                marks: marks.clone(),
+                preview,
+            };
+            crate::state::usages::MARK_VISITS.with(|n| n.set(0));
+            crate::state::usages::TREE_VISITS.with(|n| n.set(0));
+            let visible = paint.visible(79_960..79_980);
+            assert_eq!(visible.len(), if composing { 6 } else { 5 });
+            let visits = crate::state::usages::MARK_VISITS.with(|n| n.get());
+            assert!(
+                visits > 0 && visits <= 12,
+                "{visits} usage mark visits, composing={composing}"
+            );
+            // Every node popped from the index counts, leaves and inner nodes
+            // alike: two root-to-leaf boundaries of the 32 768-leaf tree, with
+            // their siblings, stay within 64, while a linear walk pops 20 000.
+            let examined = crate::state::usages::TREE_VISITS.with(|n| n.get());
+            assert!(
+                examined <= 64,
+                "{examined} marks examined by the index, composing={composing}"
+            );
+        }
+        marks.replace(vec![
+            (0..100, Kind::Read),
+            (10..15, Kind::Write),
+            (20..25, Kind::Text),
+        ]);
+        let paint = super::UsagePaint {
+            marks,
+            preview: None,
+        };
+        assert_eq!(*paint.visible(80..90), vec![(0..100, Kind::Read)]);
+        let mut marks = crate::state::usages::Usages::default();
+        let mut ranges = vec![(0..100_000, Kind::Read)];
+        ranges.extend((1..20_000).map(|i| (i * 4..i * 4 + 3, Kind::Write)));
+        marks.replace(ranges);
+        crate::state::usages::MARK_VISITS.with(|n| n.set(0));
+        let paint = super::UsagePaint {
+            marks,
+            preview: None,
+        };
+        assert_eq!(paint.visible(90_000..90_010).len(), 1);
+        assert_eq!(crate::state::usages::MARK_VISITS.with(|n| n.get()), 1);
+    }
     #[test]
     fn every_token_kind_has_a_theme_colour() {
         for appearance in [Appearance::Dark, Appearance::Light] {
@@ -1831,6 +2174,44 @@ mod selection_tests {
         });
     }
     #[gpui::test]
+    fn caret_stays_visible_across_real_stalls_before_paint(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        let (_t, o, mut v) = setup(cx, b"abcd\nabcd\nabcd");
+        let (pause, period) = v.update(|_, app| {
+            let motion = &app.global::<ThemeAdapter>().scales.motion;
+            (
+                Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
+                Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
+            )
+        });
+        o.update(&mut v, |view, cx| view.reset_caret(cx));
+        let start = Instant::now();
+        selections(
+            &o,
+            &mut v,
+            vec![
+                Selection::caret(6),
+                Selection::caret(1),
+                Selection::caret(11),
+            ],
+        );
+        for step in 0..=4 {
+            let offset = pause + period / 8 + (period / 4) * step;
+            std::thread::sleep(offset.saturating_sub(start.elapsed()));
+            o.update(&mut v, |_, cx| cx.notify());
+            v.run_until_parked();
+            let primary = quads(&mut v, |c| c.editor_caret);
+            let secondary = quads(&mut v, |c| c.editor_caret_secondary);
+            assert_eq!(
+                (primary.len(), secondary.len()),
+                (1, 2),
+                "caret quads after a real stall of {:?}",
+                start.elapsed()
+            );
+        }
+    }
+    #[gpui::test]
     fn secondary_selection_uses_its_own_token(cx: &mut TestAppContext) {
         let (_t, o, mut v) = setup(cx, b"abcd\nabcd");
         selections(
@@ -2012,6 +2393,121 @@ mod unnecessary_tests {
             store.entries[0].severity,
             crate::state::diagnostics::Severity::Error
         );
+    }
+}
+
+#[cfg(test)]
+mod deprecated_tests {
+    use super::{
+        Buffer, ThemeAdapter, code_runs, color, deprecated_code_runs, diagnostic_code_runs, length,
+    };
+    use crate::state::{diagnostics::Diagnostics, theme::Appearance};
+    use gpui::TestAppContext;
+
+    fn store(text: &str, start: usize, end: usize, tags: &[u32]) -> Diagnostics {
+        let mut store = Diagnostics::default();
+        let raw = serde_json::json!({"range":{"start":{"line":0,"character":start},"end":{"line":0,"character":end}},"severity":1,"tags":tags,"message":"deprecated"});
+        store.receive(
+            tempest_lsp::diagnostics::Batch {
+                server: tempest_lsp::lifecycle::ServerId(1),
+                uri: "file:///a.ts".into(),
+                version: None,
+                diagnostics: vec![serde_json::from_value(raw).unwrap()],
+            },
+            0,
+            0,
+            &Buffer::new(text),
+            tempest_lsp::lifecycle::Encoding::Utf8,
+        );
+        store
+    }
+
+    #[gpui::test]
+    fn deprecated_tag_strikes_through_only_its_range_and_keeps_its_severity_underline(
+        cx: &mut TestAppContext,
+    ) {
+        let (_t, owner, mut v) = crate::input::tests::setup(cx, b"abcd");
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            v.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+            owner.update(&mut v, |view, cx| {
+                view.documents.get_mut(1).unwrap().diagnostics = store("abcd", 1, 3, &[2]);
+                cx.notify();
+            });
+            v.run_until_parked();
+            v.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                owner.read_with(cx, |view, cx| {
+                    let entries = &view.documents.active().unwrap().diagnostics.entries;
+                    let runs = deprecated_code_runs(
+                        "abcd",
+                        0..4,
+                        &[],
+                        entries,
+                        diagnostic_code_runs(0..4, &[], &[], entries, a),
+                        a,
+                    );
+                    assert_eq!(
+                        runs.iter()
+                            .map(|r| (r.len, r.strikethrough.is_some()))
+                            .collect::<Vec<_>>(),
+                        [(1, false), (2, true), (1, false)]
+                    );
+                    assert_eq!(runs[1].strikethrough.unwrap().color, Some(runs[1].color));
+                    assert_eq!(
+                        runs[1].strikethrough.unwrap().thickness,
+                        length(a.scales.metric.squiggle_thickness)
+                    );
+                    assert!(window.painted_underlines().iter().any(|u| u.color
+                        == color(a.theme.color.diag_error)
+                        && u.wavy == true.into()));
+                    let area = view.input.bounds.unwrap().1;
+                    let glyph = view.input_range_bounds(1..3, area, window, cx).unwrap();
+                    let expected = window.pixel_snap_bounds(glyph).scale(window.scale_factor());
+                    let strikes: Vec<_> = window
+                        .painted_underlines()
+                        .into_iter()
+                        .filter(|u| {
+                            u.color == runs[1].color
+                                && u.wavy == false.into()
+                                && u.bounds.origin.x == expected.origin.x
+                                && u.bounds.size.width == expected.size.width
+                        })
+                        .collect();
+                    assert_eq!(
+                        strikes.len(),
+                        1,
+                        "the deprecated glyphs must actually paint their line-through"
+                    );
+                    assert!(strikes[0].bounds.origin.y > expected.origin.y);
+                    assert!(strikes[0].bounds.bottom() < expected.bottom());
+                });
+            });
+        }
+    }
+    #[test]
+    fn a_strikethrough_edge_never_splits_a_grapheme() {
+        let text = "a👩‍💻e\u{301}z";
+        let a = ThemeAdapter::new(Appearance::Dark);
+        for (start, end, expected) in [(5, 8, 1..12), (13, 15, 12..15)] {
+            let store = store(text, start, end, &[1, 2]);
+            let runs = deprecated_code_runs(
+                text,
+                0..text.len(),
+                &[],
+                &store.entries,
+                code_runs(0..text.len(), &[], &[], &a),
+                &a,
+            );
+            let mut offset = 0;
+            let mut struck = Vec::new();
+            for run in runs {
+                if run.strikethrough.is_some() {
+                    struck.push(offset..offset + run.len);
+                }
+                offset += run.len;
+            }
+            assert_eq!(struck, [expected]);
+        }
     }
 }
 

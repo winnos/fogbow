@@ -106,8 +106,7 @@ fn main() {
         .detach();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
+                window_bounds: Some(WindowBounds::Windowed(initial_window_bounds(
                     theme_adapter::capture_size(),
                     cx,
                 ))),
@@ -153,4 +152,50 @@ fn main() {
         .expect("open native foundation window");
         cx.activate(true);
     });
+}
+
+fn initial_window_bounds(size: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
+    align_window_origin(Bounds::centered(None, size, cx))
+}
+
+fn align_window_origin(mut bounds: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
+    // AppKit expands a fractional initial content rectangle to whole points.
+    bounds.origin.x = bounds.origin.x.floor();
+    bounds.origin.y = bounds.origin.y.floor();
+    bounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+    use tempest_ui::theme_adapter::length;
+
+    #[gpui::test]
+    fn centered_window_origins_use_whole_points_without_changing_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.read(|app| {
+            // Odd requested dimensions put the origin between whole points
+            // on GPUI's 1920 × 1080 headless display.
+            for (requested, x, y) in [
+                (theme_adapter::capture_size(), 240., 90.),
+                (size(length(1441.), length(899.)), 239., 90.),
+                (size(length(1440.), length(901.)), 240., 89.),
+            ] {
+                let bounds = initial_window_bounds(requested, app);
+                assert_eq!(bounds.origin, point(length(x), length(y)));
+                assert_eq!(bounds.size, requested);
+            }
+        });
+    }
+
+    #[test]
+    fn integer_window_origins_are_unchanged() {
+        let bounds = Bounds::new(
+            point(length(-4.), length(58.)),
+            theme_adapter::capture_size(),
+        );
+        assert_eq!(align_window_origin(bounds), bounds);
+    }
 }

@@ -39,6 +39,7 @@ impl<Key: AsRef<str>> Shortcut<Key> {
             "backspace" => "⌫".into(),
             "delete" => "⌦".into(),
             "escape" => "⎋".into(),
+            "space" => "Space".into(),
             "home" => "↖".into(),
             "end" => "↘".into(),
             key => key.to_uppercase(),
@@ -92,6 +93,16 @@ pub struct ActionContext {
     pub can_go_to_edit: bool,
     pub can_go_forward: bool,
     pub server_ready: bool,
+    pub server_connected: bool,
+    pub can_hover: bool,
+    pub can_signature: bool,
+    pub can_complete: bool,
+    pub can_type_definition: bool,
+    pub can_implementation: bool,
+    pub can_document_symbols: bool,
+    pub can_workspace_symbols: bool,
+    pub has_problems: bool,
+    pub server_restartable: bool,
     pub dirty_count: usize,
     pub tab_count: usize,
     pub project_visible: bool,
@@ -236,6 +247,33 @@ fn forward(c: &ActionContext) -> bool {
 }
 fn definition(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file
+}
+fn type_definition(c: &ActionContext) -> bool {
+    definition(c) && c.can_type_definition
+}
+fn structure(c: &ActionContext) -> bool {
+    active(c) && c.server_ready && !c.large_file && c.can_document_symbols
+}
+fn workspace_symbols(c: &ActionContext) -> bool {
+    c.server_connected && c.can_workspace_symbols
+}
+fn implementation(c: &ActionContext) -> bool {
+    definition(c) && c.can_implementation
+}
+fn signature_command(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_signature && c.selection_count == 1
+}
+fn completion_command(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_complete && !c.read_only && !c.large_file
+}
+fn hover_command(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
+}
+fn restart_server(c: &ActionContext) -> bool {
+    c.server_restartable
+}
+fn problems(c: &ActionContext) -> bool {
+    active(c) && c.has_problems
 }
 fn dirty(c: &ActionContext) -> bool {
     c.dirty_count > 0

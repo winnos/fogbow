@@ -22,6 +22,7 @@ pub struct ResponseError {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
+    Unsupported,
     Closed,
     Transport(String),
     Protocol(String),
@@ -92,7 +93,7 @@ impl State {
         }
         self.outgoing.send(outgoing).map_err(|_| Error::Closed)
     }
-    fn dispatch(&self, message: Value) -> Result<(), Error> {
+    fn dispatch(&self, mut message: Value) -> Result<(), Error> {
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err(Error::Protocol("expected JSON-RPC 2.0 object".into()));
         }
@@ -144,10 +145,13 @@ impl State {
                 .get("id")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| Error::Protocol("invalid response id".into()))?;
-            let result = match (message.get("result"), message.get("error")) {
-                (Some(result), None) => Ok(result.clone()),
-                (None, Some(error)) => Err(Error::Remote(
-                    serde_json::from_value(error.clone())
+            let result = match (
+                message.get("result").is_some(),
+                message.get("error").is_some(),
+            ) {
+                (true, false) => Ok(message.get_mut("result").unwrap().take()),
+                (false, true) => Err(Error::Remote(
+                    serde_json::from_value(message.get_mut("error").unwrap().take())
                         .map_err(|e| Error::Protocol(e.to_string()))?,
                 )),
                 _ => {
@@ -232,7 +236,11 @@ impl Router {
                     Ok(message) => message,
                     Err(error) => break Error::Protocol(error.to_string()),
                 };
-                record(&trace, Direction::Received, message.clone());
+                if trace.is_some() {
+                    #[cfg(test)]
+                    RECEIVED_TRACE_COPIES.with(|count| count.set(count.get() + 1));
+                    record(&trace, Direction::Received, message.clone());
+                }
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
@@ -342,6 +350,9 @@ fn record(trace: &Option<TraceSink>, direction: Direction, message: Value) {
         trace(TraceRecord::Message { direction, message });
     }
 }
+
+#[cfg(test)]
+thread_local! { static RECEIVED_TRACE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 mod tests;

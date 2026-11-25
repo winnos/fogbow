@@ -18,11 +18,73 @@ fn ready() -> ActionContext {
         can_go_to_edit: true,
         can_go_forward: true,
         server_ready: true,
+        server_connected: true,
+        can_hover: true,
+        can_signature: true,
+        can_complete: true,
+        can_type_definition: true,
+        can_implementation: true,
+        can_document_symbols: true,
+        can_workspace_symbols: true,
+        has_problems: true,
+        server_restartable: true,
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
         ..Default::default()
     }
+}
+
+#[test]
+fn show_hover_is_disabled_for_a_large_document_with_a_ready_server() {
+    let mut context = ready();
+    context.selection_count = 1;
+    assert!(ActionId::ShowHover.spec().enabled(&context, true));
+    context.large_file = true;
+    assert!(!ActionId::ShowHover.spec().enabled(&context, true));
+}
+#[test]
+fn language_fields_default_to_false_and_survive_the_line_input_override() {
+    let flags = |c: ActionContext| {
+        [
+            c.can_hover,
+            c.can_signature,
+            c.can_type_definition,
+            c.can_implementation,
+            c.can_document_symbols,
+            c.can_workspace_symbols,
+            c.has_problems,
+            c.server_restartable,
+        ]
+    };
+    assert_eq!(flags(ActionContext::default()), [false; 8]);
+    let mut context = ready();
+    super::super::find::line_action_context(&mut context, Some(&Default::default()));
+    assert_eq!(flags(context), [true; 8]);
+}
+
+#[test]
+fn restart_is_built_palette_only_and_uses_its_availability_field() {
+    let spec = ActionId::RestartLanguageServer.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ready();
+    assert!(spec.enabled(&context, true));
+    context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
+    for context in [
+        ActionContext {
+            popup_open: true,
+            ..ready()
+        },
+        ActionContext {
+            dialog_open: true,
+            ..ready()
+        },
+    ] {
+        assert!(!spec.enabled(&context, true));
+    }
+    assert!(!spec.enabled(&ready(), false));
 }
 
 #[test]
@@ -178,6 +240,9 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        TriggerCompletion,
+        NextProblem,
+        PreviousProblem,
         Replace,
         Find,
         FindNext,
@@ -262,11 +327,16 @@ fn enabled_rule_table() {
         GoToFile,
         RecentFiles,
         GoToLine,
+        FileStructure,
+        GoToSymbol,
         NextRecentTab,
         PreviousRecentTab,
         Back,
         Forward,
         GoToDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
+        RestartLanguageServer,
         ProjectMenu,
         Open,
         Expand,
@@ -301,6 +371,15 @@ fn enabled_rule_table() {
     .collect();
     let cases: Vec<(ActionContext, HashSet<ActionId>)> = vec![
         (ready(), live.clone()),
+        (
+            ActionContext {
+                can_complete: false,
+                ..ready()
+            },
+            live.difference(&[TriggerCompletion].into_iter().collect())
+                .copied()
+                .collect(),
+        ),
         (ActionContext::default(), always),
         (
             ActionContext {
@@ -316,6 +395,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     ReindentLines,
                     ToggleBlockComment,
                     ToggleComment,
@@ -351,6 +431,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     ReindentLines,
                     ToggleBlockComment,
                     ToggleComment,
@@ -418,8 +499,13 @@ fn enabled_rule_table() {
                     Copy,
                     Paste,
                     SelectAll,
+                    NextProblem,
+                    PreviousProblem,
                     GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
                     GoToLine,
+                    FileStructure,
                     ZoomIn,
                     ZoomOut,
                     ActualSize,
@@ -436,9 +522,19 @@ fn enabled_rule_table() {
                 large_file: true,
                 ..ready()
             },
-            live.difference(&[GoToDefinition].into_iter().collect())
-                .copied()
+            live.difference(
+                &[
+                    TriggerCompletion,
+                    GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
+                    FileStructure,
+                ]
+                .into_iter()
                 .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -488,9 +584,19 @@ fn enabled_rule_table() {
                 server_ready: false,
                 ..ready()
             },
-            live.difference(&[GoToDefinition].into_iter().collect())
-                .copied()
+            live.difference(
+                &[
+                    TriggerCompletion,
+                    GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
+                    FileStructure,
+                ]
+                .into_iter()
                 .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -537,7 +643,9 @@ fn enabled_rule_table() {
             .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
-        live
+        live.union(&HashSet::from([ShowHover, SignatureHelp]))
+            .copied()
+            .collect()
     );
     for (context, expected) in cases {
         for spec in ACTIONS {
@@ -702,12 +810,21 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Back,
         Forward,
         GoToDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
+        RestartLanguageServer,
+        ShowHover,
+        SignatureHelp,
+        TriggerCompletion,
         GoToFile,
         GoToLine,
+        FileStructure,
+        GoToSymbol,
         RecentFiles,
         NextRecentTab,
         PreviousRecentTab,
         NextProblem,
+        PreviousProblem,
         KeyboardShortcuts,
         ProjectMenu,
         RunConfigurations,

@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use support::{REAL_TOOL_TIMEOUT, real_tool_project, stub_project, stub_tool};
+use support::{REAL_TOOL_TIMEOUT, real_tool_project, script_tool as stub_tool, stub_project};
 use tempest_format::{
     Document, SaveOutcome, SaveRequest, Step, StepKind, StepOutcome, eslint_fix, prettier_format,
     run_on_save, start_on_save,

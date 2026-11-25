@@ -128,9 +128,14 @@ impl Foundation {
             {
                 let transaction = composition
                     .committed_transaction(doc.buffer.as_ref().expect("composition buffer"), false);
+                doc.completion.clear_note();
                 changed = doc
                     .apply(&transaction, EditKind::Isolated, now)
                     .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                if changed {
+                    self.signature
+                        .note(&composition.text, doc.selections.selections[0].head);
+                }
                 doc.viewport.borrow_mut().reveal_caret = true;
             }
         }
@@ -278,6 +283,7 @@ impl EntityInputHandler for Foundation {
         )
     }
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drain_pending_accept(cx);
         log(format_args!("unmark_text"));
         self.commit_composition();
         self.input.goal = None;
@@ -364,6 +370,11 @@ impl EntityInputHandler for Foundation {
             changed = doc
                 .apply(&transaction, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+            if changed {
+                self.signature.note(text, doc.selections.selections[0].head);
+                doc.completion
+                    .note(doc.id, &doc.selections, doc.buffer.as_ref());
+            }
             doc.pairs.inserted(&doc.selections, added);
             doc.viewport.borrow_mut().reveal_caret = true;
         }

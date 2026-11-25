@@ -10,6 +10,7 @@ tempest-lsp = { path = "../tempest-lsp" }
 tokio.workspace = true
 futures = "=0.3.34"
 fuzzy-matcher = "=0.3.7"
+markdown = "=1.0.0"
 tempest-text = { path = "../tempest-text" }
 libc = "=0.2.191"
 log = "=0.4.35"

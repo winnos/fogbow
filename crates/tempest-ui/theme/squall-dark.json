@@ -1,6 +1,12 @@
 {
   "appearance": "dark",
   "color": {
+    "editor.snippet-placeholder": "#2C2440",
+    "editor.snippet-placeholder-active": "#B79AF2",
+    "editor.usage-read": "#182628",
+    "editor.usage-write": "#1F3638",
+    "hover.code-background": "#171B23",
+    "hover.link": "#82BDF7",
     "surface.chrome": "#101319",
     "surface.editor": "#151920",
     "surface.raised": "#1C212A",

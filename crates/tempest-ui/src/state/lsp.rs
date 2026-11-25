@@ -8,9 +8,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tempest_lsp::{
+    completion, highlight, hover,
     lifecycle::{Connection, Encoding, Event as ServerEvent, Options, Server, ServerId, State},
+    locations,
     progress::Progress,
     rpc::{TraceRecord, TraceSink},
+    signature,
     sync::{Documents, uri_to_key},
 };
 use tempest_project::DocumentKey;
@@ -36,13 +39,386 @@ pub enum Command {
         generation: u64,
         reply: oneshot::Sender<Result<Option<DefinitionTarget>, tempest_lsp::rpc::Error>>,
     },
+    Request {
+        key: Option<DocumentKey>,
+        version: u64,
+        generation: u64,
+        query: Query,
+        reply: oneshot::Sender<Result<Answer, tempest_lsp::rpc::Error>>,
+    },
     Save(DocumentKey),
     Close(DocumentKey),
 }
+#[derive(Clone, Debug)]
 pub struct DefinitionTarget {
     pub key: DocumentKey,
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemIdentity {
+    pub list: u64,
+    pub index: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MainEdit {
+    Default { invalid: bool },
+    Range(std::ops::Range<usize>),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdditionalReason {
+    InvalidRange,
+    Overlap,
+    MainConflict,
+    Bounds,
+    Stale,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Additional {
+    Valid(Vec<(std::ops::Range<usize>, String)>),
+    Rejected(AdditionalReason),
+}
+#[derive(Clone, Debug)]
+pub struct ItemPayload {
+    pub label: String,
+    pub label_detail: Option<String>,
+    pub label_description: Option<String>,
+    pub kind: u32,
+    pub detail: Option<String>,
+    pub documentation: Option<hover::Markup>,
+    pub deprecated: bool,
+    pub preselect: bool,
+    pub sort_text: Option<String>,
+    pub filter_text: String,
+    pub insert: String,
+    pub snippet: bool,
+    pub edit_text: Option<String>,
+    pub raw: Arc<serde_json::Value>,
+}
+#[derive(Clone, Debug)]
+pub struct ItemRanges {
+    pub version: u64,
+    pub main: MainEdit,
+    pub additional: Additional,
+}
+#[derive(Clone, Debug)]
+pub struct ItemAnswer {
+    pub payload: ItemPayload,
+    pub ranges: ItemRanges,
+}
+#[derive(Clone, Debug)]
+pub struct CompletionAnswer {
+    pub version: u64,
+    pub items: Vec<ItemAnswer>,
+    pub incomplete: bool,
+    pub truncated: bool,
+}
+impl CompletionAnswer {
+    pub const LIMIT: usize = 20_000;
+    pub const PAYLOAD_LIMIT: usize = 8 * 1024 * 1024;
+}
+#[derive(Clone, Debug)]
+pub struct ResolvedAnswer {
+    pub version: u64,
+    pub identity: ItemIdentity,
+    pub text: Option<(String, bool)>,
+    pub detail: Option<String>,
+    pub documentation: Option<hover::Markup>,
+    pub edit_text: Option<String>,
+    pub edit_range: Option<std::ops::Range<usize>>,
+    pub additional: Additional,
+}
+
+struct EditConverter<'a> {
+    buffer: &'a Buffer,
+    encoding: Encoding,
+    boundaries: HashMap<usize, Vec<usize>>,
+}
+impl<'a> EditConverter<'a> {
+    fn new(buffer: &'a Buffer, encoding: Encoding) -> Self {
+        Self {
+            buffer,
+            encoding,
+            boundaries: HashMap::new(),
+        }
+    }
+    fn point(&mut self, point: tempest_lsp::sync::Position) -> Option<usize> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let line = self.buffer.line(point.line)?;
+        let byte = self.encoding.byte(self.buffer, point);
+        if self.encoding.position(self.buffer, byte) != point {
+            return None;
+        }
+        let start = self.buffer.line_to_byte(point.line);
+        let boundaries = self.boundaries.entry(point.line).or_insert_with(|| {
+            let text = line.to_string();
+            text.grapheme_indices(true)
+                .map(|(i, _)| start + i)
+                .chain(std::iter::once(start + text.len()))
+                .collect()
+        });
+        boundaries.binary_search(&byte).ok().map(|_| byte)
+    }
+    fn range(&mut self, range: tempest_lsp::sync::Range) -> Option<std::ops::Range<usize>> {
+        let start = self.point(range.start)?;
+        let end = self.point(range.end)?;
+        (start <= end).then_some(start..end)
+    }
+    fn additional(
+        &mut self,
+        edits: Vec<(tempest_lsp::sync::Range, String)>,
+        main: Option<&std::ops::Range<usize>>,
+    ) -> Additional {
+        if edits.len() > 64 || edits.iter().map(|(_, text)| text.len()).sum::<usize>() > 65_536 {
+            return Additional::Rejected(AdditionalReason::Bounds);
+        }
+        let mut converted = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            let Some(range) = self.range(range) else {
+                return Additional::Rejected(AdditionalReason::InvalidRange);
+            };
+            if main.is_some_and(|main| edits_conflict(&range, main)) {
+                return Additional::Rejected(AdditionalReason::MainConflict);
+            }
+            if converted
+                .iter()
+                .any(|(other, _)| edits_conflict(&range, other))
+            {
+                return Additional::Rejected(AdditionalReason::Overlap);
+            }
+            converted.push((range, text));
+        }
+        Additional::Valid(converted)
+    }
+}
+/// Insertions conflict at either endpoint; nonempty adjacent replacements do not.
+pub fn edits_conflict(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    if a.is_empty() || b.is_empty() {
+        a.start <= b.end && b.start <= a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
+}
+fn cut(text: &mut String, limit: usize) {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+fn cut_optional(text: &mut Option<String>, limit: usize) {
+    if let Some(text) = text {
+        cut(text, limit);
+    }
+}
+fn bound_display(item: &mut completion::Item) {
+    cut(&mut item.label, 512);
+    cut_optional(&mut item.filter_text, 512);
+    cut_optional(&mut item.label_detail, 512);
+    cut_optional(&mut item.label_description, 512);
+    cut_optional(&mut item.detail, 4096);
+    if let Some(doc) = &mut item.documentation {
+        cut(&mut doc.text, super::markdown::INPUT_LIMIT);
+    }
+}
+fn convert_completion(
+    buffer: &Buffer,
+    encoding: Encoding,
+    version: u64,
+    byte: usize,
+    list: completion::List,
+) -> CompletionAnswer {
+    let mut converter = EditConverter::new(buffer, encoding);
+    let mut answer = CompletionAnswer {
+        version,
+        items: Vec::new(),
+        incomplete: list.incomplete,
+        truncated: false,
+    };
+    let mut budget = 0;
+    let mut dropped = false;
+    for mut item in list.items {
+        if answer.items.len() == CompletionAnswer::LIMIT {
+            answer.truncated = true;
+            break;
+        }
+        if item.insert.len() > 65_536
+            || item
+                .edit
+                .as_ref()
+                .is_some_and(|(_, text)| text.len() > 65_536)
+        {
+            dropped = true;
+            answer.truncated = true;
+            continue;
+        }
+        bound_display(&mut item);
+        let main = item.edit.as_ref().and_then(|(range, _)| {
+            (range.start.line == range.end.line)
+                .then(|| converter.range(*range))
+                .flatten()
+                .filter(|range| range.start <= byte && byte <= range.end)
+        });
+        let additional = converter.additional(item.additional, main.as_ref());
+        let payload = ItemPayload {
+            filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
+            label: item.label,
+            label_detail: item.label_detail,
+            label_description: item.label_description,
+            kind: item.kind,
+            detail: item.detail,
+            documentation: item.documentation,
+            deprecated: item.deprecated,
+            preselect: item.preselect,
+            sort_text: item.sort_text,
+            insert: item.insert,
+            snippet: item.snippet,
+            edit_text: item.edit.as_ref().map(|(_, text)| text.clone()),
+            raw: item.raw,
+        };
+        let size = payload.label.len()
+            + payload.filter_text.len()
+            + payload.insert.len()
+            + payload.sort_text.as_ref().map_or(0, String::len)
+            + [
+                &payload.label_detail,
+                &payload.label_description,
+                &payload.detail,
+                &payload.edit_text,
+            ]
+            .into_iter()
+            .map(|s| s.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+            + payload
+                .documentation
+                .as_ref()
+                .map_or(0, |doc| doc.text.len())
+            + match &additional {
+                Additional::Valid(edits) => edits.iter().map(|(_, text)| text.len()).sum(),
+                _ => 0,
+            };
+        if budget + size > CompletionAnswer::PAYLOAD_LIMIT {
+            answer.truncated = true;
+            break;
+        }
+        budget += size;
+        answer.items.push(ItemAnswer {
+            payload,
+            ranges: ItemRanges {
+                version,
+                main: main.map(MainEdit::Range).unwrap_or(MainEdit::Default {
+                    invalid: item.edit.is_some(),
+                }),
+                additional,
+            },
+        });
+    }
+    if dropped {
+        eprintln!("tempest-lsp-failed: completion insertion exceeds the payload bound");
+    }
+    answer
+}
+fn convert_resolved(
+    buffer: &Buffer,
+    encoding: Encoding,
+    version: u64,
+    identity: ItemIdentity,
+    mut item: completion::Item,
+) -> ResolvedAnswer {
+    bound_display(&mut item);
+    let mut converter = EditConverter::new(buffer, encoding);
+    let edit_range = item
+        .edit
+        .as_ref()
+        .and_then(|(range, _)| converter.range(*range));
+    let edit_text = item
+        .edit
+        .map(|(_, text)| text)
+        .filter(|text| text.len() <= 65_536);
+    let text = item
+        .raw
+        .get("insertText")
+        .and_then(|_| (item.insert.len() <= 65_536).then_some((item.insert, item.snippet)));
+    let additional = converter.additional(item.additional, edit_range.as_ref());
+    ResolvedAnswer {
+        version,
+        identity,
+        text,
+        detail: item.detail,
+        documentation: item.documentation,
+        edit_text,
+        edit_range,
+        additional,
+    }
+}
+pub enum Query {
+    Completion {
+        byte: usize,
+        trigger: completion::Trigger,
+    },
+    Resolve {
+        raw: Arc<serde_json::Value>,
+        identity: ItemIdentity,
+    },
+    Locations {
+        kind: locations::Kind,
+        byte: usize,
+    },
+    Hover {
+        byte: usize,
+    },
+    Signature {
+        byte: usize,
+        trigger: signature::Trigger,
+        active: Option<Arc<signature::Help>>,
+    },
+    Highlights {
+        byte: usize,
+    },
+    DocumentSymbols,
+    WorkspaceSymbols {
+        text: String,
+    },
+}
+#[derive(Debug)]
+pub struct HoverAnswer {
+    pub contents: Vec<hover::Markup>,
+    pub range: Option<std::ops::Range<usize>>,
+}
+#[derive(Debug)]
+pub struct SymbolNode {
+    pub name: String,
+    pub detail: Option<String>,
+    pub kind: u32,
+    pub deprecated: bool,
+    pub range: std::ops::Range<usize>,
+    pub selection: std::ops::Range<usize>,
+    pub depth: u16,
+}
+#[derive(Debug)]
+pub struct SymbolTarget {
+    pub name: String,
+    pub kind: u32,
+    pub container: Option<String>,
+    pub target: DefinitionTarget,
+}
+#[derive(Debug)]
+pub enum Answer {
+    Completion(CompletionAnswer),
+    Resolved(ResolvedAnswer),
+    Locations(Vec<DefinitionTarget>),
+    Hover(Option<HoverAnswer>),
+    Signature(Option<signature::Help>),
+    Highlights(Vec<(std::ops::Range<usize>, highlight::Kind)>),
+    DocumentSymbols {
+        nodes: Vec<SymbolNode>,
+        truncated: bool,
+    },
+    WorkspaceSymbols {
+        rows: Vec<SymbolTarget>,
+        truncated: bool,
+    },
+    Stale,
 }
 pub enum Event {
     State {
@@ -73,10 +449,12 @@ pub struct Environment {
     pub path: OsString,
     pub log: Option<PathBuf>,
     pub memory_mb: u32,
+    pub request_timeout: std::time::Duration,
 }
 impl Default for Environment {
     fn default() -> Self {
         Self {
+            request_timeout: std::time::Duration::from_secs(10),
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_limit(
@@ -250,6 +628,7 @@ async fn run(
                             && let Some(buffer) = documents.buffer(&key)
                         {
                             let position = connection.encoding.position(buffer, byte);
+                            let timeout = environment.request_timeout;
                             tokio::spawn(async move {
                                 let request = async {
                                     let uri = tempest_lsp::sync::key_to_uri(&key)?;
@@ -270,10 +649,7 @@ async fn run(
                                         .transpose()
                                 };
                                 let result = match select(
-                                    Box::pin(tokio::time::timeout(
-                                        std::time::Duration::from_secs(10),
-                                        request,
-                                    )),
+                                    Box::pin(tokio::time::timeout(timeout, request)),
                                     Box::pin(reply.closed()),
                                 )
                                 .await
@@ -290,6 +666,52 @@ async fn run(
                             });
                         } else {
                             let _ = reply.send(Ok(None));
+                        }
+                        Ok(())
+                    }
+                    Command::Request {
+                        key,
+                        version,
+                        generation,
+                        query,
+                        mut reply,
+                    } => {
+                        let connection = documents
+                            .connection()
+                            .filter(|c| c.generation == generation)
+                            .cloned();
+                        let snapshot = key.as_ref().and_then(|key| {
+                            (versions.get(key) == Some(&version))
+                                .then(|| documents.buffer(key).map(Buffer::snapshot))
+                                .flatten()
+                        });
+                        let workspace =
+                            matches!(query, Query::WorkspaceSymbols { .. }) && key.is_none();
+                        if let Some(connection) = connection
+                            && (workspace || snapshot.is_some())
+                        {
+                            let timeout = environment.request_timeout;
+                            tokio::spawn(async move {
+                                let request =
+                                    request_at_version(connection, key, snapshot, query, version);
+                                let result = match select(
+                                    Box::pin(tokio::time::timeout(timeout, request)),
+                                    Box::pin(reply.closed()),
+                                )
+                                .await
+                                {
+                                    Either::Left((Ok(result), _)) => result,
+                                    Either::Left((Err(_), _)) => {
+                                        Err(tempest_lsp::rpc::Error::Protocol(
+                                            "Language request timed out".into(),
+                                        ))
+                                    }
+                                    Either::Right(_) => return,
+                                };
+                                let _ = reply.send(result);
+                            });
+                        } else {
+                            let _ = reply.send(Ok(Answer::Stale));
                         }
                         Ok(())
                     }
@@ -374,6 +796,243 @@ async fn run(
         }
     }
     server.shutdown().await;
+}
+
+fn byte_range(
+    buffer: &Buffer,
+    encoding: Encoding,
+    range: tempest_lsp::sync::Range,
+) -> std::ops::Range<usize> {
+    #[cfg(test)]
+    RANGE_POINT_QUERIES.with(|count| count.set(count.get() + 2));
+    let start = encoding.byte(buffer, range.start);
+    start..encoding.byte(buffer, range.end).max(start)
+}
+
+#[cfg(test)]
+thread_local! {
+    static RANGE_POINT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RANGE_SCALARS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn byte_ranges(
+    buffer: &Buffer,
+    encoding: Encoding,
+    ranges: &[tempest_lsp::sync::Range],
+) -> Vec<std::ops::Range<usize>> {
+    if ranges.len() == 1 {
+        return vec![byte_range(buffer, encoding, ranges[0])];
+    }
+    // Protocol order need not order the endpoints (nested ranges are common).
+    // Resolve each distinct position while walking each requested line once.
+    let mut positions = ranges
+        .iter()
+        .flat_map(|range| [range.start, range.end])
+        .map(|position| (position, 0))
+        .collect::<Vec<_>>();
+    positions.sort_unstable_by_key(|(position, _)| (position.line, position.character));
+    positions.dedup_by_key(|(position, _)| (position.line, position.character));
+    let mut first = 0;
+    while first < positions.len() {
+        let row = positions[first].0.line;
+        let end = first + positions[first..].partition_point(|(position, _)| position.line == row);
+        if row >= buffer.line_count() {
+            for (_, byte) in &mut positions[first..end] {
+                *byte = buffer.len_bytes();
+            }
+        } else {
+            let line = buffer.line(row).unwrap();
+            let mut characters = line.chunks().flat_map(str::chars).peekable();
+            let mut column = 0;
+            let mut byte = buffer.line_to_byte(row);
+            for (position, converted) in &mut positions[first..end] {
+                while let Some(&character) = characters.peek() {
+                    let width = match encoding {
+                        Encoding::Utf8 => character.len_utf8(),
+                        Encoding::Utf16 => character.len_utf16(),
+                    };
+                    if character == '\n' || width > position.character.saturating_sub(column) {
+                        break;
+                    }
+                    characters.next();
+                    #[cfg(test)]
+                    RANGE_SCALARS_SCANNED.with(|count| count.set(count.get() + 1));
+                    column += width;
+                    byte += character.len_utf8();
+                }
+                *converted = byte;
+            }
+        }
+        first = end;
+    }
+    let lookup = |position: tempest_lsp::sync::Position| {
+        let index = positions
+            .binary_search_by_key(&(position.line, position.character), |(position, _)| {
+                (position.line, position.character)
+            })
+            .unwrap();
+        positions[index].1
+    };
+    ranges
+        .iter()
+        .map(|range| {
+            let start = lookup(range.start);
+            start..lookup(range.end).max(start)
+        })
+        .collect()
+}
+#[cfg(test)]
+async fn request(
+    connection: Connection,
+    key: Option<DocumentKey>,
+    buffer: Option<Buffer>,
+    query: Query,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    request_at_version(connection, key, buffer, query, 0).await
+}
+
+async fn request_at_version(
+    connection: Connection,
+    key: Option<DocumentKey>,
+    buffer: Option<Buffer>,
+    query: Query,
+    version: u64,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    let encoding = connection.encoding;
+    if let Query::WorkspaceSymbols { text } = query {
+        let symbols = tempest_lsp::symbols::workspace(connection, text).await?;
+        let truncated = symbols.len() > 500;
+        let rows = symbols
+            .into_iter()
+            .take(500)
+            .filter_map(|symbol| {
+                Some(SymbolTarget {
+                    name: symbol.name,
+                    kind: symbol.kind,
+                    container: symbol.container,
+                    target: DefinitionTarget {
+                        key: uri_to_key(&symbol.uri).ok()?,
+                        position: symbol.range.start,
+                        encoding,
+                    },
+                })
+            })
+            .collect();
+        return Ok(Answer::WorkspaceSymbols { rows, truncated });
+    }
+    let (Some(key), Some(buffer)) = (key, buffer) else {
+        return Ok(Answer::Stale);
+    };
+    let uri = tempest_lsp::sync::key_to_uri(&key)?;
+    let position = |byte| encoding.position(&buffer, byte);
+    Ok(match query {
+        Query::Completion { byte, trigger } => {
+            let list = completion::request(connection, uri, position(byte), trigger).await?;
+            Answer::Completion(convert_completion(&buffer, encoding, version, byte, list))
+        }
+        Query::Resolve { raw, identity } => {
+            let item = completion::resolve(connection, &raw).await?;
+            Answer::Resolved(convert_resolved(&buffer, encoding, version, identity, item))
+        }
+        Query::Locations { kind, byte } => Answer::Locations(
+            locations::request(connection, kind, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(|target| {
+                    Some(DefinitionTarget {
+                        key: uri_to_key(&target.uri).ok()?,
+                        position: target.range.start,
+                        encoding,
+                    })
+                })
+                .collect(),
+        ),
+        Query::Hover { byte } => Answer::Hover(
+            hover::request(connection, uri, position(byte))
+                .await?
+                .map(|hover| HoverAnswer {
+                    contents: hover.contents,
+                    range: hover
+                        .range
+                        .map(|range| byte_range(&buffer, encoding, range)),
+                }),
+        ),
+        Query::Signature {
+            byte,
+            trigger,
+            active,
+        } => Answer::Signature(
+            signature::request(connection, uri, position(byte), trigger, active.as_deref()).await?,
+        ),
+        Query::Highlights { byte } => {
+            let mut highlights = highlight::request(connection, uri, position(byte)).await?;
+            highlights.sort_by_key(|h| {
+                (
+                    h.range.start.line,
+                    h.range.start.character,
+                    h.range.end.line,
+                    h.range.end.character,
+                )
+            });
+            let ranges = highlights
+                .iter()
+                .take(20_000)
+                .map(|h| h.range)
+                .collect::<Vec<_>>();
+            let ranges = byte_ranges(&buffer, encoding, &ranges);
+            Answer::Highlights(
+                highlights
+                    .into_iter()
+                    .take(20_000)
+                    .zip(ranges)
+                    .map(|(h, range)| (range, h.kind))
+                    .collect(),
+            )
+        }
+        Query::DocumentSymbols => {
+            let mut roots = tempest_lsp::symbols::document(connection, uri).await?;
+            roots.sort_by_key(|s| (s.range.start.line, s.range.start.character));
+            let mut pending: Vec<_> = roots.into_iter().rev().map(|s| (s, 0u16)).collect();
+            let mut flattened = Vec::new();
+            while flattened.len() < 50_000 {
+                let Some((mut symbol, depth)) = pending.pop() else {
+                    break;
+                };
+                symbol
+                    .children
+                    .sort_by_key(|s| (s.range.start.line, s.range.start.character));
+                pending.extend(
+                    std::mem::take(&mut symbol.children)
+                        .into_iter()
+                        .rev()
+                        .map(|s| (s, depth.saturating_add(1))),
+                );
+                flattened.push((symbol, depth));
+            }
+            let ranges = flattened
+                .iter()
+                .flat_map(|(symbol, _)| [symbol.range, symbol.selection_range])
+                .collect::<Vec<_>>();
+            let mut ranges = byte_ranges(&buffer, encoding, &ranges).into_iter();
+            let nodes = flattened
+                .into_iter()
+                .map(|(symbol, depth)| SymbolNode {
+                    name: symbol.name,
+                    detail: symbol.detail,
+                    kind: symbol.kind,
+                    deprecated: symbol.deprecated,
+                    range: ranges.next().unwrap(),
+                    selection: ranges.next().unwrap(),
+                    depth,
+                })
+                .collect();
+            Answer::DocumentSymbols {
+                nodes,
+                truncated: !pending.is_empty(),
+            }
+        }
+        Query::WorkspaceSymbols { .. } => unreachable!(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

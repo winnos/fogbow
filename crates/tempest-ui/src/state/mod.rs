@@ -1,8 +1,10 @@
 //! Application state independent of the rendering toolkit.
 pub mod actions;
+pub mod anchored;
 pub mod find;
 pub mod focus;
 pub mod fuzzy;
+pub mod hover;
 pub mod scenes;
 pub mod theme;
 
@@ -32,16 +34,24 @@ pub mod input;
 pub mod keymap;
 pub mod line_input;
 pub mod lsp;
+pub mod markdown;
 pub mod navigation;
 pub mod popup;
+pub mod problems;
 pub mod recent;
+pub mod requests;
 pub mod settings;
+pub mod signature;
+pub mod snippet;
 pub mod syntax;
 pub mod trust;
+pub mod usages;
 
 pub mod occurrences;
 
 pub mod clipboard;
+pub mod completion;
+pub mod completion_accept;
 
 pub mod expand;
 
@@ -50,3 +60,5 @@ pub mod brackets;
 pub mod pairs;
 
 pub mod indent;
+
+pub mod symbols;
