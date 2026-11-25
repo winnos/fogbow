@@ -638,6 +638,16 @@ impl ProjectTree {
     pub fn scene_ready(&self) -> bool {
         self.scene_ready
     }
+    pub(crate) fn workbench_reveal_ready(&self, path: &Path) -> bool {
+        self.focused
+            && self.reveal_target.is_none()
+            && self.state.selected().is_some_and(|key| {
+                self.state
+                    .row_for_key(key)
+                    .is_some_and(|entry| entry.path == path)
+                    && self.labels.borrow().contains_key(key)
+            })
+    }
     pub fn expand_path(&mut self, relative: &str, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
             return false;

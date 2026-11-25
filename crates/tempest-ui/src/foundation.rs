@@ -643,6 +643,296 @@ impl Foundation {
             })
     }
 
+    pub fn start_workbench_scene(
+        &mut self,
+        step: crate::state::scenes::Step,
+        refresh_menus: fn(&mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::Step;
+        let root = self.project_root.clone().expect("workbench scene project");
+        match step {
+            Step::RevealFile if self.panel.visible => self.toggle_project(window, cx),
+            Step::StatusFileReadOnly => {
+                let directory = self
+                    .config_directory
+                    .as_ref()
+                    .expect("scene config directory");
+                std::fs::write(directory.join("bad-utf8.ts"), b"\xff\r\n")
+                    .expect("scene read-only CRLF file");
+            }
+            Step::TypeScriptPicker => {
+                self.choose_typescript_version("node_modules/typescript/lib", cx)
+            }
+            Step::OpenRecentMenu => self.seed_workbench_recent_projects(&root, refresh_menus, cx),
+            _ => (),
+        }
+        self.open_document(root.join("src/session/store.ts"), cx);
+        self.focus_editor(window, cx);
+    }
+
+    pub fn arrange_workbench_scene(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return false;
+        }
+        let root = self.project_root.clone().expect("workbench scene project");
+        match step {
+            Step::TreeNewFile
+            | Step::TreeRename
+            | Step::TreeRenameTelex
+            | Step::TreeRenameError => {
+                let path = root.join("src/session/store.ts");
+                self.arrange_workbench_tree_edit(step, &path, window, cx)
+            }
+            Step::TrashPrompt => {
+                if self.trash_prompt_matches() {
+                    return self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.focused == 0);
+                }
+                let path = root.join("src/session/store.ts");
+                if !self.file_operation
+                    && self.dialog.is_none()
+                    && self
+                        .documents
+                        .active()
+                        .is_some_and(|doc| doc.path == path && doc.file.is_some())
+                {
+                    self.replace_text_in_range(Some(0..0), "// Unsaved edit\n", window, cx);
+                    if self.documents.active().is_some_and(|doc| doc.dirty) {
+                        self.request_trash(path, cx);
+                    }
+                }
+                false
+            }
+            Step::RevealFile => {
+                if self.active_reveal.is_none() {
+                    self.reveal_active_file(window, cx);
+                }
+                self.panel.visible
+                    && self.project.as_ref().is_some_and(|tree| {
+                        tree.read(cx)
+                            .workbench_reveal_ready(&root.join("src/session/store.ts"))
+                    })
+            }
+            Step::StatusFile | Step::StatusFileReadOnly => {
+                self.arrange_workbench_status(step, &root, cx)
+            }
+            Step::TypeScriptPicker | Step::TypeScriptPickerUntrusted => {
+                let trusted = step == Step::TypeScriptPicker;
+                if self.server_trust() != Some(trusted) || self.lsp_status.typescript.is_none() {
+                    return false;
+                }
+                if self.popup.is_none() {
+                    self.open_typescript_picker(window, cx);
+                }
+                self.picker_ready()
+                    && self.popup.as_ref().is_some_and(|popup| {
+                        let Some(rows) = &popup.typescript else {
+                            return false;
+                        };
+                        let Some(project) = rows
+                            .iter()
+                            .find(|row| row.item.text.starts_with("Project —"))
+                        else {
+                            return false;
+                        };
+                        project.item.enabled == trusted
+                            && project.current == trusted
+                            && project.annotation()
+                                == Some(if trusted {
+                                    "Current"
+                                } else {
+                                    "Requires a trusted folder"
+                                })
+                            && rows.iter().any(|row| {
+                                row.item.text.starts_with("Language server's TypeScript")
+                            })
+                            && popup
+                                .state
+                                .selected
+                                .and_then(|index| popup.state.filtered.get(index))
+                                .is_some_and(|row| rows[row.index].current)
+                    })
+            }
+            Step::OpenRecentMenu => self.arrange_workbench_recent_menu(cx),
+            _ => false,
+        }
+    }
+
+    fn arrange_workbench_tree_edit(
+        &mut self,
+        step: crate::state::scenes::Step,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if self.tree_edit.is_none() {
+            if self
+                .menu_target
+                .as_ref()
+                .is_none_or(|target| target.path != path)
+            {
+                if let Some(tree) = &self.project {
+                    tree.update(cx, |tree, cx| tree.request_context_path(path, cx));
+                }
+                return false;
+            }
+            let action = if step == Step::TreeNewFile {
+                ActionId::NewFile
+            } else {
+                ActionId::Rename
+            };
+            self.run_menu_action(action, window, cx);
+            if self.tree_edit.is_some() {
+                match step {
+                    Step::TreeNewFile => {
+                        self.replace_text_in_range(None, "snapshot.ts", window, cx)
+                    }
+                    Step::TreeRenameTelex => {
+                        self.replace_and_mark_text_in_range(None, "tiế", Some(3..3), window, cx)
+                    }
+                    Step::TreeRenameError => {
+                        self.replace_text_in_range(None, "types", window, cx);
+                        self.submit_tree_edit(false, cx);
+                    }
+                    _ => (),
+                }
+            }
+            return false;
+        }
+        let Some((edit, input)) = self.tree_edit.as_ref().zip(self.line_input.as_ref()) else {
+            return false;
+        };
+        if edit.bounds.is_none() {
+            return false;
+        }
+        match step {
+            Step::TreeNewFile => input.text() == "snapshot.ts" && edit.original.is_none(),
+            Step::TreeRename => {
+                input.text() == "store.ts" && input.selections.selections[0].range() == (0..5)
+            }
+            Step::TreeRenameTelex => input.text() == "tiế.ts" && input.composition().is_some(),
+            Step::TreeRenameError => input.text() == "types.ts" && edit.error.is_some(),
+            _ => false,
+        }
+    }
+
+    fn arrange_workbench_status(
+        &mut self,
+        step: crate::state::scenes::Step,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if !self.language_server_settled() || self.lsp_status.typescript.is_none() {
+            return false;
+        }
+        let read_only = step == Step::StatusFileReadOnly;
+        let target = if read_only {
+            self.config_directory
+                .as_ref()
+                .expect("scene config directory")
+                .join("bad-utf8.ts")
+        } else {
+            root.join("perf/huge.js")
+        };
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        // The scratch config directory can be reached through macOS's /tmp symlink.
+        if doc.path.file_name() != target.file_name() {
+            self.open_document(target, cx);
+            return false;
+        }
+        self.file_status().is_some_and(|status| {
+            status.indentation == "4 spaces"
+                && if read_only {
+                    status.line_ending == "CRLF"
+                        && status.encoding == "Not UTF-8"
+                        && status.read_only.is_some()
+                } else {
+                    status.line_ending == "LF"
+                        && status.encoding == "UTF-8"
+                        && doc.mode.status_text().is_some()
+                }
+        })
+    }
+
+    fn seed_workbench_recent_projects(
+        &self,
+        root: &std::path::Path,
+        refresh_menus: fn(&mut App),
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .config_directory
+            .clone()
+            .expect("scene config directory");
+        let mut store = crate::state::recent_projects::Store::load(directory.clone());
+        store
+            .remove(root)
+            .expect("remove launch project from scene history");
+        let fixtures = std::env::current_dir()
+            .expect("scene working directory")
+            .join("fixtures");
+        for name in ["karma-sample", "cypress-sample"] {
+            let path = fixtures
+                .join(name)
+                .canonicalize()
+                .expect("recent project fixture");
+            store.record(&path).expect("record recent project fixture");
+        }
+        let last = fixtures
+            .join("jest-sample")
+            .canonicalize()
+            .expect("recent project fixture");
+        // Reload the seeded history in the scene's private project-switch store.
+        crate::project_switch::install(directory, &last, refresh_menus, cx);
+        refresh_menus(cx);
+    }
+
+    fn arrange_workbench_recent_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_widget_bounds.get().width <= 0. {
+            return false;
+        }
+        if !self.project_menu_target {
+            self.toggle_project_menu(cx);
+        }
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let level = &menu.state.levels[0];
+        let Some(index) = level
+            .rows
+            .iter()
+            .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
+        else {
+            return false;
+        };
+        if menu.state.levels.len() == 1 {
+            menu.state.hover(0, Some(index), 0);
+            menu.state.key("right");
+            cx.notify();
+        }
+        menu.state.levels.get(1).is_some_and(|submenu| {
+            submenu
+                .rows
+                .iter()
+                .filter_map(|row| row.project_path.as_ref()?.file_name())
+                .eq(["jest-sample", "cypress-sample", "karma-sample"])
+        })
+    }
+
     pub fn arrange_picker(
         &mut self,
         step: crate::state::scenes::Step,

@@ -44,6 +44,17 @@ pub enum Step {
     HoverRun,
     SyntaxTsx,
     NotFoundDocument,
+    TreeNewFile,
+    TreeRename,
+    TreeRenameTelex,
+    TreeRenameError,
+    TrashPrompt,
+    RevealFile,
+    StatusFile,
+    StatusFileReadOnly,
+    TypeScriptPicker,
+    TypeScriptPickerUntrusted,
+    OpenRecentMenu,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -710,6 +721,76 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::LongNameTree],
     },
+    Scene {
+        name: "tree-new-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TreeNewFile],
+    },
+    Scene {
+        name: "tree-rename",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TreeRename],
+    },
+    Scene {
+        name: "tree-rename-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TreeRenameTelex],
+    },
+    Scene {
+        name: "tree-rename-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TreeRenameError],
+    },
+    Scene {
+        name: "status-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::StatusFile],
+    },
+    Scene {
+        name: "status-file-readonly",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::StatusFileReadOnly],
+    },
+    Scene {
+        name: "typescript-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TypeScriptPicker],
+    },
+    Scene {
+        name: "typescript-picker-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::TypeScriptPickerUntrusted,
+        ],
+    },
+    Scene {
+        name: "menu-open-recent",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::OpenRecentMenu],
+    },
+    Scene {
+        name: "dialog-trash",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::TrashPrompt],
+    },
+    Scene {
+        name: "tree-reveal",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::RevealFile],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -745,6 +826,27 @@ mod tests {
         for scene in SCENES {
             assert!(!scene.steps.is_empty(), "{}", scene.name);
             assert!(names.insert(scene.name));
+        }
+    }
+
+    #[test]
+    fn every_pr8_scene_is_registered_once() {
+        let registered = names();
+        for name in [
+            "tree-new-file",
+            "tree-rename",
+            "tree-rename-telex",
+            "tree-rename-error",
+            "status-file",
+            "status-file-readonly",
+            "typescript-picker",
+            "typescript-picker-untrusted",
+            "menu-open-recent",
+            "dialog-trash",
+            "tree-reveal",
+        ] {
+            assert_eq!(find(name).unwrap().name, name);
+            assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);
         }
     }
 }
