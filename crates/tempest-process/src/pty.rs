@@ -67,6 +67,13 @@ pub enum Event {
 
 pub struct Session {
     events: Receiver<Event>,
+    handle: Handle,
+}
+
+/// Share input and process control with other threads while the session owns
+/// the event receiver and teardown.
+#[derive(Clone)]
+pub struct Handle {
     pid: u32,
     control: Arc<Mutex<Control>>,
 }
@@ -93,6 +100,29 @@ impl Session {
         &self.events
     }
 
+    /// Share control of the session without transferring ownership.
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    /// Queue input for delivery without waiting for the child to read it.
+    /// Returns WouldBlock if the queue is full, or InvalidInput above 64 KiB.
+    pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        self.handle.write(bytes)
+    }
+
+    /// Set the terminal window size.
+    pub fn resize(&self, size: Size) -> io::Result<()> {
+        self.handle.resize(size)
+    }
+
+    /// Hang up the shell and its foreground job, then escalate in the background.
+    pub fn kill(&self) {
+        self.handle.kill();
+    }
+}
+
+impl Handle {
     /// Queue input for delivery without waiting for the child to read it.
     /// Returns WouldBlock if the queue is full, or InvalidInput above 64 KiB.
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
@@ -270,8 +300,7 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     });
     Ok(Session {
         events,
-        pid,
-        control,
+        handle: Handle { pid, control },
     })
 }
 
@@ -667,7 +696,7 @@ mod tests {
         )
         .unwrap();
         let release = RESUMED.take().unwrap().elapsed();
-        let group = session.pid as libc::pid_t;
+        let group = session.handle.pid as libc::pid_t;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut output = Vec::new();
         let status = loop {
@@ -712,6 +741,65 @@ mod tests {
             run.release
         );
         assert_eq!(run.status, ExitStatus::Code(0));
+    }
+
+    #[test]
+    fn a_handle_kill_after_the_shell_exited_signals_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |script: &str| {
+            spawn(
+                &Spec {
+                    program: "/bin/sh".into(),
+                    args: ["-c", script].map(Into::into).into(),
+                    cwd: dir.path().to_owned(),
+                    env: vec![],
+                    env_remove: vec!["ENV".into()],
+                },
+                Size { rows: 24, cols: 80 },
+            )
+            .unwrap()
+        };
+        let shell = start("exit 0");
+        let mut handle = shell.handle();
+        let shell_pid = handle.pid as libc::pid_t;
+        let timeout = Duration::from_secs(5);
+        assert!(matches!(
+            shell.events().recv_timeout(timeout),
+            Ok(Event::Exited(ExitStatus::Code(0)))
+        ));
+        assert_group_gone(shell_pid);
+
+        let sentinel = start("trap 'exit 9' HUP; printf ready; read -r line");
+        let sentinel_pid = sentinel.handle.pid;
+        let mut ready = Vec::new();
+        let deadline = Instant::now() + timeout;
+        while ready != b"ready" {
+            match sentinel
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Event::Output(bytes)) => ready.extend(bytes),
+                event => panic!("expected sentinel readiness, got {event:?}"),
+            }
+        }
+
+        // Model reuse of the reaped shell's PID without waiting on the kernel allocator.
+        handle.pid = sentinel_pid;
+        handle.kill();
+        sentinel.write(b"go\n").unwrap();
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match sentinel
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                Event::Output(_) => {}
+                Event::Exited(status) => break status,
+            }
+        };
+        assert_group_gone(sentinel_pid as libc::pid_t);
+        assert_eq!(status, ExitStatus::Code(0));
     }
 
     #[test]
@@ -822,7 +910,7 @@ mod tests {
         )
         .unwrap();
         let master = {
-            let control = session.control.lock().unwrap();
+            let control = session.handle.control.lock().unwrap();
             Arc::downgrade(&control.terminal.as_ref().unwrap().master)
         };
         assert!(matches!(

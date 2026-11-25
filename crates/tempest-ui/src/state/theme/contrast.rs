@@ -1,4 +1,4 @@
-use super::{Color, Theme};
+use super::{Appearance, Color, Theme};
 
 pub fn contrast_ratio(a: Color, b: Color) -> f64 {
     fn luminance(color: Color) -> f64 {
@@ -465,6 +465,23 @@ impl Theme {
                 color(placeholder),
                 background,
                 color(background),
+                minimum,
+            );
+        }
+        for (foreground, value) in colors {
+            if !foreground.starts_with("terminal.ansi.") {
+                continue;
+            }
+            let minimum = match (self.appearance, foreground) {
+                (Appearance::Dark, "terminal.ansi.black" | "terminal.ansi.bright-black")
+                | (Appearance::Light, "terminal.ansi.white" | "terminal.ansi.bright-white") => 3.,
+                _ => 4.5,
+            };
+            add(
+                foreground,
+                value,
+                "surface.editor",
+                self.color.surface_editor,
                 minimum,
             );
         }

@@ -13,6 +13,10 @@ pub struct Row {
     pub label: Option<String>,
     pub project_path: Option<PathBuf>,
     pub parent_label: Option<String>,
+    pub choice: Option<usize>,
+    pub configuration: Option<usize>,
+    pub annotation: Option<&'static str>,
+    pub disabled_reason: Option<&'static str>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -23,6 +27,10 @@ impl Row {
             label: None,
             project_path: None,
             parent_label: None,
+            choice: None,
+            configuration: None,
+            annotation: None,
+            disabled_reason: None,
         }
     }
     pub fn separator() -> Self {
@@ -33,6 +41,10 @@ impl Row {
             label: None,
             project_path: None,
             parent_label: None,
+            choice: None,
+            configuration: None,
+            annotation: None,
+            disabled_reason: None,
         }
     }
     pub fn recent_project(path: &Path) -> Self {
@@ -46,6 +58,37 @@ impl Row {
             ..Self::separator()
         }
     }
+    pub fn choice(label: String, value: usize) -> Self {
+        Self {
+            enabled: true,
+            label: Some(label),
+            choice: Some(value),
+            ..Self::separator()
+        }
+    }
+    pub fn configuration(
+        label: String,
+        index: usize,
+        temporary: bool,
+        disabled_reason: Option<&'static str>,
+    ) -> Self {
+        Self {
+            label: Some(label),
+            configuration: Some(index),
+            annotation: temporary.then_some("Temporary"),
+            enabled: disabled_reason.is_none(),
+            disabled_reason,
+            ..Self::separator()
+        }
+    }
+
+    pub fn is_separator(&self) -> bool {
+        self.action.is_none()
+            && self.project_path.is_none()
+            && self.choice.is_none()
+            && self.configuration.is_none()
+    }
+
     pub fn title(&self) -> &str {
         self.label.as_deref().unwrap_or_else(|| {
             self.action
@@ -132,6 +175,8 @@ pub enum Effect {
     Run(ActionId),
     OpenRecent(PathBuf),
     Close,
+    Pick(usize),
+    SelectConfiguration(usize),
 }
 impl MenuState {
     pub fn new(rows: Vec<Row>) -> Self {
@@ -187,6 +232,10 @@ impl MenuState {
             Effect::None
         } else if let Some(path) = &item.project_path {
             Effect::OpenRecent(path.clone())
+        } else if let Some(choice) = item.choice {
+            Effect::Pick(choice)
+        } else if let Some(index) = item.configuration {
+            Effect::SelectConfiguration(index)
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }
@@ -398,6 +447,15 @@ mod tests {
         assert_eq!(m.activate(0, 2), Effect::None);
         m.tick(1000, 150);
         assert_eq!(m.levels.len(), 1);
+    }
+    #[test]
+    fn a_labelled_choice_picks_its_value() {
+        let mut menu = MenuState::new(vec![Row::separator(), Row::choice("web".into(), 7)]);
+        menu.key("down");
+        assert_eq!(menu.levels[0].highlighted, Some(1));
+        assert_eq!(menu.levels[0].rows[1].title(), "web");
+        assert_eq!(menu.key("enter"), Effect::Pick(7));
+        assert_eq!(menu.activate(0, 1), Effect::Pick(7));
     }
     #[test]
     fn submenu_opens_after_the_delay_or_on_right_arrow_and_closes_on_left() {

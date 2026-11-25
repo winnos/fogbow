@@ -4,21 +4,39 @@ use crate::{
     foundation::{Foundation, navigation_button},
     state::{
         actions::ActionId,
-        toolbar::{FUTURE, Title, title_budget},
+        label::single_line,
+        theme::TypeStyle,
+        toolbar::{ADD_CONFIGURATION, CONTROLS, Title, title_budget},
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length, weight},
 };
 use gpui::{prelude::*, *};
+
+fn run_selector_text(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    let style = &s.typography.ui_md_medium;
+    div()
+        .min_w(length(s.space.step_0))
+        .flex_1()
+        .truncate()
+        .text_size(length(style.size))
+        .line_height(length(style.line))
+        .font_weight(weight(style))
+        .child(text)
+}
+
 impl Foundation {
+    pub(crate) fn run_selector_label(&self) -> String {
+        self.run_configs.selected().map_or_else(
+            || ADD_CONFIGURATION.to_owned(),
+            |entry| single_line(&entry.name),
+        )
+    }
+
     pub(crate) fn toolbar(&self, a: &ThemeAdapter, window: &Window) -> AnyElement {
         let s = &a.scales;
-        let measure = |text: &str, strong: bool| -> f32 {
-            let style = if strong {
-                &s.typography.ui_md_strong
-            } else {
-                &s.typography.ui_md
-            };
+        let measure_style = |text: &str, style: &TypeStyle| -> f32 {
             window
                 .text_system()
                 .shape_line(
@@ -36,6 +54,16 @@ impl Foundation {
                 )
                 .width
                 .into()
+        };
+        let measure = |text: &str, strong: bool| {
+            measure_style(
+                text,
+                if strong {
+                    &s.typography.ui_md_strong
+                } else {
+                    &s.typography.ui_md
+                },
+            )
         };
         let folder = self
             .project_root
@@ -55,10 +83,15 @@ impl Foundation {
         let left_origin = s.space.step_8 * 2. + s.space.step_2 + s.border.hairline;
         let left_fixed =
             left_origin + s.metric.toolbar_button_width * 2. + s.space.step_0_5 + s.space.step_2;
-        let config_width = measure("No configurations", false)
+        let config_label = self.run_selector_label();
+        let config_width = (measure_style(&config_label, &s.typography.ui_md_medium).ceil()
             + s.metric.menu_chevron_size
             + s.space.step_1_5
-            + s.space.step_2 * 2.;
+            + s.space.step_2 * 2.)
+            .clamp(
+                s.metric.toolbar_selector_min_width,
+                s.metric.toolbar_selector_max_width,
+            );
         let right_width = config_width
             + s.space.step_1
             + s.metric.toolbar_button_width * 3.
@@ -174,7 +207,8 @@ impl Foundation {
             .h(length(s.metric.toolbar_widget_height))
             .flex()
             .items_center();
-        for (index, control) in FUTURE.iter().enumerate() {
+        let context = self.action_context();
+        for (index, control) in CONTROLS.iter().enumerate() {
             let gap = match index {
                 1 => s.space.step_1,
                 2 => s.space.step_0_5,
@@ -182,8 +216,9 @@ impl Foundation {
                 _ => s.space.step_0,
             };
             right = right.child(div().w(length(gap)).flex_shrink_0());
-            let enabled = control.action == ActionId::Settings
-                && control.action.spec().enabled(&self.action_context(), true);
+            let action = control.action;
+            let handler = action != ActionId::RunConfigurations || self.can_edit_configurations();
+            let enabled = action.spec().enabled(&context, handler);
             let tint = if enabled {
                 a.theme.color.text_secondary
             } else {
@@ -202,12 +237,16 @@ impl Foundation {
                 .items_center()
                 .justify_center()
                 .text_color(color(tint))
+                .when(
+                    action == ActionId::RunConfigurations && self.run_menu_target,
+                    |el| el.bg(color(a.theme.color.fill_active)),
+                )
                 .when(enabled, |el| {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(actions::Settings), cx)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(actions::action(action), cx)
                         })
                 });
             button = if let Some(icon) = control.icon {
@@ -218,24 +257,53 @@ impl Foundation {
                         .text_color(color(tint)),
                 )
             } else {
+                let bounds = self.run_widget_bounds.clone();
                 button
+                    .relative()
                     .w(length(config_width))
                     .px(length(s.space.step_2))
                     .gap(length(s.space.step_1_5))
-                    .child("No configurations")
+                    .child(
+                        run_selector_text(StyledText::new(config_label.clone()), a)
+                            .debug_selector(|| "toolbar-configuration-label".into()),
+                    )
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
                             .size(length(s.metric.menu_chevron_size))
-                            .text_color(color(a.theme.color.text_disabled)),
+                            .flex_shrink_0()
+                            .text_color(color(tint)),
+                    )
+                    .child(
+                        canvas(
+                            move |rect, _, _| {
+                                bounds.set(Rect {
+                                    x: rect.origin.x.into(),
+                                    y: rect.origin.y.into(),
+                                    width: rect.size.width.into(),
+                                    height: rect.size.height.into(),
+                                })
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset(length(s.space.step_0))
+                        .size_full(),
                     )
             };
-            right = right.child(self.tooltips.anchor(
-                control.target,
-                Content::ToolbarAction(control.action),
-                button,
-                a,
-            ));
+            let reason = if action == ActionId::RunSelected && self.project_root.is_some() {
+                if self.server_trust() != Some(true) {
+                    Some(crate::npm_scripts::TRUST_NOTICE)
+                } else {
+                    self.run_config_error.map(|invalid| invalid.message())
+                }
+            } else {
+                None
+            };
+            let tooltip = reason.map_or(Content::ToolbarAction(action), |message| {
+                Content::Text(message.into())
+            });
+            right = right.child(self.tooltips.anchor(control.target, tooltip, button, a));
         }
         div()
             .id("titlebar")
@@ -305,7 +373,7 @@ mod tests {
     use crate::{
         actions,
         foundation::Foundation,
-        state::{actions::ActionId, theme::Appearance, toolbar::FUTURE},
+        state::{actions::ActionId, theme::Appearance, toolbar::CONTROLS},
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
@@ -314,6 +382,33 @@ mod tests {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_debug_toolbar_is_inert(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = crate::input::tests::setup(cx, b"text");
+        let at = visual.debug_bounds("toolbar-debug").unwrap().center();
+        let tabs = owner.read_with(&visual, |view, _| view.open_document_ids());
+        let modifiers = Modifiers::default();
+        visual.simulate_mouse_down(at, MouseButton::Left, modifiers);
+        visual.simulate_mouse_up(at, MouseButton::Left, modifiers);
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            assert!(
+                view.menu.is_none() && view.popup.is_none(),
+                "Debug opened a menu"
+            );
+            assert!(
+                view.dialog.is_none() && view.run_dialog.is_none(),
+                "Debug opened a dialog"
+            );
+            assert!(!view.dock.visible, "Debug opened a tool window");
+            assert_eq!(
+                view.open_document_ids(),
+                tabs,
+                "Debug changed the open tabs"
+            );
         });
     }
     #[gpui::test]
@@ -370,7 +465,8 @@ mod tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         for (target, expected) in [
-            ("toolbar-run", vec!["Run", "Coming in milestone 4"]),
+            ("toolbar-run", vec!["Run Configuration (⇧F10)"]),
+            ("toolbar-configurations", vec!["Run configurations (⌃⌥R)"]),
             ("toolbar-debug", vec!["Debug", "Coming in milestone 5"]),
             ("toolbar-settings", vec!["Settings (⌘,)"]),
         ] {
@@ -434,10 +530,89 @@ mod tests {
         visual.run_until_parked();
         shell.read_with(&visual, |shell, _| assert!(shell.dialog.is_none()));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_run_selector_label_is_one_line_at_toolbar_metrics() {
+        use crate::state::{run_configs::Selection, toolbar::ADD_CONFIGURATION};
+        use crate::theme_adapter::length;
+        use gpui::{AvailableSpace, Styled, StyledText};
+
+        // The default test text system uses fixed-width synthetic glyphs.
+        let mut cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        );
+        let cx = &mut cx;
+        init(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_scale_factor_change(1.);
+        visual.simulate_window_resize(window.into(), gpui::size(length(1440.), length(900.)));
+        let long = "Cấu hình kiểm thử rất dài cho nút chọn ".repeat(8);
+        let (line, min_width, max_width) = visual.update(|_, cx| {
+            let s = &cx.global::<ThemeAdapter>().scales;
+            (
+                length(s.typography.ui_md.line),
+                length(s.metric.toolbar_selector_min_width),
+                length(s.metric.toolbar_selector_max_width),
+            )
+        });
+        let mut heights = Vec::new();
+        let mut displayed = Vec::new();
+        for name in [Some("dev"), None, Some(long.as_str())] {
+            shell.update(&mut visual, |view, cx| {
+                view.run_configs.saved = name
+                    .map(|name| tempest_run::RunConfiguration {
+                        name: name.to_owned(),
+                        target: tempest_run::Target::Command {
+                            cwd: std::path::PathBuf::new(),
+                            line: "exit 0".into(),
+                        },
+                    })
+                    .into_iter()
+                    .collect();
+                view.run_configs.selected = name.map(|_| Selection::Saved(0));
+                cx.notify();
+            });
+            visual.run_until_parked();
+            let label = visual.debug_bounds("toolbar-configuration-label").unwrap();
+            let chip = visual.debug_bounds("toolbar-configurations").unwrap();
+            heights.push(label.size.height);
+            assert!(label.left() >= chip.left() && label.right() <= chip.right());
+            assert!((min_width..=max_width).contains(&chip.size.width));
+            if name == Some(long.as_str()) {
+                assert_eq!(chip.size.width, max_width);
+                assert!(label.size.width < max_width);
+            }
+            let text = StyledText::new(name.unwrap_or(ADD_CONFIGURATION).to_owned());
+            let layout = text.layout().clone();
+            visual.draw(
+                label.origin,
+                label.size.map(AvailableSpace::Definite),
+                |_, app| {
+                    let a = app.global::<ThemeAdapter>();
+                    super::run_selector_text(text, a)
+                        .w(label.size.width)
+                        .font_family(a.ui_family())
+                },
+            );
+            displayed.push(layout.text());
+        }
+        assert_eq!(
+            heights,
+            vec![line; 3],
+            "label heights for dev, {ADD_CONFIGURATION}, and a long name"
+        );
+        assert_eq!(displayed[0], "dev");
+        assert_eq!(displayed[1], ADD_CONFIGURATION);
+        let prefix = displayed[2].strip_suffix('…').unwrap();
+        assert!(!prefix.is_empty() && prefix.len() < long.len() && long.starts_with(prefix));
+    }
+
     #[gpui::test]
-    fn future_toolbar_buttons_are_inert_and_the_title_is_centred_on_the_window(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_title_keeps_its_budget_beside_a_long_selector(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()
             .prefix("Dự án thử có tên thư mục rất dài ")
             .tempdir()
@@ -445,6 +620,18 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("src/session")).unwrap();
         std::fs::write(root.join("src/session/store.ts"), "a").unwrap();
+        tempest_run::save_configurations(
+            &root,
+            &[tempest_run::RunConfiguration {
+                name: "Cấu hình kiểm thử rất dài cho nút chọn ".repeat(8),
+                target: tempest_run::Target::Command {
+                    cwd: root.clone(),
+                    line: "exit 0".into(),
+                },
+            }],
+        )
+        .unwrap();
+        cx.executor().allow_parking();
         init(cx);
         let window = cx.add_window(|window, cx| {
             let mut shell = Foundation::new(window, cx);
@@ -452,7 +639,6 @@ mod tests {
             shell.open_document(root.join("src/session/store.ts"), cx);
             shell
         });
-        let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let title = visual.debug_bounds("toolbar-title").unwrap();
@@ -462,22 +648,17 @@ mod tests {
         let config = visual.debug_bounds("toolbar-configurations").unwrap();
         assert!(f32::from(title.left() - project.right()) >= 24.);
         assert!(f32::from(config.left() - title.right()) >= 24.);
-        for control in FUTURE {
+        for control in CONTROLS {
             let bounds = visual.debug_bounds(control.target).unwrap();
             assert!((f32::from(bounds.center().y) - f32::from(project.center().y)).abs() < 1.);
-            visual.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-            visual.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-            visual.run_until_parked();
             visual.update(|window, cx| {
                 assert_eq!(
                     window.is_action_available(actions::action(control.action).as_ref(), cx),
-                    control.action == ActionId::Settings
+                    matches!(
+                        control.action,
+                        ActionId::Settings | ActionId::RunConfigurations
+                    )
                 )
-            });
-            shell.read_with(&visual, |shell, _| {
-                assert!(shell.menu.is_none());
-                assert!(shell.dialog.is_none());
-                assert_eq!(shell.documents.tabs.len(), 1);
             });
         }
         visual.update(|window, cx| {

@@ -68,3 +68,17 @@ pub mod pairs;
 pub mod indent;
 
 pub mod symbols;
+
+pub mod dock;
+
+pub mod label;
+pub(crate) mod npm_scripts;
+pub(crate) mod run_environment;
+pub(crate) mod runs;
+pub mod terminal;
+pub mod terminal_keys;
+
+pub mod run_configs;
+pub mod run_dialog;
+pub(crate) mod services;
+pub(crate) mod url_scan;

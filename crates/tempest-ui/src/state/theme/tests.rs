@@ -461,3 +461,50 @@ fn find_match_pairs_are_listed() {
         );
     }
 }
+#[test]
+fn every_terminal_ansi_colour_has_the_approved_contrast_floor() {
+    let names = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "bright-black",
+        "bright-red",
+        "bright-green",
+        "bright-yellow",
+        "bright-blue",
+        "bright-magenta",
+        "bright-cyan",
+        "bright-white",
+    ];
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        for name in names {
+            let key = format!("terminal.ansi.{name}");
+            let mut matches = pairs
+                .iter()
+                .filter(|pair| pair.foreground == key && pair.background == "surface.editor");
+            let pair = matches.next().expect(&key);
+            assert!(matches.next().is_none(), "duplicate pair for {key}");
+            let expected = if match appearance {
+                Appearance::Dark => matches!(name, "black" | "bright-black"),
+                Appearance::Light => matches!(name, "white" | "bright-white"),
+            } {
+                3.
+            } else {
+                4.5
+            };
+            assert_eq!(pair.minimum, expected, "{appearance:?}: {key}");
+            assert!(
+                pair.ratio >= expected,
+                "{appearance:?}: {key} at {:.3}",
+                pair.ratio
+            );
+        }
+    }
+}

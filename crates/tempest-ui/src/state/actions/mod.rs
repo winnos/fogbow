@@ -107,6 +107,16 @@ pub struct ActionContext {
     pub tab_count: usize,
     pub project_visible: bool,
     pub can_reveal: bool,
+    pub dock_visible: bool,
+    pub dock_focused: bool,
+    pub terminal_focused: bool,
+    pub terminal_has_selection: bool,
+    pub run_can_stop: bool,
+    pub run_can_rerun: bool,
+    pub run_dialog_text: bool,
+    pub can_run_selected: bool,
+    pub temporary_selected: bool,
+    pub run_has_url: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -130,19 +140,19 @@ impl ActionSpec {
     }
 
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
-        !context.dialog_open
+        let line_edit = matches!(
+            self.id,
+            ActionId::Undo
+                | ActionId::Redo
+                | ActionId::Cut
+                | ActionId::Copy
+                | ActionId::Paste
+                | ActionId::SelectAll
+        );
+        (!context.dialog_open || context.run_dialog_text && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
-                || (!context.tab_switcher_open
-                    && matches!(
-                        self.id,
-                        ActionId::Undo
-                            | ActionId::Redo
-                            | ActionId::Cut
-                            | ActionId::Copy
-                            | ActionId::Paste
-                            | ActionId::SelectAll
-                    ))
+                || (!context.tab_switcher_open && line_edit)
                 || (context.tab_switcher_open
                     && matches!(
                         self.id,
@@ -316,4 +326,40 @@ fn last_edit(c: &ActionContext) -> bool {
 
 fn reveal(c: &ActionContext) -> bool {
     c.can_reveal
+}
+
+fn dock_open(c: &ActionContext) -> bool {
+    c.dock_visible
+}
+
+fn terminal(c: &ActionContext) -> bool {
+    c.terminal_focused
+}
+
+fn terminal_copy(c: &ActionContext) -> bool {
+    terminal(c) && c.terminal_has_selection
+}
+
+fn dock_focus(c: &ActionContext) -> bool {
+    c.dock_focused
+}
+
+fn run_stop(c: &ActionContext) -> bool {
+    c.run_can_stop
+}
+
+fn run_rerun(c: &ActionContext) -> bool {
+    c.run_can_rerun
+}
+
+fn run_selected(c: &ActionContext) -> bool {
+    c.can_run_selected
+}
+
+fn temporary_selected(c: &ActionContext) -> bool {
+    c.temporary_selected
+}
+
+fn run_url(c: &ActionContext) -> bool {
+    c.run_has_url
 }

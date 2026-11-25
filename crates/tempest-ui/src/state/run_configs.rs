@@ -1,0 +1,242 @@
+use std::path::{Component, Path, PathBuf};
+
+use tempest_run::{Package, RunConfiguration, Target};
+
+use super::label::single_line;
+
+const TEMPORARY_LIMIT: usize = 5;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Selection {
+    Saved(usize),
+    Temporary(usize),
+}
+
+#[derive(Clone, Default)]
+pub struct Configs {
+    pub saved: Vec<RunConfiguration>,
+    pub temporary: Vec<RunConfiguration>,
+    pub selected: Option<Selection>,
+    pub load_error: Option<String>,
+}
+
+impl Configs {
+    pub fn selected(&self) -> Option<&RunConfiguration> {
+        match self.selected? {
+            Selection::Saved(index) => self.saved.get(index),
+            Selection::Temporary(index) => self.temporary.get(index),
+        }
+    }
+
+    pub fn record_script(&mut self, target: Target) {
+        let Target::Script { script, .. } = &target else {
+            return;
+        };
+        if let Some(index) = self.saved.iter().position(|entry| entry.target == target) {
+            self.selected = Some(Selection::Saved(index));
+            return;
+        }
+        if let Some(index) = self
+            .temporary
+            .iter()
+            .position(|entry| entry.target == target)
+        {
+            self.selected = Some(Selection::Temporary(index));
+            return;
+        }
+        if self.temporary.len() == TEMPORARY_LIMIT {
+            self.temporary.remove(0);
+        }
+        let label = single_line(script);
+        let name = self.unique_name(if label.trim().is_empty() {
+            "Script"
+        } else {
+            &label
+        });
+        self.selected = Some(Selection::Temporary(self.temporary.len()));
+        self.temporary.push(RunConfiguration { name, target });
+    }
+
+    pub fn promote_selected(&mut self) -> Option<()> {
+        let Selection::Temporary(index) = self.selected? else {
+            return None;
+        };
+        self.temporary.get(index)?;
+        let entry = self.temporary.remove(index);
+        let name = self.unique_name(&entry.name);
+        self.selected = Some(Selection::Saved(self.saved.len()));
+        self.saved.push(RunConfiguration { name, ..entry });
+        Some(())
+    }
+
+    fn unique_name(&self, name: &str) -> String {
+        let names = self.saved.iter().chain(&self.temporary);
+        unused_name(name, |candidate| {
+            names.clone().any(|entry| entry.name == candidate)
+        })
+    }
+}
+
+pub(super) fn unused_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut candidate = name.to_owned();
+    let mut suffix = 2;
+    while taken(&candidate) {
+        candidate = format!("{name} {suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Invalid {
+    Name,
+    DuplicateName,
+    Package,
+    Script,
+    Command,
+    WorkingDirectory,
+}
+
+impl Invalid {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Name => "Enter a valid configuration name",
+            Self::DuplicateName => "Configuration names must be unique",
+            Self::Package => "Select a package inside the project",
+            Self::Script => "Select a script from this package",
+            Self::Command => "Command line is required",
+            Self::WorkingDirectory => "Enter a working directory inside the project",
+        }
+    }
+}
+
+pub fn validity(
+    entry: &RunConfiguration,
+    packages: &[Package],
+    root: &Path,
+) -> Result<(), Invalid> {
+    if entry.name.trim().is_empty() || entry.name != single_line(&entry.name) {
+        return Err(Invalid::Name);
+    }
+    match &entry.target {
+        Target::Script {
+            package_dir,
+            script,
+        } => {
+            let package_dir = contained(root, package_dir).ok_or(Invalid::Package)?;
+            if script.is_empty() || script.starts_with('-') || script.contains('\0') {
+                return Err(Invalid::Script);
+            }
+            packages
+                .iter()
+                .find(|package| package.dir == package_dir)
+                .and_then(|package| package.scripts.iter().find(|item| &item.name == script))
+                .ok_or(Invalid::Script)?;
+        }
+        Target::Command { line, cwd } => {
+            if line.trim().is_empty() || line.contains(['\0', '\r', '\n']) {
+                return Err(Invalid::Command);
+            }
+            contained(root, cwd).ok_or(Invalid::WorkingDirectory)?;
+        }
+    }
+    Ok(())
+}
+
+fn contained(root: &Path, path: &Path) -> Option<PathBuf> {
+    let relative = path.strip_prefix(root).ok()?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    let resolved = tempest_project::resolve_path(path).ok()?;
+    resolved.starts_with(root).then_some(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(name: &str) -> Target {
+        Target::Script {
+            package_dir: "/project".into(),
+            script: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_missing_script_marks_the_entry_invalid() {
+        let root = Path::new("/project");
+        let entry = RunConfiguration {
+            name: "dev".into(),
+            target: script("dev"),
+        };
+        let package = Package {
+            dir: root.into(),
+            name: None,
+            scripts: vec![],
+        };
+        assert_eq!(validity(&entry, &[package], root), Err(Invalid::Script));
+    }
+
+    #[test]
+    fn an_empty_command_line_is_invalid() {
+        let root = Path::new("/project");
+        let entry = RunConfiguration {
+            name: "test".into(),
+            target: Target::Command {
+                line: " ".into(),
+                cwd: root.into(),
+            },
+        };
+        assert_eq!(validity(&entry, &[], root), Err(Invalid::Command));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_outside_the_project_is_invalid() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let cwd = root.join("outside");
+        std::os::unix::fs::symlink(outside.path(), &cwd).unwrap();
+        let entry = RunConfiguration {
+            name: "test".into(),
+            target: Target::Command {
+                line: "echo hello".into(),
+                cwd,
+            },
+        };
+        assert_eq!(validity(&entry, &[], &root), Err(Invalid::WorkingDirectory));
+    }
+
+    #[test]
+    fn the_sixth_temporary_entry_evicts_the_oldest() {
+        let mut configs = Configs::default();
+        for i in 1..=6 {
+            configs.record_script(script(&i.to_string()));
+        }
+        assert_eq!(
+            configs
+                .temporary
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "3", "4", "5", "6"]
+        );
+        assert_eq!(configs.selected().unwrap().name, "6");
+    }
+
+    #[test]
+    fn saving_a_temporary_entry_moves_it_to_saved() {
+        let mut configs = Configs::default();
+        configs.record_script(script("dev\nserver"));
+        assert_eq!(configs.promote_selected(), Some(()));
+        assert!(configs.temporary.is_empty());
+        assert_eq!(configs.selected, Some(Selection::Saved(0)));
+        assert_eq!(configs.saved[0].name, "dev�server");
+        assert_eq!(configs.saved[0].target, script("dev\nserver"));
+    }
+}

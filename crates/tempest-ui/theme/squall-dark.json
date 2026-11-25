@@ -64,7 +64,23 @@
     "scrollbar.thumb": "#2E3542",
     "scrollbar.thumb-hover": "#3D4555",
     "picker.match": "#66B3FF",
-    "picker.match-disabled": "#6F7A90"
+    "picker.match-disabled": "#6F7A90",
+    "terminal.ansi.black": "#626C7D",
+    "terminal.ansi.red": "#E97985",
+    "terminal.ansi.green": "#79BA87",
+    "terminal.ansi.yellow": "#D5AF65",
+    "terminal.ansi.blue": "#719FDC",
+    "terminal.ansi.magenta": "#BB8CCF",
+    "terminal.ansi.cyan": "#63B7B8",
+    "terminal.ansi.white": "#B7BFCB",
+    "terminal.ansi.bright-black": "#8591A3",
+    "terminal.ansi.bright-red": "#FF9AA4",
+    "terminal.ansi.bright-green": "#A0D8A4",
+    "terminal.ansi.bright-yellow": "#F4D184",
+    "terminal.ansi.bright-blue": "#A0C7FF",
+    "terminal.ansi.bright-magenta": "#DDB4F4",
+    "terminal.ansi.bright-cyan": "#8CDBD9",
+    "terminal.ansi.bright-white": "#EEF2F7"
   },
   "syntax": {
     "keyword": {

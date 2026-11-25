@@ -56,6 +56,21 @@ pub enum Step {
     TypeScriptPicker,
     TypeScriptPickerUntrusted,
     OpenRecentMenu,
+    DockEmpty,
+    DockTerminal,
+    DockTerminalUntrusted,
+    DockTerminalTelex,
+    DockTerminalSelection,
+    RunRunning,
+    RunFailed,
+    NpmScripts,
+    NpmScriptsUntrusted,
+    RunDialogScript,
+    RunDialogCommandInvalid,
+    RunDialogTelex,
+    RunSelectorMenu,
+    RunDevServer,
+    Services,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -922,6 +937,100 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::RevealFile],
     },
+    Scene {
+        name: "dock-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockEmpty],
+    },
+    Scene {
+        name: "dock-terminal",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminal],
+    },
+    Scene {
+        name: "dock-terminal-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminalUntrusted],
+    },
+    Scene {
+        name: "dock-terminal-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminalTelex],
+    },
+    Scene {
+        name: "dock-terminal-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminalSelection],
+    },
+    Scene {
+        name: "run-running",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunRunning],
+    },
+    Scene {
+        name: "run-failed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunFailed],
+    },
+    Scene {
+        name: "npm-scripts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::NpmScripts],
+    },
+    Scene {
+        name: "npm-scripts-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::NpmScriptsUntrusted],
+    },
+    Scene {
+        name: "run-dialog-script",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunDialogScript],
+    },
+    Scene {
+        name: "run-dialog-command-invalid",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RunDialogCommandInvalid,
+        ],
+    },
+    Scene {
+        name: "run-dialog-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunDialogTelex],
+    },
+    Scene {
+        name: "run-selector-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunSelectorMenu],
+    },
+    Scene {
+        name: "run-dev-server",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunDevServer],
+    },
+    Scene {
+        name: "services",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::Services],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1009,6 +1118,20 @@ mod tests {
             "menu-open-recent",
             "dialog-trash",
             "tree-reveal",
+            "dock-terminal",
+            "dock-terminal-untrusted",
+            "dock-terminal-telex",
+            "dock-terminal-selection",
+            "run-running",
+            "run-failed",
+            "npm-scripts",
+            "npm-scripts-untrusted",
+            "run-dialog-script",
+            "run-dialog-command-invalid",
+            "run-dialog-telex",
+            "run-selector-menu",
+            "run-dev-server",
+            "services",
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);

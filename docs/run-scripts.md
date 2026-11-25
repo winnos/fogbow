@@ -1,4 +1,135 @@
-# Project script core
+# Running project tools
+
+## Bottom dock
+
+Terminal, Run, npm Scripts and Services share the bottom dock. Open a tool from
+the tool-window stripe or the View menu. The default shortcuts are ⌥F12 for
+Terminal, ⌘4 for Run and ⌘8 for Services. Press the shortcut for an already
+visible tool to focus it. Press it again while that tool has focus to hide the
+dock. ⇧Esc or the dock’s minus button hides any tool. If the dock had focus,
+focus returns to the editor. In Run, npm Scripts and Services, Esc returns
+focus to the editor and leaves the dock open.
+
+Drag the dock’s top edge to change its height. When you switch projects in the
+same window, Tempest restores the dock’s visibility, selected tool and height.
+The layout is kept in memory for the app session.
+
+### Terminal
+
+Open Terminal to start an interactive login shell in the project root. Use
+**New session**, the plus button or ⌘T with Terminal focused to add a session.
+Each session has its own tab, ANSI output, selection and up to 10,000 lines of
+scrollback. Use the mouse to select or scroll, and ⌘C, ⌘V and ⌘A to copy, paste
+and select all. ⌘K clears the terminal and ⌘W closes the selected session.
+With Gõ Nhanh or Telex, marked text appears at the cursor. Enter with marked
+text commits the composition. Press Enter again to send the newline. Esc clears
+an active mark if the input method passes the key through. Without a mark,
+Esc goes to the shell. See the [terminal and dock bindings](settings.md#terminal-and-dock-bindings).
+
+In an untrusted folder, the shell starts only when you explicitly open Terminal
+or start a session. Restoring a visible Terminal after a project switch shows
+**New session** without starting a shell. When you explicitly start a shell, it
+runs your own startup files in that folder before you can read the **Untrusted
+folder · shell only** notice. Startup files and prompt hooks can execute
+project configuration. [Terminal process and trust](process-and-pty.md#terminal-sessions)
+
+### npm Scripts and Run
+
+**npm Scripts** lists `package.json` scripts by package, including supported
+workspace members. Use **Refresh** to reread the manifests. Select a script and
+press Enter, double-click its row or use its play button to open it in **Run**.
+Script discovery works in untrusted folders. The run controls are disabled there
+and show **Trust this folder to run project tools**. Run configurations also
+require folder trust to execute.
+
+Run streams stdout and stderr into a read-only ANSI console, with up to 10,000
+lines of scrollback. Its header shows elapsed time while running and the exit
+code or signal when finished. Each saved configuration name has one Run tab.
+An unsaved script is identified by its package directory and script name.
+Use **Stop** (⌘F2) or **Rerun** (⌘R) on the active result. Rerun waits for the
+previous instance to exit, then clears and reuses the tab.
+
+Tempest sets `FORCE_COLOR=1` for Run processes. On the first run of the app
+session, it asks your interactive login shell for `PATH` from your home
+directory with `TEMPEST_RESOLVING_ENVIRONMENT=1`. If the lookup fails or exceeds
+its five-second deadline, Run shows a notice and uses the `PATH` Tempest
+inherited at launch. The result is reused across runs and project switches.
+
+### Create and run configurations
+
+Open **Edit Configurations…** from the Run menu, command palette or toolbar
+selector to create, edit or delete a Script or Command configuration. The
+selector shows **Add Configuration…** when there are no entries. **OK**
+saves and closes the dialog. **Apply** saves and keeps it open. **Cancel** closes
+the dialog and preserves the last saved file. Use ⌃⌥R or click the toolbar
+selector, then click ▶ or press ⇧F10 to run the selected configuration.
+
+Running a script from npm Scripts selects its matching saved configuration if
+there is one. Otherwise it selects a temporary configuration. Tempest keeps up
+to five temporary entries in memory. **Save Configuration** in the toolbar
+selector persists the selected temporary entry and keeps its existing Run tab.
+
+### Services and dev servers
+
+**Services** lists the runs from the Run console under **npm scripts** and
+**Commands**, including finished runs whose tabs are still open. Select a row
+to see its status, any detected URL and its Run output. Use the row controls to
+stop or rerun it, or open its detected URL. Interactive terminal sessions are
+managed in Terminal.
+
+Start Vite or webpack-dev-server through a script or command configuration.
+Tempest inspects stdout and stderr separately and keeps the first complete
+matching URL for each run. It accepts `http://` or `https://` with an exact host
+of `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0`, an optional numeric port and a
+maximum length of 2,048 bytes. The Run header and Services row show the printed
+URL. **Open in Browser** revalidates the URL and opens a `0.0.0.0` address as
+`localhost`. Rerun clears the previous URL.
+
+### Closing runs and sessions
+
+Hiding the dock leaves processes running. Closing a Terminal session or Run
+tab requests termination of that session or run. Switching projects, closing
+the workbench window or quitting tears down its Terminal sessions and Run
+processes. On switch and quit, Tempest waits for tracked exits with bounded
+three-second waits. The Run process group receives SIGTERM. Terminal teardown
+sends SIGHUP to the shell group and its current foreground group. Both paths
+escalate to SIGKILL if needed. [Process runner and PTY teardown](process-and-pty.md)
+
+After a crash or a forced kill of Tempest, a Run process can be orphaned. A
+surviving dev server can keep its port occupied. Interactive jobs started with
+`nohup … &` or detached with `disown` can run in separate background process
+groups and survive closing the terminal tab.
+
+## Configuration file
+
+Tempest loads `.tempest/run.json` from the project root, including in an
+untrusted folder. The file is UTF-8 JSON with comments accepted on read and a
+1 MiB size limit. It contains a `configurations` array of named entries. Names
+must be unique and nonblank, without control characters or bidirectional
+embedding, override and isolate characters. A missing file gives an empty
+list. Syntax and schema errors report a position and leave the file untouched
+until you save.
+
+```json
+{
+  "configurations": [
+    { "name": "Web dev server", "type": "script", "package": "packages/web", "script": "dev" },
+    { "name": "Node version", "type": "command", "command": "node --version", "cwd": "." }
+  ]
+}
+```
+
+For `type: "script"`, `package` is the package directory and `script` is the
+declared name in its `package.json`. For `type: "command"`, `command` is the
+shell line passed to `/bin/sh -c` and `cwd` is its initial working directory.
+Both `package` and `cwd` are relative to the project root. Use `.` for the root.
+Absolute paths and `..` segments are rejected. Tempest also checks that the
+resolved run directory stays inside the project before launching.
+
+Each save atomically rewrites the entire file as plain JSON. Comments and
+hand-written formatting are lost. [Configuration file implementation](../crates/tempest-run/src/config.rs)
+
+## Script core
 
 `tempest-run` discovers scripts and launches package managers for approved
 projects. [Public exports](../crates/tempest-run/src/lib.rs)
