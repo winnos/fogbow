@@ -489,6 +489,31 @@ impl Repository {
         }
     }
 
+    /// Fetch all eligible remotes and integrate only if every fetch succeeds.
+    pub fn update_project(
+        &self,
+        integrate: Integrate,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<UpdateOutcome, SyncError> {
+        let target = self.prepare_integration(integrate)?;
+        let mut first_failure = None;
+        for RemoteFetch { remote, error } in self.fetch_all(progress, cancel)? {
+            if let Some(error) = error {
+                let is_upstream = remote == target.upstream.remote;
+                let outcome = UpdateOutcome::FetchFailed { remote, error };
+                if is_upstream {
+                    return Ok(outcome);
+                }
+                first_failure.get_or_insert(outcome);
+            }
+        }
+        if let Some(outcome) = first_failure {
+            return Ok(outcome);
+        }
+        self.integrate_upstream(target, integrate, cancel)
+    }
+
     fn prepare_integration(&self, integrate: Integrate) -> Result<IntegrationTarget, SyncError> {
         let branch = self.current_branch()?;
         self.require_no_sequence()?;

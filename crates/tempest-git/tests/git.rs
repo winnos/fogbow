@@ -53,3 +53,5 @@ mod sync_push;
 mod sync_push_force;
 #[path = "git/sync_remote.rs"]
 mod sync_remote;
+#[path = "git/sync_update.rs"]
+mod sync_update;
