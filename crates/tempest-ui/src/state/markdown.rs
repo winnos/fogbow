@@ -656,33 +656,74 @@ fn parse_queue() -> &'static Arc<Queue> {
 }
 
 struct Prepared {
-    markup: Vec<Markup>,
+    markup: PreparedMarkup,
     truncated: bool,
 }
 
+enum PreparedMarkup {
+    Single(Option<Markup>),
+    Multiple(Box<[Markup]>),
+}
+
+impl PreparedMarkup {
+    fn parts(&self) -> &[Markup] {
+        match self {
+            Self::Single(part) => part.as_slice(),
+            Self::Multiple(parts) => parts,
+        }
+    }
+}
+
 fn prepare(markup: Vec<Markup>, input_left: &mut usize, lines_left: &mut usize) -> Prepared {
-    let mut prepared = Prepared {
-        markup: Vec::new(),
-        truncated: false,
-    };
+    let mut parts = Vec::new();
+    let mut truncated = false;
     for part in markup {
+        // A single part lives inline in the job. A multipart reply needs a
+        // separate allocation covering all its parts, including the first.
+        let slots = match parts.len() {
+            0 => 0,
+            1 => 2,
+            _ => 1,
+        };
+        let Some(remaining) = input_left.checked_sub(slots * size_of::<Markup>()) else {
+            truncated = true;
+            break;
+        };
+        *input_left = remaining;
         let source = take_input(&part, input_left, lines_left);
-        prepared.truncated = source.len() < part.text.len();
+        truncated = source.len() < part.text.len();
         let text = if part.text.capacity() == source.len() {
             part.text
         } else {
             // Truncation alone would keep the original allocation in the slot.
             source.to_owned()
         };
-        prepared.markup.push(Markup {
-            kind: part.kind,
-            text,
-        });
-        if prepared.truncated {
+        let kind = match part.kind {
+            MarkupKind::Code(language) => {
+                // Keep the body when its language label does not fit.
+                let language = if language.len() <= *input_left {
+                    *input_left -= language.len();
+                    language.into_boxed_str().into_string()
+                } else {
+                    String::new()
+                };
+                MarkupKind::Code(language)
+            }
+            kind => kind,
+        };
+        parts.push(Markup { kind, text });
+        if truncated {
             break;
         }
     }
-    prepared
+    Prepared {
+        markup: if parts.len() <= 1 {
+            PreparedMarkup::Single(parts.pop())
+        } else {
+            PreparedMarkup::Multiple(parts.into_boxed_slice())
+        },
+        truncated,
+    }
 }
 
 fn single_document(
@@ -709,9 +750,10 @@ fn submit_documents<const N: usize>(
         move || {
             let mut markers_left = MARKER_LIMIT;
             documents.map(|prepared| {
-                let mut document = parse_parts(&prepared.markup, &mut markers_left, |part| {
-                    (&part.text, false)
-                });
+                let mut document =
+                    parse_parts(prepared.markup.parts(), &mut markers_left, |part| {
+                        (&part.text, false)
+                    });
                 document.truncated |= prepared.truncated;
                 if color {
                     color_code_blocks(&mut document);
@@ -983,6 +1025,26 @@ pub(crate) mod tests {
     const WAIT: Duration = Duration::from_secs(8);
     const FEATURES: [Feature; 3] = [Feature::Hover, Feature::Signature, Feature::Completion];
 
+    fn retained_capacity(prepared: &Prepared) -> usize {
+        let multipart = match &prepared.markup {
+            PreparedMarkup::Single(_) => 0,
+            PreparedMarkup::Multiple(parts) => size_of_val(parts.as_ref()),
+        };
+        multipart
+            + prepared
+                .markup
+                .parts()
+                .iter()
+                .map(|part| {
+                    part.text.capacity()
+                        + match &part.kind {
+                            MarkupKind::Code(language) => language.capacity(),
+                            _ => 0,
+                        }
+                })
+                .sum::<usize>()
+    }
+
     struct RetainedInput {
         bytes: Arc<AtomicUsize>,
         markup: Prepared,
@@ -991,10 +1053,16 @@ pub(crate) mod tests {
     impl RetainedInput {
         fn new(size: usize, bytes: Arc<AtomicUsize>) -> Self {
             let markup = prepare(
-                vec![Markup {
-                    kind: MarkupKind::Markdown,
-                    text: "x".repeat(size),
-                }],
+                vec![
+                    Markup {
+                        kind: MarkupKind::Code("ts".into()),
+                        text: "let x = 1".into(),
+                    },
+                    Markup {
+                        kind: MarkupKind::Markdown,
+                        text: "x".repeat(size),
+                    },
+                ],
                 &mut { INPUT_LIMIT },
                 &mut { LINE_LIMIT },
             );
@@ -1004,11 +1072,7 @@ pub(crate) mod tests {
         }
 
         fn capacity(&self) -> usize {
-            self.markup
-                .markup
-                .iter()
-                .map(|part| part.text.capacity())
-                .sum()
+            retained_capacity(&self.markup)
         }
     }
 
@@ -1069,7 +1133,7 @@ pub(crate) mod tests {
                 );
                 assert!(
                     peak_bytes <= FEATURES.len() * INPUT_LIMIT,
-                    "pending text exceeded source caps"
+                    "pending markup exceeded source caps"
                 );
                 assert!(
                     ahead < FEATURES.len(),
@@ -1087,6 +1151,50 @@ pub(crate) mod tests {
                 assert_eq!(bytes.load(SeqCst), 0);
             }
         }
+    }
+
+    #[test]
+    fn queued_hover_markup_bounds_language_and_multipart_allocations() {
+        let hover = vec![Markup {
+            kind: MarkupKind::Code("x".repeat(100_000)),
+            text: "x".into(),
+        }];
+        let prepared = prepare(hover.clone(), &mut { INPUT_LIMIT }, &mut { LINE_LIMIT });
+        let bytes = retained_capacity(&prepared);
+        assert!(
+            bytes <= INPUT_LIMIT,
+            "one marked hover retained {bytes} bytes"
+        );
+        let document = futures::executor::block_on(Caller::current().hover(hover));
+        assert_eq!(text(&document.blocks), "x");
+
+        let mut oversized_capacity = String::with_capacity(100_000);
+        oversized_capacity.push_str("ts");
+        let short = Markup {
+            kind: MarkupKind::Code(oversized_capacity),
+            text: "y".into(),
+        };
+        let mut input = INPUT_LIMIT;
+        let mut lines = LINE_LIMIT;
+        let first = prepare(vec![short], &mut input, &mut lines);
+        let second = prepare(
+            vec![
+                Markup {
+                    kind: MarkupKind::PlainText,
+                    text: "z".into()
+                };
+                INPUT_LIMIT
+            ],
+            &mut input,
+            &mut lines,
+        );
+        let bytes = retained_capacity(&first) + retained_capacity(&second);
+        assert!(
+            bytes <= INPUT_LIMIT,
+            "multipart markup retained {bytes} bytes"
+        );
+        assert_eq!(first.markup.parts()[0].kind, MarkupKind::Code("ts".into()));
+        assert!(second.truncated);
     }
 
     #[test]
