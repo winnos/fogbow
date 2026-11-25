@@ -1,16 +1,12 @@
 //! Unix pseudoterminal sessions.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     mem,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::{
-            net::UnixStream,
-            process::{CommandExt, ExitStatusExt},
-        },
+        unix::{net::UnixStream, process::ExitStatusExt},
     },
-    process::Stdio,
     ptr,
     sync::{
         Arc, Mutex,
@@ -19,10 +15,28 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+#[cfg(not(target_os = "macos"))]
+use std::{
+    io::Read,
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+};
+
 use crate::{
     ExitStatus, ProcessError, Spec,
-    unix::{KILL_GRACE, close_inherited_fds, fd_limit, observe_exit, signal_group},
+    unix::{KILL_GRACE, fd_limit, observe_exit, signal_group},
 };
+
+#[cfg(not(target_os = "macos"))]
+use crate::unix::close_inherited_fds;
+#[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
+use apple::{GuardExit, Trigger as Wake, start as start_child, wake_channel};
+#[cfg(not(target_os = "macos"))]
+use wake_pipe as wake_channel;
+#[cfg(not(target_os = "macos"))]
+type Wake = OwnedFd;
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const INPUT_CAPACITY: usize = 16;
@@ -63,10 +77,14 @@ struct Control {
 }
 
 struct Terminal {
-    _wake: OwnedFd,
+    _wake: Wake,
     input: SyncSender<Vec<u8>>,
     master: Arc<OwnedFd>,
     foreground: UnixStream,
+    #[cfg(target_os = "macos")]
+    guard: libc::pid_t,
+    #[cfg(target_os = "macos")]
+    guard_queue: OwnedFd,
 }
 
 impl Session {
@@ -115,19 +133,38 @@ impl Session {
         let mut terminal = control.terminal.take().unwrap();
         let shell = self.pid;
         let fg = unsafe { libc::tcgetpgrp(terminal.master.as_raw_fd()) };
+        #[cfg(not(target_os = "macos"))]
         let foreground = (fg > 0
             && fg != shell as libc::pid_t
             && terminal.foreground.write_all(&fg.to_ne_bytes()).is_ok())
         .then_some(terminal.foreground);
+        #[cfg(target_os = "macos")]
+        let foreground = if fg > 0 && fg != shell as libc::pid_t {
+            // Register before giving the guard a group to signal.
+            let wait = GuardExit::watch(terminal.guard_queue, terminal.guard);
+            terminal
+                .foreground
+                .write_all(&fg.to_ne_bytes())
+                .ok()
+                .map(|()| wait)
+        } else {
+            let _ = terminal.foreground.write_all(&0i32.to_ne_bytes());
+            None
+        };
         signal_group(shell, libc::SIGHUP);
         // Wake both workers so they can release their ownership of the master.
         drop((terminal._wake, terminal.input, terminal.master));
         control.escalation = Some(thread::spawn(move || {
             thread::sleep(KILL_GRACE);
+            #[cfg(not(target_os = "macos"))]
             if let Some(mut foreground) = foreground {
                 // The guard closes its socket after it signals its own group.
                 let _ = foreground.set_read_timeout(Some(KILL_GRACE));
                 let _ = foreground.read(&mut [0]);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(foreground) = foreground {
+                foreground.wait(KILL_GRACE);
             }
             // The waiter reserves the shell's ID until this escalation finishes.
             signal_group(shell, libc::SIGKILL);
@@ -144,28 +181,27 @@ impl Drop for Session {
 /// Start a child with its own controlling terminal and shared terminal stdio.
 pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let (master, slave) = open(size).map_err(ProcessError::Io)?;
-    let (wake, stop) = wake_pipe().map_err(ProcessError::Io)?;
+    let (wake, stop) = wake_channel().map_err(ProcessError::Io)?;
+    // Teardown must be able to watch the guard even at the descriptor limit.
+    #[cfg(target_os = "macos")]
+    let guard_queue = apple::queue().map_err(ProcessError::Io)?;
     let (foreground, guard) = UnixStream::pair().map_err(ProcessError::Io)?;
     let guard_fd = guard.as_raw_fd();
     let fd_limit = fd_limit().map_err(ProcessError::Io)?;
-    let mut command = spec.command();
-    command
-        .stdin(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
-        .stdout(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
-        .stderr(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?));
-    // SAFETY: the closure uses only async-signal-safe operations before exec.
-    unsafe {
-        command.pre_exec(move || {
-            reset_signals()?;
-            check(libc::setsid())?;
-            check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
-            close_inherited_fds(fd_limit);
-            start_foreground_guard(guard_fd, fd_limit)
-        });
-    }
-    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    #[cfg(not(target_os = "macos"))]
+    let (mut child, command) = start_child(spec, &slave, guard_fd, fd_limit)?;
+    #[cfg(target_os = "macos")]
+    let (mut child, foreground) = match start_child(spec, &slave, guard_fd, fd_limit) {
+        Ok(child) => (child, foreground),
+        Err(error) => {
+            // Exec can fail after the guard starts. A foreign holder can hide EOF.
+            let _ = (&foreground).write_all(&0i32.to_ne_bytes());
+            return Err(error);
+        }
+    };
     #[cfg(test)]
     let read_delay = tests::pause_after_spawn();
+    #[cfg(not(target_os = "macos"))]
     drop(command);
     drop(guard);
 
@@ -179,9 +215,14 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             input,
             master: Arc::clone(&master),
             foreground,
+            #[cfg(target_os = "macos")]
+            guard: child.guard,
+            #[cfg(target_os = "macos")]
+            guard_queue,
         }),
         escalation: None,
     }));
+    #[cfg(not(target_os = "macos"))]
     let stop = Arc::new(stop);
     let read_master = Arc::clone(&master);
     let read_stop = Arc::clone(&stop);
@@ -208,7 +249,12 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         let _ = observe_exit(pid, 0);
         let escalation = {
             let mut control = waiter.lock().unwrap();
+            #[cfg(not(target_os = "macos"))]
             control.terminal.take();
+            #[cfg(target_os = "macos")]
+            if let Some(mut terminal) = control.terminal.take() {
+                let _ = terminal.foreground.write_all(&0i32.to_ne_bytes());
+            }
             control.escalation.take()
         };
         if let Some(escalation) = escalation {
@@ -227,6 +273,32 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         pid,
         control,
     })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_child(
+    spec: &Spec,
+    slave: &OwnedFd,
+    guard_fd: RawFd,
+    fd_limit: RawFd,
+) -> Result<(Child, Command), ProcessError> {
+    let mut command = spec.command();
+    command
+        .stdin(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
+        .stdout(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
+        .stderr(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?));
+    // SAFETY: the closure uses only async-signal-safe operations before exec.
+    unsafe {
+        command.pre_exec(move || {
+            reset_signals()?;
+            check(libc::setsid())?;
+            check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
+            close_inherited_fds(fd_limit);
+            start_foreground_guard(guard_fd, fd_limit)
+        });
+    }
+    let child = command.spawn().map_err(ProcessError::Spawn)?;
+    Ok((child, command))
 }
 
 fn open(size: Size) -> io::Result<(OwnedFd, OwnedFd)> {
@@ -256,6 +328,7 @@ fn open(size: Size) -> io::Result<(OwnedFd, OwnedFd)> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [-1; 2];
     // SAFETY: pipe initializes both descriptors on success.
@@ -273,7 +346,12 @@ fn cloexec(fd: &OwnedFd) -> io::Result<()> {
     check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })
 }
 
-fn start_foreground_guard(socket: RawFd, fd_limit: RawFd) -> io::Result<()> {
+fn start_foreground_guard(
+    socket: RawFd,
+    fd_limit: RawFd,
+    #[cfg(target_os = "macos")] parent: libc::pid_t,
+    #[cfg(target_os = "macos")] page: &apple::Page,
+) -> io::Result<()> {
     // The guard must survive a hangup of the shell group before it joins the
     // foreground group. Restore the original mask in the exec'ing shell.
     let mut hup = mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -291,9 +369,15 @@ fn start_foreground_guard(socket: RawFd, fd_limit: RawFd) -> io::Result<()> {
         if child == 0 {
             // Reap the intermediate child before exec so the shell owns no guard child.
             match libc::fork() {
+                #[cfg(not(target_os = "macos"))]
                 0 => guard_foreground(socket, fd_limit),
+                #[cfg(target_os = "macos")]
+                0 => guard_foreground(socket, fd_limit, parent, page),
                 -1 => libc::_exit(1),
+                #[cfg(not(target_os = "macos"))]
                 _ => libc::_exit(0),
+                #[cfg(target_os = "macos")]
+                guard => apple::await_guard(guard, page),
             }
         }
         check(libc::sigprocmask(
@@ -307,32 +391,50 @@ fn start_foreground_guard(socket: RawFd, fd_limit: RawFd) -> io::Result<()> {
                 -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
                 -1 => return Err(io::Error::last_os_error()),
                 _ if status == 0 => return Ok(()),
+                #[cfg(not(target_os = "macos"))]
                 _ => return Err(io::Error::other("could not start PTY foreground guard")),
+                #[cfg(target_os = "macos")]
+                _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
             }
         }
     }
 }
 
-fn guard_foreground(socket: RawFd, fd_limit: RawFd) -> ! {
+fn guard_foreground(
+    socket: RawFd,
+    fd_limit: RawFd,
+    #[cfg(target_os = "macos")] parent: libc::pid_t,
+    #[cfg(target_os = "macos")] page: &apple::Page,
+) -> ! {
     unsafe {
-        // This process does not exec. Release all inherited descriptors,
-        // including CLOEXEC descriptors and Command's exec-error pipe.
-        for fd in 0..fd_limit {
-            if fd != socket {
-                libc::close(fd);
+        #[cfg(not(target_os = "macos"))]
+        let group = {
+            // This process does not exec. Release all inherited descriptors,
+            // including CLOEXEC descriptors and Command's exec-error pipe.
+            for fd in 0..fd_limit {
+                if fd != socket {
+                    libc::close(fd);
+                }
             }
-        }
-        let mut bytes = [0; mem::size_of::<libc::pid_t>()];
-        let mut unread = bytes.as_mut_slice();
-        while !unread.is_empty() {
-            match libc::read(socket, unread.as_mut_ptr().cast(), unread.len()) {
-                0 => libc::_exit(0),
-                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
-                -1 => libc::_exit(1),
-                count => unread = &mut unread[count as usize..],
+            let mut bytes = [0; mem::size_of::<libc::pid_t>()];
+            let mut unread = bytes.as_mut_slice();
+            while !unread.is_empty() {
+                match libc::read(socket, unread.as_mut_ptr().cast(), unread.len()) {
+                    0 => libc::_exit(0),
+                    -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {
+                        continue;
+                    }
+                    -1 => libc::_exit(1),
+                    count => unread = &mut unread[count as usize..],
+                }
             }
-        }
-        let group = libc::pid_t::from_ne_bytes(bytes);
+            libc::pid_t::from_ne_bytes(bytes)
+        };
+        #[cfg(target_os = "macos")]
+        let group = match apple::guard_wait(socket, fd_limit, parent, page) {
+            Some(group) => group,
+            None => libc::_exit(0),
+        };
         if group > 0 && libc::setpgid(0, group) == 0 {
             // setpgid can only join a group in this session. Membership pins
             // that group until this process signals it, even without its leader.
@@ -385,7 +487,7 @@ fn check(result: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
-// Closing the write end wakes both I/O threads, even if neither consumes data.
+// The stop descriptor wakes both I/O threads, even if neither consumes data.
 fn poll_master(master: RawFd, stop: RawFd, interest: libc::c_short) -> io::Result<bool> {
     let mut fds = [
         libc::pollfd {
@@ -643,6 +745,64 @@ mod tests {
                 libc::FD_CLOEXEC
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wake_channel_wakes_every_poller_and_stays_signalled() {
+        fn poll(stop: &OwnedFd, timeout: libc::c_int) -> bool {
+            let mut fd = libc::pollfd {
+                fd: stop.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
+            assert!(ready >= 0, "{}", io::Error::last_os_error());
+            fd.revents & libc::POLLIN != 0
+        }
+
+        let (wake, stop) = wake_channel().unwrap();
+        assert!(!poll(&stop, 0));
+        let start = std::sync::Barrier::new(3);
+        thread::scope(|scope| {
+            let poller = || {
+                start.wait();
+                poll(&stop, 5000)
+            };
+            let first = scope.spawn(poller);
+            let second = scope.spawn(poller);
+            start.wait();
+            thread::sleep(Duration::from_millis(20));
+            drop(wake);
+            assert!(first.join().unwrap());
+            assert!(second.join().unwrap());
+        });
+        assert!(poll(&stop, 0));
+        assert!(poll(&stop, 0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wake_channel_is_not_inherited_by_a_std_spawn() {
+        // Keep the kqueue above the two descriptors Darwin ls opens itself.
+        let _reserve = [
+            std::fs::File::open("/dev/null").unwrap(),
+            std::fs::File::open("/dev/null").unwrap(),
+        ];
+        let (_wake, stop) = wake_channel().unwrap();
+        let output = std::process::Command::new("/bin/ls")
+            .arg("/dev/fd")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listed = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            !listed
+                .split_whitespace()
+                .any(|fd| { fd.parse::<RawFd>().ok() == Some(stop.as_raw_fd()) }),
+            "wake descriptor {} was inherited: {listed}",
+            stop.as_raw_fd()
+        );
     }
 
     #[test]

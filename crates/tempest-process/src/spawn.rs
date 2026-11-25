@@ -74,7 +74,7 @@ impl Drop for ChildPid {
     }
 }
 
-fn wait_pid(
+pub(crate) fn wait_pid(
     pid: libc::pid_t,
     status: &mut libc::c_int,
     flags: libc::c_int,
@@ -204,11 +204,11 @@ fn spawn_std(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
 }
 
 #[cfg(target_os = "macos")]
-mod apple {
+pub(crate) mod apple {
     use std::{
         collections::BTreeMap,
         env,
-        ffi::{CString, OsStr},
+        ffi::{CString, OsStr, OsString},
         mem::MaybeUninit,
         os::{
             fd::{AsRawFd, FromRawFd, RawFd},
@@ -250,27 +250,9 @@ mod apple {
             .map(c_string)
             .collect::<io::Result<Vec<_>>>()?;
         let cwd = c_string(spec.cwd.as_os_str())?;
-        let mut env = env::vars_os().collect::<BTreeMap<_, _>>();
-        for (key, value) in &spec.env {
-            validate(key.as_bytes())?;
-            validate(value.as_bytes())?;
-            env.insert(key.clone(), value.clone());
-        }
-        for key in &spec.env_remove {
-            validate(key.as_bytes())?;
-            env.remove(key);
-        }
-        let envp = env
-            .iter()
-            .map(|(key, value)| {
-                let mut entry = key.as_bytes().to_vec();
-                entry.push(b'=');
-                entry.extend_from_slice(value.as_bytes());
-                CString::new(entry).map_err(invalid_input)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        let env = exec_environment(spec, EnvironmentMode::SpawnClean)?;
         let argv_ptrs = pointers(&argv);
-        let envp_ptrs = pointers(&envp);
+        let envp_ptrs = pointers(&env.entries);
 
         let mut actions = FileActions::new()?;
         let attrs = Attributes::new()?;
@@ -333,10 +315,7 @@ mod apple {
             {
                 return Err(io::Error::last_os_error());
             }
-            let path = env
-                .get(OsStr::new("PATH"))
-                .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
-            search_path(spec, path, spawn_program)?
+            search_path(spec, &env.path, spawn_program)?
         };
         drop((child_stdin, child_stdout, child_stderr));
         Ok(PipedChild {
@@ -374,8 +353,55 @@ mod apple {
         }))
     }
 
-    fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    pub(crate) fn invalid_input(
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidInput, error)
+    }
+
+    pub(crate) enum EnvironmentMode {
+        SpawnClean,
+        Pty,
+    }
+
+    pub(crate) struct ExecEnvironment {
+        pub(crate) path: OsString,
+        pub(crate) entries: Vec<CString>,
+    }
+
+    pub(crate) fn exec_environment(
+        spec: &Spec,
+        mode: EnvironmentMode,
+    ) -> io::Result<ExecEnvironment> {
+        let mut env = env::vars_os().collect::<BTreeMap<_, _>>();
+        let validate_changes = matches!(mode, EnvironmentMode::SpawnClean);
+        for (key, value) in &spec.env {
+            if validate_changes {
+                validate(key.as_bytes())?;
+                validate(value.as_bytes())?;
+            }
+            env.insert(key.clone(), value.clone());
+        }
+        for key in &spec.env_remove {
+            if validate_changes {
+                validate(key.as_bytes())?;
+            }
+            env.remove(key);
+        }
+        // CString validates the merged environment for the PTY path, as std does.
+        let entries = env
+            .iter()
+            .map(|(key, value)| {
+                let mut entry = key.as_bytes().to_vec();
+                entry.push(b'=');
+                entry.extend_from_slice(value.as_bytes());
+                CString::new(entry).map_err(invalid_input)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let path = env
+            .remove(OsStr::new("PATH"))
+            .unwrap_or_else(|| "/usr/bin:/bin".into());
+        Ok(ExecEnvironment { path, entries })
     }
 
     fn validate(bytes: &[u8]) -> io::Result<()> {
@@ -386,11 +412,11 @@ mod apple {
         }
     }
 
-    fn c_string(value: &OsStr) -> io::Result<CString> {
+    pub(crate) fn c_string(value: &OsStr) -> io::Result<CString> {
         CString::new(value.as_bytes()).map_err(invalid_input)
     }
 
-    fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
+    pub(crate) fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
         strings
             .iter()
             .map(|value| value.as_ptr().cast_mut())

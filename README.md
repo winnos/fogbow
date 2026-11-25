@@ -163,7 +163,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Thirty-one crates separate the application, UI, text, syntax, language-server,
+Thirty-two crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
@@ -220,6 +220,7 @@ Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks 
 - `tempest-preview` serves local project files with live reload. [Preview server](docs/preview-server.md)
 - `tempest-runany` suggests and runs project scripts, configurations, and shell commands. [Run Anything core](docs/run-anything.md)
 - `tempest-db` manages database sources, query consoles, editable grids, transfer and schema models. [Database tools core](docs/database-tools.md)
+- `tempest-plugins` discovers, validates and supervises out-of-process plugins. [Plugin host core](docs/plugins.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
