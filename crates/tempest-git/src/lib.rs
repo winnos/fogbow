@@ -14,12 +14,15 @@ mod log;
 mod merge;
 mod operation;
 pub mod park;
+mod progress;
 mod rebase;
 mod repo;
+mod rollback;
 mod sequence;
 mod stage;
 mod stash;
 mod status;
+mod sync;
 
 #[cfg(test)]
 extern crate self as tempest_git;
@@ -53,11 +56,17 @@ pub use operation::{
     OperationRequest, Selection, available, execute, operations,
 };
 pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome};
+pub use progress::{Cancel, Progress};
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
+pub use rollback::{RollbackAction, RollbackError, RollbackOptions, RolledBack};
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
+pub use sync::{
+    BlockReason, Integrate, PushOptions, PushReport, PushedRef, RefStatus, Reject, RemoteFetch,
+    SyncError, Tags, UpdateOutcome, Upstream,
+};
 use tempest_process::ProcessError;
 
 #[derive(Debug)]
@@ -122,7 +131,7 @@ impl fmt::Display for GitError {
             Self::IgnoredCheckout { path } => {
                 write!(
                     f,
-                    "Rebase would overwrite an ignored path: {}",
+                    "This operation would overwrite an ignored path: {}",
                     path.display()
                 )
             }

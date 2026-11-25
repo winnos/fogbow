@@ -36,7 +36,11 @@ impl Repository {
         self.run_sequence(&args, timeout, &[])
     }
 
-    fn protect_ignored_paths(&self, target: &str, allow_merge_base: bool) -> Result<(), GitError> {
+    pub(crate) fn protect_ignored_paths(
+        &self,
+        target: &str,
+        allow_merge_base: bool,
+    ) -> Result<(), GitError> {
         let ignored = self.git.invoke(
             &[
                 "ls-files",

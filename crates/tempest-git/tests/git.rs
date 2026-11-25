@@ -32,6 +32,10 @@ mod rebase;
 mod rebase_interactive;
 #[path = "git/rebase_plan.rs"]
 mod rebase_plan;
+#[path = "git/rollback.rs"]
+mod rollback;
+#[path = "git/rollback_hunks.rs"]
+mod rollback_hunks;
 #[path = "git/sequence.rs"]
 mod sequence;
 #[path = "git/stage_file.rs"]
@@ -43,3 +47,17 @@ mod stash;
 #[path = "git/status.rs"]
 mod status;
 mod support;
+#[path = "git/sync_credentials.rs"]
+mod sync_credentials;
+#[path = "git/sync_fetch.rs"]
+mod sync_fetch;
+#[path = "git/sync_pull.rs"]
+mod sync_pull;
+#[path = "git/sync_push.rs"]
+mod sync_push;
+#[path = "git/sync_push_force.rs"]
+mod sync_push_force;
+#[path = "git/sync_remote.rs"]
+mod sync_remote;
+#[path = "git/sync_update.rs"]
+mod sync_update;
