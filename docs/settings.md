@@ -355,3 +355,18 @@ text fallback.
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
 
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
+
+## Terminal and dock bindings
+
+With Terminal focused, ⌘T opens a session, ⌘W closes the current session and
+⌘K clears it. ⌘C, ⌘V and ⌘A copy, paste and select all in the terminal. In
+Terminal or Run, ⇧⌘] and ⇧⌘[ switch to the next or previous session or result
+tab. These defaults apply in their tool-window contexts.
+
+While the dock has focus, the Undo, Redo, Cut, Copy, Paste and Select All
+keystrokes leave the editor alone. In Terminal, bindings whose first stroke
+has no Command modifier yield to terminal input, except Terminal and Hide
+Tool Window. The terminal consumes these strokes even when it has no bytes
+to send, so they cannot trigger matching native menu shortcuts. Esc goes to
+the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
+and return focus to the editor.

@@ -53,3 +53,8 @@ On Unix, `execute` takes an `ExecuteRequest` and the project's `TrustStore`. The
 Both routes return `Started` with a `tempest_process::Running` handle. Drain its stdout and stderr events to receive the exit status. The process runs in its own group, so requesting termination or dropping the handle signals that group. History is recorded after a successful spawn. A failed spawn creates no history entry. If recording fails, `Started::history` reports the error and the process remains available through the handle.
 
 The script route always supplies `run` and the script name to the detected manager, starts in the package directory, and overrides only `PATH` in the inherited environment. Use the shell route for extra script arguments or a command configuration with its own working directory. Both routes use pipes for output and closed stdin. Interactive PTY sessions are outside this core's console interface. [Project script core](run-scripts.md) · [Process runner](process-and-pty.md)
+
+`execute_with_env` accepts additional environment variables for both script and
+command targets. The request's `PATH` takes precedence over an extra `PATH`
+entry. The same trust, working-directory and history rules apply.
+[Execution implementation](../crates/tempest-runany/src/execute.rs)

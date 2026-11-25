@@ -69,6 +69,8 @@ pipeline's group leader has already exited. The helper escalates against its
 own group, and the waiter reserves the shell group ID through its escalation.
 Calling kill after exit has no effect. [PTY implementation](../crates/tempest-process/src/pty.rs)
 
-The terminal core is trust-agnostic. Shell startup and prompt hooks can
-execute project configuration. Whether opening a terminal requires project
-trust is an open requirement for the UI wiring milestone.
+The terminal core is trust-agnostic. In an untrusted folder, Tempest starts
+a shell only on explicit open and shows an **Untrusted folder · shell only**
+notice. The shell runs your own startup files in that folder before you can
+read the notice. Startup files and prompt hooks can execute project
+configuration. [Terminal in the bottom dock](run-scripts.md#terminal)
