@@ -220,6 +220,49 @@ fn both_themes_parse_and_have_identical_key_sets() {
     let light: Value = serde_json::from_str(sources()[1]).unwrap();
     assert_eq!(key_paths(&dark, ""), key_paths(&light, ""));
 }
+
+#[test]
+fn fold_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (
+            Appearance::Dark,
+            ["#3D4A5E", "#EDF1F8", "#A4B1C6", "#DBE5F5"],
+        ),
+        (
+            Appearance::Light,
+            ["#CBD3DE", "#253245", "#4E5B70", "#273752"],
+        ),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let colors = &theme.color;
+        assert_eq!(
+            [
+                colors.editor_fold_placeholder,
+                colors.editor_fold_placeholder_text,
+                colors.editor_fold_chevron,
+                colors.editor_fold_chevron_hover,
+            ],
+            expected.map(|color| Color::parse(color).unwrap())
+        );
+        assert_eq!(
+            theme
+                .contrast_pairs()
+                .iter()
+                .filter(|pair| {
+                    pair.foreground.starts_with("editor.fold-")
+                        || pair.background.starts_with("editor.fold-")
+                })
+                .count(),
+            26
+        );
+    }
+    let scales = Scales::load().unwrap();
+    assert_eq!(scales.metric.fold_chevron_size, 14.);
+    assert_eq!(scales.metric.fold_placeholder_pad_x, 4.);
+    assert_eq!(scales.metric.fold_placeholder_gap, 6.);
+    assert_eq!(scales.metric.fold_placeholder_closer_gap, 4.);
+}
+
 #[test]
 fn unknown_or_missing_token_key_fails_to_load() {
     for (index, source) in sources().into_iter().enumerate() {
