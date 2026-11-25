@@ -1180,7 +1180,7 @@ mod lifecycle {
 
     #[gpui::test]
     fn folds_survive_an_in_place_path_change(cx: &mut TestAppContext) {
-        let (_temp, owner, mut visual) = open_folded(cx);
+        let (temp, owner, mut visual) = open_folded(cx);
         let before = inspect(&owner, &visual, |doc| {
             (
                 doc.id,
@@ -1188,9 +1188,11 @@ mod lifecycle {
                 doc.folds.map().clone(),
             )
         });
+        let renamed = temp.path().join("renamed.ts");
+        std::fs::rename(temp.path().join("a.ts"), &renamed).unwrap();
         owner.update(&mut visual, |view, cx| {
-            let doc = view.documents.get_mut(before.0).unwrap();
-            doc.path.set_file_name("renamed.ts");
+            let disk = tempest_project::open_file(&renamed).unwrap().disk;
+            view.documents.retarget(before.0, disk).unwrap();
             cx.notify();
         });
         settle(&mut visual);
