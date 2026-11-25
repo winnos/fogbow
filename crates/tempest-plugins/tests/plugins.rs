@@ -1,5 +1,8 @@
 #[path = "plugins/archive.rs"]
 mod archive;
+#[cfg(unix)]
+#[path = "plugins/crashes.rs"]
+mod crashes;
 #[path = "plugins/discovery.rs"]
 mod discovery;
 #[cfg(unix)]

@@ -52,8 +52,16 @@ pub enum PluginState {
     Starting { pid: u32 },
     Running,
     Refused(Refusal),
+    Crashed { reason: Crash, stderr: String },
     Stopped,
     Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crash {
+    Exited,
+    Transport,
+    HandshakeTimeout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

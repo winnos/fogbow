@@ -1,4 +1,11 @@
-use std::{collections::VecDeque, future::Future, io, mem, path::PathBuf, sync::Arc, thread};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    io, mem,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    thread,
+};
 
 use futures_util::{
     FutureExt,
@@ -15,7 +22,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{PluginState, Refusal, Shared, Timeouts};
+use super::{Crash, PluginState, Refusal, Shared, Timeouts};
 use crate::{
     Main, Plugin, PluginId, Version,
     protocol::{EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHUTDOWN},
@@ -79,10 +86,11 @@ pub(super) async fn run(
     let pid = process.leader.as_ref().expect("live leader").pgid;
     let exited = observe_exit(pid)?;
     shared.update(&id, PluginState::Starting { pid }, false);
-    let stderr = tokio::spawn(read_stderr_tail(stderr));
+    let tail = Arc::new(Mutex::new(VecDeque::new()));
+    let stderr = tokio::spawn(read_stderr_tail(stderr, tail.clone()));
     let (router, mut events) = Router::start(stdout, stdin, None);
     // Register any host request handlers here, before awaiting initialize.
-    let transport = Transport { router, stderr };
+    let mut transport = Transport { router, stderr };
     let router = &transport.router;
 
     let initialized = async {
@@ -94,50 +102,56 @@ pub(super) async fn run(
         Ok(Ok(())) => {
             shared.update(&id, PluginState::Running, false);
             match phase(&mut quit, exited.clone(), transport_closed(&mut events)).await {
-                Ok(error) => End::Transport(error),
+                Ok(()) => End::Transport,
                 Err(end) => end,
             }
         }
         Ok(Err(end)) | Err(end) => end,
     };
     let end = match end {
-        End::Transport(error) => {
+        End::Transport => {
             // EOF can be visible before waitid can observe the exiting leader.
             match select(&mut quit, Box::pin(timeout(timeouts.exit, exited.clone()))).await {
                 Either::Left(_) => End::Stop,
                 Either::Right((Ok(result), _)) => End::from_exit(result),
-                Either::Right((Err(_), _)) => End::Transport(error),
+                Either::Right((Err(_), _)) => End::Transport,
             }
         }
         end => end,
     };
-    let state = match end {
-        End::Stop => {
-            let _ = timeout(timeouts.shutdown, router.request(SHUTDOWN, Value::Null)).await;
-            let _ = timeout(timeouts.exit, async {
-                let _ = router.notify(EXIT, Value::Null).await;
-                exited.clone().await
-            })
-            .await;
-            PluginState::Stopped
-        }
-        End::Refused => PluginState::Refused(Refusal::IncompatibleProtocol),
-        End::Exited => PluginState::Failed("Plugin exited".into()),
-        End::Transport(error) => PluginState::Failed(format!("Plugin transport closed: {error}")),
-        End::HandshakeTimeout => PluginState::Failed("Plugin handshake timed out".into()),
-        End::ObserveFailed(error) => PluginState::Failed(error),
-    };
+    if matches!(end, End::Stop) {
+        let _ = timeout(timeouts.shutdown, router.request(SHUTDOWN, Value::Null)).await;
+        let _ = timeout(timeouts.exit, async {
+            let _ = router.notify(EXIT, Value::Null).await;
+            exited.clone().await
+        })
+        .await;
+    }
     process.leader.as_ref().expect("live leader").kill();
-    drop(transport);
+    router.close();
     process.release(exited.await.is_ok());
-    Ok(state)
+
+    let reason = match end {
+        End::Stop => return Ok(PluginState::Stopped),
+        End::Refused => return Ok(PluginState::Refused(Refusal::IncompatibleProtocol)),
+        End::ObserveFailed(error) => return Ok(PluginState::Failed(error)),
+        End::Exited => Crash::Exited,
+        End::Transport => Crash::Transport,
+        End::HandshakeTimeout => Crash::HandshakeTimeout,
+    };
+    // Drain diagnostics written just before exit. An escaped descendant holding
+    // stderr open must not prevent a crash report.
+    let _ = timeout(timeouts.exit, &mut transport.stderr).await;
+    let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+    let stderr = String::from_utf8_lossy(tail.make_contiguous()).into_owned();
+    Ok(PluginState::Crashed { reason, stderr })
 }
 
 enum End {
     Stop,
     Refused,
     Exited,
-    Transport(rpc::Error),
+    Transport,
     HandshakeTimeout,
     ObserveFailed(String),
 }
@@ -167,7 +181,7 @@ async fn handshake(router: &Router, initialize: Value) -> Result<(), End> {
     let reply = match router.request(INITIALIZE, initialize).await {
         Ok(value) => value,
         Err(rpc::Error::Remote(_)) => return Err(End::Refused),
-        Err(error) => return Err(End::Transport(error)),
+        Err(_) => return Err(End::Transport),
     };
     if reply.get("protocolVersion").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
         return Err(End::Refused);
@@ -175,21 +189,20 @@ async fn handshake(router: &Router, initialize: Value) -> Result<(), End> {
     router
         .notify(INITIALIZED, json!({}))
         .await
-        .map_err(End::Transport)
+        .map_err(|_| End::Transport)
 }
 
-async fn transport_closed(events: &mut mpsc::UnboundedReceiver<rpc::Event>) -> rpc::Error {
+async fn transport_closed(events: &mut mpsc::UnboundedReceiver<rpc::Event>) {
     while let Some(event) = events.recv().await {
-        if let rpc::Event::Closed(error) = event {
-            return error;
+        if let rpc::Event::Closed(_) = event {
+            return;
         }
     }
-    rpc::Error::Closed
 }
 
 struct Transport {
     router: Router,
-    stderr: JoinHandle<VecDeque<u8>>,
+    stderr: JoinHandle<()>,
 }
 
 impl Drop for Transport {
@@ -199,16 +212,15 @@ impl Drop for Transport {
     }
 }
 
-async fn read_stderr_tail(mut stderr: Receiver) -> VecDeque<u8> {
+async fn read_stderr_tail(mut stderr: Receiver, tail: Arc<Mutex<VecDeque<u8>>>) {
     const TAIL_BYTES: usize = 64 * 1024;
-    let mut tail = VecDeque::new();
     let mut chunk = [0; 4096];
     while let Ok(count @ 1..) = stderr.read(&mut chunk).await {
+        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
         let excess = (tail.len() + count).saturating_sub(TAIL_BYTES);
         tail.drain(..excess);
         tail.extend(&chunk[..count]);
     }
-    tail
 }
 
 struct Leader {

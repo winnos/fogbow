@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 
 
 def read_message():
@@ -93,11 +94,19 @@ def serve(root):
             )
             if handshake == "exit":
                 crash("exit during initialize")
+            if handshake == "disconnect":
+                os.close(sys.stdout.fileno())
+                # Model a peer whose transport closes while its leader stays alive.
+                time.sleep(10)
+                continue
             if handshake != "never":
                 version = {"wrong_version": 2, "malformed": "invalid"}.get(handshake, 1)
                 send(id=message["id"], result={"protocolVersion": version})
         elif method == "initialized":
             if count <= scenario.get("crash_first", 0):
+                if "stderr_file" in scenario:
+                    sys.stderr.buffer.write((root / scenario["stderr_file"]).read_bytes())
+                    sys.stderr.buffer.flush()
                 crash(f"crash after initialized on launch {count}")
             request = scenario.get("call_after_initialized")
             if request is not None:

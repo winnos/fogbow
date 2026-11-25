@@ -12,12 +12,13 @@ stdin and stdout. All scenario keys are optional.
 
 | Key | Values and behavior |
 | --- | --- |
-| `handshake` | `ok` (default), `wrong_version`, `malformed`, `never`, or `exit` |
+| `handshake` | `ok` (default), `wrong_version`, `malformed`, `never`, `exit`, or `disconnect`. A disconnect closes stdout and delays reading stdin again for 10 seconds. |
 | `on_execute` | `reply` (default), `hang`, `hang_once`, or `crash`. Hanging records the request ID and leaves it unanswered while the fixture continues to read stdin. |
 | `call_after_initialized` | Object with `method` and `params`. The fixture waits for the call response before serving other requests. Command replies contain `{"call":{"result":…}}`, `{"call":{"error":…}}`, or `{"call":"pending"}` when no call was configured. |
 | `spawn_descendant` | Starts a same-group `sleep 600` before the handshake so tests can verify process-group teardown. The supervisor or test guard cleans it up. |
 | `ignore_shutdown` | Ignores `shutdown`, `exit`, and SIGTERM. Stdin EOF still ends the fixture. |
 | `crash_first` | Number of launches that exit with status 1 on receipt of `initialized`. Intentional crashes write a diagnostic to stderr. |
+| `stderr_file` | Relative path to a file whose raw bytes are written to stderr before a `crash_first` crash. |
 
 The fixture writes the launch count to `launches` and the last initialize
 params to `initialize.json`. It flushes every `leader <pid> <pgid>` and
