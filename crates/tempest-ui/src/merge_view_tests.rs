@@ -755,7 +755,6 @@ fn escape_while_composing_in_the_result_changes_nothing(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "bug: Tab while composing in the merge result drops the marked text and inserts a tab"]
 fn tab_while_composing_in_the_result_commits_the_mark_only(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, two_conflicts(16), true);
     let before = h.result();

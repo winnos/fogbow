@@ -2334,7 +2334,7 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if event.keystroke.key == "enter"
+                if matches!(event.keystroke.key.as_str(), "enter" | "tab")
                     && this.editor_focused()
                     && this.composition().is_some()
                     && this
