@@ -906,8 +906,9 @@ fn the_preview_hides_below_its_minimum_width_and_the_tree_takes_the_row(cx: &mut
     let a = ThemeAdapter::new(Appearance::Dark);
     let min_width =
         a.scales.metric.find_window_tree_width + a.scales.metric.find_window_preview_min_width;
+    let viewport_width = min_width + a.scales.metric.stripe_width;
     work.visual
-        .simulate_resize(size(length(min_width), length(800.)));
+        .simulate_resize(size(length(viewport_width), length(800.)));
     work.visual.run_until_parked();
     assert_eq!(
         work.visual
@@ -922,7 +923,7 @@ fn the_preview_hides_below_its_minimum_width_and_the_tree_takes_the_row(cx: &mut
         length(a.scales.metric.find_window_preview_min_width)
     );
     work.visual
-        .simulate_resize(size(length(min_width - 1.), length(800.)));
+        .simulate_resize(size(length(viewport_width - 1.), length(800.)));
     work.visual.run_until_parked();
     assert!(work.visual.debug_bounds("find-preview").is_none());
     assert_eq!(

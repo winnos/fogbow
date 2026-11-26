@@ -55,7 +55,8 @@ fn option_f12_opens_the_dock_on_terminal_and_focuses_it(cx: &mut TestAppContext)
     let status = v.debug_bounds("statusbar").unwrap();
     assert_eq!(editor.bottom(), dock.top());
     assert_eq!(dock.bottom(), status.top());
-    assert_eq!(dock.size.width, status.size.width);
+    assert_eq!(dock.left(), v.debug_bounds("stripe").unwrap().right());
+    assert_eq!(dock.right(), status.right());
 }
 
 #[gpui::test]
@@ -81,21 +82,15 @@ fn command_4_switches_to_the_run_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shift_escape_hides_the_dock_from_any_focus(cx: &mut TestAppContext) {
+fn shift_escape_hides_the_bottom_dock_from_dock_editor_and_find_focus(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"text");
-    for region in [
-        FocusRegion::Dock,
-        FocusRegion::Tree,
-        FocusRegion::Editor,
-        FocusRegion::Find,
-    ] {
+    for region in [FocusRegion::Dock, FocusRegion::Editor, FocusRegion::Find] {
         v.simulate_keystrokes("cmd-4");
         match region {
             FocusRegion::Dock => {}
-            FocusRegion::Tree => click("project-region", &mut v),
             FocusRegion::Editor => v.simulate_keystrokes("escape"),
             FocusRegion::Find => v.simulate_keystrokes("cmd-f"),
-            FocusRegion::Query => unreachable!(),
+            FocusRegion::Tree | FocusRegion::Query => unreachable!(),
         }
         owner.read_with(&v, |view, _| assert!(view.focus.owns(region)));
         v.simulate_keystrokes("shift-escape");
@@ -311,4 +306,66 @@ fn editor_buffer_shortcuts_do_nothing_while_the_dock_is_focused(cx: &mut TestApp
     });
     v.simulate_keystrokes("escape cmd-shift-z");
     assert_eq!(state(&owner, &v).0, "alpha beta");
+}
+
+#[gpui::test]
+fn cmd_1_toggles_the_project_tool_window_on_the_left(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    assert!(v.debug_bounds("dock-left").is_some());
+    v.simulate_keystrokes("cmd-1");
+    assert!(v.debug_bounds("dock-left").is_none());
+    v.simulate_keystrokes("cmd-1");
+    assert!(v.debug_bounds("dock-tab-project").is_some());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Project), Side::Left);
+        assert!(view.dock.showing(ToolWindowId::Project));
+    });
+}
+
+#[gpui::test]
+fn the_project_window_keeps_its_width_across_a_toggle(cx: &mut TestAppContext) {
+    let (_temp, _, mut v) = setup(cx, b"text");
+    let width = v.debug_bounds("dock-left").unwrap().size.width;
+    let a = ThemeAdapter::new(Appearance::Dark);
+    assert_eq!(width, px(a.scales.metric.tree_width_default));
+    v.simulate_keystrokes("cmd-1 cmd-1");
+    assert_eq!(v.debug_bounds("dock-left").unwrap().size.width, width);
+}
+
+#[gpui::test]
+fn the_project_window_keeps_tree_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    v.simulate_keystrokes("cmd-1 cmd-1");
+    owner.read_with(&v, |view, _| {
+        assert!(view.focus.owns(FocusRegion::Tree));
+        assert!(!view.dock_focused());
+        assert_eq!(view.dock.focused_side(&view.focus), Some(Side::Left));
+    });
+}
+
+#[gpui::test]
+fn shift_escape_hides_the_project_window_from_tree_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    v.simulate_keystrokes("cmd-4");
+    click("project-region", &mut v);
+    owner.read_with(&v, |view, _| assert!(view.focus.owns(FocusRegion::Tree)));
+    v.simulate_keystrokes("shift-escape");
+    assert!(v.debug_bounds("dock-left").is_none());
+    assert!(v.debug_bounds("dock").is_some());
+    owner.read_with(&v, |view, _| assert!(view.editor_focused()));
+}
+
+#[gpui::test]
+fn the_stripe_spans_the_full_height_beside_the_bottom_dock(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4");
+    let stripe = v.debug_bounds("stripe").unwrap();
+    let left = v.debug_bounds("dock-left").unwrap();
+    let bottom = v.debug_bounds("dock").unwrap();
+    let status = v.debug_bounds("statusbar").unwrap();
+    assert_eq!(stripe.top(), left.top());
+    assert_eq!(stripe.right(), bottom.left());
+    assert_eq!(left.bottom(), bottom.top());
+    assert_eq!(stripe.bottom(), status.top());
+    assert_eq!(bottom.bottom(), status.top());
 }

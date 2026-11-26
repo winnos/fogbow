@@ -14,6 +14,7 @@ pub enum ToolWindowId {
     Find,
     Debug,
     Tests,
+    Project,
 }
 
 pub struct ToolWindowSpec {
@@ -80,6 +81,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Tests",
         target: "dock-tab-tests",
         empty: "No test results",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Project,
+        action: ActionId::Project,
+        title: "Project",
+        target: "dock-tab-project",
+        empty: "No project open",
     },
 ];
 
@@ -169,7 +177,7 @@ impl Side {
     }
 }
 
-const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[];
+const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[(ToolWindowId::Project, Side::Left)];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocksLayout {
@@ -192,12 +200,11 @@ pub struct Docks {
 
 impl Docks {
     pub fn new(side_width: f32, bottom_height: f32) -> Self {
+        let mut project = Dock::new(side_width);
+        project.active = ToolWindowId::Project;
+        project.visible = true;
         Self {
-            sides: [
-                Dock::new(side_width),
-                Dock::new(side_width),
-                Dock::new(bottom_height),
-            ],
+            sides: [project, Dock::new(side_width), Dock::new(bottom_height)],
             placements: Vec::new(),
             focused: Side::Bottom,
         }
@@ -253,7 +260,13 @@ impl Docks {
     }
 
     pub fn focused_side(&self, focus: &FocusState) -> Option<Side> {
-        focus.owns(FocusRegion::Dock).then_some(self.focused)
+        match focus.owner() {
+            FocusRegion::Dock => Some(self.focused),
+            FocusRegion::Tree if self.showing(ToolWindowId::Project) => {
+                Some(self.side_of(ToolWindowId::Project))
+            }
+            _ => None,
+        }
     }
 
     pub fn show(
@@ -268,7 +281,11 @@ impl Docks {
             dock.visible = true;
             dock.active = id;
             self.focus_side(side);
-            focus.set(FocusRegion::Dock);
+            focus.set(if id == ToolWindowId::Project {
+                FocusRegion::Tree
+            } else {
+                FocusRegion::Dock
+            });
         }
     }
 
@@ -278,8 +295,11 @@ impl Docks {
         focus: &mut FocusState,
         available: impl Fn(ToolWindowId) -> bool,
     ) {
-        if self.showing(id) && self.focused_side(focus) == Some(self.side_of(id)) {
-            self.hide_focused(focus);
+        let side = self.side_of(id);
+        if self.showing(id)
+            && (id == ToolWindowId::Project || self.focused_side(focus) == Some(side))
+        {
+            self.hide(side, focus);
         } else {
             self.show(id, focus, available);
         }
@@ -290,8 +310,9 @@ impl Docks {
     }
 
     pub fn hide(&mut self, side: Side, focus: &mut FocusState) {
+        let owned_focus = self.focused_side(focus) == Some(side);
         self.sides[side.index()].visible = false;
-        if self.focused_side(focus) == Some(side) {
+        if owned_focus {
             focus.set(FocusRegion::Editor);
         }
     }
@@ -469,7 +490,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 8);
+        assert_eq!(TOOL_WINDOWS.len(), 9);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -519,7 +540,7 @@ mod tests {
         let mut focus = FocusState::default();
         let available = |id| id != ToolWindowId::Run;
         docks.show(ToolWindowId::Run, &mut focus, available);
-        assert!(!docks.any_visible());
+        assert!(!docks.visible_on(Side::Bottom));
         docks.show(ToolWindowId::Run, &mut focus, |_| true);
         assert_eq!(
             docks.layout(available).sides[Side::Bottom.index()].active,
@@ -529,5 +550,12 @@ mod tests {
         docks.restore(layout, available);
         assert!(docks.showing(ToolWindowId::Terminal));
         assert!(!docks.showing(ToolWindowId::Run));
+    }
+
+    #[test]
+    fn an_id_with_no_default_side_lands_on_the_bottom() {
+        let docks = Docks::new(248., 304.);
+        assert_eq!(docks.side_of(ToolWindowId::Project), Side::Left);
+        assert_eq!(docks.side_of(ToolWindowId::Terminal), Side::Bottom);
     }
 }

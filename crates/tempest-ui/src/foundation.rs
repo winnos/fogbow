@@ -4,10 +4,8 @@ use crate::{
     actions, specimen,
     state::{
         actions::{ActionContext, ActionId},
-        dock::{Docks, TOOL_WINDOWS, ToolWindowId},
+        dock::{Docks, ToolWindowId},
         focus::{FocusRegion, FocusState},
-        stripe::{BUTTONS, Button, Group, ProjectPanel},
-        tooltip::Content,
         typescript::Source as TypeScriptSource,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -190,7 +188,6 @@ pub struct Foundation {
     pub(crate) run_menu_target: bool,
     pub(crate) run_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
-    pub(crate) panel: ProjectPanel,
     pub(crate) dock: Docks,
     pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
     pub(crate) terminal_environment: crate::terminal::Environment,
@@ -361,7 +358,6 @@ impl Foundation {
             run_menu_target: false,
             run_widget_bounds: Default::default(),
             project_widget_bounds: Default::default(),
-            panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             dock: Docks::new(
                 cx.global::<ThemeAdapter>().scales.metric.tree_width_default,
                 cx.global::<ThemeAdapter>()
@@ -803,7 +799,9 @@ impl Foundation {
         use crate::state::scenes::Step;
         let root = self.project_root.clone().expect("workbench scene project");
         match step {
-            Step::RevealFile if self.panel.visible => self.toggle_project(window, cx),
+            Step::RevealFile if self.dock.showing(ToolWindowId::Project) => {
+                self.toggle_project(window, cx)
+            }
             Step::StatusFileReadOnly => {
                 let directory = self
                     .config_directory
@@ -867,7 +865,7 @@ impl Foundation {
                 if self.active_reveal.is_none() {
                     self.reveal_active_file(window, cx);
                 }
-                self.panel.visible
+                self.dock.showing(ToolWindowId::Project)
                     && self.project.as_ref().is_some_and(|tree| {
                         tree.read(cx)
                             .workbench_reveal_ready(&root.join("src/session/store.ts"))
@@ -1418,18 +1416,7 @@ impl Foundation {
     }
 
     pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel.toggle(&mut self.focus);
-        if !self.panel.visible {
-            self.cancel_tree_edit(cx);
-        }
-        if let Some(project) = &self.project {
-            project.update(cx, |tree, cx| {
-                tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
-            });
-        }
-        window.focus(&self.focus_handle, cx);
-        self.tooltips.hide_on_input();
-        cx.notify();
+        self.toggle_tool_window(ToolWindowId::Project, window, cx)
     }
 
     fn sync_reveal(&mut self, cx: &mut Context<Self>) {
@@ -1467,7 +1454,7 @@ impl Foundation {
         let Some((id, path)) = self.reveal_candidate.clone() else {
             return;
         };
-        if !self.panel.visible {
+        if !self.dock.showing(ToolWindowId::Project) {
             self.toggle_project(window, cx);
         }
         if let Some(project) = &self.project {
@@ -1476,81 +1463,6 @@ impl Foundation {
                 Some(project.update(cx, |tree, cx| tree.reveal(path, owner, id, cx)));
             self.focus_region(FocusRegion::Tree, window, cx);
         }
-    }
-
-    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
-        let action = button.action;
-        let live = action.spec().is_built();
-        let open = (action == ActionId::Project && self.panel.visible)
-            || TOOL_WINDOWS
-                .iter()
-                .any(|spec| spec.action == action && self.dock.showing(spec.id));
-        let mut element = div()
-            .id(button.target)
-            .debug_selector({
-                let target = button.target;
-                move || target.to_string()
-            })
-            .size(length(a.scales.metric.stripe_button_size))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(length(a.scales.radius.sm))
-            .when(open, |el| el.bg(color(a.theme.color.fill_active)))
-            .child(
-                svg()
-                    .path(button.icon)
-                    .size(length(a.scales.metric.icon_md))
-                    .text_color(color(if open {
-                        a.theme.color.text_primary
-                    } else if live {
-                        a.theme.color.text_secondary
-                    } else {
-                        a.theme.color.text_disabled
-                    })),
-            );
-        if live {
-            element = element
-                .cursor_pointer()
-                .when(!open, |el| {
-                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
-                })
-                .active(|style| style.bg(color(a.theme.color.fill_active)))
-                .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
-        }
-        self.tooltips
-            .anchor(button.target, Content::Action(button.action), element, a)
-            .into_any_element()
-    }
-
-    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
-        let group = |this: &mut Self, group| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(length(a.scales.space.step_1))
-                .children(
-                    BUTTONS
-                        .iter()
-                        .filter(|b| b.group == group)
-                        .map(|b| this.stripe_button(b, a))
-                        .collect::<Vec<_>>(),
-                )
-        };
-        div()
-            .id("stripe")
-            .flex_shrink_0()
-            .w(length(a.scales.metric.stripe_width))
-            .border_r(length(a.scales.border.hairline))
-            .border_color(color(a.theme.color.border_subtle))
-            .py(length(a.scales.space.step_1_5))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .child(group(self, Group::Top))
-            .child(group(self, Group::Bottom))
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
@@ -2634,75 +2546,7 @@ impl Render for Foundation {
                     .capture_key_up(|event, _, _| crate::ime::key_up(event))
             })
             .child(self.toolbar(a, window))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(length(a.scales.space.step_0))
-                    .child(self.stripe(a))
-                    .when(self.panel.visible, |el| {
-                        el.child(
-                            div()
-                                .id("project-region")
-                                .debug_selector(|| "project-region".into())
-                                .flex_shrink_0()
-                                .w(length(self.panel.width))
-                                .min_w(length(a.scales.metric.tree_width_min))
-                                .border_r(length(a.scales.border.hairline))
-                                .border_color(color(a.theme.color.border_subtle))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.focus_region(FocusRegion::Tree, window, cx)
-                                    }),
-                                )
-                                .children(self.project.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("editor-column")
-                            .debug_selector(|| "editor-column".into())
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(length(a.scales.space.step_0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_region(FocusRegion::Editor, window, cx)
-                                }),
-                            )
-                            .child(self.tabstrip(a, cx))
-                            .children(self.find_bar(a, cx))
-                            .child(
-                                div()
-                                    .id("editor-region")
-                                    .debug_selector(|| "editor-region".into())
-                                    .relative()
-                                    .flex_1()
-                                    .min_h(length(a.scales.space.step_0))
-                                    .overflow_hidden()
-                                    .bg(color(a.theme.color.surface_editor))
-                                    .map(|el| {
-                                        let focused = self.focus.owns(FocusRegion::Editor)
-                                            && !self.active_document_is_trashing()
-                                            && self.dialog.is_none()
-                                            && self.menu.is_none()
-                                            && self.line_input.is_none();
-                                        if let Some(merge) = self.merge_view(focused, a, window, cx)
-                                        {
-                                            el.child(merge)
-                                        } else {
-                                            el.children(self.editor(focused, cx))
-                                                .children(self.git_view(a, cx))
-                                        }
-                                    })
-                                    .children(self.problem_widget(a, cx)),
-                            ),
-                    ),
-            )
-            .children(self.dock_view(a, window, cx))
+            .child(self.dock_body(a, window, cx))
             .child(
                 div()
                     .id("statusbar")
@@ -2855,7 +2699,11 @@ mod stripe_tests {
         visual.simulate_keystrokes("cmd-1");
         visual.run_until_parked();
         shell.read_with(&visual, |shell, _| {
-            assert!(!shell.panel.visible);
+            assert!(
+                !shell
+                    .dock
+                    .showing(crate::state::dock::ToolWindowId::Project)
+            );
             assert!(shell.focus.owns(FocusRegion::Editor));
             assert_eq!(shell.project.as_ref(), Some(&tree));
         });
@@ -2875,7 +2723,11 @@ mod stripe_tests {
         visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
         visual.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
         visual.run_until_parked();
-        assert!(!shell.read_with(&visual, |shell, _| shell.panel.visible));
+        assert!(!shell.read_with(&visual, |shell, _| {
+            shell
+                .dock
+                .showing(crate::state::dock::ToolWindowId::Project)
+        }));
     }
 
     #[gpui::test]
@@ -2894,8 +2746,12 @@ mod stripe_tests {
         visual.simulate_mouse_up(problems.center(), MouseButton::Left, Modifiers::default());
         visual.simulate_keystrokes("cmd-6");
         visual.run_until_parked();
-        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible
-            && !shell.dock.visible_on(crate::state::dock::Side::Bottom)));
+        assert!(shell.read_with(&visual, |shell, _| {
+            shell
+                .dock
+                .showing(crate::state::dock::ToolWindowId::Project)
+                && !shell.dock.visible_on(crate::state::dock::Side::Bottom)
+        }));
         visual.update(|window, app| {
             for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));

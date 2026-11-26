@@ -1,27 +1,5 @@
-//! Tool-window layout state; the retained tree owns its independent expansion state.
-use super::{
-    actions::ActionId,
-    focus::{FocusRegion, FocusState},
-};
-
-pub struct ProjectPanel {
-    pub visible: bool,
-    pub width: f32,
-}
-impl ProjectPanel {
-    pub fn new(width: f32) -> Self {
-        Self {
-            visible: true,
-            width,
-        }
-    }
-    pub fn toggle(&mut self, focus: &mut FocusState) {
-        self.visible = !self.visible;
-        if !self.visible && focus.owns(FocusRegion::Tree) {
-            focus.set(FocusRegion::Editor);
-        }
-    }
-}
+//! Tool window stripe buttons.
+use super::actions::ActionId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Top,
@@ -93,25 +71,6 @@ pub const BUTTONS: &[Button] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn toggle_project_retains_its_previous_width() {
-        let mut panel = ProjectPanel::new(333.);
-        let mut focus = FocusState::default();
-        panel.toggle(&mut focus);
-        assert!(!panel.visible);
-        panel.toggle(&mut focus);
-        assert!(panel.visible);
-        assert_eq!(panel.width, 333.);
-    }
-    #[test]
-    fn hiding_the_focused_tree_moves_focus_to_the_editor() {
-        let mut panel = ProjectPanel::new(248.);
-        let mut focus = FocusState::default();
-        panel.toggle(&mut focus);
-        assert!(focus.owns(FocusRegion::Editor));
-        panel.toggle(&mut focus);
-        assert!(focus.owns(FocusRegion::Editor));
-    }
     #[test]
     fn stripe_has_nine_buttons_in_two_groups_and_six_are_live() {
         assert_eq!(

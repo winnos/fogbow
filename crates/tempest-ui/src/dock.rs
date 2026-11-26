@@ -5,7 +5,7 @@ use crate::{
         actions::ActionId,
         dock::{DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
         focus::FocusRegion,
-        stripe::BUTTONS,
+        stripe::{BUTTONS, Button, Group},
         tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -25,10 +25,21 @@ impl Foundation {
 
     pub(crate) fn restore_dock_layout(&mut self, layout: DocksLayout) {
         self.dock.restore(layout, self.tool_window_available());
+        if self.focus.owns(FocusRegion::Tree) && !self.dock.showing(ToolWindowId::Project) {
+            self.focus.set(FocusRegion::Editor);
+        }
     }
 
-    pub(crate) fn tool_window_width(&self, id: ToolWindowId, viewport: Pixels) -> Pixels {
-        length(self.dock.drawn_extent(id, f32::from(viewport)))
+    pub(crate) fn tool_window_width(
+        &self,
+        id: ToolWindowId,
+        viewport: Pixels,
+        a: &ThemeAdapter,
+    ) -> Pixels {
+        length(
+            self.dock
+                .drawn_extent(id, f32::from(viewport) - a.scales.metric.stripe_width),
+        )
     }
 
     pub(crate) fn deactivate_dock_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -76,15 +87,21 @@ impl Foundation {
             return;
         }
         let side = self.dock.side_of(id);
-        if !self.dock.showing(id) || self.dock.focused_side(&self.focus).is_some() {
+        let focused = self.dock.focused_side(&self.focus);
+        let closing_project = id == ToolWindowId::Project && self.dock.showing(id);
+        if closing_project {
+            self.cancel_tree_edit(cx);
+        } else if !self.dock.showing(id) || focused.is_some() {
             self.deactivate_dock_panel(window, cx);
         }
         self.dock.toggle(id, &mut self.focus, available);
         self.tooltips.hide_on_input();
         if self.dock.showing(id) {
             self.focus_dock(side, window, cx);
-        } else {
+        } else if focused == Some(side) {
             self.focus_editor(window, cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -108,9 +125,17 @@ impl Foundation {
     }
 
     pub(crate) fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let owned_focus = self.dock.focused_side(&self.focus).is_some();
-        self.deactivate_dock_panel(window, cx);
-        self.dock.hide_focused(&mut self.focus);
+        let side = self.dock.focused_side(&self.focus).unwrap_or(Side::Bottom);
+        self.hide_dock_side(side, window, cx);
+    }
+
+    fn hide_dock_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
+        self.deactivate_dock_side(side, window, cx);
+        if self.dock.active_on(side) == Some(ToolWindowId::Project) {
+            self.cancel_tree_edit(cx);
+        }
+        self.dock.hide(side, &mut self.focus);
         self.tooltips.hide_on_input();
         if owned_focus {
             self.focus_editor(window, cx);
@@ -133,8 +158,12 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.dock.focus_side(side);
-        self.cancel_tree_edit(cx);
-        self.focus_region(FocusRegion::Dock, window, cx);
+        if self.dock.active_on(side) == Some(ToolWindowId::Project) {
+            self.focus_region(FocusRegion::Tree, window, cx);
+        } else {
+            self.cancel_tree_edit(cx);
+            self.focus_region(FocusRegion::Dock, window, cx);
+        }
         window.notify_text_input_changed(&self.focus_handle);
     }
 
@@ -195,25 +224,37 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn dock_view(
+    fn dock_view(
         &mut self,
+        side: Side,
         a: &ThemeAdapter,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.dock.visible_on(Side::Bottom) {
+        if !self.dock.visible_on(side) {
             return None;
         }
         let s = &a.scales;
         let c = &a.theme.color;
         let available = self.tool_window_available();
-        let active = self
-            .dock
-            .active_on(Side::Bottom)
-            .filter(|&id| available(id))?;
+        let active = self.dock.active_on(side).filter(|&id| available(id))?;
         let (body, limits) = Self::dock_limits(a, window);
-        let height = limits.clamp(self.dock.extent(Side::Bottom), body);
-        let panel = crate::dock_panels::panel(self, active, height, a, cx);
+        let bottom_open = self.dock.visible_on(Side::Bottom);
+        let bottom_height = if bottom_open {
+            limits.clamp(self.dock.extent(Side::Bottom), body)
+        } else {
+            0.
+        };
+        let height = match side {
+            Side::Bottom => bottom_height,
+            _ => (body - bottom_height).max(0.),
+        };
+        let panel = crate::dock_panels::panel(self, active, side, height, a, cx);
+        let (dock_id, panel_id, hide_id) = match side {
+            Side::Left => ("dock-left", "dock-panel-left", "dock-hide-left"),
+            Side::Right => ("dock-right", "dock-panel-right", "dock-hide-right"),
+            Side::Bottom => ("dock", "dock-panel", "dock-hide"),
+        };
         let weak = cx.weak_entity();
         let handle = div()
             .id("dock-resize-handle")
@@ -234,7 +275,7 @@ impl Foundation {
             );
         let tabs = TOOL_WINDOWS
             .iter()
-            .filter(|spec| available(spec.id))
+            .filter(|spec| self.dock.side_of(spec.id) == side && available(spec.id))
             .map(|spec| {
                 let id = spec.id;
                 let selected = id == active;
@@ -288,9 +329,9 @@ impl Foundation {
                     }))
             });
         let hide = div()
-            .id("dock-hide")
+            .id(hide_id)
             .group("dock-hide")
-            .debug_selector(|| "dock-hide".into())
+            .debug_selector(move || hide_id.into())
             .flex()
             .items_center()
             .justify_center()
@@ -306,9 +347,9 @@ impl Foundation {
                     .text_color(color(c.text_secondary))
                     .group_hover("dock-hide", |style| style.text_color(color(c.text_primary))),
             )
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(actions::HideToolWindow), cx)
-            });
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.hide_dock_side(side, window, cx)),
+            );
         let bar = div()
             .flex()
             .items_center()
@@ -317,27 +358,39 @@ impl Foundation {
             .pr(length(s.metric.dock_tab_padding_x))
             .child(div().flex().flex_1().h_full().children(tabs))
             .child(self.tooltips.anchor(
-                "dock-hide",
+                hide_id,
                 Content::Action(ActionId::HideToolWindow),
                 hide,
                 a,
             ));
         Some(
             div()
-                .id("dock")
-                .debug_selector(|| "dock".into())
+                .id(dock_id)
+                .debug_selector(move || dock_id.into())
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .h(length(height))
+                .when(side == Side::Bottom, |el| {
+                    el.h(length(height)).child(handle)
+                })
+                .when(side != Side::Bottom, |el| {
+                    el.w(self.tool_window_width(active, window.viewport_size().width, a))
+                        .min_w(length(s.metric.tree_width_min))
+                        .when(side == Side::Left, |el| {
+                            el.border_r(length(s.border.hairline))
+                        })
+                        .when(side == Side::Right, |el| {
+                            el.border_l(length(s.border.hairline))
+                        })
+                        .border_color(color(c.border_subtle))
+                })
                 .overflow_hidden()
                 .bg(color(c.surface_chrome))
-                .child(handle)
                 .child(bar)
                 .child(
                     div()
-                        .id("dock-panel")
-                        .debug_selector(|| "dock-panel".into())
+                        .id(panel_id)
+                        .debug_selector(move || panel_id.into())
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -348,13 +401,156 @@ impl Foundation {
                         .bg(color(c.surface_editor))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.focus_dock(Side::Bottom, window, cx)
+                            cx.listener(move |this, _, window, cx| {
+                                this.focus_dock(side, window, cx)
                             }),
                         )
                         .child(panel),
                 )
                 .into_any_element(),
         )
+    }
+
+    pub(crate) fn dock_body(
+        &mut self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let editor = div()
+            .id("editor-column")
+            .debug_selector(|| "editor-column".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(length(a.scales.space.step_0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_region(FocusRegion::Editor, window, cx)
+                }),
+            )
+            .child(self.tabstrip(a, cx))
+            .children(self.find_bar(a, cx))
+            .child(
+                div()
+                    .id("editor-region")
+                    .debug_selector(|| "editor-region".into())
+                    .relative()
+                    .flex_1()
+                    .min_h(length(a.scales.space.step_0))
+                    .overflow_hidden()
+                    .bg(color(a.theme.color.surface_editor))
+                    .map(|el| {
+                        let focused = self.focus.owns(FocusRegion::Editor)
+                            && !self.active_document_is_trashing()
+                            && self.dialog.is_none()
+                            && self.menu.is_none()
+                            && self.line_input.is_none();
+                        if let Some(merge) = self.merge_view(focused, a, window, cx) {
+                            el.child(merge)
+                        } else {
+                            el.children(self.editor(focused, cx))
+                                .children(self.git_view(a, cx))
+                        }
+                    })
+                    .children(self.problem_widget(a, cx)),
+            );
+        div()
+            .flex()
+            .flex_1()
+            .min_h(length(a.scales.space.step_0))
+            .child(self.stripe(a))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(length(a.scales.space.step_0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(length(a.scales.space.step_0))
+                            .children(self.dock_view(Side::Left, a, window, cx))
+                            .child(editor),
+                    )
+                    .children(self.dock_view(Side::Bottom, a, window, cx)),
+            )
+    }
+
+    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
+        let action = button.action;
+        let live = action.spec().is_built();
+        let open = TOOL_WINDOWS
+            .iter()
+            .any(|spec| spec.action == action && self.dock.showing(spec.id));
+        let mut element = div()
+            .id(button.target)
+            .debug_selector({
+                let target = button.target;
+                move || target.to_string()
+            })
+            .size(length(a.scales.metric.stripe_button_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(length(a.scales.radius.sm))
+            .when(open, |el| el.bg(color(a.theme.color.fill_active)))
+            .child(
+                svg()
+                    .path(button.icon)
+                    .size(length(a.scales.metric.icon_md))
+                    .text_color(color(if open {
+                        a.theme.color.text_primary
+                    } else if live {
+                        a.theme.color.text_secondary
+                    } else {
+                        a.theme.color.text_disabled
+                    })),
+            );
+        if live {
+            element = element
+                .cursor_pointer()
+                .when(!open, |el| {
+                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                })
+                .active(|style| style.bg(color(a.theme.color.fill_active)))
+                .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
+        }
+        self.tooltips
+            .anchor(button.target, Content::Action(button.action), element, a)
+            .into_any_element()
+    }
+
+    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
+        let group = |this: &mut Self, group| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(length(a.scales.space.step_1))
+                .children(
+                    BUTTONS
+                        .iter()
+                        .filter(|b| b.group == group)
+                        .map(|b| this.stripe_button(b, a))
+                        .collect::<Vec<_>>(),
+                )
+        };
+        div()
+            .id("stripe")
+            .debug_selector(|| "stripe".into())
+            .flex_shrink_0()
+            .w(length(a.scales.metric.stripe_width))
+            .border_r(length(a.scales.border.hairline))
+            .border_color(color(a.theme.color.border_subtle))
+            .py(length(a.scales.space.step_1_5))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(group(self, Group::Top))
+            .child(group(self, Group::Bottom))
     }
 }

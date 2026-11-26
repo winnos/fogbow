@@ -578,7 +578,7 @@ fn backspaces_then_replacement_text_arrive_in_order_when_the_queue_is_full() {
 
 #[gpui::test]
 fn hiding_the_active_terminal_commits_its_mark_before_the_next_draw(cx: &mut TestAppContext) {
-    use crate::state::focus::FocusRegion;
+    use crate::state::{dock::ToolWindowId, focus::FocusRegion};
 
     let f = TextFixture::new(cx);
     f.mark("tiếng", cx);
@@ -587,9 +587,10 @@ fn hiding_the_active_terminal_commits_its_mark_before_the_next_draw(cx: &mut Tes
         .window
         .update(cx, |_, window, cx| {
             owner.update(cx, |view, cx| {
-                // Focus ownership can change in the same update before the dock is hidden.
-                view.focus.set(FocusRegion::Tree);
+                // Losing focus before the hide must still flush the terminal's mark.
+                view.focus.set(FocusRegion::Editor);
                 view.hide_tool_window(window, cx);
+                assert!(!view.dock.showing(ToolWindowId::Terminal));
                 assert!(
                     f.panel.read(cx).sessions[0].marked.is_none(),
                     "dock hide did not deactivate the terminal before redraw"
