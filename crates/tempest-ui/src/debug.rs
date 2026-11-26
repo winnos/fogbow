@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc as worker_channel,
     },
@@ -18,8 +18,8 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent, locate,
-    protocol::SourceBreakpoint,
+    EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent,
+    SessionShutdown, locate, protocol::SourceBreakpoint,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -89,18 +89,22 @@ enum Work {
 struct Worker {
     commands: worker_channel::Sender<Work>,
     cancel_launch: Option<oneshot::Sender<()>>,
-    startup_cancelled: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    shutdown: Arc<Mutex<Option<Arc<SessionShutdown>>>>,
     exit: Exit,
 }
 
 impl Worker {
     fn send(&mut self, command: DebugCommand) {
-        let disconnect = matches!(command, DebugCommand::Disconnect);
-        if disconnect {
-            self.startup_cancelled.store(true, Ordering::Release);
+        if matches!(command, DebugCommand::Disconnect) {
+            self.cancelled.store(true, Ordering::Release);
             if let Some(cancel) = self.cancel_launch.take() {
                 let _ = cancel.send(());
             }
+            if let Some(shutdown) = self.shutdown.lock().unwrap().as_ref() {
+                shutdown.request();
+            }
+            return;
         }
         let _ = self.commands.send(Work::Command(command));
     }
@@ -564,11 +568,13 @@ impl Foundation {
             #[cfg(test)]
             wake,
         };
-        let startup_cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(Mutex::new(None));
         self.debug.worker = Some(Worker {
             commands: commands.clone(),
             cancel_launch: Some(cancel),
-            startup_cancelled: startup_cancelled.clone(),
+            cancelled: cancelled.clone(),
+            shutdown: shutdown.clone(),
             exit: exit.map(|_| ()).boxed().shared(),
         });
         thread::spawn(move || {
@@ -577,7 +583,7 @@ impl Foundation {
                     reason: EndReason::Disconnected,
                 })),
                 Either::Right((resolution, _)) => {
-                    let cancelled = || startup_cancelled.load(Ordering::Acquire);
+                    let cancelled = || cancelled.load(Ordering::Acquire);
                     match launch_session(
                         request,
                         trust_dir,
@@ -586,8 +592,21 @@ impl Foundation {
                         &cancelled,
                     ) {
                         Ok((session, events)) => {
+                            let handle = Arc::new(session.shutdown_handle());
+                            {
+                                let mut active = shutdown.lock().unwrap();
+                                if cancelled() {
+                                    handle.request();
+                                }
+                                *active = Some(handle.clone());
+                            }
                             outgoing.reply(DebugReply::Started);
-                            let reason = run_session(session, events, commands, inbox, &outgoing);
+                            let reason = run_session(
+                                &session, events, commands, inbox, &outgoing, &cancelled,
+                            );
+                            if cancelled() {
+                                handle.wait_for_adapter(Duration::from_secs(1));
+                            }
                             outgoing.post(Payload::Event(SessionEvent::Ended { reason }));
                         }
                         Err(_) if cancelled() => {
@@ -755,11 +774,12 @@ fn source_breakpoints(lines: Vec<u32>) -> Vec<SourceBreakpoint> {
 }
 
 fn run_session(
-    session: Session,
+    session: &Session,
     events: worker_channel::Receiver<SessionEvent>,
     commands: worker_channel::Sender<Work>,
     inbox: worker_channel::Receiver<Work>,
     updates: &Updates,
+    cancelled: &dyn Fn() -> bool,
 ) -> EndReason {
     let forwarder = {
         let updates = updates.clone();
@@ -778,15 +798,10 @@ fn run_session(
     };
     for work in inbox {
         match work {
-            Work::Command(DebugCommand::Disconnect) => {
-                let _ = session.disconnect();
-                return forwarder.join().unwrap_or(EndReason::ConnectionClosed);
-            }
-            Work::Command(command) => execute(&session, command, updates),
-            Work::Ended => break,
+            Work::Command(command) if !cancelled() => execute(session, command, updates),
+            _ => break,
         }
     }
-    drop(session);
     forwarder.join().unwrap_or(EndReason::ConnectionClosed)
 }
 

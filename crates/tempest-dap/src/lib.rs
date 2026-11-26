@@ -21,5 +21,5 @@ pub use event::{EndReason, OutputCategory, SessionEvent, SessionId};
 pub use launch::{AttachConfig, DEFAULT_ATTACH_PORT, LaunchConfig, LaunchTarget};
 pub use locate::{JS_DEBUG_ENV, JsDebug, LocateError, locate};
 #[cfg(unix)]
-pub use session::{EvaluateContext, Session, SessionError};
+pub use session::{EvaluateContext, Session, SessionError, SessionShutdown};
 pub use state::{DebugState, Evaluation, MAX_OUTPUT_ENTRIES, OutputEntry, SessionState, Stopped};

@@ -449,6 +449,93 @@ fn quit_during_startup_reaps_a_group_that_ignores_sigterm(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn quit_interrupts_a_held_live_breakpoint_request(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_held_breakpoint_request(cx);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    cx.quit();
+    assert!(
+        exit.now_or_never().is_some(),
+        "debug worker survived quit with a breakpoint request held"
+    );
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn stop_interrupts_a_held_live_breakpoint_request(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_held_breakpoint_request(cx);
+    let view = fixture.view(cx);
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        crate::project_switch::EXIT_LIMIT,
+    );
+    adapter.assert_stopped();
+}
+
+fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
+    let node = tempest_process::find_executable(OsStr::new("node"), &path_env)
+        .expect("Node is required by the fake DAP adapter");
+    let (fixture, adapter) = start_fake_adapter(
+        cx,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec '{}' \"$@\"\n",
+            node.display(),
+        ),
+        HELD_BREAKPOINT_ADAPTER,
+    );
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Running,
+        Duration::from_secs(3),
+    );
+    view.update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        view.sync_debug_breakpoints(cx);
+    });
+    cx.run_until_parked();
+    fake_adapter_marker(&fixture, "set-breakpoints-held");
+    (fixture, adapter)
+}
+
+const HELD_BREAKPOINT_ADAPTER: &str = r#"
+const fs = require('node:fs');
+const net = require('node:net');
+let seq = 0;
+const server = net.createServer(socket => {
+  let input = Buffer.alloc(0);
+  socket.on('data', bytes => {
+    input = Buffer.concat([input, bytes]);
+    while (true) {
+      const end = input.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const length = Number(input.subarray(0, end).toString().split(':')[1]);
+      const next = end + 4 + length;
+      if (input.length < next) return;
+      const request = JSON.parse(input.subarray(end + 4, next));
+      input = input.subarray(next);
+      if (request.command === 'setBreakpoints') {
+        fs.writeFileSync('set-breakpoints-held', 'held');
+        continue;
+      }
+      const body = JSON.stringify({
+        seq: ++seq, type: 'response', request_seq: request.seq,
+        success: true, command: request.command, body: {}
+      });
+      socket.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+    }
+  });
+});
+server.listen(process.argv[2], () => console.log('Debug server listening at ' + process.argv[2]));
+"#;
+
+#[gpui::test]
 fn real_js_debug_expands_a_variable_and_evaluates_a_watch(cx: &mut TestAppContext) {
     let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
     let name = "real_js_debug_expands_a_variable_and_evaluates_a_watch";

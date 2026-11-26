@@ -141,12 +141,46 @@ impl Shared {
             .get(&id)
             .map(|entry| Arc::clone(&entry.connection))
     }
+
+    fn close_connections(&self) {
+        let connections = std::mem::take(&mut *self.connections.lock().unwrap());
+        for entry in connections.into_values() {
+            entry.connection.close();
+        }
+    }
 }
 
 pub struct Session {
     incoming: mpsc::Sender<Incoming>,
     shared: Arc<Shared>,
     launched: bool,
+    killer: Option<Killer>,
+}
+
+/// Out-of-band teardown for a session whose worker may be waiting for a reply.
+pub struct SessionShutdown {
+    incoming: mpsc::Sender<Incoming>,
+    shared: Arc<Shared>,
+    killer: Option<Killer>,
+}
+
+impl SessionShutdown {
+    /// Close the sockets and request adapter termination without waiting for DAP.
+    pub fn request(&self) {
+        self.shared.disconnecting.store(true, Ordering::Release);
+        self.shared.close_connections();
+        if let Some(killer) = &self.killer {
+            killer.kill();
+        }
+        let _ = self.incoming.send(Incoming::End(EndReason::Disconnected));
+    }
+
+    /// Complete process cleanup before reporting the session worker's exit.
+    pub fn wait_for_adapter(&self, timeout: Duration) {
+        if let Some(killer) = &self.killer {
+            killer.kill_now_and_wait(timeout);
+        }
+    }
 }
 
 impl Session {
@@ -266,6 +300,7 @@ impl Session {
                 incoming,
                 shared,
                 launched: start.request == "launch",
+                killer,
             },
             events,
         ))
@@ -432,6 +467,14 @@ impl Session {
         }
     }
 
+    pub fn shutdown_handle(&self) -> SessionShutdown {
+        SessionShutdown {
+            incoming: self.incoming.clone(),
+            shared: Arc::clone(&self.shared),
+            killer: self.killer.clone(),
+        }
+    }
+
     fn request<T>(
         &self,
         id: SessionId,
@@ -472,10 +515,7 @@ impl Supervisor {
     }
 
     fn end(&mut self, reason: EndReason) {
-        let connections = std::mem::take(&mut *self.shared.connections.lock().unwrap());
-        for entry in connections.into_values() {
-            entry.connection.close();
-        }
+        self.shared.close_connections();
         if let Some(killer) = &self.killer {
             killer.kill();
         }
@@ -559,6 +599,9 @@ impl Supervisor {
         arguments: Value,
     ) -> Option<EndReason> {
         let command = "startDebugging";
+        if self.shared.disconnecting.load(Ordering::Acquire) {
+            return Some(EndReason::Disconnected);
+        }
         if !self.shared.is_trusted() {
             let _ = parent_connection.respond(seq, command, false, Some("Project is not trusted"));
             return Some(EndReason::Untrusted);
@@ -578,14 +621,20 @@ impl Supervisor {
             .and_then(|stream| Connection::start(id, stream, self.incoming.clone()));
         match connection {
             Ok(connection) => {
-                self.shared.connections.lock().unwrap().insert(
-                    id,
-                    SessionConnection {
-                        connection: Arc::clone(&connection),
-                        parent: Some(parent),
-                        started: false,
-                    },
-                );
+                {
+                    let mut connections = self.shared.connections.lock().unwrap();
+                    if self.shared.disconnecting.load(Ordering::Acquire) {
+                        return Some(EndReason::Disconnected);
+                    }
+                    connections.insert(
+                        id,
+                        SessionConnection {
+                            connection: Arc::clone(&connection),
+                            parent: Some(parent),
+                            started: false,
+                        },
+                    );
+                }
                 let request = if request == "launch" {
                     "launch"
                 } else {
