@@ -1207,6 +1207,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Search(SearchScene::Telex)],
     },
+    Scene {
+        name: "perf-find-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1419,4 +1425,10 @@ fn search_scenes_are_registered_with_steps() {
         let scene = find(name).unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_search_scenes_are_registered_with_steps() {
+    assert_eq!(find("perf-find-tree").unwrap().steps, &[Step::ShowShell]);
 }

@@ -767,6 +767,13 @@ GIT_INFORMATIONAL_ROWS = {
     'merge_scroll_frame_p95': 10,
 }
 
+SEARCH_INFORMATIONAL_ROWS = {
+    'find_tree_first_result_ms': 500,
+    'find_tree_search_ms': None,
+    'find_tree_scroll_frame_p95': 10,
+    'find_tree_expand_all_ms': 16,
+    'find_tree_collapse_all_ms': 16,
+}
 
 def fold_readings(record):
     if record is None:
@@ -827,6 +834,37 @@ def git_readings(record):
                    and math.isfinite(value) for value in samples):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def search_readings(record):
+    if record is None:
+        return dict.fromkeys(SEARCH_INFORMATIONAL_ROWS)
+    search = record.get('search')
+    if not isinstance(search, dict) or search.get('complete') is not True:
+        raise RuntimeError('perf-find-tree requires a completed search workload')
+    for field, minimum in [('tree_rows', 5000), ('tree_files', 300)]:
+        count = search.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-find-tree requires {field} to be at least {minimum}')
+
+    def timing(value):
+        return type(value) in (int, float) and 0 <= value <= sys.float_info.max and math.isfinite(value)
+
+    values = {}
+    for field in ('first_result_ms', 'search_ms'):
+        value = search.get(field)
+        if not timing(value):
+            raise RuntimeError(f'perf-find-tree requires a valid {field}')
+        values[f'find_tree_{field}'] = value
+    for field, minimum in [('scroll_ms', 50), ('expand_all_ms', 1), ('collapse_all_ms', 1)]:
+        samples = search.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum or not all(map(timing, samples)):
+            raise RuntimeError(f'perf-find-tree requires {minimum} valid {field} samples')
+        if field == 'scroll_ms':
+            values['find_tree_scroll_frame_p95'] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+        else:
+            values[f'find_tree_{field}'] = max(samples)
     return values
 
 
@@ -1155,7 +1193,7 @@ def compare(limits, values, snippet=None):
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
-                            *GIT_INFORMATIONAL_ROWS.items()]:
+                            *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1165,7 +1203,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
-        elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS) and name in values:
+        elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
+              or name in SEARCH_INFORMATIONAL_ROWS) and name in values:
             rows.append(f'{name} | informational | n/a | NOT MEASURED')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
@@ -1218,7 +1257,7 @@ def arguments():
     for label in (options.label, options.window or options.label):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
-    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git'}:
+    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1334,6 +1373,8 @@ def run_set(destination, scenarios, identity, window, options):
         require_fold_display(display)
     if 'perf-git' in scenarios and display['hz'] is None:
         raise NotRun('display', 'perf-git requires a main display with a known refresh rate')
+    if 'perf-find-tree' in scenarios and display['hz'] is None:
+        raise NotRun('display', 'perf-find-tree requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
@@ -1347,7 +1388,7 @@ def run_set(destination, scenarios, identity, window, options):
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
             raise RuntimeError('large fixture changed during scenario')
         return result
-    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = None
+    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1387,6 +1428,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-completion': completion = result
                 elif scenario == 'perf-fold': fold = result
                 elif scenario == 'perf-git': git = result
+                elif scenario == 'perf-find-tree': search = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1396,6 +1438,7 @@ def run_set(destination, scenarios, identity, window, options):
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
     values.update(fold_readings(fold))
     values.update(git_readings(git))
+    values.update(search_readings(search))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

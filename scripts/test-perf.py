@@ -1308,6 +1308,59 @@ class GitTests(unittest.TestCase):
 
 
 
+class SearchTests(unittest.TestCase):
+    def record(self):
+        return {'scroll_samples': [9999] * 50, 'search': {
+            'complete': True,
+            'tree_rows': 5000,
+            'tree_files': 300,
+            'first_result_ms': 305,
+            'search_ms': 953,
+            'scroll_ms': list(range(1, 51)),
+            'expand_all_ms': [8, 12],
+            'collapse_all_ms': [6, 5],
+        }}
+
+    def test_find_tree_rows_use_search_samples(self):
+        self.assertEqual(perf.search_readings(self.record()), {
+            'find_tree_first_result_ms': 305,
+            'find_tree_search_ms': 953,
+            'find_tree_scroll_frame_p95': 48,
+            'find_tree_expand_all_ms': 12,
+            'find_tree_collapse_all_ms': 6,
+        })
+
+    def test_find_tree_with_too_few_rows_is_invalid(self):
+        for field, value in [('tree_rows', 4999), ('tree_files', 299),
+                             ('complete', False), ('scroll_ms', [1] * 49),
+                             ('expand_all_ms', []), ('first_result_ms', float('nan'))]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['search'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-find-tree'):
+                    perf.search_readings(record)
+
+    def test_search_readings_are_informational_and_never_gate(self):
+        values = perf.search_readings(self.record())
+        values['find_tree_first_result_ms'] = 999
+        values['find_tree_collapse_all_ms'] = 999
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('find_tree_first_result_ms | informational | 999.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+        self.assertIn('find_tree_collapse_all_ms | informational | 999.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+
+    def test_missing_search_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, perf.search_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            f'{name} | informational | n/a | NOT MEASURED'
+            for name in perf.SEARCH_INFORMATIONAL_ROWS
+        ])
+
+
+
 class SnippetTests(unittest.TestCase):
     def test_snippet_readings_are_informational(self):
         record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,

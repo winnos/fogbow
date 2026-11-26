@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1335,3 +1335,19 @@ submitted frames with a new result scroll position and matching side panes.
 | `merge_scroll_frame_p95` | Draw start to submission while scrolling the real result editor and both side panes | Report above 10 ms |
 
 All six readings are informational.
+
+## Search and usages views
+
+Run `scripts/perf.sh <label> perf-find-tree` with the frozen binary, pinned TypeScript v5.9.3 fixture, and a main display with a known refresh rate. The driver opens `src/compiler/checker.ts`, invokes Find in Files, sets the mask to `tests/cases/conformance/**/*.ts`, and types the literal `function`. At commit `c63de15a992d37f0d6cec03ac7631872838602cb`, a case-insensitive fixed-string count over those files finds 9,753 hits in 2,077 files.
+
+After the final result count is submitted, the driver collapses and expands the tree, presses Page Down 50 times, then collapses and expands again. Each navigation sample requires a submitted frame with a changed scroll offset. Each expansion sample requires a submitted frame with a changed visible row count. A valid record has a completed workload, at least 5,000 matches in at least 300 files, and at least 50 scroll samples.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `find_tree_first_result_ms` | Last query keystroke to the first submitted frame with a result | 500 ms |
+| `find_tree_search_ms` | Last query keystroke to the submitted final count | Informational |
+| `find_tree_scroll_frame_p95` | Draw start to submission for Page Down | 10 ms |
+| `find_tree_expand_all_ms` | Cmd-= to submission, worst sample | 16 ms |
+| `find_tree_collapse_all_ms` | Cmd-- to submission, worst sample | 16 ms |
+
+These rows are informational.

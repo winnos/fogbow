@@ -57,6 +57,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-completion"
                 || scene == "perf-fold"
                 || scene == "perf-git"
+                || scene == "perf-find-tree"
             {
                 let path = if matches!(
                     scene,
@@ -68,6 +69,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-completion"
                         | "perf-fold"
                         | "perf-git"
+                        | "perf-find-tree"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -121,6 +123,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-git" {
                     run_git(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-find-tree" {
+                    run_find_tree(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3084,4 +3090,101 @@ fn scroll_git_diff(
         scroll_git_diff(window, view, mode, (step + 1) % 600);
         window.refresh();
     });
+}
+
+async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::FindTreeOperation::{Collapse, Expand, PageDown};
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::FindInFiles), cx);
+    })
+    .expect("Find dock window");
+    let type_key = |window: &mut Window, cx: &mut App, key: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+    };
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_find_tree_field_ready(),
+        "the laid-out Find query field",
+    )
+    .await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.prepare_perf_find_tree(cx))
+            .expect("empty Find tree with a conformance test mask");
+        for key in ["f", "u", "n", "c", "t", "i", "o"] {
+            type_key(window, cx, key);
+        }
+        view.read(cx)
+            .begin_perf_find_tree()
+            .expect("Find dock query");
+        type_key(window, cx, "n");
+    })
+    .expect("Find tree final query key");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(15),
+        |view| view.perf_find_tree_ready(),
+        "a submitted Find tree with at least 5000 matches in 300 files",
+    )
+    .await;
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        type_key(window, cx, "down");
+    })
+    .expect("Find tree focus");
+    let operations = [(Collapse, "cmd--"), (Expand, "cmd-=")]
+        .into_iter()
+        .chain(std::iter::repeat_n((PageDown, "pagedown"), 50))
+        .chain([(Collapse, "cmd--"), (Expand, "cmd-=")]);
+    for (op, stroke) in operations {
+        // Await a new sample because the on-next-frame callback is itself asynchronous.
+        let before = measurement::record(|m| {
+            let search = m.search.as_ref().unwrap();
+            search.scroll_ms.len() + search.expand_all_ms.len() + search.collapse_all_ms.len()
+        })
+        .unwrap();
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                assert!(owner.read(cx).start_perf_find_tree_operation(op));
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            });
+            window.refresh();
+        })
+        .expect("Find tree operation frame");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| {
+                    m.search.as_ref().is_some_and(|search| {
+                        search.operation_done()
+                            && search.scroll_ms.len()
+                                + search.expand_all_ms.len()
+                                + search.collapse_all_ms.len()
+                                > before
+                    })
+                })
+                .unwrap_or(false)
+            },
+            "a submitted Find tree operation",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_find_tree()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("Find tree shutdown");
 }

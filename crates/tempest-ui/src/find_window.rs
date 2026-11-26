@@ -1018,55 +1018,86 @@ impl Foundation {
             );
         }
         let count = session.tree.len();
-        let list = div()
+        let mut list = div()
             .id("find-results-list")
             .debug_selector(|| "find-results-list".into())
             .relative()
             .flex_1()
             .min_h(length(s.space.step_0))
             .overflow_hidden();
-        panel
-            .child(if count == 0 {
-                let empty = if show_status {
-                    ""
-                } else if session.header.error.is_some() {
-                    session.header.error.as_deref().unwrap()
-                } else if self.find_window.pending.is_some()
-                    || matches!(session.run.status, Status::Searching)
-                {
-                    "Searching…"
-                } else if matches!(session.run.status, Status::Done(_)) {
-                    "No matches"
-                } else {
-                    "Type to search the project"
-                };
-                list.child(
-                    div()
-                        .px(length(s.space.step_2))
-                        .text_color(color(c.text_muted))
-                        .child(empty.to_owned()),
-                )
+        list = if count == 0 {
+            let empty = if show_status {
+                ""
+            } else if session.header.error.is_some() {
+                session.header.error.as_deref().unwrap()
+            } else if self.find_window.pending.is_some()
+                || matches!(session.run.status, Status::Searching)
+            {
+                "Searching…"
+            } else if matches!(session.run.status, Status::Done(_)) {
+                "No matches"
             } else {
-                list.child(
-                    uniform_list(
-                        "find-results",
-                        count,
-                        cx.processor(|this, range: Range<usize>, _, cx| {
-                            let a = cx.global::<ThemeAdapter>();
-                            #[cfg(test)]
-                            this.find_window
-                                .built_rows
-                                .set(this.find_window.built_rows.get() + range.len());
-                            range
-                                .filter_map(|index| this.find_result_row(index, a, cx))
-                                .collect()
-                        }),
-                    )
-                    .size_full()
-                    .track_scroll(&self.find_window.scroll),
+                "Type to search the project"
+            };
+            list.child(
+                div()
+                    .px(length(s.space.step_2))
+                    .text_color(color(c.text_muted))
+                    .child(empty.to_owned()),
+            )
+        } else {
+            list.child(
+                uniform_list(
+                    "find-results",
+                    count,
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        let a = cx.global::<ThemeAdapter>();
+                        #[cfg(test)]
+                        this.find_window
+                            .built_rows
+                            .set(this.find_window.built_rows.get() + range.len());
+                        range
+                            .filter_map(|index| this.find_result_row(index, a, cx))
+                            .collect()
+                    }),
                 )
-            })
-            .into_any_element()
+                .size_full()
+                .track_scroll(&self.find_window.scroll),
+            )
+        };
+        if crate::measurement::record(|m| m.search.is_some()).unwrap_or(false) {
+            let done = match &session.run.status {
+                Status::Done(summary) if show_status => Some((summary.matches, summary.files)),
+                _ => None,
+            };
+            let scroll = self.find_window.scroll.clone();
+            list = list.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, _, _| {
+                        let rows = if bounds.size.height > Pixels::ZERO {
+                            count
+                        } else {
+                            0
+                        };
+                        let y = scroll.0.borrow().base_handle.offset().y.into();
+                        crate::measurement::record(|m| {
+                            if let Some(search) = m.search.as_mut() {
+                                search.paint(crate::state::measurement::FindTreePaint {
+                                    at: crate::measurement::now(),
+                                    y,
+                                    rows,
+                                    done,
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+        panel.child(list).into_any_element()
     }
 
     fn find_window_header(

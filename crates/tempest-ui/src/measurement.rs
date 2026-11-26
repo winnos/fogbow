@@ -647,6 +647,87 @@ impl crate::foundation::Foundation {
     }
 }
 
+impl crate::foundation::Foundation {
+    pub fn prepare_perf_find_tree(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        use crate::state::line_input::LineInput;
+        let session = self.find_window.window.active_mut()?;
+        session.header.query = LineInput::default();
+        session.header.masks = LineInput {
+            buffer: tempest_text::Buffer::new("tests/cases/conformance/**/*.ts"),
+            ..LineInput::default()
+        };
+        self.start_text_find(cx);
+        Some(())
+    }
+
+    pub fn perf_find_tree_field_ready(&self) -> bool {
+        self.find_window_text().is_some() && self.input.line_bounds.is_some()
+    }
+
+    pub fn begin_perf_find_tree(&self) -> Option<()> {
+        if !self.find_window_focused() {
+            return None;
+        }
+        record(|m| m.search = Some(crate::state::measurement::SearchReadings::begin(now())))
+    }
+
+    pub fn perf_find_tree_ready(&self) -> bool {
+        record(|m| {
+            m.search.as_ref().is_some_and(|search| {
+                search.first_result_ms.is_some()
+                    && search.search_ms.is_some()
+                    && search.tree_rows >= 5000
+                    && search.tree_files >= 300
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn start_perf_find_tree_operation(
+        &self,
+        op: crate::state::measurement::FindTreeOperation,
+    ) -> bool {
+        let Some(session) = self.find_window.window.active() else {
+            return false;
+        };
+        let rows = session.tree.len();
+        let y = self
+            .find_window
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+            .into();
+        record(|m| {
+            m.search
+                .as_mut()
+                .is_some_and(|search| search.start_operation(op, now(), y, rows))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn finish_perf_find_tree(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing Find tree measurements")?;
+            if search.first_result_ms.is_none()
+                || search.search_ms.is_none()
+                || search.tree_rows < 5000
+                || search.tree_files < 300
+                || search.scroll_ms.len() < 50
+                || search.expand_all_ms.is_empty()
+                || search.collapse_all_ms.is_empty()
+            {
+                return Err("insufficient results or submitted Find tree frames");
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};

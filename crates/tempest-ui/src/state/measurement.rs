@@ -1017,6 +1017,157 @@ pub struct GitReadings {
     pub(crate) sample_start: Option<usize>,
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct SearchReadings {
+    pub complete: bool,
+    pub tree_rows: usize,
+    pub tree_files: usize,
+    pub first_result_ms: Option<f64>,
+    pub search_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    pub expand_all_ms: Vec<f64>,
+    pub collapse_all_ms: Vec<f64>,
+    #[serde(skip)]
+    query_at: f64,
+    #[serde(skip)]
+    painted: Vec<FindTreePaint>,
+    #[serde(skip)]
+    pending: Option<(FindTreeOperation, f64, f32, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindTreeOperation {
+    PageDown,
+    Expand,
+    Collapse,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FindTreePaint {
+    pub at: f64,
+    pub y: f32,
+    pub rows: usize,
+    pub done: Option<(usize, usize)>,
+}
+
+impl SearchReadings {
+    pub(crate) fn begin(query_at: f64) -> Self {
+        Self {
+            query_at,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn paint(&mut self, paint: FindTreePaint) {
+        self.painted.push(paint);
+    }
+
+    pub(crate) fn start_operation(
+        &mut self,
+        op: FindTreeOperation,
+        at: f64,
+        y: f32,
+        rows: usize,
+    ) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.pending = Some((op, at, y, rows));
+        true
+    }
+
+    pub fn operation_done(&self) -> bool {
+        self.pending.is_none()
+    }
+
+    fn submitted(&mut self, draw_start: f64, submitted: f64) {
+        let mut frame = None;
+        self.painted.retain(|paint| {
+            if (draw_start.max(self.query_at)..=submitted).contains(&paint.at) {
+                frame = Some(*paint);
+            }
+            paint.at > submitted
+        });
+        let Some(frame) = frame else { return };
+        if frame.rows > 0 {
+            self.first_result_ms
+                .get_or_insert(submitted - self.query_at);
+        }
+        if let Some((rows, files)) = frame.done {
+            self.search_ms.get_or_insert(submitted - self.query_at);
+            self.tree_rows = rows;
+            self.tree_files = files;
+        }
+        if let Some((op, start, before_y, before_rows)) =
+            self.pending.filter(|(_, start, _, _)| draw_start >= *start)
+        {
+            let changed = match op {
+                FindTreeOperation::PageDown => frame.y != before_y,
+                FindTreeOperation::Expand => frame.rows > before_rows,
+                FindTreeOperation::Collapse => frame.rows < before_rows,
+            };
+            if changed {
+                let (samples, ms) = match op {
+                    FindTreeOperation::PageDown => (&mut self.scroll_ms, submitted - draw_start),
+                    FindTreeOperation::Expand => (&mut self.expand_all_ms, submitted - start),
+                    FindTreeOperation::Collapse => (&mut self.collapse_all_ms, submitted - start),
+                };
+                samples.push(ms);
+                self.pending = None;
+            }
+        }
+    }
+}
+
+#[test]
+fn search_readings_serialize_under_search() {
+    let mut m = Measurement {
+        search: Some(SearchReadings::begin(2.)),
+        ..Default::default()
+    };
+    let search = m.search.as_mut().unwrap();
+    search.paint(FindTreePaint {
+        at: 4.,
+        y: 0.,
+        rows: 1,
+        done: None,
+    });
+    m.submitted(3., 5., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert_eq!(search.first_result_ms, Some(3.));
+    search.paint(FindTreePaint {
+        at: 7.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+    });
+    m.submitted(6., 8., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert!(search.start_operation(FindTreeOperation::PageDown, 9., 0., 5300));
+    search.paint(FindTreePaint {
+        at: 11.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+    });
+    m.submitted(10., 12., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert!(!search.operation_done());
+    search.paint(FindTreePaint {
+        at: 14.,
+        y: -200.,
+        rows: 5300,
+        done: Some((5000, 300)),
+    });
+    m.submitted(13., 15., None, None);
+    let json = serde_json::to_value(&m).unwrap();
+    assert_eq!(json["search"]["tree_rows"], 5000);
+    assert_eq!(json["search"]["tree_files"], 300);
+    assert_eq!(json["search"]["search_ms"], 6.);
+    assert_eq!(json["search"]["scroll_ms"], serde_json::json!([2.]));
+    assert!(json["search"].get("painted").is_none());
+}
+
 #[derive(Debug)]
 struct DiffPaint {
     mode: super::git_view::DiffMode,
@@ -1201,6 +1352,8 @@ pub struct Measurement {
     pub fold: Option<FoldReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchReadings>,
     #[serde(skip)]
     fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1764,6 +1917,9 @@ impl Measurement {
         }
         self.git_diff_submitted(draw_start, submitted);
         self.git_merge_submitted(draw_start, submitted);
+        if let Some(search) = self.search.as_mut() {
+            search.submitted(draw_start, submitted);
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
