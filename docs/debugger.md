@@ -4,6 +4,13 @@
 and attaching to Node.js programs through vscode-js-debug.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
+## Debugger UI
+
+### Breakpoints
+
+Breakpoints follow lines as you edit. Deleting a whole line removes its
+breakpoint. Undo restores the text and leaves its breakpoint removed.
+
 ## Locating js-debug
 
 `locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,

@@ -1,0 +1,289 @@
+//! Workspace line breakpoints in buffer coordinates.
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use tempest_text::AppliedTransaction;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LineBreakpoint {
+    pub row: usize,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Lines {
+    rows: Vec<LineBreakpoint>,
+}
+
+impl Lines {
+    fn index(&self, row: usize) -> Result<usize, usize> {
+        self.rows.binary_search_by_key(&row, |line| line.row)
+    }
+
+    pub fn toggle(&mut self, row: usize) {
+        match self.index(row) {
+            Ok(index) => {
+                self.rows.remove(index);
+            }
+            Err(index) => self
+                .rows
+                .insert(index, LineBreakpoint { row, enabled: true }),
+        }
+    }
+
+    pub fn toggle_enabled(&mut self, row: usize) {
+        if let Ok(index) = self.index(row) {
+            self.rows[index].enabled = !self.rows[index].enabled;
+        }
+    }
+
+    pub fn at(&self, row: usize) -> Option<LineBreakpoint> {
+        self.index(row).ok().map(|index| self.rows[index])
+    }
+
+    pub fn rows(&self) -> &[LineBreakpoint] {
+        &self.rows
+    }
+
+    pub fn clamp(&mut self, line_count: usize) {
+        self.rows
+            .truncate(self.rows.partition_point(|line| line.row < line_count));
+    }
+
+    pub fn enabled_lines(&self) -> Vec<u32> {
+        self.rows
+            .iter()
+            .filter(|line| line.enabled)
+            .filter_map(|line| u32::try_from(line.row).ok()?.checked_add(1))
+            .collect()
+    }
+
+    pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        if self.rows.is_empty() {
+            return;
+        }
+        for edit in records.iter().flat_map(|record| &record.edits) {
+            let start = edit.start_position;
+            let old_end = edit.old_end_position.row;
+            let new_end = edit.new_end_position.row;
+            if start.row == old_end && start.row == new_end {
+                continue;
+            }
+            let first = self.rows.partition_point(|line| line.row < start.row);
+            if old_end > start.row {
+                let whole_start = start.row + usize::from(start.column != 0);
+                let first_removed = self.rows.partition_point(|line| line.row < whole_start);
+                let past_removed = self.rows.partition_point(|line| line.row < old_end);
+                self.rows.drain(first_removed..past_removed);
+            }
+            for line in &mut self.rows[first..] {
+                if line.row >= old_end && (line.row > start.row || start.column == 0) {
+                    line.row = new_end + (line.row - old_end);
+                }
+            }
+            // Joining lines can bring two breakpoints onto the same row.
+            self.rows.dedup_by_key(|line| line.row);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Breakpoints {
+    by_path: BTreeMap<PathBuf, Lines>,
+}
+
+impl Breakpoints {
+    pub fn park(&mut self, path: PathBuf, lines: Lines) {
+        if !lines.rows().is_empty() {
+            self.by_path.insert(path, lines);
+        } else {
+            self.by_path.remove(&path);
+        }
+    }
+
+    pub fn adopt(&mut self, path: &Path) -> Lines {
+        self.by_path.remove(path).unwrap_or_default()
+    }
+
+    pub fn parked(&self) -> impl Iterator<Item = (&Path, &Lines)> {
+        self.by_path
+            .iter()
+            .map(|(path, lines)| (path.as_path(), lines))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BreakpointLook {
+    Solid,
+    Ring,
+    Muted,
+}
+
+pub fn breakpoint_look(enabled: bool, verified: Option<bool>) -> BreakpointLook {
+    match (enabled, verified) {
+        (false, _) => BreakpointLook::Muted,
+        (true, Some(false)) => BreakpointLook::Ring,
+        (true, _) => BreakpointLook::Solid,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::documents::{DocumentEdit, Documents};
+    use std::time::Duration;
+    use tempest_text::{Buffer, Change, EditKind, SelectionSet, Transaction};
+
+    fn lines(rows: &[usize]) -> Lines {
+        let mut lines = Lines::default();
+        for &row in rows {
+            lines.toggle(row);
+        }
+        lines
+    }
+
+    fn edited_rows(range: std::ops::Range<usize>, text: &str, rows: &[usize]) -> Vec<u32> {
+        let mut buffer = Buffer::new("alpha\nbeta\ngamma\ndelta\n");
+        let mut selections = SelectionSet::caret(0);
+        let tx = Transaction::new(
+            vec![Change::new(range, text)],
+            selections.clone(),
+            selections.clone(),
+        );
+        let record = tx.apply(&mut buffer, &mut selections).unwrap();
+        let mut lines = lines(rows);
+        lines.edited(&[record]);
+        lines.enabled_lines()
+    }
+
+    #[test]
+    fn toggle_adds_and_removes_a_row_in_order() {
+        let mut lines = lines(&[4, 0, 2]);
+        assert_eq!(lines.enabled_lines(), [1, 3, 5]);
+        lines.toggle(2);
+        assert_eq!(lines.enabled_lines(), [1, 5]);
+        assert_eq!(lines.at(2), None);
+    }
+
+    #[test]
+    fn toggle_enabled_keeps_the_row() {
+        let mut lines = lines(&[2]);
+        lines.toggle_enabled(2);
+        lines.toggle_enabled(8);
+        assert_eq!(
+            lines.rows(),
+            &[LineBreakpoint {
+                row: 2,
+                enabled: false
+            }]
+        );
+        lines.toggle_enabled(2);
+        assert!(lines.at(2).unwrap().enabled);
+    }
+
+    #[test]
+    fn an_insert_above_shifts_rows_down() {
+        assert_eq!(edited_rows(6..6, "new\n", &[0, 1, 2]), [1, 3, 4]);
+    }
+
+    #[test]
+    fn a_delete_above_shifts_rows_up() {
+        assert_eq!(edited_rows(0..6, "", &[1, 2]), [1, 2]);
+    }
+
+    #[test]
+    fn deleting_the_whole_line_removes_its_breakpoint() {
+        assert_eq!(edited_rows(6..11, "", &[0, 1, 2]), [1, 2]);
+    }
+
+    #[test]
+    fn an_edit_inside_the_line_keeps_it() {
+        assert_eq!(edited_rows(7..8, "n", &[1]), [2]);
+        assert_eq!(edited_rows(7..7, "\n", &[1, 2]), [2, 4]);
+    }
+
+    #[test]
+    fn joining_lines_keeps_at_most_one_breakpoint_on_the_joined_line() {
+        assert_eq!(edited_rows(5..6, "", &[0, 1, 2]), [1, 2]);
+    }
+
+    #[test]
+    fn undo_and_redo_of_an_insert_above_restore_the_row() {
+        let mut docs = Documents::default();
+        let id = docs.request_open("main.js".into(), None).unwrap().id;
+        let doc = docs.get_mut(id).unwrap();
+        doc.buffer = Some(Buffer::new("alpha\nbeta\n"));
+        doc.breakpoints.toggle(1);
+        let tx = Transaction::new(
+            vec![Change::new(0..0, "new\n")],
+            doc.selections.clone(),
+            doc.selections.clone(),
+        );
+        doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+        assert_eq!(doc.breakpoints.enabled_lines(), [3]);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.breakpoints.enabled_lines(), [2]);
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.breakpoints.enabled_lines(), [3]);
+    }
+
+    #[test]
+    fn a_reload_drops_rows_past_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.js");
+        let mut docs = Documents::default();
+        let id = docs.request_open(path.clone(), None).unwrap().id;
+        std::fs::write(&path, "alpha\nbeta\ngamma").unwrap();
+        docs.complete_open(
+            id,
+            tempest_project::open_file(&path).map_err(|e| e.to_string()),
+        );
+        docs.get_mut(id).unwrap().breakpoints = lines(&[0, 1, 2]);
+        std::fs::write(&path, "changed\nsecond").unwrap();
+        let opened = tempest_project::open_file(&path).unwrap();
+        docs.complete_reload(id, 0, opened).unwrap();
+        assert_eq!(docs.get(id).unwrap().breakpoints.enabled_lines(), [1, 2]);
+    }
+
+    #[test]
+    fn enabled_lines_skip_disabled_rows_and_are_one_based() {
+        let mut lines = lines(&[5, 0, 2]);
+        lines.toggle_enabled(2);
+        assert_eq!(lines.enabled_lines(), [1, 6]);
+    }
+
+    #[test]
+    fn park_and_adopt_round_trip_by_path() {
+        let mut workspace = Breakpoints::default();
+        let path = Path::new("/workspace/main.js");
+        let mut lines = lines(&[1, 2]);
+        lines.toggle_enabled(2);
+        workspace.park(path.to_owned(), lines);
+        let (parked_path, parked_lines) = workspace.parked().next().unwrap();
+        assert_eq!(parked_path, path);
+        assert_eq!(parked_lines.enabled_lines(), [2]);
+        assert!(
+            workspace
+                .adopt(Path::new("/elsewhere/main.js"))
+                .rows()
+                .is_empty()
+        );
+        let adopted = workspace.adopt(path);
+        assert_eq!(adopted.enabled_lines(), [2]);
+        assert!(!adopted.at(2).unwrap().enabled);
+        assert_eq!(workspace.parked().count(), 0);
+    }
+
+    #[test]
+    fn the_four_looks_follow_enabled_and_verified() {
+        assert_eq!(breakpoint_look(true, None), BreakpointLook::Solid);
+        assert_eq!(breakpoint_look(true, Some(false)), BreakpointLook::Ring);
+        assert_eq!(breakpoint_look(true, Some(true)), BreakpointLook::Solid);
+        for verified in [None, Some(false), Some(true)] {
+            assert_eq!(breakpoint_look(false, verified), BreakpointLook::Muted);
+        }
+    }
+}

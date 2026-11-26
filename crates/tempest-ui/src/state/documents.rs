@@ -64,6 +64,7 @@ pub struct Document {
     pub(crate) editorconfig: Option<EditorConfig>,
     pub changes: super::git_markers::Markers,
     pub view: Option<super::git_view::GitView>,
+    pub breakpoints: super::breakpoints::Lines,
 }
 pub struct Indentation {
     pub size: usize,
@@ -215,6 +216,7 @@ impl Document {
             self.folds.edited(&records);
             self.find.edited(&records);
             self.changes.edited(&records);
+            self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
             if self
@@ -295,7 +297,14 @@ impl Document {
 
     pub(crate) fn finish_merge_reload(&mut self, opened: OpenedFile) -> Result<(), String> {
         let view = self.view.take();
-        if let Err(error) = self.replace_merge_buffer(opened.buffer) {
+        let mut breakpoints = std::mem::take(&mut self.breakpoints);
+        let line_count = opened.buffer.line_count();
+        let result = self.replace_merge_buffer(opened.buffer);
+        if result.is_ok() {
+            breakpoints.clamp(line_count);
+        }
+        self.breakpoints = breakpoints;
+        if let Err(error) = result {
             self.view = view;
             return Err(error);
         }
@@ -455,6 +464,7 @@ impl Documents {
             editorconfig: None,
             changes: Default::default(),
             view,
+            breakpoints: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -676,7 +686,13 @@ impl Documents {
             SelectionSet::caret(0),
         );
         doc.history.break_group();
-        doc.apply(&tx, EditKind::Isolated, Duration::ZERO)?;
+        let mut breakpoints = std::mem::take(&mut doc.breakpoints);
+        let result = doc.apply(&tx, EditKind::Isolated, Duration::ZERO);
+        if result.is_ok() {
+            breakpoints.clamp(opened.buffer.line_count());
+        }
+        doc.breakpoints = breakpoints;
+        result?;
         doc.buffer
             .as_mut()
             .unwrap()
