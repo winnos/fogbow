@@ -240,22 +240,32 @@ impl FindSession {
         let Some(exclusions) = self.pending_exclusions.get_mut(&file.path) else {
             return;
         };
-        let mut anchors = HashMap::new();
+        let revision = file.revision();
+        let unchanged = |excluded: &Exclusion| revision.is_some() && excluded.revision == revision;
+        let anchors: HashSet<_> = exclusions
+            .iter()
+            .filter(|excluded| !unchanged(excluded))
+            .map(|excluded| excluded.anchor)
+            .collect();
+        let mut restored = HashSet::new();
         for occurrence in &file.occurrences {
-            anchors
-                .entry(occurrence.anchor)
-                .and_modify(|unique| *unique = None)
-                .or_insert(Some(occurrence));
+            if anchors.contains(&occurrence.anchor) {
+                self.excluded.insert(file.key(occurrence));
+                restored.insert(occurrence.anchor);
+            }
         }
         exclusions.retain(|excluded| {
-            let matched = if excluded.revision.is_some() && excluded.revision == file.revision() {
-                file.occurrence(&excluded.range)
-                    .filter(|i| file.occurrences[*i].anchor == excluded.anchor)
-                    .map(|i| &file.occurrences[i])
-            } else {
-                anchors.get(&excluded.anchor).copied().flatten()
+            if !unchanged(excluded) {
+                return !restored.contains(&excluded.anchor);
+            }
+            let Some(index) = file
+                .occurrence(&excluded.range)
+                .filter(|&i| file.occurrences[i].anchor == excluded.anchor)
+            else {
+                return true;
             };
-            !matched.is_some_and(|occurrence| self.excluded.insert(file.key(occurrence)))
+            self.excluded.insert(file.key(&file.occurrences[index]));
+            false
         });
     }
 

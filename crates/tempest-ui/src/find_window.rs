@@ -1654,7 +1654,7 @@ impl Foundation {
             .child(control("find-close", "Close", "icons/x.svg").on_click(
                 cx.listener(move |this, _, window, cx| this.close_find_tab(active, window, cx)),
             ))
-            .when(show_status, |el| {
+            .when(show_status || session.dropped_exclusions > 0, |el| {
                 el.child(
                     div()
                         .id("find-status")
@@ -1669,6 +1669,8 @@ impl Foundation {
                         }))
                         .child(if self.find_window.replacing(active) {
                             "Replacing…".into()
+                        } else if !show_status {
+                            dropped_exclusions_text(session.dropped_exclusions)
                         } else {
                             status_text(session, self.find_window.pending.is_some())
                         }),
@@ -2251,19 +2253,23 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
     }
     if session.dropped_exclusions > 0 {
         use std::fmt::Write as _;
-        let noun = if session.dropped_exclusions == 1 {
-            "exclusion"
-        } else {
-            "exclusions"
-        };
         write!(
             status,
-            " · {} {noun} dropped because files changed",
-            session.dropped_exclusions
+            " · {}",
+            dropped_exclusions_text(session.dropped_exclusions)
         )
         .unwrap();
     }
     status
+}
+
+fn dropped_exclusions_text(count: usize) -> String {
+    let noun = if count == 1 {
+        "exclusion"
+    } else {
+        "exclusions"
+    };
+    format!("{count} {noun} dropped because files changed")
 }
 
 #[cfg(test)]

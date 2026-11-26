@@ -600,6 +600,35 @@ fn replace_only_reruns_keep_anchored_exclusions_after_external_edits(cx: &mut Te
         let session = view.find_window.window.active().unwrap();
         assert!(status_text(session, false).contains("1 exclusion dropped because files changed"));
     });
+    work.update(|view, _, cx| {
+        view.dock.height = cx.global::<ThemeAdapter>().scales.metric.dock_height_min;
+        cx.notify();
+    });
+    work.visual.run_until_parked();
+    let notice = work.visual.debug_bounds("find-status").unwrap();
+    assert!(notice.size.width > gpui::Pixels::ZERO);
+}
+
+#[gpui::test]
+fn replace_all_skips_every_candidate_for_an_ambiguous_exclusion(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit\nhit\ncomment\nhit distinct\n")]);
+    let _history = work.with_history();
+    work.replace_search("hit", "first", false, "");
+    work.select_replace_row(1);
+    work.keys("backspace");
+    fs::write(
+        work.root.path().join("a.ts"),
+        "hit\nhit\nchanged\nhit distinct\n",
+    )
+    .unwrap();
+    work.field(Focus::Replace);
+    work.keys("cmd-a");
+    work.input("second");
+    work.finished();
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "hit\nhit\nchanged\nsecond distinct\n");
 }
 
 #[gpui::test]
