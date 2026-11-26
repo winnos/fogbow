@@ -703,6 +703,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.cancel_tree_edit(cx);
+        self.refactor.cancel_pending_preview();
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
@@ -1719,6 +1720,7 @@ impl Render for Foundation {
         self.sync_clone_dialog();
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
+        self.sync_refactor_preview_dock(window, cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
                 && self.dock.visible
@@ -2148,6 +2150,16 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(
+                ActionId::RefactorPreview.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::RefactorPreview, window, cx| {
+                            this.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                        }),
+                    )
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2386,6 +2398,7 @@ impl Render for Foundation {
                 if this.npm_scripts_key(event, window, cx)
                     || this.services_key(event, cx)
                     || this.commit_key(event, window, cx)
+                    || this.refactor_preview_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();

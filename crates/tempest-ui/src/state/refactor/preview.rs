@@ -59,6 +59,20 @@ impl Preview {
         &self.rows
     }
 
+    pub(crate) fn baseline(&self) -> &EditPlan {
+        &self.plan
+    }
+
+    pub(crate) fn refresh_snapshots(&mut self, refreshed: EditPlan) {
+        // Snapshot refresh keeps source bytes, file order and edit ranges.
+        self.plan = refreshed;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diff_cached(&self, file: usize) -> bool {
+        self.diffs[file].is_some()
+    }
+
     pub fn row(&self, index: usize) -> Option<Row> {
         #[cfg(test)]
         self.row_reads.set(self.row_reads.get() + 1);
@@ -83,6 +97,10 @@ impl Preview {
             Row::Edit { file, change } => self.included.get(file)?.get(change).copied(),
             Row::Operation(_) | Row::Conflict(_) => None,
         }
+    }
+
+    pub(crate) fn file_has_exclusions(&self, file: usize) -> bool {
+        self.selected_count[file] < self.included[file].len()
     }
 
     pub fn toggle(&mut self, index: usize) -> bool {

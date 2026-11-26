@@ -170,6 +170,7 @@ mod commit_panel;
 mod commit_panel_tests;
 
 mod refactor;
+mod refactor_preview;
 mod refactor_scenes;
 #[cfg(test)]
 mod refactor_test_support;

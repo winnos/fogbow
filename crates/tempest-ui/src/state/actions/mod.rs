@@ -130,6 +130,7 @@ pub struct ActionContext {
     pub commit_focus: bool,
     pub workspace_can_undo: bool,
     pub workspace_can_redo: bool,
+    pub refactor_preview_open: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -424,4 +425,8 @@ fn git_busy(c: &ActionContext) -> bool {
 
 fn commit_focus(c: &ActionContext) -> bool {
     c.commit_focus
+}
+
+fn refactor_preview_open(c: &ActionContext) -> bool {
+    c.refactor_preview_open
 }

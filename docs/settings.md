@@ -357,6 +357,7 @@ expanded when recent projects are available.
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
 | `Commit` | Commit | `cmd-k` | Built |
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
+| `RefactorPreview` | Refactor Preview | `Unbound` | Built |
 
 <!-- /actions -->
 
@@ -395,3 +396,8 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+In Refactor Preview, ↑ and ↓ select a row, Space toggles its checkbox and
+← and → collapse or expand the selected file. Use ⌘Enter to apply the
+selected edits, or ⌘. to cancel. Esc returns focus to the editor while the
+preview stays open.

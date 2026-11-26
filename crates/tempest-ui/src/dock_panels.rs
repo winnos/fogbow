@@ -54,6 +54,7 @@ pub(crate) fn panel(
         ToolWindowId::NpmScripts => view.npm_scripts_view(a, cx),
         ToolWindowId::Services => view.services_view(a, cx),
         ToolWindowId::Commit => view.commit_view(a, cx),
+        ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
     }
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Terminal => view.commit_terminal_mark(window, cx),
         ToolWindowId::Run | ToolWindowId::NpmScripts | ToolWindowId::Services => {}
         ToolWindowId::Commit => {}
+        ToolWindowId::RefactorPreview => {}
     }
 }
 
@@ -80,6 +82,7 @@ pub(crate) fn console_key(
         ToolWindowId::Services => view.selected_service(),
         ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
         ToolWindowId::Commit => None,
+        ToolWindowId::RefactorPreview => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
         return false;

@@ -51,6 +51,12 @@ fn buttons(work: &Workbench, expected: &[&str]) {
     });
 }
 
+fn wait_for_preview(work: &mut Workbench) {
+    work.until("refactor preview did not open", |work| {
+        work.read(|view, _| view.dock.visible && view.refactor.preview.is_some())
+    });
+}
+
 #[gpui::test]
 fn pushed_edit_undo_and_redo_restore_all_three_disk_files(cx: &mut TestAppContext) {
     with_server(cx, held_script(), |work, fixture| {
@@ -65,6 +71,9 @@ fn pushed_edit_undo_and_redo_restore_all_three_disk_files(cx: &mut TestAppContex
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
         let mut command = work.command();
+        wait_for_preview(work);
+        assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
+        work.keys("cmd-enter");
         assert_eq!(work.apply_response(fixture), json!({"applied": true}));
         work.until("the apply command did not finish", |_| {
             match command.try_recv() {
@@ -189,7 +198,7 @@ fn autosave_skips_editorconfig_and_manual_save_creates_its_own_undo_step(cx: &mu
 }
 
 #[gpui::test]
-fn cancel_and_refactor_anyway_leave_conflicted_members_untouched(cx: &mut TestAppContext) {
+fn cancel_and_annotation_exclusion_leave_unchecked_members_untouched(cx: &mut TestAppContext) {
     with_server(cx, held_script(), |work, fixture| {
         let open = work.write("open.ts", "old");
         let conflicted = work.write("generated.ts", "old");
@@ -204,12 +213,9 @@ fn cancel_and_refactor_anyway_leave_conflicted_members_untouched(cx: &mut TestAp
         )
         .unwrap();
         let mut command = work.command();
-        work.until("conflict prompt did not appear", |work| {
-            work.read(|view, _| view.dialog.is_some())
-        });
-        buttons(work, &["Cancel", "Refactor Anyway"]);
+        wait_for_preview(work);
         assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
-        work.keys("escape");
+        work.click("refactor-preview-cancel");
         assert_eq!(
             work.apply_response(fixture),
             json!({"applied": false, "failureReason": "cancelled"})
@@ -221,8 +227,12 @@ fn cancel_and_refactor_anyway_leave_conflicted_members_untouched(cx: &mut TestAp
 
         let plan = work.plan(request);
         work.apply(plan, "Rename");
-        buttons(work, &["Cancel", "Refactor Anyway"]);
-        work.keys("tab enter");
+        wait_for_preview(work);
+        work.click("refactor-preview-check-3");
+        work.keys("cmd-enter");
+        work.until("refactoring did not finish", |work| {
+            work.read(|view, _| view.refactor.preview.is_none() && !view.file_operation)
+        });
         assert_eq!(work.text(id), "new");
         assert_disk(&[(&open, b"new"), (&conflicted, b"old")]);
     });
@@ -242,9 +252,7 @@ fn pushed_edit_refuses_disk_change_after_resolution(cx: &mut TestAppContext) {
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
         let _command = work.command();
-        work.until("conflict prompt did not appear", |work| {
-            work.read(|view, _| view.dialog.is_some())
-        });
+        wait_for_preview(work);
         let prior_mtime = fs::metadata(&disk).unwrap().modified().unwrap();
         let external = b"old\r\nnext \n";
         fs::write(&disk, external).unwrap();
@@ -258,22 +266,38 @@ fn pushed_edit_refuses_disk_change_after_resolution(cx: &mut TestAppContext) {
             fs::metadata(&disk).unwrap().modified().unwrap(),
             prior_mtime
         );
-        work.keys("tab enter");
+        work.keys("cmd-enter");
+        work.until("stale preview did not report the changed file", |work| {
+            work.read(|view, _| {
+                view.refactor
+                    .preview
+                    .as_ref()
+                    .and_then(|panel| panel.stale_reason())
+                    .is_some_and(|reason| reason.contains("disk.ts"))
+            })
+        });
+        work.click("refactor-preview-refresh");
+        work.until("refresh did not block the stale held request", |work| {
+            work.read(|view, _| {
+                view.refactor
+                    .preview
+                    .as_ref()
+                    .is_some_and(|panel| panel.refresh_blocked() && !panel.can_apply())
+            })
+        });
+        assert!(work.bounds("refactor-preview-refresh").is_none());
+        assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
+        work.click("refactor-preview-cancel");
         let response = work.apply_response(fixture);
         assert_eq!(response["applied"], false);
-        assert!(
-            response["failureReason"]
-                .as_str()
-                .unwrap()
-                .contains("disk.ts")
-        );
+        assert_eq!(response["failureReason"], "cancelled");
         assert_eq!(work.text(id), "old");
         assert_disk(&[(&open, b"old"), (&annotated, b"old"), (&disk, external)]);
     });
 }
 
 #[gpui::test]
-fn held_prompt_rejects_a_restarted_session_even_at_the_same_generation(cx: &mut TestAppContext) {
+fn held_preview_rejects_a_restarted_session_even_at_the_same_generation(cx: &mut TestAppContext) {
     with_server(cx, held_script(), |work, fixture| {
         let open = work.write("open.ts", "old");
         let annotated = work.write("annotated.ts", "old");
@@ -284,13 +308,11 @@ fn held_prompt_rejects_a_restarted_session_even_at_the_same_generation(cx: &mut 
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
         let _command = work.command();
-        work.until("conflict prompt did not appear", |work| {
-            work.read(|view, _| view.dialog.is_some())
-        });
+        wait_for_preview(work);
         // A new session can reuse generation 1. Keep the old transport alive to
         // observe the refusal that would otherwise be dropped during shutdown.
         work.update(|view, _, _| view.lsp_epoch += 1);
-        work.keys("tab enter");
+        work.keys("cmd-enter");
         assert_eq!(
             work.apply_response(fixture),
             json!({

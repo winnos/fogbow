@@ -255,6 +255,36 @@ impl EditPlan {
     pub fn has_blocking_conflict(&self) -> bool {
         self.conflicts.iter().any(|conflict| conflict.blocking)
     }
+
+    /// Refresh document versions and file fingerprints for the same source text.
+    /// A different snapshot needs fresh edits from the initiating refactoring.
+    pub(crate) fn refresh_snapshots(mut self, sources: &Sources) -> Result<Self, Conflict> {
+        for file in &mut self.files {
+            let path = file.key.path();
+            if matches!(file.target, Target::Created) {
+                continue;
+            }
+            let checked =
+                checked_path(&self.root, path).map_err(|error| Conflict::blocking(path, error))?;
+            if checked != path {
+                return Err(Conflict::blocking(path, "The source path changed"));
+            }
+            check_version(sources, path, None).map_err(|error| Conflict::blocking(path, error))?;
+            let mut snapshot = load(path, false, sources, MAX_BYTES)
+                .map_err(|error| Conflict::blocking(path, error))?;
+            if snapshot.before.serialize() != file.before.serialize() {
+                return Err(Conflict::blocking(
+                    path,
+                    "Run the refactoring again to get fresh edits",
+                ));
+            }
+            snapshot.changes = std::mem::take(&mut file.changes);
+            snapshot.annotation = file.annotation.take();
+            snapshot.annotations = std::mem::take(&mut file.annotations);
+            *file = snapshot;
+        }
+        Ok(self)
+    }
 }
 
 pub(super) fn related(a: &Path, b: &Path) -> bool {

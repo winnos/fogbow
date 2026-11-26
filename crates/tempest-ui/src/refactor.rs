@@ -1,6 +1,7 @@
 //! Apply workspace edits and route multi-file history through the workbench.
 use crate::{
     foundation::Foundation,
+    refactor_preview::RefactorPreview,
     state::{
         actions::{ActionContext, ActionId},
         dialog::{Choice, Dialog},
@@ -21,7 +22,6 @@ type Continuation = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
 
 pub(crate) struct Origin {
     pub(crate) label: String,
-    #[expect(dead_code, reason = "The Refactor Preview tab consumes this flag")]
     pub(crate) preview: bool,
     pub(crate) continuation: Option<Continuation>,
     held: Option<HeldEdit>,
@@ -48,6 +48,10 @@ impl Origin {
             answer(held.responder, result);
         }
     }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -55,18 +59,23 @@ pub(crate) struct RefactorState {
     prompt: Option<Prompt>,
     applying: bool,
     paths: Vec<PathBuf>,
+    pub(crate) preview: Option<RefactorPreview>,
+    request_id: u64,
 }
 
 enum Prompt {
-    Apply(Box<(EditPlan, Origin)>),
     Replay(Direction),
     ReplayOthers(Direction),
 }
 
 impl RefactorState {
     pub(crate) fn dismiss_prompt(&mut self) {
-        // A held responder answers cancellation when a prompt is replaced.
         self.prompt = None;
+    }
+
+    pub(crate) fn cancel_pending_preview(&mut self) {
+        self.preview = None;
+        self.request_id += 1;
     }
 }
 
@@ -101,6 +110,9 @@ impl Foundation {
         if self.refactor_blocked(&mut origin, cx) {
             return;
         }
+        self.refactor.cancel_pending_preview();
+        let request_id = self.refactor.request_id;
+        cx.notify();
         let sources = Sources::capture(&self.documents, |key| {
             self.lsp_versions.get(&(server, key.clone())).copied()
         });
@@ -110,6 +122,9 @@ impl Foundation {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.refactor.request_id != request_id {
+                    return;
+                }
                 if this.refactor_blocked(&mut origin, cx) {
                     return;
                 }
@@ -139,17 +154,19 @@ impl Foundation {
         if self.refactor_blocked(&mut origin, cx) {
             return;
         }
+        self.refactor.cancel_pending_preview();
         plan.label.clone_from(&origin.label);
+        // The planner's non-blocking conflict rows are change confirmations.
+        if origin.preview || origin.is_held() || plan.conflicts.iter().any(|row| !row.blocking) {
+            self.refactor.preview = Some(RefactorPreview::new(plan, origin));
+            cx.notify();
+            return;
+        }
         if plan.has_blocking_conflict() {
             self.refactor_failed(origin, conflict_text(&plan.conflicts), cx);
             return;
         }
-        if !plan.conflicts.is_empty() {
-            let dialog = Dialog::refactor_conflicts(conflict_text(&plan.conflicts));
-            self.show_refactor_prompt(dialog, Prompt::Apply(Box::new((plan, origin))), cx);
-            return;
-        }
-        self.apply_refactor(plan, origin, cx);
+        self.apply_refactor(plan, origin, false, cx);
     }
 
     fn refactor_blocked(&mut self, origin: &mut Origin, cx: &mut Context<Self>) -> bool {
@@ -231,8 +248,18 @@ impl Foundation {
         }
     }
 
-    fn apply_refactor(&mut self, plan: EditPlan, mut origin: Origin, cx: &mut Context<Self>) {
+    pub(crate) fn apply_refactor(
+        &mut self,
+        plan: EditPlan,
+        mut origin: Origin,
+        from_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.refactor_blocked(&mut origin, cx) {
+            if from_preview {
+                self.refactor.preview = None;
+                cx.notify();
+            }
             return;
         }
         self.file_operation = true;
@@ -252,10 +279,19 @@ impl Foundation {
             Err(error) => {
                 self.finish_refactor_gate();
                 self.refresh_refactor(&before, &[], false, cx);
-                self.refactor_failed(origin, error.to_string(), cx);
+                if let Some(panel) = self.refactor.preview.as_mut().filter(|_| from_preview) {
+                    panel.origin = Some(origin);
+                    panel.changed(error.to_string());
+                    cx.notify();
+                } else {
+                    self.refactor_failed(origin, error.to_string(), cx);
+                }
                 return;
             }
         };
+        if from_preview {
+            self.refactor.preview = None;
+        }
         self.refresh_refactor(&before, &[], false, cx);
         let executor = cx.background_executor().clone();
         let disk = executor.spawn(async move {
@@ -368,15 +404,6 @@ impl Foundation {
         let prompt = self.refactor.prompt.take();
         self.dialog = None;
         match (prompt, choice) {
-            (Some(Prompt::Apply(apply)), Choice::RefactorAnyway) => {
-                let (mut plan, origin) = *apply;
-                exclude_conflicts(&mut plan);
-                if plan.files.is_empty() && plan.ops.is_empty() {
-                    self.refactor_failed(origin, "No changes can be applied.".into(), cx);
-                } else {
-                    self.apply_refactor(plan, origin, cx);
-                }
-            }
             (Some(Prompt::Replay(direction)), Choice::ReplayRefactor) => {
                 self.replay_refactor(direction, false, cx)
             }
@@ -390,6 +417,7 @@ impl Foundation {
     }
 
     pub(crate) fn refactor_action_context(&self, context: &mut ActionContext) {
+        context.refactor_preview_open = self.refactor.preview.is_some();
         if self.text_target().is_none() && self.focus.owner() != FocusRegion::Dock {
             context.workspace_can_undo = self.refactor_replay_entry(Direction::Undo).is_some();
             context.workspace_can_redo = self.refactor_replay_entry(Direction::Redo).is_some();
@@ -583,29 +611,6 @@ fn resource_paths(op: &FsOp) -> impl Iterator<Item = &PathBuf> {
         FsOp::Rename { from, to } => [Some(from), Some(to)],
     };
     paths.into_iter().flatten()
-}
-
-fn exclude_conflicts(plan: &mut EditPlan) {
-    let related = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
-    let conflicts: Vec<_> = plan
-        .conflicts
-        .drain(..)
-        .map(|conflict| conflict.path)
-        .collect();
-    let blocked = |path: &Path| conflicts.iter().any(|conflict| related(path, conflict));
-    let mut dependent = Vec::new();
-    plan.ops.retain(|op| {
-        if resource_paths(op).any(|path| blocked(path)) {
-            dependent.extend(resource_paths(op).cloned());
-            false
-        } else {
-            true
-        }
-    });
-    plan.files.retain(|file| {
-        let path = file.key.path();
-        !blocked(path) && !dependent.iter().any(|target| related(target, path))
-    });
 }
 
 fn replay_action(direction: Direction) -> &'static str {

@@ -110,6 +110,19 @@ impl Workbench {
         self.settle();
     }
 
+    pub(crate) fn bounds(&mut self, selector: &'static str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.visual.debug_bounds(selector)
+    }
+
+    pub(crate) fn click(&mut self, selector: &'static str) {
+        let position = self
+            .bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"))
+            .center();
+        crate::git_gutter_tests::click(&mut self.visual, position);
+        self.settle();
+    }
+
     pub(crate) fn mark(&mut self, text: &str) {
         self.update(|view, window, cx| {
             view.replace_and_mark_text_in_range(None, text, None, window, cx)

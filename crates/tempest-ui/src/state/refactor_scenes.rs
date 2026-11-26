@@ -2,4 +2,7 @@
 pub enum RefactorScene {
     Conflicts,
     UndoConflict,
+    Preview,
+    PreviewConflicts,
+    PreviewStale,
 }

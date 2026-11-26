@@ -1193,6 +1193,33 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::UndoConflict),
         ],
     },
+    Scene {
+        name: "refactor-preview",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::Preview),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-conflicts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewConflicts),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-stale",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewStale),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

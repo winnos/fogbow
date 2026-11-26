@@ -292,12 +292,8 @@ pub struct Application {
 }
 
 impl Application {
-    /// Check every member before editing the first document.
-    pub fn begin(
-        plan: EditPlan,
-        documents: &mut Documents,
-        now: Duration,
-    ) -> Result<Self, ApplyError> {
+    /// Check every member without modifying documents or files.
+    pub(crate) fn validate(plan: &EditPlan, documents: &Documents) -> Result<(), ApplyError> {
         let mut conflicts = plan
             .conflicts
             .iter()
@@ -371,7 +367,28 @@ impl Application {
         if !conflicts.is_empty() {
             return Err(ApplyError { conflicts });
         }
+        Ok(())
+    }
 
+    /// Check exact unopened bytes before starting a previewed transaction.
+    pub(crate) fn validate_disk(plan: &EditPlan) -> Result<(), ApplyError> {
+        for file in &plan.files {
+            if let Target::Disk { .. } = file.target {
+                let path = file.key.path();
+                matches_bytes(path, file.before.serialize().as_bytes())
+                    .map_err(|error| ApplyError::at(path, error))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check every member before editing the first document.
+    pub fn begin(
+        plan: EditPlan,
+        documents: &mut Documents,
+        now: Duration,
+    ) -> Result<Self, ApplyError> {
+        Self::validate(&plan, documents)?;
         let entry = Entry::new(plan.label.clone(), plan.root.clone());
         let mut application = Self { plan, entry };
         if let Err(error) = application.apply_open(documents, now) {
