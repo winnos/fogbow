@@ -370,6 +370,7 @@ expanded when recent projects are available.
 | `EvaluateExpression` | Evaluate Expression… | `alt-f8` | Built |
 | `QuickEvaluate` | Quick Evaluate Expression | `alt-cmd-f8` | Built |
 | `RunTestsInFile` | Run Tests in File | Unbound | Built |
+| `Tests` | Tests | Unbound | Built |
 
 <!-- /actions -->
 

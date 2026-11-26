@@ -101,7 +101,8 @@
     "test.failed": "#F47C86",
     "test.skipped": "#8790A3",
     "test.running": "#6DB6F5",
-    "test.idle": "#AFB7C6"
+    "test.idle": "#AFB7C6",
+    "test.duration": "#A6B3C8"
   },
   "syntax": {
     "keyword": {

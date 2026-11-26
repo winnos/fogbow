@@ -375,6 +375,7 @@ fn enabled_rule_table() {
         Services,
         CloneRepository,
         Debug,
+        Tests,
     ]
     .into_iter()
     .collect();
@@ -412,6 +413,7 @@ fn enabled_rule_table() {
         Services,
         CloneRepository,
         Debug,
+        Tests,
     ]
     .into_iter()
     .collect();
@@ -1163,6 +1165,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         EvaluateExpression,
         QuickEvaluate,
         RunTestsInFile,
+        Tests,
     ]
     .into_iter()
     .collect();

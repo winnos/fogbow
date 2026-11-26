@@ -181,6 +181,7 @@ macro_rules! action_table {
             EvaluateExpression, "EvaluateExpression", "Evaluate Expression…", None, key("f8", ALT), 5, Some(debug_stopped), true;
             QuickEvaluate, "QuickEvaluate", "Quick Evaluate Expression", None, key("f8", ALT | CMD), 5, Some(quick_evaluate), true;
             RunTestsInFile, "RunTestsInFile", "Run Tests in File", None, None, 5, Some(tests_in_file), true;
+            Tests, "Tests", "Tests", None, None, 5, Some(always), true;
         }
     };
 }

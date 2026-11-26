@@ -335,3 +335,15 @@ invocation that selected that file. For an all-files run, Jest uses one
 invocation and the file output is the run output. A client can opt in to
 invocation boundaries with `TestRequest::invocation_events`. The start
 event lists the selected files, with an empty list for an unscoped invocation.
+
+### Test results window
+
+A run opens the **Tests** tab in the bottom dock. Use the **Tests** command
+from the command palette to toggle it. The tree shows each test's status and
+duration. Select a row to read its output, and press Enter or double-click
+to open its declaration. A failure location opens the exact source line.
+
+The root and file rows show the run's output. A Vitest test shows its own
+console lines and failures. A Jest test shows its failures and the output of
+the invocation that selected its file. When Jest runs all files in one
+invocation, each selected test shows that run's output.

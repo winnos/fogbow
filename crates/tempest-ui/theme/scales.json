@@ -247,6 +247,7 @@
     "evaluate.panel.width": 520,
     "evaluate.result.max-rows": 8,
     "gutter.run-lane": 14,
-    "gutter.run-icon-size": 12
+    "gutter.run-icon-size": 12,
+    "tests.tree.width": 360
   }
 }

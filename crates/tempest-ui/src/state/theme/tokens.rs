@@ -112,6 +112,7 @@ tokens!(Colors {
     test_skipped: Color => "test.skipped",
     test_running: Color => "test.running",
     test_idle: Color => "test.idle",
+    test_duration: Color => "test.duration",
 });
 
 tokens!(Syntax {
@@ -351,6 +352,7 @@ tokens!(Metric {
     evaluate_result_max_rows: f32 => "evaluate.result.max-rows",
     gutter_run_lane: f32 => "gutter.run-lane",
     gutter_run_icon_size: f32 => "gutter.run-icon-size",
+    tests_tree_width: f32 => "tests.tree.width",
 
 });
 

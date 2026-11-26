@@ -192,4 +192,8 @@ mod test_runs_tests;
 
 #[cfg(test)]
 mod run_lane_tests;
+
 pub mod test_scenes;
+mod tests_panel;
+#[cfg(test)]
+mod tests_panel_tests;

@@ -1,9 +1,42 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
-use tempest_test::{NodeKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode};
+use tempest_test::{Failure, NodeKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode};
+
+use super::virtual_tree::{Key, Node, VirtualTree};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Root,
+    File,
+    Suite,
+    Test,
+}
+
+pub struct ResultRow {
+    pub name: String,
+    pub kind: RowKind,
+    pub status: Status,
+    pub duration_ms: Option<u64>,
+    pub line: Option<u32>,
+    indices: Vec<usize>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct OutputView {
+    pub failures: Vec<Failure>,
+    pub console: String,
+}
+
+pub fn format_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.2} s", ms as f64 / 1000.)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastRun {
@@ -35,6 +68,13 @@ pub struct TestRuns {
     pub error: Option<String>,
     listings: HashMap<PathBuf, Listing>,
     epoch: u64,
+    pub rows: VirtualTree<ResultRow>,
+    rows_dirty: bool,
+    known_branches: BTreeSet<Key>,
+    run_output: Vec<u8>,
+    file_output: HashMap<PathBuf, Vec<u8>>,
+    invocation_files: Vec<PathBuf>,
+    jest_all: bool,
 }
 
 impl TestRuns {
@@ -52,6 +92,7 @@ impl TestRuns {
         };
         if !listing.nodes.is_empty() || !nodes.is_empty() {
             self.tree.set_listed(file, &nodes);
+            self.rows_dirty = true;
         }
         listing.rows.clear();
         gutter_rows(&nodes, &mut Vec::new(), &mut listing.rows);
@@ -147,6 +188,11 @@ impl TestRuns {
         self.running = true;
         self.error = None;
         self.tree.complete = false;
+        self.rows_dirty = true;
+        self.run_output.clear();
+        self.file_output.clear();
+        self.invocation_files.clear();
+        self.jest_all = false;
         self.epoch
     }
 
@@ -158,9 +204,37 @@ impl TestRuns {
         if !self.accepts(epoch) {
             return false;
         }
-        self.tree.apply(event);
+        match event {
+            TestEvent::InvocationStarted { files } => {
+                self.invocation_files.clone_from(files);
+                self.jest_all |= files.is_empty()
+                    && self
+                        .last
+                        .as_ref()
+                        .is_some_and(|run| run.scope == Scope::All);
+                for file in files {
+                    self.file_output.insert(file.clone(), Vec::new());
+                }
+            }
+            TestEvent::InvocationEnded => self.invocation_files.clear(),
+            TestEvent::Output { bytes, .. } => {
+                self.run_output.extend_from_slice(bytes);
+                for file in &self.invocation_files {
+                    self.file_output
+                        .get_mut(file)
+                        .expect("started invocation")
+                        .extend_from_slice(bytes);
+                }
+            }
+            TestEvent::Coverage(_) => {}
+            _ => {
+                self.tree.apply(event);
+                self.rows_dirty = true;
+            }
+        }
         if matches!(event, TestEvent::Completed { .. }) {
             self.running = false;
+            self.invocation_files.clear();
         }
         true
     }
@@ -175,6 +249,180 @@ impl TestRuns {
             },
         );
     }
+}
+
+impl TestRuns {
+    pub fn flush_rows(&mut self) {
+        if !std::mem::take(&mut self.rows_dirty) {
+            return;
+        }
+        let mut branches = BTreeSet::new();
+        let mut key = vec!["results".into()];
+        let children = self
+            .tree
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let part = file.path.to_string_lossy().into_owned();
+                key.push(part.clone());
+                let mut indices = vec![index];
+                let children =
+                    result_children(&file.children, &mut indices, &mut key, &mut branches);
+                if !children.is_empty() {
+                    branches.insert(key.clone());
+                }
+                key.pop();
+                Node {
+                    part,
+                    value: ResultRow {
+                        kind: RowKind::File,
+                        name: file
+                            .path
+                            .file_name()
+                            .unwrap_or(file.path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned(),
+                        status: file.status,
+                        duration_ms: None,
+                        line: Some(1),
+                        indices,
+                    },
+                    expandable: !children.is_empty(),
+                    children: Some(children),
+                }
+            })
+            .collect::<Vec<_>>();
+        if !children.is_empty() {
+            branches.insert(key);
+        }
+        self.rows.set_roots(vec![Node {
+            part: "results".into(),
+            value: ResultRow {
+                kind: RowKind::Root,
+                name: "Test results".into(),
+                status: if self.running {
+                    Status::Running
+                } else {
+                    [
+                        Status::Failed,
+                        Status::Passed,
+                        Status::Skipped,
+                        Status::Todo,
+                    ]
+                    .into_iter()
+                    .find(|status| self.tree.files.iter().any(|file| file.status == *status))
+                    .unwrap_or(Status::Unknown)
+                },
+                duration_ms: None,
+                line: None,
+                indices: Vec::new(),
+            },
+            expandable: !children.is_empty(),
+            children: Some(children),
+        }]);
+        for key in branches.difference(&self.known_branches) {
+            self.rows.toggle(key);
+        }
+        self.known_branches = branches;
+        self.rows.prune();
+    }
+
+    pub fn file_for(&self, row: &ResultRow) -> Option<&Path> {
+        let file = self.tree.files.get(*row.indices.first()?)?;
+        Some(&file.path)
+    }
+
+    pub fn output_for(&self, key: &Key) -> OutputView {
+        let Some(row) = self.rows.get(key) else {
+            return OutputView::default();
+        };
+        if row.kind == RowKind::Root {
+            return OutputView {
+                failures: Vec::new(),
+                console: String::from_utf8_lossy(&self.run_output).into_owned(),
+            };
+        }
+        let Some((&index, chain)) = row.indices.split_first() else {
+            return OutputView::default();
+        };
+        let file = &self.tree.files[index];
+        if row.kind == RowKind::File {
+            return OutputView {
+                failures: file
+                    .message
+                    .iter()
+                    .map(|message| Failure {
+                        message: message.clone(),
+                        location: None,
+                    })
+                    .collect(),
+                console: String::from_utf8_lossy(&self.run_output).into_owned(),
+            };
+        }
+        let mut children = &file.children;
+        let mut node = None;
+        for &index in chain {
+            let child = &children[index];
+            node = Some(child);
+            children = &child.children;
+        }
+        let Some(node) = node else {
+            return OutputView::default();
+        };
+        let console = if let Some(bytes) = self.file_output.get(&file.path) {
+            String::from_utf8_lossy(bytes).into_owned()
+        } else if self.jest_all {
+            String::from_utf8_lossy(&self.run_output).into_owned()
+        } else {
+            node.output.concat()
+        };
+        OutputView {
+            failures: node.failures.clone(),
+            console,
+        }
+    }
+}
+
+fn result_children(
+    nodes: &[TreeNode],
+    indices: &mut Vec<usize>,
+    key: &mut Key,
+    branches: &mut BTreeSet<Key>,
+) -> Vec<Node<ResultRow>> {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            indices.push(index);
+            let kind = match node.kind {
+                NodeKind::Suite => RowKind::Suite,
+                NodeKind::Test => RowKind::Test,
+            };
+            let part = node.name.clone();
+            key.push(part.clone());
+            let children = result_children(&node.children, indices, key, branches);
+            if !children.is_empty() {
+                branches.insert(key.clone());
+            }
+            let row = Node {
+                part,
+                value: ResultRow {
+                    kind,
+                    name: node.name.clone(),
+                    status: node.status,
+                    duration_ms: node.duration_ms,
+                    line: node.line,
+                    indices: indices.clone(),
+                },
+                expandable: !children.is_empty(),
+                children: Some(children),
+            };
+            indices.pop();
+            key.pop();
+            row
+        })
+        .collect()
 }
 
 pub fn package_dir_for(file: &Path, root: &Path) -> Option<PathBuf> {
@@ -418,5 +666,198 @@ mod tests {
         );
         assert!(state.apply(current, &completed));
         assert!(!state.running);
+    }
+
+    fn result_key(chain: &[&str]) -> Key {
+        names(
+            &["results", FILE]
+                .into_iter()
+                .chain(chain.iter().copied())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn rows_are_root_file_suite_test() {
+        let mut state = listed(SOURCE);
+        state.flush_rows();
+        let root = state.rows.get(&names(&["results"])).unwrap();
+        assert_eq!(root.kind, RowKind::Root);
+        for (chain, kind, line) in [
+            (&[][..], RowKind::File, 1),
+            (&["math"][..], RowKind::Suite, 1),
+            (&["math", "adds"][..], RowKind::Test, 2),
+        ] {
+            let key = result_key(chain);
+            assert!(state.rows.rows().iter().any(|row| row.key == key));
+            let row = state.rows.get(&key).unwrap();
+            assert_eq!((row.kind, row.line), (kind, Some(line)));
+            assert_eq!(state.file_for(row), Some(Path::new(FILE)));
+        }
+    }
+
+    #[test]
+    fn durations_format_as_milliseconds_and_seconds() {
+        assert_eq!(format_duration(0), "0 ms");
+        assert_eq!(format_duration(999), "999 ms");
+        assert_eq!(format_duration(1000), "1.00 s");
+        assert_eq!(format_duration(1475), "1.48 s");
+    }
+
+    #[test]
+    fn a_vitest_test_shows_its_own_console_after_completed_with_duration() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let mut test = TestReport {
+            names: names(&["math", "adds"]),
+            status: Status::Passed,
+            line: None,
+            duration_ms: Some(1540),
+            failures: Vec::new(),
+        };
+        state.apply(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: test.clone(),
+            },
+        );
+        state.apply(
+            epoch,
+            &TestEvent::TestOutput {
+                file: FILE.into(),
+                names: test.names.clone(),
+                stderr: false,
+                text: "console from the test".into(),
+            },
+        );
+        state.apply(
+            epoch,
+            &TestEvent::Output {
+                stderr: false,
+                bytes: b"other run output".to_vec(),
+            },
+        );
+        test.duration_ms = None;
+        state.apply(
+            epoch,
+            &TestEvent::Completed {
+                report: Some(tempest_test::Report {
+                    partial: false,
+                    all_files: false,
+                    files: vec![tempest_test::FileReport {
+                        path: FILE.into(),
+                        failed: false,
+                        message: None,
+                        tests: vec![test],
+                    }],
+                }),
+                code: Some(0),
+                signal: None,
+            },
+        );
+        state.flush_rows();
+        let key = result_key(&["math", "adds"]);
+        let row = state.rows.get(&key).unwrap();
+        assert_eq!(row.duration_ms, Some(1540));
+        assert_eq!(row.line, Some(2));
+        assert_eq!(state.output_for(&key).console, "console from the test");
+    }
+
+    #[test]
+    fn a_jest_test_shows_its_failures_and_its_files_output() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let the_failure = Failure {
+            message: "expected two".into(),
+            location: Some(tempest_test::Location {
+                file: FILE.into(),
+                line: 2,
+                column: None,
+            }),
+        };
+        for (file, output) in [("/project/other.test.js", "other"), (FILE, "own")] {
+            state.apply(
+                epoch,
+                &TestEvent::InvocationStarted {
+                    files: vec![file.into()],
+                },
+            );
+            state.apply(
+                epoch,
+                &TestEvent::Output {
+                    stderr: false,
+                    bytes: output.as_bytes().to_vec(),
+                },
+            );
+            state.apply(epoch, &TestEvent::InvocationEnded);
+        }
+        state.apply(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: TestReport {
+                    names: names(&["math", "adds"]),
+                    status: Status::Failed,
+                    line: None,
+                    duration_ms: Some(9),
+                    failures: vec![the_failure.clone()],
+                },
+            },
+        );
+        state.stop();
+        state.flush_rows();
+        assert_eq!(
+            state.output_for(&result_key(&["math", "adds"])),
+            OutputView {
+                failures: vec![the_failure],
+                console: "own".into(),
+            }
+        );
+        assert_eq!(state.output_for(&result_key(&[])).console, "otherown");
+    }
+
+    #[test]
+    fn a_file_shows_the_run_output_and_jest_all_uses_it_for_tests() {
+        let mut state = listed(SOURCE);
+        let epoch = state.begin(LastRun {
+            package_dir: "/project".into(),
+            scope: Scope::All,
+        });
+        state.apply(epoch, &TestEvent::InvocationStarted { files: Vec::new() });
+        for bytes in [&[0xc3][..], &[0xa9][..]] {
+            state.apply(
+                epoch,
+                &TestEvent::Output {
+                    stderr: false,
+                    bytes: bytes.to_vec(),
+                },
+            );
+        }
+        state.apply(epoch, &TestEvent::InvocationEnded);
+        state.flush_rows();
+        for key in [
+            names(&["results"]),
+            result_key(&[]),
+            result_key(&["math", "adds"]),
+        ] {
+            assert_eq!(state.output_for(&key).console, "é");
+        }
+    }
+
+    #[test]
+    fn expansion_survives_relisting() {
+        let mut state = listed(SOURCE);
+        let suite = result_key(&["math"]);
+        let leaf = result_key(&["math", "adds"]);
+        state.flush_rows();
+        state.rows.toggle(&suite);
+        state.expect_listing(Path::new(FILE), 2);
+        state.set_listed(Path::new(FILE), 2, list_tests(Path::new(FILE), SOURCE));
+        state.flush_rows();
+        assert!(!state.rows.expanded().contains(&suite));
+        assert!(!state.rows.rows().iter().any(|row| row.key == leaf));
+        state.rows.toggle(&suite);
+        assert!(state.rows.rows().iter().any(|row| row.key == leaf));
     }
 }

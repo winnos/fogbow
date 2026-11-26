@@ -213,6 +213,7 @@ pub struct Foundation {
     pub(crate) cloned_project: Option<PathBuf>,
     pub(crate) debug: crate::debug::Host,
     pub(crate) tests: crate::test_runs::Host,
+    pub(crate) tests_panel: crate::tests_panel::Panel,
 }
 
 impl Foundation {
@@ -385,6 +386,7 @@ impl Foundation {
             cloned_project: None,
             debug: crate::debug::Host::new(cx),
             tests: Default::default(),
+            tests_panel: crate::tests_panel::Panel::new(cx),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1705,6 +1707,7 @@ impl Render for Foundation {
         self.sync_diff_tab(cx);
         self.sync_debug_breakpoints(cx);
         self.sync_test_discovery(cx);
+        self.sync_tests_panel(window, cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2240,6 +2243,11 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(ActionId::Tests.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Tests, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Tests, window, cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

@@ -658,6 +658,7 @@ fn debug_and_test_tokens_match_the_approved_delta() {
     assert_eq!(metrics.evaluate_result_max_rows, 8.);
     assert_eq!(metrics.gutter_run_lane, 14.);
     assert_eq!(metrics.gutter_run_icon_size, 12.);
+    assert_eq!(metrics.tests_tree_width, 360.);
     for (appearance, enabled, unverified, disabled, paused, arrow) in [
         (
             Appearance::Dark,
@@ -788,6 +789,17 @@ fn debug_and_test_tokens_match_the_approved_delta() {
             ] {
                 has(name, background, 3.);
             }
+            for background in ["fill.hover", "fill.selected"] {
+                has(name, background, 3.);
+            }
+        }
+        let duration = match appearance {
+            Appearance::Dark => "#A6B3C8",
+            Appearance::Light => "#4F5B70",
+        };
+        assert_eq!(theme.color.test_duration, Color::parse(duration).unwrap());
+        for background in ["surface.editor", "fill.hover", "fill.selected"] {
+            has("test.duration", background, 4.5);
         }
     }
 }

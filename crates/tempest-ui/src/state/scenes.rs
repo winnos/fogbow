@@ -131,6 +131,9 @@ pub enum DebugScene {
 pub enum TestScene {
     GutterIcons,
     GutterMenu,
+    WindowResults,
+    WindowFailedOutput,
+    WindowEmpty,
 }
 
 #[derive(Debug)]
@@ -1287,6 +1290,24 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Tests(TestScene::GutterMenu)],
+    },
+    Scene {
+        name: "tests-window-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowResults)],
+    },
+    Scene {
+        name: "tests-window-failed-output",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowFailedOutput)],
+    },
+    Scene {
+        name: "tests-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowEmpty)],
     },
 ];
 

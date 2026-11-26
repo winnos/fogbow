@@ -55,6 +55,7 @@ pub(crate) fn panel(
         ToolWindowId::Services => view.services_view(a, cx),
         ToolWindowId::Commit => view.commit_view(a, cx),
         ToolWindowId::Debug => view.debug_view(a, cx),
+        ToolWindowId::Tests => view.tests_view(a, cx),
     }
 }
 
@@ -69,6 +70,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Run | ToolWindowId::NpmScripts | ToolWindowId::Services => {}
         ToolWindowId::Commit => {}
         ToolWindowId::Debug => {}
+        ToolWindowId::Tests => {}
     }
 }
 
@@ -83,6 +85,7 @@ pub(crate) fn console_key(
         ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
         ToolWindowId::Commit => None,
         ToolWindowId::Debug => None,
+        ToolWindowId::Tests => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
         return false;

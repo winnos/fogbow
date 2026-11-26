@@ -15,7 +15,7 @@ use futures::{
 use gpui::{Context, Task};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Runner, Scope, TestEvent, TestKiller, TestRequest, detect, list_tests_for, run,
+    Runner, RunnerKind, Scope, TestEvent, TestKiller, TestRequest, detect, list_tests_for, run,
 };
 
 use crate::{
@@ -199,6 +199,7 @@ impl Foundation {
         };
         self.stop_tests(cx);
         let epoch = self.tests.state.begin(request.clone());
+        self.tests_panel.open_on_render = true;
         cx.notify();
         #[cfg(test)]
         if !self.tests.spawn_worker {
@@ -249,7 +250,7 @@ impl Foundation {
                     runner: Some(kind),
                     scope: request.scope,
                     coverage: false,
-                    invocation_events: false,
+                    invocation_events: kind == RunnerKind::Jest,
                     path_env: &resolution.path,
                 };
                 match run(&request, &trust) {

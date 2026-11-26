@@ -358,6 +358,7 @@ fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut Te
                     assert_eq!(row.title(), "Run 'checkout'");
                     assert!(row.enabled);
                 }),
+                _ => unreachable!("only gutter scenes are arranged here"),
             }
         }
     }

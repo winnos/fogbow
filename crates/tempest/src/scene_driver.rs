@@ -491,12 +491,14 @@ fn arrange(
 
 fn test_gutter_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
     use tempest_ui::test_scenes::{GUTTER_FILE, GUTTER_SOURCE};
+    use tempest_ui::test_scenes::{RESULTS_FILE, RESULTS_SOURCE};
 
     let temporary = tempfile::Builder::new()
         .prefix("tempest-test-scene-")
         .tempdir()?;
     let root = temporary.path().canonicalize()?;
     std::fs::write(root.join(GUTTER_FILE), GUTTER_SOURCE)?;
+    std::fs::write(root.join(RESULTS_FILE), RESULTS_SOURCE)?;
     Ok((temporary, root))
 }
 
@@ -1157,6 +1159,30 @@ mod tests {
             assert_eq!(
                 std::fs::read_to_string(root.join(GUTTER_FILE)).unwrap(),
                 GUTTER_SOURCE
+            );
+        }
+    }
+
+    #[test]
+    fn test_window_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            state::scenes::{TestScene, find},
+            test_scenes::{RESULTS_FILE, RESULTS_SOURCE},
+        };
+
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(RESULTS_FILE)).unwrap(),
+            RESULTS_SOURCE
+        );
+        for (name, kind) in [
+            ("tests-window-results", TestScene::WindowResults),
+            ("tests-window-failed-output", TestScene::WindowFailedOutput),
+            ("tests-window-empty", TestScene::WindowEmpty),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Tests(kind)]
             );
         }
     }

@@ -1039,6 +1039,9 @@ Approve, Fix or pending-user.
 | `debug-hover-value` | pending-manager | pending-manager | Hovering the member name displays the paused value and type of `config.host`. |
 | `tests-gutter-icons` | pending-manager | pending-manager | Idle, passed, failed, skipped and running icons appear in one lane. The folded header also shows a breakpoint, diagnostic dot, Git bar and chevron. |
 | `tests-gutter-menu` | pending-manager | pending-manager | The highlighted Run choice sits next to the folded checkout suite's run icon. |
+| `tests-window-results` | pending-manager | pending-manager | The tree shows pass, fail, skip and running glyphs with aligned durations. |
+| `tests-window-failed-output` | pending-manager | pending-manager | The selected failure shows its message, source link and console lines. |
+| `tests-window-empty` | pending-manager | pending-manager | The Tests tab shows “No test results”. |
 
 ### M5 bar sheet
 

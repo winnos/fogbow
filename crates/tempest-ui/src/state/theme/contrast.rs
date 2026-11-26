@@ -685,6 +685,30 @@ impl Theme {
                 add(name, ink, background, fill, 3.);
             }
         }
+        for (background, fill) in [
+            ("surface.editor", self.color.surface_editor),
+            ("fill.hover", self.color.fill_hover),
+            ("fill.selected", self.color.fill_selected),
+        ] {
+            add(
+                "test.duration",
+                self.color.test_duration,
+                background,
+                fill,
+                4.5,
+            );
+            for (name, ink) in [
+                ("test.passed", self.color.test_passed),
+                ("test.failed", self.color.test_failed),
+                ("test.skipped", self.color.test_skipped),
+                ("test.running", self.color.test_running),
+                ("test.idle", self.color.test_idle),
+            ] {
+                if background != "surface.editor" {
+                    add(name, ink, background, fill, 3.);
+                }
+            }
+        }
         pairs
     }
 }
