@@ -781,3 +781,43 @@ fn a_pending_double_shift_still_delivers_the_lone_shift_release(cx: &mut TestApp
     visual.update(|window, _| assert!(window.has_pending_keystrokes()));
     assert_eq!(&*shifts.borrow(), &[true, false]);
 }
+
+#[gpui::test]
+fn a_shift_tap_then_a_shifted_capital_types_it_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.tap_shift();
+    work.visual.simulate_modifiers_change(shift());
+    work.letter("A", shift());
+    work.visual.simulate_modifiers_change(Modifiers::none());
+    assert!(work.read(|v| v.popup.is_none()));
+    assert!(
+        crate::input::tests::state(&work.owner, &work.visual)
+            .0
+            .starts_with('A')
+    );
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+}
+
+#[gpui::test]
+fn one_shift_tap_while_composing_keeps_the_mark_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.mark();
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+    work.update(|view, window, cx| {
+        let range = view.marked_text_range(window, cx).unwrap();
+        assert_eq!(range.end - range.start, "tiếng".encode_utf16().count());
+    });
+}
+
+#[gpui::test]
+fn a_shifted_capital_while_composing_then_a_shift_tap_opens_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.mark();
+    work.visual.simulate_modifiers_change(shift());
+    work.letter("T", shift());
+    work.visual.simulate_modifiers_change(Modifiers::none());
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+}

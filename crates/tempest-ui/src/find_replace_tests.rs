@@ -721,3 +721,89 @@ fn both_apply_actions_are_disabled_during_closed_file_writes(cx: &mut TestAppCon
     work.replaced();
     assert_eq!(work.disk("a.ts"), "new new");
 }
+
+#[gpui::test]
+fn replace_all_skips_excluded_files_whether_open_or_closed(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit hit"), ("b.ts", "hit"), ("c.ts", "hit")]);
+    let history = work.with_history();
+    work.open_file("a.ts");
+    work.replace_search("hit", "new", false, "");
+    // Rows: 0 a.ts, 1-2 its hits, 3 b.ts, 4 its hit, 5 c.ts, 6 its hit.
+    work.select_replace_row(0);
+    work.keys("backspace");
+    work.select_replace_row(3);
+    work.keys("backspace");
+    work.read(|view, _| assert_eq!(view.find_window.window.active().unwrap().excluded.len(), 3));
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.buffer("a.ts"), ("hit hit".into(), false));
+    assert_eq!(work.disk("a.ts"), "hit hit");
+    assert_eq!(work.disk("b.ts"), "hit");
+    assert_eq!(work.disk("c.ts"), "new");
+    assert!(
+        history
+            .revisions(&work.root.path().join("b.ts"))
+            .unwrap()
+            .is_empty()
+    );
+    work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.files, outcome.stale), (1, 1, 0)));
+}
+
+#[gpui::test]
+fn single_replacements_then_replace_all_leave_nothing_stale(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit hit"), ("b.ts", "hit hit")]);
+    let _history = work.with_history();
+    work.open_file("a.ts");
+    work.replace_search("hit", "new", false, "");
+    // Rows: 0 a.ts, 1-2 its hits, 3 b.ts, 4-5 its hits.
+    work.select_replace_row(1);
+    work.click("find-replace");
+    work.replaced();
+    // Rows now: 0 a.ts, 1 its remaining hit, 2 b.ts, 3-4 its hits.
+    work.select_replace_row(3);
+    work.click("find-replace");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.buffer("a.ts"), ("new hit".into(), true));
+    assert_eq!(work.disk("b.ts"), "new hit");
+    assert_eq!(work.matches(), 2);
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    work.outcome(|outcome| {
+        assert_eq!(
+            (
+                outcome.replaced,
+                outcome.files,
+                outcome.stale,
+                outcome.read_only
+            ),
+            (2, 2, 0, 0)
+        )
+    });
+    assert_eq!(work.buffer("a.ts"), ("new new".into(), true));
+    assert_eq!(work.disk("a.ts"), "hit hit");
+    assert_eq!(work.disk("b.ts"), "new new");
+    assert_eq!(work.matches(), 0);
+}
+
+#[gpui::test]
+fn a_hit_only_in_unsaved_text_is_replaced_in_the_buffer_and_not_on_disk(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "saved\n")]);
+    work.open_file("a.ts");
+    work.append_unsaved("a.ts", "hit\n");
+    work.replace_search("hit", "new", false, "");
+    assert_eq!(work.matches(), 1);
+    work.click("find-replace-all");
+    work.replaced();
+    assert!(
+        work.visual
+            .debug_bounds("find-replace-confirmation")
+            .is_none()
+    );
+    assert_eq!(work.buffer("a.ts"), ("saved\nnew\n".into(), true));
+    assert_eq!(work.disk("a.ts"), "saved\n");
+    work.replay("a.ts", DocumentEdit::Undo);
+    assert_eq!(work.buffer("a.ts"), ("saved\nhit\n".into(), true));
+}

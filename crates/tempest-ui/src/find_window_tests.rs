@@ -1658,3 +1658,40 @@ fn page_keys_move_the_selection_by_a_visible_page(cx: &mut TestAppContext) {
     work.keys("home");
     assert_eq!(work.read(|view, _| selected_row(view)), Some(0));
 }
+
+#[gpui::test]
+fn a_tree_of_thousands_of_files_stays_virtualised_at_its_end_and_after_expand_all(
+    cx: &mut TestAppContext,
+) {
+    let names: Vec<String> = (0..1500).map(|n| format!("src/f{n:04}.ts")).collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "needle\nneedle\n"))
+        .collect();
+    let mut work = Workbench::open(cx, &files);
+    work.search("needle");
+    assert_eq!(work.matches(), 3000);
+    let rows = work.read(|view, _| view.find_window.window.active().unwrap().tree.len());
+    assert_eq!(rows, 4500);
+    let rebuilt = |work: &mut Workbench, keys: &str| {
+        work.update(|view, _, cx| {
+            view.find_window.built_rows.set(0);
+            cx.notify();
+        });
+        work.keys(keys);
+        work.read(|view, _| view.find_window.built_rows.get())
+    };
+    let built = rebuilt(&mut work, "down end");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(rows - 1));
+    assert!((1..1000).contains(&built), "built {built} rows at the end");
+    assert!(work.visual.debug_bounds("find-result-4499").is_some());
+    assert!(work.visual.debug_bounds("find-result-0").is_none());
+    let built = rebuilt(&mut work, "cmd-- cmd-= home");
+    work.read(|view, _| assert_eq!(view.find_window.window.active().unwrap().tree.len(), rows));
+    assert!(
+        (1..1000).contains(&built),
+        "built {built} rows after expand all"
+    );
+    assert!(work.visual.debug_bounds("find-result-0").is_some());
+    assert!(work.visual.debug_bounds("find-result-4499").is_none());
+}
