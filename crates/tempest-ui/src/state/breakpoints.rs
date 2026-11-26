@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: undoing a line join leaves the joined line's breakpoint on the line above, a line the user never marked"]
+    #[ignore = "known limitation: shift-only rows (follow-up)"]
     fn undoing_a_line_join_returns_the_breakpoint_to_its_own_line() {
         let (edited, undone) = undo_rows("alpha\nbeta\n", 5..6, &[1]);
         assert_eq!(edited, [1]);

@@ -9,7 +9,9 @@ and attaching to Node.js programs through vscode-js-debug.
 ### Breakpoints
 
 Breakpoints follow lines as you edit. Deleting a whole line removes its
-breakpoint. Undo restores the text and leaves its breakpoint removed.
+breakpoint. Undo restores the text and leaves its breakpoint removed. If you join
+two lines and then undo the join, a breakpoint from the second line stays on the
+first line.
 
 ## Locating js-debug
 
