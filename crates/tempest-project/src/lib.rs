@@ -30,8 +30,8 @@ pub use replace::{
     replace_in_files_with_publish,
 };
 pub use search::{
-    FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
-    search_project, search_project_with_overlay,
+    FileFingerprint, FileMatches, PROJECT_MATCH_LIMIT, SearchError, SearchMatch, SearchRequest,
+    SearchSummary, search_project, search_project_with_overlay,
 };
 
 pub use file::{

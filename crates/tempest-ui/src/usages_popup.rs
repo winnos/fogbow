@@ -198,7 +198,17 @@ impl Foundation {
                 let answer = if request.is_current(&this.documents, server, this.lsp_epoch) {
                     answer
                 } else {
-                    Err("The file or language server changed. Press ⌘⌥F7 again.".into())
+                    let keymap = actions::effective_keymap(cx);
+                    let key = keymap.effective_shortcut(ActionId::ShowUsages);
+                    Err(key.map_or_else(
+                        || "The file or language server changed. Reopen Show Usages.".into(),
+                        |key| {
+                            format!(
+                                "The file or language server changed. Reopen Show Usages ({}).",
+                                key.text()
+                            )
+                        },
+                    ))
                 };
                 this.finish_usages_popup(answer, cx);
             });

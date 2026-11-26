@@ -21,7 +21,22 @@ use std::{
 use tempest_lsp::rpc::Error;
 use tempest_text::{Buffer, Movement, Selection, move_selection};
 
-const STALE: &str = "The file changed — press ⌘R to search again";
+fn stale_message(cx: &gpui::App) -> String {
+    let keymap = actions::effective_keymap(cx);
+    let key = keymap
+        .effective_shortcut(ActionId::RerunFind)
+        .map(|binding| binding.text())
+        .or_else(|| {
+            crate::state::keymap::CONTEXT_DEFAULTS
+                .iter()
+                .find_map(|(id, key, _)| (*id == ActionId::RerunFind).then(|| key.text()))
+        });
+    key.map_or_else(
+        || "The file changed. Rerun the search.".into(),
+        |key| format!("The file changed — press {key} to search again"),
+    )
+}
+
 pub(crate) const UNSUPPORTED: &str = "Find usages is not supported by this server";
 const SYMBOL_MOVED: &str = "The symbol moved — press ⌥F7 on it again";
 
@@ -77,12 +92,13 @@ impl UsageDelivery {
         documents: &Documents,
         generation: Option<u64>,
         server_epoch: u64,
+        cx: &gpui::App,
     ) -> Result<(Vec<(GroupKind, FileNode)>, Summary), String> {
         if self
             .request
             .is_some_and(|request| !request.is_current(documents, generation, server_epoch))
         {
-            return Err(STALE.into());
+            return Err(stale_message(cx));
         }
         self.result
     }
@@ -187,7 +203,7 @@ impl Foundation {
         let root = self
             .canonical_file_operation_root
             .clone()
-            .ok_or_else(|| STALE.to_owned())?;
+            .ok_or_else(|| stale_message(cx))?;
         let doc = self
             .documents
             .tabs
@@ -235,6 +251,7 @@ impl Foundation {
             query: Query::References { byte: query.byte },
             reply,
         });
+        let stale = stale_message(cx);
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
                 Ok(Ok(Answer::References {
@@ -246,7 +263,7 @@ impl Foundation {
                     capped,
                     timing: Some((started, answered)),
                 }),
-                Ok(Ok(Answer::Stale)) => Err(STALE.into()),
+                Ok(Ok(Answer::Stale)) => Err(stale),
                 Ok(Err(Error::Unsupported)) => Err(UNSUPPORTED.into()),
                 Ok(Err(Error::Remote(error))) if error.code == -32601 => Err(UNSUPPORTED.into()),
                 Ok(Err(Error::Remote(error))) => Err(error.message),

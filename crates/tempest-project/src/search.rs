@@ -21,8 +21,10 @@ pub(crate) struct Limits {
     pub preview_bytes: usize,
 }
 
+pub const PROJECT_MATCH_LIMIT: usize = 20_000;
+
 pub(crate) const LIMITS: Limits = Limits {
-    max_matches: 20_000,
+    max_matches: PROJECT_MATCH_LIMIT,
     max_file_bytes: 16 * 1024 * 1024,
     preview_bytes: 256,
 };

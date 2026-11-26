@@ -812,8 +812,9 @@ fn find_tab_shortcuts_do_not_overlap_other_defaults() {
 #[test]
 fn the_default_keymap_binds_shift_shift_to_search_everywhere() {
     let keymap = Keymap::default();
-    let binding = keymap.bindings.last().unwrap();
-    assert_eq!(binding.action, ActionId::SearchEverywhere);
+    let binding = keymap
+        .effective_shortcut(ActionId::SearchEverywhere)
+        .unwrap();
     assert_eq!(binding.keystroke(), "shift shift");
     assert_eq!(binding.keystrokes, parse_keys("shift shift").unwrap());
 }

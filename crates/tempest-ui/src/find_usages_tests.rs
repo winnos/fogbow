@@ -408,13 +408,21 @@ fn closing_or_replacing_a_usages_tab_cancels_its_request(cx: &mut TestAppContext
 #[gpui::test]
 fn an_answer_for_an_edited_origin_does_not_populate_the_tree(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, true);
+    work.visual.update(|_, cx| {
+        use crate::state::keymap::{Keymap, load};
+        let custom = load(
+            &Keymap::default(),
+            Some(r#"[{"key":"cmd-j","action":"RerunFind"}]"#),
+        );
+        crate::actions::install_keymap(custom, |_| {}, cx);
+    });
     let target = location(&work.fixture.root.join("origin.ts"), 1, 0);
     work.answer(json!({"hold":[target]}));
     work.keys("alt-f7");
     work.until(|work| work.requests().len() == 1);
     work.edit(0..0, "// stale\n");
     work.done();
-    assert_eq!(work.status(), "The file changed — press ⌘R to search again");
+    assert_eq!(work.status(), "The file changed — press ⌘J to search again");
     assert!(work.read(|view| view.find_window.window.active().unwrap().tree.is_empty()));
 }
 

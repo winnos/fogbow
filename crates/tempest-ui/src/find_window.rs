@@ -841,7 +841,7 @@ impl Foundation {
                 .connection
                 .as_ref()
                 .map(|connection| connection.generation);
-            match delivery.into_result(&self.documents, generation, self.lsp_epoch) {
+            match delivery.into_result(&self.documents, generation, self.lsp_epoch, cx) {
                 Ok((files, summary)) => {
                     if let Some((started, answered)) = timing {
                         crate::measurement::record(|m| {
@@ -2285,7 +2285,10 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
     };
     if let Source::Usages(query) = &session.source {
         return if summary.capped {
-            "Showing the first 20,000 usages".into()
+            format!(
+                "Showing the first {} usages",
+                display_limit(crate::state::lsp::USAGE_LIMIT)
+            )
         } else if summary.matches == 0 {
             format!("No usages of ‘{}’ found", query.symbol)
         } else {
@@ -2301,7 +2304,10 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
     let mut status = if let Some(outcome) = &session.replace_outcome {
         crate::find_replace::outcome_text(outcome)
     } else if summary.capped {
-        "Results capped at 20,000".into()
+        format!(
+            "Results capped at {}",
+            display_limit(tempest_project::PROJECT_MATCH_LIMIT)
+        )
     } else if summary.matches == 0 {
         "No matches".into()
     } else {
@@ -2332,6 +2338,18 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
         .unwrap();
     }
     status
+}
+
+fn display_limit(limit: usize) -> String {
+    let digits = limit.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.char_indices() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 fn dropped_exclusions_text(count: usize) -> String {
