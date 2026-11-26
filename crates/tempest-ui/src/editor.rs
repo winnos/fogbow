@@ -2242,13 +2242,8 @@ impl Element for EditorElement {
                     }
                     let number_right =
                         text_left - length(layout.lanes.width - layout.lanes.numbers.end);
-                    let number_bounds = Bounds::new(
-                        point(origin.x + length(layout.lanes.numbers.start), y),
-                        size(
-                            length(layout.lanes.numbers.end - layout.lanes.numbers.start),
-                            length(layout.line_height),
-                        ),
-                    );
+                    let number_bounds =
+                        breakpoints::numbers_bounds(origin.x, y, layout.line_height, &layout.lanes);
                     #[cfg(test)]
                     crate::git_gutter_tests::observe_number(row.index, number_right);
                     #[cfg(test)]
@@ -2526,9 +2521,16 @@ impl Element for EditorElement {
                 && within_row
                 && row.test_status.is_some()
                 && lanes.run.contains(&gutter_x);
+            let hits_breakpoint_disc = row.breakpoint.is_some()
+                && breakpoints::disc_bounds(
+                    breakpoints::numbers_bounds(bounds.origin.x, row_top, line_height, &lanes),
+                    cx.global::<ThemeAdapter>(),
+                )
+                .contains(&event.position);
             let change_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
+                && !hits_breakpoint_disc
                 && lanes.hits(row.change.is_some()).change.contains(&gutter_x);
             let fold_target = event.button == MouseButton::Left
                 && !event.modifiers.control
@@ -2542,10 +2544,11 @@ impl Element for EditorElement {
             let breakpoint_target = event.button == MouseButton::Left
                 && (event.modifiers == Modifiers::default() || event.modifiers == Modifiers::alt())
                 && within_row
-                && lanes
-                    .hits(!event.modifiers.alt && row.change.is_some())
-                    .breakpoint
-                    .contains(&gutter_x);
+                && (hits_breakpoint_disc
+                    || lanes
+                        .hits(!event.modifiers.alt && row.change.is_some())
+                        .breakpoint
+                        .contains(&gutter_x));
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {

@@ -743,3 +743,30 @@ fn undo_and_redo_in_the_editor_move_the_disc_back_and_forth(cx: &mut TestAppCont
     visual.simulate_keystrokes("cmd-shift-z");
     assert_eq!(painted_rows(&mut visual), [2]);
 }
+
+#[gpui::test]
+fn a_breakpoint_disc_and_git_bar_on_the_same_row_have_distinct_targets(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) =
+        git_gutter_tests::setup(cx, &SOURCE.replace("f()", "old()"), SOURCE);
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(0, cx));
+    let disc = paint(&mut visual).discs[&0].center();
+    let git = git_gutter_tests::marker_center(&mut visual, 0);
+
+    git_gutter_tests::click(&mut visual, disc);
+    assert!(
+        rows(&owner, &visual).is_empty(),
+        "disc click should remove the breakpoint"
+    );
+    owner.read_with(&visual, |view, _| assert!(view.hunk_popup.is_none()));
+
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(0, cx));
+    git_gutter_tests::click(&mut visual, git);
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            view.hunk_popup
+                .as_ref()
+                .is_some_and(|popup| popup.press.row == 0)
+        );
+    });
+    assert_eq!(rows(&owner, &visual).len(), 1);
+}

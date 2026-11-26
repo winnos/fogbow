@@ -4,6 +4,7 @@ use crate::{
     state::{
         breakpoints::{BreakpointLook, Lines},
         documents::Document,
+        editor::GutterLanes,
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
@@ -11,6 +12,32 @@ use gpui::{
     App, BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size,
 };
 use std::path::PathBuf;
+
+pub(super) fn numbers_bounds(
+    x: Pixels,
+    y: Pixels,
+    line: f32,
+    lanes: &GutterLanes,
+) -> Bounds<Pixels> {
+    Bounds::new(
+        point(x + length(lanes.numbers.start), y),
+        size(
+            length(lanes.numbers.end - lanes.numbers.start),
+            length(line),
+        ),
+    )
+}
+
+pub(super) fn disc_bounds(row: Bounds<Pixels>, a: &ThemeAdapter) -> Bounds<Pixels> {
+    let diameter = length(a.scales.metric.gutter_breakpoint_size)
+        .min(row.size.width)
+        .min(row.size.height);
+    let radius = diameter / 2.;
+    Bounds::new(
+        row.center() - point(radius, radius),
+        size(diameter, diameter),
+    )
+}
 
 pub(super) fn paint_breakpoint(
     look: BreakpointLook,
@@ -22,14 +49,8 @@ pub(super) fn paint_breakpoint(
 ) {
     // The number remains laid out under the disc, including on multi-digit rows.
     window.paint_quad(fill(row_bounds, background));
-    let diameter = length(a.scales.metric.gutter_breakpoint_size)
-        .min(row_bounds.size.width)
-        .min(row_bounds.size.height);
-    let radius = diameter / 2.;
-    let disc = Bounds::new(
-        row_bounds.center() - point(radius, radius),
-        size(diameter, diameter),
-    );
+    let disc = disc_bounds(row_bounds, a);
+    let radius = disc.size.width / 2.;
     let colors = &a.theme.color;
     let (fill, border_width, border) = match look {
         BreakpointLook::Solid => (
@@ -247,11 +268,12 @@ impl Foundation {
             )
             .is_some();
         let x = f32::from(press.x - bounds.origin.x);
-        lanes
-            .hits(has_change)
-            .breakpoint
-            .contains(&x)
-            .then_some(row)
+        let row_top =
+            bounds.origin.y + length(a.scales.space.step_1 + display as f32 * line - viewport.y);
+        let hits_disc = doc.breakpoints.at(row).is_some()
+            && disc_bounds(numbers_bounds(bounds.origin.x, row_top, line, &lanes), a)
+                .contains(&press);
+        (hits_disc || lanes.hits(has_change).breakpoint.contains(&x)).then_some(row)
     }
 
     /// Enabled, one-based rows for the current project's open and closed sources.
