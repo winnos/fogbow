@@ -89,6 +89,15 @@ fn visual_review_find_selection_fills_the_tree_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn visual_review_no_matches_appears_in_the_tree(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("tiếng");
+    let list = work.visual.debug_bounds("find-results-list").unwrap();
+    let message = work.visual.debug_bounds("find-empty-No matches").unwrap();
+    assert!(list.contains(&message.center()));
+}
+
+#[gpui::test]
 fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle\nneedle\nneedle\n")]);
     work.search("needle");

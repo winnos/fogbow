@@ -1499,16 +1499,23 @@ impl Foundation {
             .min_h(length(s.space.step_0))
             .overflow_hidden();
         list = if count == 0 {
-            let empty = if show_status || matches!(session.source, Source::Usages(_)) {
-                String::new()
-            } else {
-                status_text(session, self.find_window.pending.is_some())
-            };
-            list.child(
-                div()
-                    .px(length(s.space.step_2))
-                    .text_color(color(c.text_muted))
-                    .child(empty),
+            let pending = self.find_window.pending.is_some();
+            let no_matches = matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
+                && !pending
+                && session.header.error.is_none()
+                && session.replace_outcome.is_none();
+            list.when(
+                matches!(session.source, Source::Text(_)) && (!show_status || no_matches),
+                |el| {
+                    let empty = status_text(session, pending);
+                    el.child(
+                        div()
+                            .debug_selector(|| format!("find-empty-{empty}"))
+                            .px(length(s.space.step_2))
+                            .text_color(color(c.text_muted))
+                            .child(empty),
+                    )
+                },
             )
         } else {
             list.child(
