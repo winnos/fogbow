@@ -614,6 +614,64 @@ fn debug_gutter_menu(
 }
 
 #[gpui::test]
+fn a_stopped_newer_test_debug_launch_cannot_be_replaced_by_an_older_lookup(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::debug::{DebugAction, DebugCommand, Phase};
+    use tempest_dap::{EndReason, SessionEvent};
+
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture);
+    let view = open(&fixture, &file, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.run_until_parked();
+    let (release, gate) = futures::channel::oneshot::channel();
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            assert!(view.test_debug_disabled_reason(&file, None).is_none());
+            view.tests.debug_lookup_gate = Some(gate);
+            view.debug_test(&file, &["math".into()], Some(1), None, window, cx);
+            view.debug_test(
+                &file,
+                &["math".into(), "adds".into()],
+                Some(2),
+                None,
+                window,
+                cx,
+            );
+        });
+    });
+    visual.run_until_parked();
+    view.update(&mut visual, |view, cx| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected the newer launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(request.name, "adds");
+        view.debug_act(DebugAction::Stop);
+        view.debug_inject(
+            SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            },
+            cx,
+        );
+    });
+    release.send(()).unwrap();
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.debug_commands()
+                .iter()
+                .filter(|cmd| matches!(cmd, DebugCommand::Launch(_)))
+                .count(),
+            1,
+            "the older lookup launched after Stop",
+        );
+        assert_eq!(view.debug.controller.phase, Phase::Idle);
+    });
+}
+
+#[gpui::test]
 fn the_gutter_menu_offers_debug_after_run(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();

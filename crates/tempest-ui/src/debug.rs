@@ -67,6 +67,7 @@ pub(crate) struct Host {
     canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     configuration: Option<Availability<(PathBuf, Target)>>,
+    lookup_ticket: u64,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
     #[cfg(test)]
@@ -253,6 +254,7 @@ impl Foundation {
         };
         let lookup_root = root.clone();
         let lookup_target = entry.target.clone();
+        let ticket = self.debug.next_lookup_ticket();
         let lookup = cx.background_executor().spawn(async move {
             debug_configuration(&lookup_target, &lookup_root)
                 .map(|(target, args, cwd)| (target, args, cwd.to_owned()))
@@ -260,7 +262,8 @@ impl Foundation {
         cx.spawn_in(window, async move |this, cx| {
             if let Ok((target, args, cwd)) = lookup.await {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if this.project_root.as_ref() == Some(&root)
+                    if this.debug.is_current_lookup(ticket)
+                        && this.project_root.as_ref() == Some(&root)
                         && this.run_configs.selected() == Some(&entry)
                         && this.debug_start_disabled_reason().is_none()
                     {
@@ -286,6 +289,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.debug.next_lookup_ticket();
         self.clear_menu(cx);
         let commands = self.debug.controller.launch(request);
         if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
@@ -339,6 +343,9 @@ impl Foundation {
     }
 
     pub(crate) fn debug_act(&mut self, action: DebugAction) {
+        if action == DebugAction::Stop {
+            self.debug.next_lookup_ticket();
+        }
         let commands = self.debug.controller.act(action);
         for command in commands {
             self.debug.send(command);
@@ -619,6 +626,7 @@ impl Host {
             canonical_pause: None,
             worker: None,
             configuration: None,
+            lookup_ticket: 0,
             #[cfg(test)]
             spawn_worker: false,
             #[cfg(test)]
@@ -631,6 +639,15 @@ impl Host {
             evaluate_sequence: 0,
             value_hover: None,
         }
+    }
+
+    pub(crate) fn next_lookup_ticket(&mut self) -> u64 {
+        self.lookup_ticket += 1;
+        self.lookup_ticket
+    }
+
+    pub(crate) fn is_current_lookup(&self, ticket: u64) -> bool {
+        self.lookup_ticket == ticket
     }
 
     pub(crate) fn next_evaluation(&mut self) -> u64 {

@@ -51,6 +51,8 @@ pub(crate) struct Host {
     pub(crate) requests: Vec<LastRun>,
     #[cfg(test)]
     pub(crate) wake: Option<std::sync::mpsc::Receiver<()>>,
+    #[cfg(test)]
+    pub(crate) debug_lookup_gate: Option<oneshot::Receiver<()>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -662,15 +664,25 @@ impl Foundation {
         let Some(key) = self.test_debug_key(file, kind) else {
             return;
         };
+        let ticket = self.debug.next_lookup_ticket();
         let lookup_key = key.clone();
         let chain = chain.to_vec();
         let nodes = self.tests.state.listed_nodes(file);
-        let lookup = cx
-            .background_executor()
-            .spawn(async move { debug_test_target(&lookup_key, &chain, line, nodes.as_deref()) });
+        #[cfg(test)]
+        let gate = self.tests.debug_lookup_gate.take();
+        let lookup = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.await.unwrap();
+            }
+            debug_test_target(&lookup_key, &chain, line, nodes.as_deref())
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = lookup.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.debug.is_current_lookup(ticket) {
+                    return;
+                }
                 if let Some(cached) = this
                     .tests
                     .debug_availability
