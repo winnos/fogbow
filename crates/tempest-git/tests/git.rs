@@ -8,6 +8,8 @@ mod branch;
 mod branch_manage;
 #[path = "git/cherry_pick.rs"]
 mod cherry_pick;
+#[path = "git/clone.rs"]
+mod clone;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/conflict.rs"]

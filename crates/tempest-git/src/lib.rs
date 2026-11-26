@@ -26,6 +26,8 @@ mod status;
 mod sync;
 mod watch;
 
+mod clone;
+
 #[doc(hidden)]
 #[path = "../tests/support/ui_fixture.rs"]
 pub mod fixture;
@@ -76,6 +78,8 @@ pub use sync::{
 };
 use tempest_process::ProcessError;
 pub use watch::{GitChange, GitWatcher};
+
+pub use clone::clone;
 
 #[derive(Debug)]
 pub enum GitError {

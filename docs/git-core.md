@@ -236,3 +236,13 @@ same name and configures its upstream.
 if the check refuses deletion. After confirmation, `delete_branch(name, true)` can remove that
 reference. Git protects branches checked out in another worktree, and the core also refuses to
 delete the current branch. [Branch API](../crates/tempest-git/src/branch.rs)
+
+## Clone
+
+`clone(url, destination, path_env, progress, cancel)` runs on a background thread before project
+trust is established. Its parent directory must exist and the destination must be absent or empty.
+Git resolves relative source paths from the destination's parent. Clone disables Git's `ext`
+transport and uses the same progress, cancellation and credential handling as sync. On failure or
+cancellation, cleanup waits for Git to exit, removes a directory the call created, and empties a
+pre-existing destination while preserving the directory itself. Open the result through the normal
+project trust flow. [Clone API](../crates/tempest-git/src/clone.rs)
