@@ -210,6 +210,9 @@ impl Foundation {
         request: LastRun,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if self.quit_started || self.project_switch_waiting {
+            return Err("Tests are unavailable while the project is closing");
+        }
         let trust = self
             .folder_trust
             .as_ref()

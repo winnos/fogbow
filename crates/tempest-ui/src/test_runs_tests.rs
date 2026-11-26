@@ -144,6 +144,34 @@ fn an_untrusted_folder_does_not_list_or_start_tests(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn direct_test_runs_are_refused_during_quit_or_project_switch(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    set_runner_manifest(&fixture.project);
+    let bin = fixture.project.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink("/usr/bin/true", bin.join("jest")).unwrap();
+    let file = example(&fixture);
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        assert!(
+            view.test_runner(view.documents.active().unwrap())
+                .unwrap()
+                .bin
+                .is_some()
+        );
+        for (quitting, switching) in [(true, false), (false, true)] {
+            view.quit_started = quitting;
+            view.project_switch_waiting = switching;
+            assert!(view.run_tests(Scope::File(file.clone()), cx).is_err());
+            assert!(view.tests.requests.is_empty());
+            assert!(!view.tests.state.running);
+        }
+        view.quit_started = false;
+        view.project_switch_waiting = false;
+    });
+}
+
 fn wait_for_worker(
     view: &Entity<Foundation>,
     cx: &mut TestAppContext,
