@@ -7,7 +7,10 @@ use crate::{
         search_everywhere::{Answer, Model, Row, SourceState, Tab},
     },
 };
-use gpui::{Context, Entity, EntityInputHandler, TestAppContext, VisualTestContext, Window};
+use gpui::{
+    Context, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualTestContext, Window,
+    prelude::*,
+};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -106,6 +109,25 @@ impl Workbench {
         self.visual.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(window.simulate_next_frame(cx) > 0);
+        });
+        self.visual.run_until_parked();
+    }
+
+    fn tap_shift(&mut self) {
+        tap_shift(&mut self.visual);
+    }
+
+    fn letter(&mut self, key_char: &str, modifiers: Modifiers) {
+        let key = key_char.to_ascii_lowercase();
+        self.visual.update(|window, cx| {
+            window.dispatch_keystroke(
+                gpui::Keystroke {
+                    key,
+                    key_char: Some(key_char.into()),
+                    modifiers,
+                },
+                cx,
+            );
         });
         self.visual.run_until_parked();
     }
@@ -566,4 +588,196 @@ fn the_candidate_window_sits_under_the_search_everywhere_query(cx: &mut TestAppC
         assert!(candidate.origin.y >= row.origin.y && candidate.bottom() <= row.bottom());
         assert!(candidate.size.width > gpui::Pixels::ZERO);
     });
+}
+
+fn shift() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Modifiers::none()
+    }
+}
+
+fn tap_shift(visual: &mut VisualTestContext) {
+    visual.simulate_modifiers_change(shift());
+    visual.simulate_modifiers_change(Modifiers::none());
+}
+
+#[gpui::test]
+fn two_shift_taps_open_search_everywhere(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+    work.tap_shift();
+    work.model(|model| assert_eq!(model.tab, Tab::All));
+}
+
+#[gpui::test]
+fn shift_held_for_a_capital_letter_types_it_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.visual.simulate_modifiers_change(shift());
+    work.letter("A", shift());
+    work.visual.simulate_modifiers_change(Modifiers::none());
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+    assert!(
+        crate::input::tests::state(&work.owner, &work.visual)
+            .0
+            .starts_with('A')
+    );
+}
+
+#[gpui::test]
+fn one_shift_tap_then_a_letter_types_the_letter(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.tap_shift();
+    work.letter("x", Modifiers::none());
+    assert!(work.read(|v| v.popup.is_none()));
+    assert!(
+        crate::input::tests::state(&work.owner, &work.visual)
+            .0
+            .starts_with('x')
+    );
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+}
+
+#[gpui::test]
+fn two_shift_taps_more_than_a_second_apart_open_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.tap_shift();
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(1001));
+    work.visual.run_until_parked();
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+}
+
+#[gpui::test]
+fn shift_with_another_modifier_does_not_count_as_a_tap(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.visual.simulate_modifiers_change(shift());
+    work.visual.simulate_modifiers_change(Modifiers {
+        alt: true,
+        ..shift()
+    });
+    work.visual.simulate_modifiers_change(shift());
+    work.visual.simulate_modifiers_change(Modifiers::none());
+    work.tap_shift();
+    assert!(work.read(|v| v.popup.is_none()));
+}
+
+#[gpui::test]
+fn double_shift_while_composing_commits_the_mark_first(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.mark();
+    assert!(
+        crate::input::tests::state(&work.owner, &work.visual)
+            .0
+            .starts_with("const")
+    );
+    work.tap_shift();
+    work.tap_shift();
+    work.model(|model| assert_eq!(model.tab, Tab::All));
+    assert!(
+        crate::input::tests::state(&work.owner, &work.visual)
+            .0
+            .starts_with("tiếng")
+    );
+    assert_eq!(work.query_input(), (String::new(), String::new(), false));
+}
+
+#[gpui::test]
+fn double_shift_inside_the_popup_changes_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.open();
+    work.keys("shift-tab");
+    work.mark();
+    let generation = work.read(|v| v.popup_generation);
+    work.tap_shift();
+    work.tap_shift();
+    assert_eq!(work.read(|v| v.popup_generation), generation);
+    work.model(|model| assert_eq!(model.tab, Tab::Text));
+    assert_eq!(work.query_input(), ("tiếng".into(), String::new(), true));
+}
+
+#[gpui::test]
+fn double_shift_in_the_terminal_opens_nothing_and_capitals_reach_the_shell(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::new(cx);
+    let output = work.root.join("received");
+    let shell_output = output.clone();
+    work.update(|view, _, _| {
+        let mut environment = crate::terminal::Environment::from_app(|_| None, None);
+        environment.shell = "/bin/sh".into();
+        environment.args = vec![
+            "-c".into(),
+            r#"IFS= read -r line && printf '%s' "$line" > "$1""#.into(),
+            "search-test-shell".into(),
+            shell_output.into_os_string(),
+        ];
+        view.terminal_environment = environment;
+    });
+    work.keys("alt-f12");
+    work.until(|w| {
+        w.owner.read_with(&w.visual, |v, cx| {
+            v.terminal_focused()
+                && v.terminal
+                    .as_ref()
+                    .is_some_and(|panel| !panel.read(cx).sessions.is_empty())
+        })
+    });
+    work.tap_shift();
+    work.tap_shift();
+    work.visual.simulate_modifiers_change(shift());
+    work.letter("A", shift());
+    work.visual.simulate_modifiers_change(Modifiers::none());
+    work.keys("enter");
+    work.until(|_| std::fs::read_to_string(&output).is_ok_and(|text| text == "A"));
+    assert!(work.read(|v| v.terminal_focused() && v.popup.is_none()));
+}
+
+#[gpui::test]
+fn a_pending_double_shift_still_delivers_the_lone_shift_release(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    struct ModifierListener {
+        shell: Entity<Foundation>,
+        shifts: Rc<RefCell<Vec<bool>>>,
+    }
+    impl gpui::Render for ModifierListener {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let shifts = self.shifts.clone();
+            gpui::div()
+                .size_full()
+                .on_modifiers_changed(move |event, _, _| {
+                    shifts.borrow_mut().push(event.modifiers.shift);
+                })
+                .child(self.shell.clone())
+        }
+    }
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(crate::theme_adapter::ThemeAdapter::new(
+            crate::state::theme::Appearance::Dark,
+        ));
+        crate::theme_adapter::register_fonts(app);
+        app.bind_keys(crate::actions::key_bindings(app));
+    });
+    let shifts = Rc::new(RefCell::new(Vec::new()));
+    let window = cx.add_window(|window, cx| {
+        let shell = cx.new(|cx| {
+            let mut view = Foundation::new(window, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        ModifierListener {
+            shell,
+            shifts: shifts.clone(),
+        }
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    tap_shift(&mut visual);
+    visual.update(|window, _| assert!(window.has_pending_keystrokes()));
+    assert_eq!(&*shifts.borrow(), &[true, false]);
 }

@@ -34,6 +34,33 @@ use tempest_text::Buffer;
 const NEEDS_SERVER: &str = "Needs a running language server";
 const NEEDS_PROJECT: &str = "Open a project to search its files";
 
+pub(crate) fn preserve_pending_shift_release(window: &mut Window, cx: &Context<Foundation>) {
+    cx.observe_pending_input(window, |_, window, cx| {
+        let lone_shift = matches!(
+            window.pending_input_keystrokes(),
+            Some([stroke]) if stroke.key == "shift" && stroke.modifiers == Modifiers::none()
+        );
+        if lone_shift && window.modifiers() == Modifiers::none() {
+            // GPUI 0.3.12 arms the chord before delivering the release to modifier listeners.
+            // By the end of this event its physical modifier state is clear, so delivering
+            // the release again reaches those listeners without producing another stroke.
+            let capslock = window.capslock();
+            window.defer(cx, move |window, cx| {
+                if window.modifiers() == Modifiers::none() {
+                    window.dispatch_event(
+                        PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                            modifiers: Modifiers::none(),
+                            capslock,
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn register(
     el: Stateful<Div>,
     context: &ActionContext,

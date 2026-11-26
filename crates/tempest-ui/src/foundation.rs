@@ -247,6 +247,7 @@ impl Foundation {
             drop(this.kill_child_processes(cx));
         })
         .detach();
+        crate::search_everywhere::preserve_pending_shift_release(window, cx);
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,

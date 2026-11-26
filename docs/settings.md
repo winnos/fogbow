@@ -89,7 +89,8 @@ file, as described below.
 
 Use toolkit keystroke spelling: `cmd`, `ctrl`, `alt`, and `shift`, followed by
 the key with hyphens, for example `cmd-shift-p`. A space separates chord strokes.
-There are no chords in the defaults. Entries apply in order over the defaults;
+The defaults have one chord. Press `shift shift` to open Search Everywhere.
+Entries apply in order over the defaults, and
 the last entry for a complete key sequence wins. An additional key for an
 action keeps its original default unless that key is removed with `null`.
 Removing a user entry from the file restores the corresponding default on reload.
@@ -371,7 +372,7 @@ expanded when recent projects are available.
 | `ReplaceAllInFiles` | Replace All in Files | Unbound | Built |
 | `FindUsages` | Find Usages | `alt-f7` | Built |
 | `ShowUsages` | Show Usages | `alt-cmd-f7` | Built |
-| `SearchEverywhere` | Search Everywhere… | Unbound | Built |
+| `SearchEverywhere` | Search Everywhere… | `shift shift` | Built |
 
 <!-- /actions -->
 
@@ -422,3 +423,4 @@ and return focus to the editor.
 - ⌥F7 opens Find Usages for the symbol at the caret when the language server supports references.
 - ⌘⌥F7 opens Show Usages at the caret.
 - In Show Usages, ⌘⌥F7 changes scope and ⌥F7 opens the results in Find.
+- Tap Shift twice within one second with no intervening key to open Search Everywhere. In the terminal the gesture has no effect. To remove it, add `{"key":"shift shift","action":null}` to `keymap.json`.

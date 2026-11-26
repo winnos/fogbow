@@ -42,6 +42,11 @@ impl<Key: AsRef<str>> Shortcut<Key> {
             "space" => "Space".into(),
             "home" => "↖".into(),
             "end" => "↘".into(),
+            "shift" => "⇧".into(),
+            "control" => "⌃".into(),
+            "alt" => "⌥".into(),
+            "platform" => "⌘".into(),
+            "function" => "fn".into(),
             key => key.to_uppercase(),
         });
         text

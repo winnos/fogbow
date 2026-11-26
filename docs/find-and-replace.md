@@ -225,7 +225,8 @@ The Find window applies its usual pin and tab reuse rules.
 
 ## Search Everywhere
 
-Choose **Search Everywhere…** in Navigate or the command palette. **All**
+Tap Shift twice or choose **Search Everywhere…** in Navigate or the command
+palette. **All**
 starts with recent files. After you type a query, it shows up to five results
 per source in tab order. Select **More** to open that source's tab with the
 same query.
