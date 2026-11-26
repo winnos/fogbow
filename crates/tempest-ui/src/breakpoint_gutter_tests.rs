@@ -10,7 +10,7 @@ use crate::{
     git_gutter_tests::{self, SOURCE},
     input::tests::{setup, state},
     state::{
-        breakpoints::{BreakpointLook, LineBreakpoint},
+        breakpoints::BreakpointLook,
         diagnostics::{Diagnostic, Severity},
         scenes::DebugScene,
     },
@@ -90,9 +90,16 @@ fn paint(visual: &mut VisualTestContext) -> Paint {
     PAINT.with(|paint| paint.take().unwrap())
 }
 
-fn rows(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<LineBreakpoint> {
+fn rows(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<(usize, bool)> {
     owner.read_with(visual, |view, _| {
-        view.documents.active().unwrap().breakpoints.rows().to_vec()
+        view.documents
+            .active()
+            .unwrap()
+            .breakpoints
+            .rows()
+            .iter()
+            .map(|line| (line.row, line.enabled))
+            .collect()
     })
 }
 
@@ -178,13 +185,7 @@ fn a_press_on_the_number_column_toggles_a_breakpoint_and_nothing_else(cx: &mut T
     let before = state(&owner, &visual);
     let at = paint(&mut visual).rows[&0].numbers.center();
     git_gutter_tests::click(&mut visual, at);
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 0,
-            enabled: true
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(0, true)]);
     assert_eq!(state(&owner, &visual), before);
     owner.read_with(&visual, |view, _| {
         assert!(
@@ -210,19 +211,13 @@ fn an_option_press_toggles_enabled_only(cx: &mut TestAppContext) {
     assert!(rows(&owner, &visual).is_empty());
     git_gutter_tests::click(&mut visual, at);
     click(&mut visual, at, MouseButton::Left, Modifiers::alt());
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 0,
-            enabled: false
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(0, false)]);
     assert_eq!(
         paint(&mut visual).breakpoints.get(&0),
         Some(&BreakpointLook::Muted)
     );
     click(&mut visual, at, MouseButton::Left, Modifiers::alt());
-    assert!(rows(&owner, &visual)[0].enabled);
+    assert!(rows(&owner, &visual)[0].1);
 }
 
 #[gpui::test]
@@ -325,24 +320,12 @@ fn cmd_f8_toggles_at_the_caret(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     visual.simulate_keystrokes("cmd-f8");
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 1,
-            enabled: true
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(1, true)]);
     visual.run_until_parked();
     visual.update(|window, cx| {
         window.dispatch_action(Box::new(crate::actions::ToggleBreakpointEnabled), cx)
     });
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 1,
-            enabled: false
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(1, false)]);
     visual.simulate_keystrokes("cmd-f8");
     assert!(rows(&owner, &visual).is_empty());
 }
@@ -355,13 +338,7 @@ fn a_breakpoint_toggle_commits_a_telex_composition_first(cx: &mut TestAppContext
     git_gutter_tests::click(&mut visual, at);
     assert!(owner.read_with(&visual, |view, _| view.composition().is_none()));
     assert_eq!(state(&owner, &visual).0, format!("tiếng{SOURCE}"));
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 1,
-            enabled: true
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(1, true)]);
 }
 
 #[gpui::test]
@@ -383,19 +360,7 @@ fn breakpoints_survive_close_and_reopen(cx: &mut TestAppContext) {
         view.open_document(root.join("a.ts"), cx)
     });
     visual.run_until_parked();
-    assert_eq!(
-        rows(&owner, &visual),
-        [
-            LineBreakpoint {
-                row: 0,
-                enabled: true
-            },
-            LineBreakpoint {
-                row: 2,
-                enabled: false
-            },
-        ]
-    );
+    assert_eq!(rows(&owner, &visual), [(0, true), (2, false),]);
     owner.read_with(&visual, |view, _| {
         assert_eq!(view.documents.breakpoints.parked().count(), 0)
     });
@@ -426,13 +391,7 @@ fn a_breakpoint_press_after_horizontal_scroll_toggles_the_pressed_row(cx: &mut T
         view.documents.active().unwrap().viewport.borrow().x >= 300.
     }));
     git_gutter_tests::click(&mut visual, at);
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 1,
-            enabled: true
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(1, true)]);
 }
 
 #[gpui::test]
@@ -512,13 +471,7 @@ fn breakpoint_sources_follow_a_rename_and_stay_inside_the_project(cx: &mut TestA
     );
     owner.update(&mut visual, |view, cx| view.open_document(new, cx));
     visual.run_until_parked();
-    assert_eq!(
-        rows(&owner, &visual),
-        [LineBreakpoint {
-            row: 1,
-            enabled: true
-        }]
-    );
+    assert_eq!(rows(&owner, &visual), [(1, true)]);
 }
 
 fn breakpoint_reply(
@@ -597,6 +550,99 @@ fn a_breakpoint_verified_only_in_a_child_session_shows_a_disc(cx: &mut TestAppCo
         view.debug_inject(SessionEvent::ChildEnded { session: child }, cx)
     });
     assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Ring);
+}
+
+#[gpui::test]
+fn verification_follows_each_breakpoint_when_adjacent_rows_move(cx: &mut TestAppContext) {
+    use crate::{
+        debug_tests::{launch, node_fixture},
+        state::debug::{DebugCommand, DebugReply},
+    };
+    use tempest_dap::{SessionEvent, SessionId, protocol::Breakpoint};
+
+    let fixture = node_fixture(cx, true);
+    let path = fixture.project.join("app.js");
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        view.toggle_breakpoint_at(2, cx);
+    });
+    launch(&fixture, cx);
+    let confirmation = |line, verified| Breakpoint {
+        id: None,
+        verified,
+        line: Some(line),
+        message: None,
+        source: None,
+    };
+    owner.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.debug_inject(
+            SessionEvent::Breakpoints {
+                session: SessionId::ROOT,
+                source: path.clone(),
+                breakpoints: vec![confirmation(2, false), confirmation(8, true)],
+            },
+            cx,
+        );
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert_eq!(paint(&mut visual).breakpoints[&2], BreakpointLook::Solid);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+        });
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(2, true), (3, true)]);
+    let shifted = paint(&mut visual);
+    let tooltip = |row: Bounds<Pixels>, visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            let center = row.center();
+            view.tooltips
+                .target_at(center.x.into(), center.y.into())
+                .and_then(|id| view.tooltips.content_for(&id))
+                .map(|contents| contents.lines().join("\n"))
+        })
+    };
+    assert_ne!(
+        tooltip(shifted.rows[&2].numbers, &visual).as_deref(),
+        Some("Breakpoint resolved to line 8"),
+        "the moved first breakpoint inherited the second breakpoint's confirmation",
+    );
+    assert_eq!(shifted.breakpoints[&2], BreakpointLook::Ring);
+    assert_eq!(shifted.breakpoints[&3], BreakpointLook::Solid);
+    assert_eq!(
+        tooltip(shifted.rows[&3].numbers, &visual).as_deref(),
+        Some("Breakpoint resolved to line 8"),
+    );
+    owner.update(&mut visual, |view, cx| {
+        let Some(DebugCommand::SetBreakpoints {
+            revision, lines, ..
+        }) = view.debug_commands().last()
+        else {
+            panic!("expected a live breakpoint update");
+        };
+        assert_eq!(lines, &[3, 4]);
+        view.debug_inject(
+            SessionEvent::BreakpointsRevision {
+                session: SessionId::ROOT,
+                source: path,
+                revision: *revision,
+                breakpoints: vec![confirmation(7, true), confirmation(4, false)],
+            },
+            cx,
+        );
+    });
+    let confirmed = paint(&mut visual);
+    assert_eq!(confirmed.breakpoints[&2], BreakpointLook::Solid);
+    assert_eq!(confirmed.breakpoints[&3], BreakpointLook::Ring);
+    assert_eq!(
+        tooltip(confirmed.rows[&2].numbers, &visual).as_deref(),
+        Some("Breakpoint resolved to line 7"),
+    );
 }
 
 #[gpui::test]
@@ -709,7 +755,7 @@ fn presses_around_a_fold_toggle_buffer_rows_and_a_hidden_breakpoint_returns_on_u
     assert_eq!(
         rows(&owner, &visual)
             .iter()
-            .map(|line| line.row)
+            .map(|(row, _)| *row)
             .collect::<Vec<_>>(),
         [0, 1, 3]
     );

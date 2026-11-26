@@ -2,7 +2,7 @@ use super::{changes, shape};
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, Lines},
+        breakpoints::{BreakpointLook, BreakpointRows, Lines},
         documents::Document,
         editor::GutterLanes,
     },
@@ -278,6 +278,13 @@ impl Foundation {
 
     /// Enabled, one-based rows for the current project's open and closed sources.
     pub fn breakpoint_sources(&self) -> Vec<(PathBuf, Vec<u32>)> {
+        self.breakpoint_source_rows()
+            .into_iter()
+            .map(|(path, rows)| (path, rows.into_iter().map(|(line, _)| line).collect()))
+            .collect()
+    }
+
+    pub(crate) fn breakpoint_source_rows(&self) -> Vec<(PathBuf, BreakpointRows)> {
         let Some(root) = self
             .canonical_file_operation_root
             .as_ref()
@@ -295,7 +302,7 @@ impl Foundation {
             .chain(self.documents.breakpoints.parked())
             .filter(|(path, _)| path.starts_with(root))
             .filter_map(|(path, lines)| {
-                let rows = lines.enabled_lines();
+                let rows: Vec<_> = lines.enabled().collect();
                 (!rows.is_empty()).then(|| (path.to_owned(), rows))
             })
             .collect();

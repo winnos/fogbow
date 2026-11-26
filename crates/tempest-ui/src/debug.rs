@@ -508,7 +508,7 @@ impl Foundation {
 
     pub(crate) fn sync_debug_breakpoints(&mut self, cx: &mut Context<Self>) {
         if self.debug.controller.live() {
-            let sources = self.breakpoint_sources();
+            let sources = self.breakpoint_source_rows();
             self.debug.controller.sync_breakpoint_sources(sources);
             let commands = self.debug.controller.flush();
             self.send_debug_commands(commands, cx);
@@ -525,6 +525,8 @@ impl Foundation {
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
+                    let sources = self.breakpoint_source_rows();
+                    self.debug.controller.sync_breakpoint_sources(sources);
                     #[cfg(test)]
                     if !self.debug.spawn_worker {
                         self.debug.commands.push(DebugCommand::Launch(request));

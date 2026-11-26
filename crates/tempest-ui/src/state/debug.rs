@@ -9,7 +9,10 @@ use tempest_dap::{
     protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable},
 };
 
-use super::virtual_tree::{Key, Node, VirtualTree};
+use super::{
+    breakpoints::BreakpointRows,
+    virtual_tree::{Key, Node, VirtualTree},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -270,6 +273,7 @@ pub struct DebugController {
     restart_pending: bool,
     dirty_paths: BTreeSet<PathBuf>,
     sources: BTreeMap<PathBuf, Vec<u32>>,
+    source_rows: BTreeMap<PathBuf, BreakpointRows>,
     source_revisions: BTreeMap<PathBuf, u64>,
     confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
     console: VecDeque<OutputEntry>,
@@ -305,6 +309,7 @@ impl DebugController {
         self.failure = None;
         self.dirty_paths.clear();
         self.source_revisions.clear();
+        self.source_rows.clear();
         self.confirmed_lines.clear();
         self.sources = request.breakpoints.iter().cloned().collect();
         self.launch = Some(request.clone());
@@ -621,31 +626,56 @@ impl DebugController {
     }
 
     pub fn breakpoints_changed(&mut self, path: PathBuf, lines: Vec<u32>) -> Vec<DebugCommand> {
+        self.update_source(path, lines, None);
+        Vec::new()
+    }
+
+    fn update_source(&mut self, path: PathBuf, lines: Vec<u32>, rows: Option<BreakpointRows>) {
+        let tracked = self.source_rows.get(&path).zip(rows.as_ref());
         if self.live()
-            && self
+            && (self
                 .sources
                 .get(&path)
                 .map(Vec::as_slice)
                 .unwrap_or_default()
                 != lines
+                || tracked.is_some_and(|(old, new)| old != new))
         {
             self.dirty_paths.insert(path.clone());
             *self.source_revisions.entry(path.clone()).or_default() += 1;
             if let Some(confirmed) = self.confirmed_lines.get_mut(&path) {
-                for request in confirmed.values_mut() {
-                    request.retain(|line, _| lines.contains(line));
+                if let Some((old, new)) = tracked {
+                    // Keep each adapter's reply index attached to the breakpoint that requested it.
+                    let old_lines: BTreeMap<_, _> =
+                        old.iter().map(|&(line, id)| (id, line)).collect();
+                    for request in confirmed.values_mut() {
+                        *request = new
+                            .iter()
+                            .filter_map(|(line, id)| {
+                                Some((*line, *request.get(old_lines.get(id)?)?))
+                            })
+                            .collect();
+                    }
+                } else {
+                    for request in confirmed.values_mut() {
+                        request.retain(|line, _| lines.contains(line));
+                    }
                 }
             }
             if lines.is_empty() {
                 self.sources.remove(&path);
             } else {
-                self.sources.insert(path, lines);
+                self.sources.insert(path.clone(), lines);
             }
         }
-        Vec::new()
+        if let Some(rows) = rows {
+            self.source_rows.insert(path, rows);
+        } else {
+            self.source_rows.remove(&path);
+        }
     }
 
-    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, Vec<u32>)>) {
+    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRows)>) {
         // The editor supplies the sources in path order, including parked files.
         let removed: Vec<_> = self
             .sources
@@ -660,8 +690,9 @@ impl DebugController {
         for path in removed {
             self.breakpoints_changed(path, Vec::new());
         }
-        for (path, lines) in sources {
-            self.breakpoints_changed(path, lines);
+        for (path, rows) in sources {
+            let lines = rows.iter().map(|(line, _)| *line).collect();
+            self.update_source(path, lines, Some(rows));
         }
     }
 

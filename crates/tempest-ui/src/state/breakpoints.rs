@@ -2,13 +2,22 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 use tempest_text::AppliedTransaction;
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct BreakpointId(u64);
+
+static NEXT_BREAKPOINT_ID: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) type BreakpointRows = Vec<(u32, BreakpointId)>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LineBreakpoint {
     pub row: usize,
     pub enabled: bool,
+    id: BreakpointId,
 }
 
 #[derive(Clone, Default)]
@@ -26,9 +35,14 @@ impl Lines {
             Ok(index) => {
                 self.rows.remove(index);
             }
-            Err(index) => self
-                .rows
-                .insert(index, LineBreakpoint { row, enabled: true }),
+            Err(index) => self.rows.insert(
+                index,
+                LineBreakpoint {
+                    row,
+                    enabled: true,
+                    id: BreakpointId(NEXT_BREAKPOINT_ID.fetch_add(1, Ordering::Relaxed)),
+                },
+            ),
         }
     }
 
@@ -52,11 +66,14 @@ impl Lines {
     }
 
     pub fn enabled_lines(&self) -> Vec<u32> {
+        self.enabled().map(|(line, _)| line).collect()
+    }
+
+    pub(crate) fn enabled(&self) -> impl Iterator<Item = (u32, BreakpointId)> + '_ {
         self.rows
             .iter()
             .filter(|line| line.enabled)
-            .filter_map(|line| u32::try_from(line.row).ok()?.checked_add(1))
-            .collect()
+            .filter_map(|line| Some((u32::try_from(line.row).ok()?.checked_add(1)?, line.id)))
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
@@ -191,11 +208,12 @@ mod tests {
         lines.toggle_enabled(2);
         lines.toggle_enabled(8);
         assert_eq!(
-            lines.rows(),
-            &[LineBreakpoint {
-                row: 2,
-                enabled: false
-            }]
+            lines
+                .rows()
+                .iter()
+                .map(|line| (line.row, line.enabled))
+                .collect::<Vec<_>>(),
+            [(2, false)]
         );
         lines.toggle_enabled(2);
         assert!(lines.at(2).unwrap().enabled);
