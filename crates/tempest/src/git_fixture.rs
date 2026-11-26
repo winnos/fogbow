@@ -7,7 +7,7 @@ use tempest_ui::{git_fixture_commands::git, state::scenes::GitScene};
 
 pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
     match kind {
-        GitScene::WorktreeTrust => {
+        GitScene::WorktreeTrust | GitScene::WidgetOff => {
             let worktree = directory.join("demo-repository");
             let project = worktree.join("packages/app");
             fs::create_dir_all(&project)?;
@@ -16,6 +16,33 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&worktree, &["add", "--", "packages/app/README.md"])?;
             git(&worktree, &["commit", "-m", "Add demo app"])?;
             Ok(project)
+        }
+        GitScene::BranchesPopup | GitScene::BranchActions | GitScene::BranchNew => {
+            let worktree = directory.join("branch-repository");
+            let remote = directory.join("branch-remote.git");
+            fs::create_dir_all(&worktree)?;
+            git(&worktree, &["init", "-b", "main"])?;
+            fs::write(worktree.join("README.md"), "# Branches example\n")?;
+            git(&worktree, &["add", "--", "README.md"])?;
+            git(&worktree, &["commit", "-m", "Add demo branches"])?;
+            git(&worktree, &["branch", "feature/cache"])?;
+            git(
+                &worktree,
+                &[
+                    "init",
+                    "--bare",
+                    "-b",
+                    "main",
+                    remote.to_str().expect("UTF-8 scene path"),
+                ],
+            )?;
+            let url = format!("file://{}", remote.display());
+            git(&worktree, &["remote", "add", "origin", &url])?;
+            git(
+                &worktree,
+                &["push", "origin", "main", "main:refs/heads/release"],
+            )?;
+            worktree.canonicalize()
         }
         GitScene::GutterMarkers | GitScene::DiffSideBySide | GitScene::DiffUnified => {
             let worktree = directory.join("gutter-repository");

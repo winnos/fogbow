@@ -159,6 +159,8 @@ macro_rules! action_table {
             AcceptRight, "AcceptRight", "Accept Right", None, None, 4, Some(git_merge_chunk), true;
             AcceptBoth, "AcceptBoth", "Accept Both", None, None, 4, Some(git_merge_both), true;
             MarkResolved, "MarkResolved", "Mark Resolved", None, None, 4, Some(git_merge_view), true;
+            Branches, "Branches", "Branches…", None, None, 4, Some(git_repo), true;
+            NewBranch, "NewBranch", "New Branch…", None, None, 4, Some(git_repo), true;
         }
     };
 }

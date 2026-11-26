@@ -690,7 +690,13 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([ShowChangeAtCaret, RollbackHunk, StageHunk])
+                .chain([
+                    ShowChangeAtCaret,
+                    RollbackHunk,
+                    StageHunk,
+                    Branches,
+                    NewBranch,
+                ])
                 .collect(),
         ),
         (
@@ -699,7 +705,10 @@ fn enabled_rule_table() {
                 git_file: true,
                 ..ready()
             },
-            live.iter().copied().chain([ShowDiff]).collect(),
+            live.iter()
+                .copied()
+                .chain([ShowDiff, Branches, NewBranch])
+                .collect(),
         ),
         (
             ActionContext {
@@ -767,6 +776,8 @@ fn enabled_rule_table() {
             AcceptRight,
             AcceptBoth,
             MarkResolved,
+            Branches,
+            NewBranch,
         ]))
         .copied()
         .collect()
@@ -1007,6 +1018,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         AcceptRight,
         AcceptBoth,
         MarkResolved,
+        Branches,
+        NewBranch,
     ]
     .into_iter()
     .collect();

@@ -976,6 +976,10 @@ Approve, Fix or pending-user.
 | `git-diff-unified` | pending-manager | pending-manager | Removed lines appear above their additions. Both line number gutters remain visible. |
 | `git-merge-view` | pending-manager | pending-manager | Ours, Result and Theirs show two pending chunks. The result has an editor gutter and the connector controls align to each chunk. |
 | `git-merge-resolved` | pending-manager | pending-manager | Both chunks show the resolved tint and the result is available to mark resolved. |
+| `git-branches-popup` | pending-manager | pending-manager | The picker opens under the branch widget. Local and Remote headings separate the rows. |
+| `git-branch-actions` | pending-manager | pending-manager | Checkout, New Branch from the chosen branch and Delete share the same anchor. |
+| `git-branch-new` | pending-manager | pending-manager | The branch name field shows the Telex mark and creation hint. |
+| `git-widget-off` | pending-manager | pending-manager | The toolbar identifies the repository trust decision. |
 
 ### Git bar sheet
 
@@ -986,6 +990,7 @@ Approve, Fix or pending-user.
 | Hunk popup | The focused button is visible and the diff backgrounds distinguish old and new lines in both Squall themes. Markers covered by the displayed hunk carry an outline. | pending-manager |
 | Diff tab | The header stays in place while rows scroll. Both columns move horizontally together. The layout toggle preserves the top source line. | pending-manager |
 | Merge tab | Chunk bands use `merge.conflict-background` and `merge.resolved-background`. The current controls use `fill.selected` and `focus.ring`. Hover uses `fill.hover`. Accept and ignore symbols use `text.primary` and `diag.error` respectively. Both themes check symbol contrast and the chunk fills against `surface.editor`. | pending-manager |
+| Branch widget and picker | The branch and project labels fit beside the centered title. The picker stays anchored and the group headings do not receive focus. | pending-manager |
 
 ### Git live input checklist
 
@@ -996,3 +1001,4 @@ Approve, Fix or pending-user.
 | Click a changed row while composing “tiếng”. Check that the mark commits before the popup opens. Verify Tab, Enter, Escape and an outside click in the popup. | pending-user |
 | Open Show Diff from a changed file and from the hunk popup. Check layout switching, F7, Shift-F7 and horizontal trackpad scrolling in both layouts. | pending-user |
 | Open a conflict in each theme, scroll across chunks with sides of different lengths, and compose “tiếng” in the result. Check the candidate position and Enter during composition. Apply a side, undo it, then check Edit as Text and Mark Resolved. | pending-user |
+| Search and name a branch with Telex in both themes. Check the marked text and candidate position. The first Enter commits the mark. A second Enter opens the selected branch action list or creates the branch. | pending-user |

@@ -207,6 +207,7 @@ pub struct Foundation {
     pub(crate) hunk_popup: Option<crate::hunk_popup::HunkPopup>,
     pub(crate) diff: crate::diff_view::Host,
     pub(crate) merge: crate::merge_view::Host,
+    pub(crate) vcs: crate::vcs_widget::Widget,
 }
 
 impl Foundation {
@@ -373,6 +374,7 @@ impl Foundation {
             hunk_popup: None,
             diff: Default::default(),
             merge: Default::default(),
+            vcs: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1203,7 +1205,13 @@ impl Foundation {
                     let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
                         return bounds;
                     };
-                    let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
+                    let placeholder = if let Some(branches) = &popup.branches {
+                        if matches!(branches.page, crate::state::vcs::Page::Name(_)) {
+                            "Branch name"
+                        } else {
+                            "Filter branches"
+                        }
+                    } else if popup.state.mode == crate::state::popup::Mode::InputOnly {
                         "Line or line:column"
                     } else if let Some(symbols) = &popup.symbols {
                         match symbols.kind {
@@ -1732,6 +1740,7 @@ impl Render for Foundation {
             .map(|el| crate::hunk_popup::register(el, &context, cx))
             .map(|el| crate::diff_view::register(el, &context, cx))
             .map(|el| crate::merge_view::register(el, &context, cx))
+            .map(|el| crate::vcs_widget::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))

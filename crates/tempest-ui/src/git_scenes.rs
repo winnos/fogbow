@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 
 use crate::{
     foundation::Foundation,
@@ -12,6 +12,7 @@ use crate::{
         git_view::{DiffBase, DiffMode},
         merge::{Choice, PaneSide},
         scenes::GitScene,
+        vcs::{Page, Row, Target},
     },
 };
 
@@ -31,7 +32,11 @@ impl Foundation {
             | GitScene::DiffSideBySide
             | GitScene::DiffUnified
             | GitScene::MergeView
-            | GitScene::MergeResolved => {
+            | GitScene::MergeResolved
+            | GitScene::BranchesPopup
+            | GitScene::BranchActions
+            | GitScene::BranchNew
+            | GitScene::WidgetOff => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
@@ -45,7 +50,49 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == GitScene::WidgetOff {
+            self.answer_repository_trust(false, cx);
+            return;
+        }
         if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::BranchesPopup | GitScene::BranchActions | GitScene::BranchNew
+        ) {
+            if self.popup.is_none() {
+                self.open_branches_popup(window, cx);
+            }
+            if kind == GitScene::BranchActions
+                && let Some(branches) = self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                && matches!(branches.page, Page::Branches)
+                && let Some(row) = branches.rows.iter().position(
+                    |row| matches!(row, Row::Branch(Target::Local(branch)) if !branch.current),
+                )
+            {
+                self.accept_branch_row(row, window, cx);
+            }
+            if kind == GitScene::BranchNew {
+                if self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                    .is_some_and(|branches| matches!(branches.page, Page::Branches))
+                {
+                    self.accept_branch_row(0, window, cx);
+                }
+                if self
+                    .line_input
+                    .as_ref()
+                    .is_some_and(|input| input.text().is_empty())
+                {
+                    self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                }
+            }
             return;
         }
         let path = fixture.join("cache.ts");
@@ -182,6 +229,38 @@ impl Foundation {
                                 2
                             }
                 }),
+            GitScene::BranchesPopup => self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.branches.as_ref())
+                .is_some_and(|branches| {
+                    matches!(branches.page, Page::Branches)
+                        && branches
+                            .catalog
+                            .as_ref()
+                            .is_some_and(|catalog| !catalog.remote.is_empty())
+                        && self.vcs.bounds.get().width > 0.
+                }),
+            GitScene::BranchActions => self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.branches.as_ref())
+                .is_some_and(|branches| matches!(branches.page, Page::Actions(_))),
+            GitScene::BranchNew => {
+                self.popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                    .is_some_and(|branches| matches!(branches.page, Page::Name(_)))
+                    && self
+                        .line_input
+                        .as_ref()
+                        .is_some_and(|input| input.composition().is_some())
+            }
+            GitScene::WidgetOff => {
+                matches!(self.git.state.repo, Repo::Off(Off::UntrustedWorktree(_)))
+                    && self.dialog.is_none()
+                    && self.vcs.bounds.get().width > 0.
+            }
         }
     }
 }

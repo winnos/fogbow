@@ -154,3 +154,7 @@ mod diff_view_tests;
 mod merge_view;
 #[cfg(test)]
 mod merge_view_tests;
+
+#[cfg(test)]
+mod vcs_tests;
+mod vcs_widget;

@@ -95,6 +95,10 @@ pub enum GitScene {
     DiffUnified,
     MergeView,
     MergeResolved,
+    BranchesPopup,
+    BranchActions,
+    BranchNew,
+    WidgetOff,
 }
 
 #[derive(Debug)]
@@ -1090,6 +1094,30 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::MergeResolved)],
     },
+    Scene {
+        name: "git-branches-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchesPopup)],
+    },
+    Scene {
+        name: "git-branch-actions",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchActions)],
+    },
+    Scene {
+        name: "git-branch-new",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchNew)],
+    },
+    Scene {
+        name: "git-widget-off",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::WidgetOff)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1248,6 +1276,20 @@ mod tests {
         for (name, kind) in [
             ("git-merge-view", GitScene::MergeView),
             ("git-merge-resolved", GitScene::MergeResolved),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
+            );
+        }
+    }
+    #[test]
+    fn vcs_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-branches-popup", GitScene::BranchesPopup),
+            ("git-branch-actions", GitScene::BranchActions),
+            ("git-branch-new", GitScene::BranchNew),
+            ("git-widget-off", GitScene::WidgetOff),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

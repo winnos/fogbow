@@ -403,3 +403,7 @@ fn git_merge_chunk(c: &ActionContext) -> bool {
 fn git_merge_both(c: &ActionContext) -> bool {
     git_merge_chunk(c) && !c.git_merge_whole_file
 }
+
+fn git_repo(c: &ActionContext) -> bool {
+    c.git_repo
+}

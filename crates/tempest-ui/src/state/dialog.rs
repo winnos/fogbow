@@ -14,6 +14,8 @@ pub enum Choice {
     DontTrustRepository,
     Rollback,
     MarkResolved,
+    DeleteBranch,
+    ForceDeleteBranch,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -94,6 +96,14 @@ impl Dialog {
         self.buttons
             .first()
             .is_some_and(|b| b.choice == Choice::DontTrust)
+    }
+    pub fn is_branch_delete(&self) -> bool {
+        self.buttons.iter().any(|button| {
+            matches!(
+                button.choice,
+                Choice::DeleteBranch | Choice::ForceDeleteBranch
+            )
+        })
     }
     pub fn notice(title: String, body: String) -> Self {
         Self {
@@ -225,7 +235,7 @@ impl Dialog {
                 Choice::DontTrust
             } else if self.is_repository_trust() {
                 Choice::DontTrustRepository
-            } else if self.document.is_some() || self.is_unsaved() {
+            } else if self.document.is_some() || self.is_unsaved() || self.is_branch_delete() {
                 Choice::Cancel
             } else {
                 Choice::Ok
@@ -234,7 +244,7 @@ impl Dialog {
                 Choice::SaveAll
             } else if self.is_conflict() {
                 Choice::Overwrite
-            } else if self.is_trust() || self.is_repository_trust() {
+            } else if self.is_trust() || self.is_repository_trust() || self.is_branch_delete() {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
                 Choice::Save

@@ -348,6 +348,8 @@ expanded when recent projects are available.
 | `AcceptRight` | Accept Right | `Unbound` | Built |
 | `AcceptBoth` | Accept Both | `Unbound` | Built |
 | `MarkResolved` | Mark Resolved | `Unbound` | Built |
+| `Branches` | Branches… | `Unbound` | Built |
+| `NewBranch` | New Branch… | `Unbound` | Built |
 
 <!-- /actions -->
 

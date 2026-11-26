@@ -101,7 +101,12 @@ impl Foundation {
         let width: f32 = window.viewport_size().width.into();
         let project_width =
             natural_project_width.min((width - left_fixed - right_width - s.space.step_6).max(0.));
-        let left_end = left_fixed + project_width;
+        let vcs_width = self.vcs_widget_width(
+            &measure,
+            s,
+            width - left_fixed - project_width - right_width - s.space.step_6,
+        );
+        let left_end = left_fixed + project_width + vcs_width;
         let budget = title_budget(width, left_end, right_width, s.space.step_6);
         let title = Title::for_path(
             self.project_root
@@ -198,7 +203,13 @@ impl Foundation {
         if self.project_root.is_some() {
             left = left
                 .child(div().w(length(s.space.step_1)).flex_shrink_0())
-                .child(project);
+                .child(project)
+                .children((vcs_width > 0.).then(|| {
+                    div()
+                        .w(length(vcs_width - s.space.step_0_5))
+                        .flex_shrink_0()
+                        .child(self.vcs_widget(a, window))
+                }));
         }
         let mut right = div()
             .absolute()

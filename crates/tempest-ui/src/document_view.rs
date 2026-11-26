@@ -254,6 +254,9 @@ impl Foundation {
         if self.respond_hunk_dialog(choice, cx) {
             return;
         }
+        if self.respond_branch_delete(choice, cx) {
+            return;
+        }
         if matches!(
             choice,
             Choice::TrustRepository | Choice::DontTrustRepository
@@ -408,7 +411,9 @@ impl Foundation {
                         if batch_save {
                             if clean {
                                 this.advance_save_batch(cx);
+                                this.finish_vcs_save(cx);
                             } else if this.save_batch.take().is_some() {
+                                this.cancel_vcs_save();
                                 this.dialog = None;
                             }
                         }
@@ -417,9 +422,11 @@ impl Foundation {
                         }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
+                        this.cancel_vcs_save();
                         this.show_save_conflict(id, close);
                     }
                     Err(error) => {
+                        this.cancel_vcs_save();
                         this.save_batch = None;
                         this.replace_dialog(Some(Dialog::notice(
                             "Could not save file".into(),

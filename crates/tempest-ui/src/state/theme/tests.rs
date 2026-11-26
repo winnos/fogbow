@@ -511,6 +511,7 @@ fn every_terminal_ansi_colour_has_the_approved_contrast_floor() {
 
 #[test]
 fn git_tokens_match_the_approved_delta() {
+    assert_eq!(Scales::load().unwrap().metric.vcs_popup_width, 360.);
     for (appearance, added, modified, deleted, added_fill, removed_fill) in [
         (
             Appearance::Dark,

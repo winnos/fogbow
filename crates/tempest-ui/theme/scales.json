@@ -231,6 +231,7 @@
     "hunk-popup.max-rows": 12,
     "diff.header.height": 28,
     "diff.number-pad-x": 8,
-    "merge.connector.width": 28
+    "merge.connector.width": 28,
+    "vcs.popup.width": 360
   }
 }

@@ -322,6 +322,7 @@ tokens!(Metric {
     diff_header_height: f32 => "diff.header.height",
     diff_number_pad_x: f32 => "diff.number-pad-x",
     merge_connector_width: f32 => "merge.connector.width",
+    vcs_popup_width: f32 => "vcs.popup.width",
 
 });
 
