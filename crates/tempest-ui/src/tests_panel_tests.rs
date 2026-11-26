@@ -1,6 +1,9 @@
 use std::{fs, os::unix::fs::symlink};
 
-use gpui::{Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, ClipboardItem, Entity, EntityInputHandler, MouseButton, MouseDownEvent, MouseUpEvent,
+    TestAppContext, VisualTestContext, point, size,
+};
 use tempest_test::{NodeKind, Scope, Status, TestEvent, TestNode, TestReport};
 
 use crate::{
@@ -8,7 +11,7 @@ use crate::{
     run_tests::Fixture,
     state::{dock::ToolWindowId, scenes::TestScene, test_runs::LastRun, theme::Appearance},
     test_scenes::{RESULTS_FILE, RESULTS_SOURCE},
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 fn arrange(
@@ -268,6 +271,10 @@ fn every_tests_window_scene_arranges_and_paints_in_both_themes(cx: &mut TestAppC
                     "tests-console",
                 ][..],
             ),
+            (
+                TestScene::WindowSearchTelex,
+                &["tests-search", "tests-row-3"][..],
+            ),
         ] {
             let fixture = Fixture::new(cx, true);
             cx.update(|app| app.set_global(ThemeAdapter::new(theme)));
@@ -281,4 +288,244 @@ fn every_tests_window_scene_arranges_and_paints_in_both_themes(cx: &mut TestAppC
             }
         }
     }
+}
+
+fn running_fixture(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, Scope) {
+    let (fixture, owner) = runner_fixture(cx);
+    let scope = Scope::Test {
+        file: fixture.project.join(RESULTS_FILE),
+        names: vec!["pricing".into(), "totals the order".into()],
+    };
+    owner.update(cx, |view, cx| view.run_tests(scope.clone(), cx).unwrap());
+    cx.run_until_parked();
+    (fixture, owner, scope)
+}
+
+#[gpui::test]
+fn rerun_repeats_the_last_request(cx: &mut TestAppContext) {
+    let (fixture, owner, scope) = running_fixture(cx);
+    let another = fixture.project.join("other.js");
+    fs::write(&another, "export {};").unwrap();
+    owner.update(cx, |view, cx| view.open_document(another, cx));
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "tests-rerun");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "other.js");
+        assert_eq!(view.tests.requests.len(), 2);
+        assert_eq!(view.tests.requests[0], view.tests.requests[1]);
+        assert_eq!(view.tests.requests[1].scope, scope);
+    });
+}
+
+#[gpui::test]
+fn rerun_failed_sends_the_failed_leaves(cx: &mut TestAppContext) {
+    let (fixture, owner, _) = running_fixture(cx);
+    let file = fixture.project.join(RESULTS_FILE);
+    let names = vec!["pricing".into(), "rounds fractional tax".into()];
+    owner.update(cx, |view, cx| {
+        let epoch = view
+            .tests
+            .state
+            .begin(view.tests.state.last.clone().unwrap());
+        view.update_test_run(
+            epoch,
+            Ok(TestEvent::Finished {
+                file: file.clone(),
+                test: TestReport {
+                    names: names.clone(),
+                    status: Status::Failed,
+                    line: None,
+                    duration_ms: None,
+                    failures: Vec::new(),
+                },
+            }),
+            cx,
+        );
+        view.stop_tests(cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "tests-rerun-failed");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests.len(), 2);
+        assert_eq!(
+            view.tests.requests[1].scope,
+            Scope::Failed(vec![(file, names)])
+        );
+        assert!(view.tests.state.running);
+    });
+}
+
+#[gpui::test]
+fn rerun_failed_is_disabled_without_failures(cx: &mut TestAppContext) {
+    let (fixture, owner, _) = running_fixture(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "tests-rerun-failed");
+    owner.read_with(&visual, |view, _| {
+        assert!(!view.action_context().tests_have_failures);
+        assert_eq!(view.tests.requests.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn stop_cancels_the_run_and_returns_the_toolbar_to_idle(cx: &mut TestAppContext) {
+    let (fixture, owner, _) = running_fixture(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "tests-stop");
+    owner.read_with(&visual, |view, _| assert!(!view.tests.state.running));
+    click(&mut visual, "tests-rerun");
+    owner.read_with(&visual, |view, _| assert!(view.tests.state.running));
+}
+
+fn mark_search(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn the_tests_search_field_shows_telex_marked_text_and_filters_live(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowResults, cx);
+    click(&mut visual, "tests-search");
+    mark_search(&owner, &mut visual);
+    assert!(visual.debug_bounds("tests-row-3").is_some());
+    assert!(visual.debug_bounds("tests-row-4").is_none());
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let input = view.text_target().unwrap();
+            assert_eq!(input.text(), "tiếng");
+            assert_eq!(input.buffer.serialize(), "");
+            let tree = view.tests.state.visible_rows();
+            assert_eq!(
+                tree.get(&tree.rows()[3].key).unwrap().name,
+                "formats tiếng Việt"
+            );
+            let mark = view
+                .bounds_for_range(0..5, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            let adapter = cx.global::<ThemeAdapter>();
+            let hairline = length(adapter.scales.border.hairline);
+            let underline = Bounds::new(
+                point(mark.origin.x, mark.bottom() - hairline),
+                size(mark.size.width, hairline),
+            );
+            let snapped = Bounds::from_corners(
+                window.pixel_snap_point(underline.origin),
+                window.pixel_snap_point(underline.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|quad| {
+                quad.background == color(adapter.theme.color.text_primary).into()
+                    && quad.bounds == snapped
+            }));
+        })
+    });
+}
+
+#[gpui::test]
+fn enter_while_composing_in_the_tests_search_commits_the_mark_and_does_not_open_a_row(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowResults, cx);
+    click(&mut visual, "tests-row-7");
+    click(&mut visual, "tests-search");
+    mark_search(&owner, &mut visual);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(view.tests_search_focused());
+        assert_eq!(view.tests_panel.search.buffer.serialize(), "tiếng");
+        assert!(view.tests_panel.search.composition().is_none());
+        assert!(view.tests.state.visible_rows().selected().is_some());
+        assert!(view.documents.active().is_none());
+    });
+}
+
+#[gpui::test]
+fn escape_while_composing_in_the_tests_search_cancels_the_mark_and_keeps_the_query(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowResults, cx);
+    click(&mut visual, "tests-search");
+    visual.simulate_input("totals");
+    mark_search(&owner, &mut visual);
+    assert!(visual.debug_bounds("tests-no-matches").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(view.tests_search_focused());
+        assert_eq!(view.tests_panel.search.text(), "totals");
+        assert!(view.tests_panel.search.composition().is_none());
+        let tree = view.tests.state.visible_rows();
+        assert_eq!(
+            tree.get(&tree.rows()[3].key).unwrap().name,
+            "totals the order"
+        );
+    });
+}
+
+#[gpui::test]
+fn paste_and_undo_edit_the_focused_test_search_field(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowResults, cx);
+    click(&mut visual, "tests-search");
+    visual.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("tax".into())));
+    visual.simulate_keystrokes("cmd-v");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.tests_panel.search.text(), "tax")
+    });
+    visual.simulate_keystrokes("cmd-z");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.tests_panel.search.text().is_empty())
+    });
+}
+
+#[gpui::test]
+fn tests_search_ime_bounds_follow_the_painted_field(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowResults, cx);
+    click(&mut visual, "tests-search");
+    mark_search(&owner, &mut visual);
+    let field = visual.debug_bounds("tests-search").unwrap();
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let bounds = view
+                .bounds_for_range(0..5, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            assert!(field.contains(&bounds.origin) && field.contains(&bounds.bottom_right()));
+            assert_eq!(
+                view.character_index_for_point(bounds.bottom_right(), window, cx),
+                Some(5)
+            );
+        })
+    });
+}
+
+#[gpui::test]
+fn typing_in_the_editor_leaves_unfocused_test_search_alone(cx: &mut TestAppContext) {
+    let (fixture, owner, _) = running_fixture(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "tests-search");
+    visual.simulate_input("tax");
+    visual.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    visual.run_until_parked();
+    visual.simulate_input("// source ");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.tests_panel.search.text(), "tax");
+        let doc = view.documents.active().unwrap();
+        assert!(
+            doc.buffer
+                .as_ref()
+                .unwrap()
+                .serialize()
+                .starts_with("// source ")
+        );
+    });
 }

@@ -681,6 +681,7 @@ impl Foundation {
     ) {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
+        self.blur_tests_search();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -1212,6 +1213,9 @@ impl Foundation {
         if self.watch_editor_focused() {
             return self.debug.watch_editor.as_ref().map(|editor| &editor.input);
         }
+        if self.tests_search_focused() {
+            return Some(&self.tests_panel.search);
+        }
         if self.commit_message_focused() {
             return self.commit.model.as_ref().map(|model| &model.message);
         }
@@ -1230,6 +1234,9 @@ impl Foundation {
                 .watch_editor
                 .as_mut()
                 .map(|editor| &mut editor.input);
+        }
+        if self.tests_search_focused() {
+            return Some(&mut self.tests_panel.search);
         }
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
@@ -1649,6 +1656,8 @@ impl Foundation {
         self.debug_action_context(&mut context);
         context.can_quick_evaluate = self.can_quick_evaluate();
         context.can_run_tests_in_file = self.test_run_disabled_reason().is_none();
+        context.tests_can_rerun = self.tests_can_rerun();
+        context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1802,6 +1811,8 @@ impl Render for Foundation {
         };
         let key_context = if self.terminal_focused() {
             "Tempest Dock Terminal"
+        } else if self.tests_search_focused() {
+            "Tempest Dock DockText"
         } else if self.commit_message_focused() {
             "Tempest Dock CommitMessage"
         } else if self.watch_editor_focused() {
@@ -2248,6 +2259,19 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Tests, window, cx);
                 }))
             })
+            .when(ActionId::RerunTests.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RerunTests, _, cx| {
+                    this.rerun_tests(false, cx);
+                }))
+            })
+            .when(
+                ActionId::RerunFailedTests.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::RerunFailedTests, _, cx| {
+                        this.rerun_tests(true, cx);
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

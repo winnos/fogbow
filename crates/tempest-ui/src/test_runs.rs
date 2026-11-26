@@ -15,7 +15,8 @@ use futures::{
 use gpui::{Context, Task};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Runner, RunnerKind, Scope, TestEvent, TestKiller, TestRequest, detect, list_tests_for, run,
+    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestRequest, detect, list_tests_for,
+    run,
 };
 
 use crate::{
@@ -37,6 +38,7 @@ type Exit = Shared<BoxFuture<'static, ()>>;
 pub(crate) struct Host {
     pub(crate) state: TestRuns,
     pub(crate) menu_target: Option<MenuTarget>,
+    pub(crate) last_runner: Option<RunnerKind>,
     documents: HashMap<DocumentId, Discovery>,
     worker: Option<Worker>,
     stopping: Vec<Exit>,
@@ -176,6 +178,28 @@ impl Foundation {
 
     /// Start a scope in the active test file's package.
     pub fn run_tests(&mut self, scope: Scope, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        if self.server_trust() != Some(true) {
+            return Err("Running tests requires a trusted folder");
+        }
+        let runner = self
+            .documents
+            .active()
+            .and_then(|doc| self.test_runner(doc))
+            .filter(|runner| runner.bin.is_some())
+            .ok_or("No installed test runner for the active file")?;
+        let request = LastRun {
+            package_dir: runner.package_dir.clone(),
+            scope,
+        };
+        self.start_test_run(runner.kind, request, cx)
+    }
+
+    fn start_test_run(
+        &mut self,
+        kind: RunnerKind,
+        request: LastRun,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         let trust = self
             .folder_trust
             .as_ref()
@@ -185,20 +209,10 @@ impl Foundation {
             .project_root
             .clone()
             .ok_or("Open a project to run tests")?;
-        let runner = self
-            .documents
-            .active()
-            .and_then(|doc| self.test_runner(doc))
-            .filter(|runner| runner.bin.is_some())
-            .ok_or("No installed test runner for the active file")?;
-        let kind = runner.kind;
         let trust_dir = trust.store().directory().to_owned();
-        let request = LastRun {
-            package_dir: runner.package_dir.clone(),
-            scope,
-        };
         self.stop_tests(cx);
         let epoch = self.tests.state.begin(request.clone());
+        self.tests.last_runner = Some(kind);
         self.tests_panel.open_on_render = true;
         cx.notify();
         #[cfg(test)]
@@ -301,6 +315,41 @@ impl Foundation {
         })
         .detach();
         Ok(())
+    }
+
+    pub(crate) fn tests_can_rerun(&self) -> bool {
+        self.tests.last_runner.is_some()
+            && self.tests.state.last.is_some()
+            && self.server_trust() == Some(true)
+            && !self.project_switch_waiting
+    }
+
+    pub(crate) fn tests_have_failures(&self) -> bool {
+        self.tests
+            .state
+            .tree
+            .files
+            .iter()
+            .any(|file| file.status == Status::Failed)
+    }
+
+    pub(crate) fn rerun_tests(&mut self, failed: bool, cx: &mut Context<Self>) {
+        if !self.tests_can_rerun() {
+            return;
+        }
+        let (Some(kind), Some(mut request)) =
+            (self.tests.last_runner, self.tests.state.last.clone())
+        else {
+            return;
+        };
+        if failed {
+            let tests = self.tests.state.tree.failed();
+            if tests.is_empty() {
+                return;
+            }
+            request.scope = Scope::Failed(tests);
+        }
+        let _ = self.start_test_run(kind, request, cx);
     }
 
     pub fn stop_tests(&mut self, cx: &mut Context<Self>) {

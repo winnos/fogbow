@@ -371,6 +371,8 @@ expanded when recent projects are available.
 | `QuickEvaluate` | Quick Evaluate Expression | `alt-cmd-f8` | Built |
 | `RunTestsInFile` | Run Tests in File | Unbound | Built |
 | `Tests` | Tests | Unbound | Built |
+| `RerunTests` | Rerun Tests | Unbound | Built |
+| `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 
 <!-- /actions -->
 

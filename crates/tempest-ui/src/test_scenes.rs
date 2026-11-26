@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use tempest_test::{
     Failure, Location, RunnerKind, Scope, Status, TestEvent, TestReport, list_tests_for,
 };
@@ -146,6 +146,15 @@ impl Foundation {
                 && self.dock.active == ToolWindowId::Tests
                 && match kind {
                     TestScene::WindowEmpty => self.tests.state.last.is_none(),
+                    TestScene::WindowSearchTelex => {
+                        self.tests_search_focused()
+                            && self
+                                .tests_panel
+                                .search
+                                .composition()
+                                .is_some_and(|mark| mark.text == "tiếng")
+                            && self.tests.state.visible_rows().len() == 4
+                    }
                     TestScene::WindowResults => self.tests.state.rows.len() == 8,
                     TestScene::WindowFailedOutput => {
                         self.tests.state.rows.selected().is_some_and(|key| {
@@ -184,6 +193,7 @@ impl Foundation {
         let file = root.join(RESULTS_FILE);
         let state = &mut self.tests.state;
         if state.last.is_none() {
+            self.tests.last_runner = Some(RunnerKind::Vitest);
             state.expect_listing(&file, 0);
             state.set_listed(
                 &file,
@@ -242,7 +252,10 @@ impl Foundation {
                     names: vec!["pricing".into(), "saves the receipt".into()],
                 },
             );
-            if kind == TestScene::WindowFailedOutput {
+            if matches!(
+                kind,
+                TestScene::WindowFailedOutput | TestScene::WindowSearchTelex
+            ) {
                 state.stop();
             }
             state.flush_rows();
@@ -254,6 +267,10 @@ impl Foundation {
                 "pricing".into(),
                 "rounds fractional tax".into(),
             ]));
+        }
+        if kind == TestScene::WindowSearchTelex && !self.tests_search_focused() {
+            self.focus_tests_search(window, cx);
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
         }
         cx.notify();
     }

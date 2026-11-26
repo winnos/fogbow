@@ -1,16 +1,18 @@
-use std::{ops::Range, path::PathBuf};
+use std::{cell::Cell, ops::Range, path::PathBuf};
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
 use tempest_test::{Location, Status};
 
 use crate::{
-    dock_panels::empty_panel,
+    actions,
+    dock_panels::{empty_panel, header_control},
     document_view::{ConfiguredOpen, read_document},
     foundation::Foundation,
+    popup::{QueryPaint, paint_query},
     state::{
-        dock::ToolWindowId, focus::FocusRegion, label::single_line, navigation,
-        test_runs::format_duration, virtual_tree::Key,
+        dock::ToolWindowId, focus::FocusRegion, label::single_line, line_input::LineInput,
+        measurement::Target, navigation, test_runs::format_duration, virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -19,6 +21,11 @@ pub(crate) struct Panel {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     pub(crate) open_on_render: bool,
+    pub(crate) search: LineInput,
+    search_focus: FocusHandle,
+    search_focused: bool,
+    search_bounds: Cell<Option<Bounds<Pixels>>>,
+    search_scroll: Cell<f32>,
 }
 
 impl Panel {
@@ -27,6 +34,11 @@ impl Panel {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             open_on_render: false,
+            search: LineInput::default(),
+            search_focus: cx.focus_handle(),
+            search_focused: false,
+            search_bounds: Cell::default(),
+            search_scroll: Cell::default(),
         }
     }
 }
@@ -41,17 +53,30 @@ impl Foundation {
         }
         if self.dock.visible && self.dock.active == ToolWindowId::Tests {
             self.tests.state.flush_rows();
+            self.tests.state.filter(&self.tests_panel.search.text());
         }
     }
 
     pub(crate) fn tests_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "tests-window".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(a.scales.space.step_0))
+            .child(self.tests_toolbar(a, cx))
+            .child(self.tests_results_view(a, cx))
+            .into_any_element()
+    }
+
+    fn tests_results_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         if self.tests.state.last.is_none() {
             return empty_panel(ToolWindowId::Tests, a);
         }
         let c = &a.theme.color;
         let s = &a.scales;
         div()
-            .debug_selector(|| "tests-window".into())
+            .debug_selector(|| "tests-results".into())
             .flex()
             .flex_1()
             .min_h(length(s.space.step_0))
@@ -66,18 +91,30 @@ impl Foundation {
                     .w(length(s.metric.tests_tree_width))
                     .border_r(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
-                    .child(
-                        uniform_list(
-                            "tests-list",
-                            self.tests.state.rows.len(),
-                            cx.processor(|view, range: Range<usize>, _, cx| {
-                                range.map(|index| view.test_row(index, cx)).collect()
-                            }),
+                    .when(self.tests.state.visible_rows().is_empty(), |el| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "tests-no-matches".into())
+                                .px(length(s.metric.dock_tab_padding_x))
+                                .py(length(s.space.step_2))
+                                .text_color(color(c.text_muted))
+                                .child("No matching tests"),
                         )
-                        .flex_1()
-                        .min_h(length(s.space.step_0))
-                        .track_scroll(&self.tests_panel.scroll),
-                    )
+                    })
+                    .when(!self.tests.state.visible_rows().is_empty(), |el| {
+                        el.child(
+                            uniform_list(
+                                "tests-list",
+                                self.tests.state.visible_rows().len(),
+                                cx.processor(|view, range: Range<usize>, _, cx| {
+                                    range.map(|index| view.test_row(index, cx)).collect()
+                                }),
+                            )
+                            .flex_1()
+                            .min_h(length(s.space.step_0))
+                            .track_scroll(&self.tests_panel.scroll),
+                        )
+                    })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified()
                             && this.test_tree_key(&event.keystroke.key, window, cx)
@@ -94,7 +131,7 @@ impl Foundation {
         let a = cx.global::<ThemeAdapter>();
         let c = &a.theme.color;
         let s = &a.scales;
-        let tree = &self.tests.state.rows;
+        let tree = self.tests.state.visible_rows();
         let row = &tree.rows()[index];
         let result = tree.get(&row.key).expect("visible result");
         let selected = tree.selected() == Some(&row.key);
@@ -146,7 +183,7 @@ impl Foundation {
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.focus_test_row(&toggle, window, cx);
-                                view.tests.state.rows.toggle(&toggle);
+                                view.tests.state.visible_rows_mut().toggle(&toggle);
                                 cx.stop_propagation();
                             }))
                     }),
@@ -188,12 +225,15 @@ impl Foundation {
 
     fn focus_test_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_region(FocusRegion::Dock, window, cx);
-        self.tests.state.rows.select(Some(key.clone()));
+        self.tests
+            .state
+            .visible_rows_mut()
+            .select(Some(key.clone()));
         window.focus(&self.tests_panel.focus, cx);
     }
 
     fn test_tree_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let tree = &mut self.tests.state.rows;
+        let tree = self.tests.state.visible_rows_mut();
         match key {
             "up" => tree.move_selection(-1),
             "down" => tree.move_selection(1),
@@ -230,7 +270,7 @@ impl Foundation {
         let s = &a.scales;
         let state = &self.tests.state;
         let root = vec!["results".to_owned()];
-        let output = state.output_for(state.rows.selected().unwrap_or(&root));
+        let output = state.output_for(state.visible_rows().selected().unwrap_or(&root));
         let empty =
             output.console.is_empty() && output.failures.is_empty() && state.error.is_none();
         div()
@@ -301,7 +341,7 @@ impl Foundation {
 
     fn open_test_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         let state = &self.tests.state;
-        if let Some(row) = state.rows.get(key)
+        if let Some(row) = state.visible_rows().get(key)
             && let Some(file) = state.file_for(row)
             && let Some(line) = row.line
         {
@@ -315,6 +355,188 @@ impl Foundation {
                 cx,
             );
         }
+    }
+
+    fn tests_toolbar(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let rerun = self.tests_can_rerun();
+        let failed = rerun && self.tests_have_failures();
+        let running = self.tests.state.running;
+        div()
+            .id("tests-toolbar")
+            .debug_selector(|| "tests-toolbar".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(length(s.space.step_2))
+            .px(length(s.metric.dock_tab_padding_x))
+            .h(length(s.metric.debug_toolbar_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .bg(color(c.surface_chrome))
+            .child(
+                header_control("tests-rerun", "Rerun", "icons/refresh-cw.svg", rerun, a).when(
+                    rerun,
+                    |el| {
+                        el.on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(actions::RerunTests), cx);
+                        })
+                    },
+                ),
+            )
+            .child(
+                header_control(
+                    "tests-rerun-failed",
+                    "Rerun Failed",
+                    "icons/circle-x.svg",
+                    failed,
+                    a,
+                )
+                .when(failed, |el| {
+                    el.on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(actions::RerunFailedTests), cx);
+                    })
+                }),
+            )
+            .child(
+                header_control("tests-stop", "Stop", "icons/square.svg", running, a)
+                    .when(running, |el| {
+                        el.on_click(cx.listener(|view, _, _, cx| view.stop_tests(cx)))
+                    }),
+            )
+            .child(self.tests_search_view(a, cx))
+    }
+
+    pub(crate) fn tests_search_focused(&self) -> bool {
+        self.tests_panel.search_focused
+            && self.dock.active == ToolWindowId::Tests
+            && self.dock_focused()
+            && self.clone_dialog.is_none()
+            && !self.project_prompt_open
+    }
+
+    pub(crate) fn focus_tests_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_region(FocusRegion::Dock, window, cx);
+        self.tests_panel.search_focused = true;
+        self.input.line_bounds = self.tests_panel.search_bounds.get();
+        window.focus(&self.tests_panel.search_focus, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.tests_panel.search_focus);
+    }
+
+    pub(crate) fn blur_tests_search(&mut self) {
+        if self.tests_search_focused() {
+            self.commit_composition();
+        }
+        if std::mem::take(&mut self.tests_panel.search_focused) {
+            self.tests_panel.search.composition = None;
+            self.input.line_bounds = None;
+        }
+    }
+
+    fn tests_search_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let owner = cx.entity();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        div()
+            .id("tests-search")
+            .debug_selector(|| "tests-search".into())
+            .track_focus(&self.tests_panel.search_focus)
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.tree_row_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(if self.tests_search_focused() {
+                c.focus_ring
+            } else {
+                c.border_subtle
+            }))
+            .bg(color(c.surface_editor))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let input = owner.update(cx, |view, cx| {
+                            let field = &view.tests_panel;
+                            let text_bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &field.search,
+                                    placeholder: "Filter tests",
+                                    scroll: &field.search_scroll,
+                                    target: Target::LineInput {
+                                        session: 0,
+                                        revision: field.search.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            field.search_bounds.set(Some(text_bounds));
+                            view.tests_search_focused().then(|| {
+                                view.input.line_bounds = Some(text_bounds);
+                                field.search_focus.clone()
+                            })
+                        });
+                        if let Some(focus) = input {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner.clone()),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    if !view.tests_search_focused() {
+                        view.focus_tests_search(window, cx);
+                    }
+                    view.commit_composition();
+                    if let Some(index) = view.character_index_for_point(event.position, window, cx)
+                    {
+                        let input = &mut view.tests_panel.search;
+                        let byte = input.buffer.utf16_offset_to_byte(index);
+                        input.select_pointer(byte, event.modifiers.shift, event.click_count);
+                    }
+                    view.reset_caret(cx);
+                    window.notify_text_input_changed(&view.tests_panel.search_focus);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.tests_search_focused() && view.tests_search_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    fn tests_search_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let marked = self.tests_panel.search.composition().is_some();
+        match event.keystroke.key.as_str() {
+            "enter" if marked => self.commit_composition(),
+            "escape" if marked => self.clear_composition(),
+            "enter" | "escape" => {
+                self.focus_region(FocusRegion::Dock, window, cx);
+                window.focus(&self.tests_panel.focus, cx);
+            }
+            _ if event.keystroke.modifiers.platform => return false,
+            _ => return self.line_input_key(event, cx),
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.tests_panel.search_focus);
+        true
     }
 
     fn open_test_location(

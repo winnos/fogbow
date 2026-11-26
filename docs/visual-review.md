@@ -1042,6 +1042,7 @@ Approve, Fix or pending-user.
 | `tests-window-results` | pending-manager | pending-manager | The tree shows pass, fail, skip and running glyphs with aligned durations. |
 | `tests-window-failed-output` | pending-manager | pending-manager | The selected failure shows its message, source link and console lines. |
 | `tests-window-empty` | pending-manager | pending-manager | The Tests tab shows “No test results”. |
+| `tests-window-search-telex` | pending-manager | pending-manager | The search field shows the Telex mark “tiếng” and the matching test path. |
 
 ### M5 bar sheet
 
@@ -1064,3 +1065,4 @@ Approve, Fix or pending-user.
 | Open Evaluate with ⌥F8. Compose “tiếng” and check the candidate position. Press Enter to commit, then Enter to evaluate. Try Escape during composition and click back into the source editor. | pending-user |
 | While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |
 | Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |
+| Compose “tiếng” in Tests search and check the candidate position and live matches. Press Enter to commit the mark and Escape on a new mark to restore the previous query. Test paste and return to the editor. | pending-user |

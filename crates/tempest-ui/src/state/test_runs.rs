@@ -75,6 +75,8 @@ pub struct TestRuns {
     file_output: HashMap<PathBuf, Vec<u8>>,
     invocation_files: Vec<PathBuf>,
     jest_all: bool,
+    query: String,
+    filtered_rows: Option<VirtualTree<ResultRow>>,
 }
 
 impl TestRuns {
@@ -256,6 +258,49 @@ impl TestRuns {
         if !std::mem::take(&mut self.rows_dirty) {
             return;
         }
+        let (roots, branches) = self.result_nodes("");
+        self.rows.set_roots(roots);
+        for key in branches.difference(&self.known_branches) {
+            self.rows.toggle(key);
+        }
+        self.known_branches = branches;
+        self.rows.prune();
+        self.refresh_filter();
+    }
+
+    pub fn filter(&mut self, query: &str) {
+        let query = query.to_lowercase();
+        if self.query != query {
+            self.query = query;
+            self.refresh_filter();
+        }
+    }
+
+    pub fn visible_rows(&self) -> &VirtualTree<ResultRow> {
+        self.filtered_rows.as_ref().unwrap_or(&self.rows)
+    }
+
+    pub fn visible_rows_mut(&mut self) -> &mut VirtualTree<ResultRow> {
+        self.filtered_rows.as_mut().unwrap_or(&mut self.rows)
+    }
+
+    fn refresh_filter(&mut self) {
+        if self.query.is_empty() {
+            self.filtered_rows = None;
+            return;
+        }
+        let previous = self.visible_rows().selected().cloned();
+        let (roots, branches) = self.result_nodes(&self.query);
+        let mut filtered = VirtualTree::default();
+        filtered.set_roots(roots);
+        for key in &branches {
+            filtered.toggle(key);
+        }
+        filtered.select(previous);
+        self.filtered_rows = Some(filtered);
+    }
+
+    fn result_nodes(&self, query: &str) -> (Vec<Node<ResultRow>>, BTreeSet<Key>) {
         let mut branches = BTreeSet::new();
         let mut key = vec!["results".into()];
         let children = self
@@ -263,26 +308,26 @@ impl TestRuns {
             .files
             .iter()
             .enumerate()
-            .map(|(index, file)| {
+            .filter_map(|(index, file)| {
                 let part = file.path.to_string_lossy().into_owned();
                 key.push(part.clone());
                 let mut indices = vec![index];
                 let children =
-                    result_children(&file.children, &mut indices, &mut key, &mut branches);
+                    result_children(&file.children, &mut indices, &mut key, &mut branches, query);
                 if !children.is_empty() {
                     branches.insert(key.clone());
                 }
                 key.pop();
-                Node {
+                let name = file
+                    .path
+                    .file_name()
+                    .unwrap_or(file.path.as_os_str())
+                    .to_string_lossy();
+                (!children.is_empty() || name_matches(&name, query)).then(|| Node {
                     part,
                     value: ResultRow {
                         kind: RowKind::File,
-                        name: file
-                            .path
-                            .file_name()
-                            .unwrap_or(file.path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned(),
+                        name: name.into_owned(),
                         status: file.status,
                         duration_ms: None,
                         line: Some(1),
@@ -290,42 +335,43 @@ impl TestRuns {
                     },
                     expandable: !children.is_empty(),
                     children: Some(children),
-                }
+                })
             })
             .collect::<Vec<_>>();
         if !children.is_empty() {
             branches.insert(key);
         }
-        self.rows.set_roots(vec![Node {
-            part: "results".into(),
-            value: ResultRow {
-                kind: RowKind::Root,
-                name: "Test results".into(),
-                status: if self.running {
-                    Status::Running
-                } else {
-                    [
-                        Status::Failed,
-                        Status::Passed,
-                        Status::Skipped,
-                        Status::Todo,
-                    ]
-                    .into_iter()
-                    .find(|status| self.tree.files.iter().any(|file| file.status == *status))
-                    .unwrap_or(Status::Unknown)
-                },
-                duration_ms: None,
-                line: None,
-                indices: Vec::new(),
-            },
-            expandable: !children.is_empty(),
-            children: Some(children),
-        }]);
-        for key in branches.difference(&self.known_branches) {
-            self.rows.toggle(key);
+        if children.is_empty() && !name_matches("Test results", query) {
+            return (Vec::new(), branches);
         }
-        self.known_branches = branches;
-        self.rows.prune();
+        (
+            vec![Node {
+                part: "results".into(),
+                value: ResultRow {
+                    kind: RowKind::Root,
+                    name: "Test results".into(),
+                    status: if self.running {
+                        Status::Running
+                    } else {
+                        [
+                            Status::Failed,
+                            Status::Passed,
+                            Status::Skipped,
+                            Status::Todo,
+                        ]
+                        .into_iter()
+                        .find(|status| self.tree.files.iter().any(|file| file.status == *status))
+                        .unwrap_or(Status::Unknown)
+                    },
+                    duration_ms: None,
+                    line: None,
+                    indices: Vec::new(),
+                },
+                expandable: !children.is_empty(),
+                children: Some(children),
+            }],
+            branches,
+        )
     }
 
     pub fn file_for(&self, row: &ResultRow) -> Option<&Path> {
@@ -334,7 +380,7 @@ impl TestRuns {
     }
 
     pub fn output_for(&self, key: &Key) -> OutputView {
-        let Some(row) = self.rows.get(key) else {
+        let Some(row) = self.visible_rows().get(key) else {
             return OutputView::default();
         };
         if row.kind == RowKind::Root {
@@ -389,11 +435,12 @@ fn result_children(
     indices: &mut Vec<usize>,
     key: &mut Key,
     branches: &mut BTreeSet<Key>,
+    query: &str,
 ) -> Vec<Node<ResultRow>> {
     nodes
         .iter()
         .enumerate()
-        .map(|(index, node)| {
+        .filter_map(|(index, node)| {
             indices.push(index);
             let kind = match node.kind {
                 NodeKind::Suite => RowKind::Suite,
@@ -401,11 +448,11 @@ fn result_children(
             };
             let part = node.name.clone();
             key.push(part.clone());
-            let children = result_children(&node.children, indices, key, branches);
+            let children = result_children(&node.children, indices, key, branches, query);
             if !children.is_empty() {
                 branches.insert(key.clone());
             }
-            let row = Node {
+            let row = (!children.is_empty() || name_matches(&node.name, query)).then(|| Node {
                 part,
                 value: ResultRow {
                     kind,
@@ -417,12 +464,16 @@ fn result_children(
                 },
                 expandable: !children.is_empty(),
                 children: Some(children),
-            };
+            });
             indices.pop();
             key.pop();
             row
         })
         .collect()
+}
+
+fn name_matches(name: &str, query: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query)
 }
 
 pub fn package_dir_for(file: &Path, root: &Path) -> Option<PathBuf> {
@@ -859,5 +910,45 @@ mod tests {
         assert!(!state.rows.rows().iter().any(|row| row.key == leaf));
         state.rows.toggle(&suite);
         assert!(state.rows.rows().iter().any(|row| row.key == leaf));
+    }
+
+    #[test]
+    fn search_keeps_matches_and_their_ancestors_case_insensitively() {
+        let mut state = listed(SOURCE);
+        state.flush_rows();
+        let suite = result_key(&["math"]);
+        state.rows.toggle(&suite);
+        state.filter("SuBtRaCtS");
+        let keys = state
+            .visible_rows()
+            .rows()
+            .iter()
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                names(&["results"]),
+                result_key(&[]),
+                suite.clone(),
+                result_key(&["math", "nested"]),
+                result_key(&["math", "nested", "subtracts"]),
+            ]
+        );
+        state.filter("no such test");
+        assert!(state.visible_rows().is_empty());
+        state.filter("");
+        assert!(!state.rows.expanded().contains(&suite));
+    }
+
+    #[test]
+    fn an_empty_query_shows_every_row() {
+        let mut state = listed(SOURCE);
+        state.flush_rows();
+        let count = state.rows.len();
+        state.filter("ADD");
+        assert!(state.visible_rows().len() < count);
+        state.filter("");
+        assert_eq!(state.visible_rows().len(), count);
     }
 }

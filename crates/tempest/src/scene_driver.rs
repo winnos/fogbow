@@ -1179,6 +1179,7 @@ mod tests {
             ("tests-window-results", TestScene::WindowResults),
             ("tests-window-failed-output", TestScene::WindowFailedOutput),
             ("tests-window-empty", TestScene::WindowEmpty),
+            ("tests-window-search-telex", TestScene::WindowSearchTelex),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

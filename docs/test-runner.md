@@ -347,3 +347,11 @@ The root and file rows show the run's output. A Vitest test shows its own
 console lines and failures. A Jest test shows its failures and the output of
 the invocation that selected its file. When Jest runs all files in one
 invocation, each selected test shows that run's output.
+
+### Rerun and search
+
+**Rerun** repeats the last request, even with a different editor tab active.
+**Rerun Failed** selects the failed results. **Stop** cancels the active run.
+The search field filters names as you type and keeps the ancestors of every
+match. Enter commits marked text while a composition is active. Escape
+cancels the mark and keeps the previous query.

@@ -182,6 +182,8 @@ macro_rules! action_table {
             QuickEvaluate, "QuickEvaluate", "Quick Evaluate Expression", None, key("f8", ALT | CMD), 5, Some(quick_evaluate), true;
             RunTestsInFile, "RunTestsInFile", "Run Tests in File", None, None, 5, Some(tests_in_file), true;
             Tests, "Tests", "Tests", None, None, 5, Some(always), true;
+            RerunTests, "RerunTests", "Rerun Tests", None, None, 5, Some(tests_rerun), true;
+            RerunFailedTests, "RerunFailedTests", "Rerun Failed Tests", None, None, 5, Some(tests_rerun_failed), true;
         }
     };
 }

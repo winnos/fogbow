@@ -845,6 +845,24 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([RunTestsInFile]).collect(),
         ),
+        (
+            ActionContext {
+                tests_can_rerun: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RerunTests]).collect(),
+        ),
+        (
+            ActionContext {
+                tests_can_rerun: true,
+                tests_have_failures: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([RerunTests, RerunFailedTests])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -902,6 +920,8 @@ fn enabled_rule_table() {
             EvaluateExpression,
             QuickEvaluate,
             RunTestsInFile,
+            RerunTests,
+            RerunFailedTests,
         ]))
         .copied()
         .collect()
@@ -1166,6 +1186,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         QuickEvaluate,
         RunTestsInFile,
         Tests,
+        RerunTests,
+        RerunFailedTests,
     ]
     .into_iter()
     .collect();
