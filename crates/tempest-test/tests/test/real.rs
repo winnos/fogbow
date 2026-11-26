@@ -1574,6 +1574,74 @@ fn vitest_run_all_fills_the_tree() {
     with_fixture(VITEST, "vitest_run_all_fills_the_tree", check_run_all);
 }
 
+fn completed_console_case(fixture: &Prepared) -> (TestTree, Vec<TestEvent>) {
+    let mut tree = TestTree::new();
+    let file = fixture.math();
+    let events = fixture.run(Scope::File(file.clone()), &mut tree);
+    let test = report(&events, 1).files[0]
+        .tests
+        .iter()
+        .find(|test| test.names == [EXTRA_TEST])
+        .unwrap();
+    assert!(test.duration_ms.is_some(), "{test:?}");
+    assert!(events.iter().any(
+        |event| matches!(event, TestEvent::Finished { file: path, test }
+        if *path == file && test.names == [EXTRA_TEST] && test.duration_ms.is_some())
+    ));
+    let leaf = node(&tree, &file, &[EXTRA_TEST]);
+    assert_eq!(leaf.status, Status::Passed);
+    assert_eq!(leaf.duration_ms, test.duration_ms);
+    (tree, events)
+}
+
+#[test]
+fn vitest_reports_durations_and_per_test_console() {
+    with_fixture(
+        VITEST,
+        "vitest_reports_durations_and_per_test_console",
+        |fixture, _| {
+            let (tree, events) = completed_console_case(fixture);
+            let file = fixture.math();
+            assert!(events.iter().any(|event| matches!(event, TestEvent::TestOutput { file: path, names, stderr: false, text }
+                if *path == file && names == &[EXTRA_TEST] && text.contains("hello from test"))));
+            assert!(
+                node(&tree, &file, &[EXTRA_TEST])
+                    .output
+                    .iter()
+                    .any(|text| text.contains("hello from test"))
+            );
+            assert!(node(&tree, &file, PASS).output.is_empty());
+        },
+    );
+}
+
+#[test]
+fn jest_reports_durations_and_no_per_test_console() {
+    with_fixture(
+        JEST,
+        "jest_reports_durations_and_no_per_test_console",
+        |fixture, _| {
+            let (tree, events) = completed_console_case(fixture);
+            assert!(
+                node(&tree, &fixture.math(), &[EXTRA_TEST])
+                    .output
+                    .is_empty()
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, TestEvent::TestOutput { .. }))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, TestEvent::Output { bytes, .. }
+                if String::from_utf8_lossy(bytes).contains("hello from test")))
+            );
+        },
+    );
+}
+
 #[test]
 fn jest_run_one_file_reports_only_that_file() {
     with_fixture(
@@ -2362,9 +2430,10 @@ fn check_coverage_run(fixture: &Prepared, sample: Sample) {
             .iter()
             .all(|file| file.path.starts_with(&fixture.root))
     );
-    regular.files.sort_by(|a, b| a.path.cmp(&b.path));
-    covered.files.sort_by(|a, b| a.path.cmp(&b.path));
-    assert_eq!(covered, regular);
+    assert_eq!(
+        without_elapsed_times(covered.clone()),
+        without_elapsed_times(regular)
+    );
     assert_eq!(paths_under(&fixture.root), before);
 
     if matches!(sample.kind, RunnerKind::Jest | RunnerKind::Vitest) {
@@ -2378,6 +2447,21 @@ fn check_coverage_run(fixture: &Prepared, sample: Sample) {
         assert!(run_coverage(&rerun).complete, "{rerun:?}");
         assert_eq!(paths_under(&fixture.root), before);
     }
+}
+
+fn without_elapsed_times(mut tree: TestTree) -> TestTree {
+    fn clear_durations(nodes: &mut [TreeNode]) {
+        for node in nodes {
+            node.duration_ms = None;
+            clear_durations(&mut node.children);
+        }
+    }
+    // Coverage and normal runs execute separately and record independent timings.
+    tree.files.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in &mut tree.files {
+        clear_durations(&mut file.children);
+    }
+    tree
 }
 
 #[test]

@@ -51,6 +51,20 @@ fn parses_the_vitest_shape() {
 }
 
 #[test]
+fn parse_report_reads_assertion_durations() {
+    let jest = JEST.replacen(
+        r#""status":"passed","location""#,
+        r#""status":"passed","duration":0,"location""#,
+        1,
+    );
+    for (source, duration) in [(&*jest, 0), (VITEST, 1)] {
+        let report = parse_report(source.as_bytes()).unwrap();
+        assert_eq!(report.files[0].tests[0].duration_ms, Some(duration));
+        assert_eq!(report.files[0].tests[1].duration_ms, None);
+    }
+}
+
+#[test]
 fn maps_pending_and_skipped_to_skipped() {
     for source in [JEST, VITEST] {
         let report = parse_report(source.as_bytes()).unwrap();

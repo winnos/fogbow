@@ -58,7 +58,9 @@ pub struct TreeNode {
     pub dynamic: bool,
     pub status: Status,
     pub line: Option<u32>,
+    pub duration_ms: Option<u64>,
     pub failures: Vec<Failure>,
+    pub output: Vec<String>,
     pub children: Vec<TreeNode>,
 }
 
@@ -97,6 +99,12 @@ pub enum TestEvent {
         stderr: bool,
         bytes: Vec<u8>,
     },
+    TestOutput {
+        file: PathBuf,
+        names: Vec<String>,
+        stderr: bool,
+        text: String,
+    },
     Coverage(Coverage),
     Completed {
         report: Option<Report>,
@@ -123,6 +131,8 @@ impl TestTree {
                 let file = self.file_mut(file);
                 if let Some(node) = ensure_chain(&mut file.children, names) {
                     node.status = Status::Running;
+                    node.duration_ms = None;
+                    node.output.clear();
                 }
                 file.derive_status();
             }
@@ -130,6 +140,13 @@ impl TestTree {
                 let file = self.file_mut(file);
                 apply_test(&mut file.children, test);
                 file.derive_status();
+            }
+            TestEvent::TestOutput {
+                file, names, text, ..
+            } => {
+                if let Some(node) = ensure_chain(&mut self.file_mut(file).children, names) {
+                    node.output.push(text.clone());
+                }
             }
             TestEvent::FileFinished {
                 file,
@@ -170,7 +187,7 @@ impl TestTree {
                             for test in &entry.tests {
                                 apply_test(&mut children, test);
                             }
-                            restore_listing(&mut children, &file.children);
+                            restore_listing(&mut children, &mut file.children);
                             file.children = children;
                         }
                         file.derive_status();
@@ -231,7 +248,9 @@ impl TreeNode {
             dynamic: false,
             status: Status::Unknown,
             line: None,
+            duration_ms: None,
             failures: Vec::new(),
+            output: Vec::new(),
             children: Vec::new(),
         }
     }
@@ -310,18 +329,23 @@ fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport) {
         node.status = test.status;
         node.failures.clone_from(&test.failures);
         node.line = node.line.or(test.line);
+        if test.duration_ms.is_some() {
+            node.duration_ms = test.duration_ms;
+        }
     }
 }
 
-fn restore_listing(nodes: &mut [TreeNode], old: &[TreeNode]) {
+fn restore_listing(nodes: &mut [TreeNode], old: &mut [TreeNode]) {
     for node in nodes {
         if let Some(previous) = old
-            .iter()
+            .iter_mut()
             .find(|previous| previous.kind == node.kind && previous.name == node.name)
         {
             node.line = node.line.or(previous.line);
             node.dynamic = previous.dynamic;
-            restore_listing(&mut node.children, &previous.children);
+            node.duration_ms = node.duration_ms.or(previous.duration_ms);
+            node.output = std::mem::take(&mut previous.output);
+            restore_listing(&mut node.children, &mut previous.children);
         }
     }
 }
@@ -338,7 +362,9 @@ fn clear_running(nodes: &mut [TreeNode]) {
 fn reset_results(nodes: &mut [TreeNode]) {
     for node in nodes {
         node.status = Status::Unknown;
+        node.duration_ms = None;
         node.failures.clear();
+        node.output.clear();
         reset_results(&mut node.children);
     }
 }

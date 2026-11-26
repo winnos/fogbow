@@ -1071,7 +1071,7 @@ fn normalize_event(
     normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
 ) -> bool {
     match event {
-        TestEvent::Started { file, names } => {
+        TestEvent::Started { file, names } | TestEvent::TestOutput { file, names, .. } => {
             normalize_path(file) && invocation.includes(file, names)
         }
         TestEvent::Finished { file, test } => {

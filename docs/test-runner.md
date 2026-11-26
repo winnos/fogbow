@@ -132,11 +132,22 @@ and `complete` is false.
 Ordinary stdout and stderr are delivered as output events.
 [Execution implementation](../crates/tempest-test/src/run.rs)
 
+Jest and Vitest supply optional per-test durations in their streamed
+results and final JSON reports. Tempest rounds them to whole milliseconds
+and exposes them as `duration_ms` on the report and result tree.
+Vitest's `onUserConsoleLog` hook attributes console output to individual
+tests by task id. Tempest streams it as `TestOutput` with a stdout or
+stderr flag and keeps the text on the test node, including after the
+final report arrives. Starting that test again clears its prior output.
+
 With the Tempest reporter, non-verbose Jest buffers the test console messages
 and supplies them at the end of each file. Tempest writes those messages to
 stderr. In verbose mode, which Jest can select automatically for a single
 test file, Jest writes the messages to stderr directly. Tempest leaves the
 buffer alone in that mode, so each message is printed once.
+For a selected Jest test, the available details are its failure messages
+and locations plus the file invocation's stdout and stderr. An all-files
+invocation supplies the run's stdout and stderr as the fallback.
 
 The Mocha reporter turns per-test hook failures into test results and
 suite-level hook failures into file failures. Playwright forwards test
@@ -230,8 +241,6 @@ result incomplete while valid records are retained. [Coverage implementation](..
 - A scanned `.each` template or computed name needs a file run to resolve
   concrete names before a single test can be selected.
 - Jest's `it.skip` results appear in the final report only.
-- Vitest's Tempest and JSON reporters leave test `console.log` messages
-  unforwarded.
 - Duplicate full name chains share a leaf, and Jest's space-joined names can be ambiguous. Jest's `-t` is case-insensitive, so extra matches can affect the exit code even when their results are filtered out.
 - Mocha appends the selected file to the configured `spec` list. Extra
   tests can make the invocation slower or change its exit code. Mocha's
