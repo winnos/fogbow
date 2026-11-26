@@ -369,6 +369,9 @@ impl Foundation {
                 }
             }
             ActionId::Undo | ActionId::Redo => {
+                if self.workspace_history_action(id, cx) {
+                    return;
+                }
                 if let Some(doc) = self
                     .documents
                     .active

@@ -10,6 +10,15 @@ use gpui::Context;
 use std::path::PathBuf;
 use tempest_text::{Change, Selection, SelectionSet, Transaction};
 
+enum SaveKind {
+    Manual,
+    Hunk(crate::hunk_popup::WriteRequest),
+    Refactor(
+        crate::state::refactor::SaveRequest,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    ),
+}
+
 fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> {
     if doc.read_only_reason.is_some() || !doc.valid_utf8 || !doc.mode.language_features_enabled() {
         return None;
@@ -111,6 +120,10 @@ pub(crate) fn read_document(
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.project_switch_waiting {
+            return;
+        }
+        if self.refactor_path_busy(&path) {
+            self.refactor_busy_notice(cx);
             return;
         }
         if self.rename_destination_reserved(&path) {
@@ -226,6 +239,14 @@ impl Foundation {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
     }
     pub fn close_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .get(id)
+            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
+        {
+            self.refactor_busy_notice(cx);
+            return;
+        }
         self.navigation.invalidate();
         self.commit_composition();
         if self.dialog.is_some() {
@@ -249,6 +270,9 @@ impl Foundation {
     }
     pub(crate) fn respond_dialog(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
+            return;
+        }
+        if self.respond_refactor_dialog(choice, cx) {
             return;
         }
         if self.respond_hunk_dialog(choice, cx) {
@@ -314,7 +338,15 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.save_document_snapshot(id, close, force, None, cx)
+        if self
+            .documents
+            .get(id)
+            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
+        {
+            self.refactor_busy_notice(cx);
+            return false;
+        }
+        self.save_document_snapshot(id, close, force, SaveKind::Manual, cx)
     }
     pub(crate) fn start_hunk_save(
         &mut self,
@@ -322,14 +354,29 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         self.break_edit_run();
-        self.save_document_snapshot(request.document, false, false, Some(request), cx)
+        self.save_document_snapshot(request.document, false, false, SaveKind::Hunk(request), cx)
+    }
+    pub(crate) fn save_refactor_document(
+        &mut self,
+        request: crate::state::refactor::SaveRequest,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (reply, saved) = tokio::sync::oneshot::channel();
+        self.save_document_snapshot(
+            request.id,
+            false,
+            false,
+            SaveKind::Refactor(request, reply),
+            cx,
+        );
+        saved
     }
     fn save_document_snapshot(
         &mut self,
         id: DocumentId,
         close: bool,
         force: bool,
-        hunk: Option<crate::hunk_popup::WriteRequest>,
+        kind: SaveKind,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.refuse_merge_save(id, cx) {
@@ -343,7 +390,14 @@ impl Foundation {
         if doc.is_diff() || doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
-        if hunk.as_ref().is_some_and(|request| !request.matches(doc)) {
+        if matches!(&kind, SaveKind::Hunk(request) if !request.matches(doc)) {
+            return false;
+        }
+        if let SaveKind::Refactor(request, _) = &kind
+            && (doc.history.version() != request.history_version
+                || doc.key().is_none_or(|key| key.path() != request.path())
+                || self.rename_conflicts.contains(&id))
+        {
             return false;
         }
         if !force && self.rename_conflicts.contains(&id) {
@@ -351,7 +405,7 @@ impl Foundation {
             cx.notify();
             return true;
         }
-        let records = if hunk.is_none()
+        let records = if matches!(kind, SaveKind::Manual)
             && let Some(cleanup) = save_cleanup(doc)
         {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
@@ -376,6 +430,28 @@ impl Foundation {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
+        let hunk = match kind {
+            SaveKind::Refactor(request, reply) => {
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { request.write(disk, &buffer) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let result = this.documents.complete_save(id, version, result);
+                        if result.is_ok() {
+                            this.language_server_saved(id, cx);
+                        }
+                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return true;
+            }
+            SaveKind::Hunk(request) => Some(request),
+            SaveKind::Manual => None,
+        };
         let batch_save = self.save_batch.is_some();
         let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
             if dialog.document == Some(id) {
@@ -478,6 +554,7 @@ impl Foundation {
         }
     }
     pub(crate) fn replace_dialog(&mut self, dialog: Option<Dialog>) {
+        self.refactor.dismiss_prompt();
         if self.close_targets.take().is_some() {
             self.pending_project = None;
         }

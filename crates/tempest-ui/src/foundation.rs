@@ -211,6 +211,8 @@ pub struct Foundation {
     pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
     pub(crate) commit: crate::commit_panel::Host,
     pub(crate) cloned_project: Option<PathBuf>,
+    pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
+    pub(crate) refactor: crate::refactor::RefactorState,
 }
 
 impl Foundation {
@@ -381,6 +383,8 @@ impl Foundation {
             clone_dialog: None,
             commit: Default::default(),
             cloned_project: None,
+            workspace_history: Default::default(),
+            refactor: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -396,7 +400,7 @@ impl Foundation {
             {
                 return false;
             }
-            let _ = weak.update(cx, |this, cx| this.request_quit(cx));
+            let _ = weak.update(cx, |this, cx| this.quit_when_refactor_idle(cx));
             false
         });
         shell.show_shell(cx);
@@ -1619,6 +1623,7 @@ impl Foundation {
             crate::state::find::line_action_context(&mut context, self.text_target());
         }
         context.commit_focus = self.commit_stage_context();
+        self.refactor_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1889,7 +1894,9 @@ impl Render for Foundation {
                 },
             )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
+                el.on_action(
+                    cx.listener(|this, _: &actions::Quit, _, cx| this.quit_when_refactor_idle(cx)),
+                )
             })
             .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
@@ -1907,9 +1914,9 @@ impl Render for Foundation {
                 }))
             })
             .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &actions::CloseWindow, _, cx| this.request_quit(cx)),
-                )
+                el.on_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
+                    this.quit_when_refactor_idle(cx)
+                }))
             })
             .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| {
@@ -2032,7 +2039,7 @@ impl Render for Foundation {
                 self.project.is_some() && ActionId::NewFile.spec().enabled(&context, true),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::NewFile, window, cx| {
-                        this.run_menu_action(ActionId::NewFile, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::NewFile, window, cx)
                     }))
                 },
             )
@@ -2046,13 +2053,13 @@ impl Render for Foundation {
                         this.run_menu_action(ActionId::New, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::NewFolder, window, cx| {
-                        this.run_menu_action(ActionId::NewFolder, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::NewFolder, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::Rename, window, cx| {
-                        this.run_menu_action(ActionId::Rename, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::Rename, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::MoveToTrash, window, cx| {
-                        this.run_menu_action(ActionId::MoveToTrash, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::MoveToTrash, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::Expand, window, cx| {
                         this.run_menu_action(ActionId::Expand, window, cx)

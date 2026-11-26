@@ -96,3 +96,4 @@ pub mod clone_dialog;
 
 pub mod commit;
 pub mod refactor;
+pub mod refactor_scenes;

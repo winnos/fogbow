@@ -1018,3 +1018,24 @@ Approve, Fix or pending-user.
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
 | Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |
+
+## M3 refactoring and intentions review
+
+| Scene | Surface |
+|---|---|
+| `refactor-conflicts` | Refactoring conflicts with two affected paths and Refactor Anyway |
+| `refactor-undo-conflict` | Workspace undo conflict with the affected path and Undo Others |
+
+### Refactoring visual checks
+
+| Surface | Check in Squall Dark and Squall Light | Result |
+|---|---|---|
+| Refactoring conflicts | Both paths and reasons are legible. The buttons stay visible and Cancel has focus initially. | pending-manager |
+| Workspace undo conflict | The edited path and the Undo Others label are legible. The focus ring moves between the two choices. | pending-manager |
+
+### Refactoring live input checklist
+
+| Live input or observation | Result |
+|---|---|
+| Apply a language-server edit across an open file and unopened files. Press ⌘Z once and confirm every file is restored, then press ⇧⌘Z and confirm the changes return on disk. | pending-user |
+| Open a conflict prompt. Press Escape to cancel, then reopen it and use Tab and Enter to confirm the selected choice. | pending-user |

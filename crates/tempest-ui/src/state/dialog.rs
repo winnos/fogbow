@@ -19,6 +19,9 @@ pub enum Choice {
     UpdateProject,
     ResolveConflicts,
     OpenCloned,
+    RefactorAnyway,
+    ReplayRefactor,
+    ReplayRefactorOthers,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -251,7 +254,11 @@ impl Dialog {
                 Choice::DontTrust
             } else if self.is_repository_trust() {
                 Choice::DontTrustRepository
-            } else if self.document.is_some() || self.is_unsaved() || self.is_branch_delete() {
+            } else if self.has_refactor_choice()
+                || self.document.is_some()
+                || self.is_unsaved()
+                || self.is_branch_delete()
+            {
                 Choice::Cancel
             } else {
                 Choice::Ok
@@ -266,6 +273,7 @@ impl Dialog {
                 || self.has_sync_action()
                 || self.is_clone_result()
                 || self.is_mark_resolved()
+                || self.has_refactor_choice()
             {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
@@ -319,6 +327,54 @@ impl Dialog {
         self.buttons
             .last()
             .is_some_and(|button| button.choice == Choice::OpenCloned)
+    }
+}
+
+impl Dialog {
+    pub fn refactor_conflicts(body: String) -> Self {
+        Self::refactor_choice(
+            "Refactoring conflicts".into(),
+            body,
+            Choice::RefactorAnyway,
+            "Refactor Anyway",
+        )
+    }
+
+    pub fn refactor_history(
+        title: String,
+        action: &'static str,
+        conflicts: Option<String>,
+    ) -> Self {
+        match conflicts {
+            Some(body) => Self::refactor_choice(title, body, Choice::ReplayRefactorOthers, action),
+            None => Self::refactor_choice(title, String::new(), Choice::ReplayRefactor, action),
+        }
+    }
+
+    fn refactor_choice(title: String, body: String, choice: Choice, button: &'static str) -> Self {
+        let mut dialog = Self::notice(title, body);
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Cancel",
+                primary: false,
+            },
+            Button {
+                choice,
+                title: button,
+                primary: true,
+            },
+        ];
+        dialog
+    }
+
+    pub(crate) fn has_refactor_choice(&self) -> bool {
+        self.buttons.last().is_some_and(|button| {
+            matches!(
+                button.choice,
+                Choice::RefactorAnyway | Choice::ReplayRefactor | Choice::ReplayRefactorOthers
+            )
+        })
     }
 }
 #[cfg(test)]

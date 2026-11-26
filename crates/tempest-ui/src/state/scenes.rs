@@ -72,6 +72,7 @@ pub enum Step {
     RunDevServer,
     Services,
     Git(GitScene),
+    Refactor(super::refactor_scenes::RefactorScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -1173,6 +1174,24 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
+    },
+    Scene {
+        name: "refactor-conflicts",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::Conflicts),
+        ],
+    },
+    Scene {
+        name: "refactor-undo-conflict",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::UndoConflict),
+        ],
     },
 ];
 

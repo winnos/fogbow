@@ -128,6 +128,8 @@ pub struct ActionContext {
     pub git_busy: bool,
     pub clone_dialog_text: bool,
     pub commit_focus: bool,
+    pub workspace_can_undo: bool,
+    pub workspace_can_redo: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -257,10 +259,10 @@ fn cut(c: &ActionContext) -> bool {
     writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
-    (writable(c) || c.git_merge_view) && c.can_undo
+    c.workspace_can_undo || (writable(c) || c.git_merge_view) && c.can_undo
 }
 fn redo(c: &ActionContext) -> bool {
-    (writable(c) || c.git_merge_view) && c.can_redo
+    c.workspace_can_redo || (writable(c) || c.git_merge_view) && c.can_redo
 }
 fn back(c: &ActionContext) -> bool {
     c.can_go_back
