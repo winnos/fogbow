@@ -311,7 +311,7 @@ impl EntityInputHandler for Foundation {
             return;
         }
         let now = self.input_now();
-        if self.text_target().is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
         let had_composition = self.input_composition().is_some();
@@ -405,7 +405,7 @@ impl EntityInputHandler for Foundation {
         if !self.accepts_text_input(window, cx) {
             return;
         }
-        if self.text_target().is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
         let Some(composition) = self.replacement(range, text, selected) else {

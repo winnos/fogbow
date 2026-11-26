@@ -93,3 +93,5 @@ pub mod merge;
 pub mod vcs;
 
 pub mod clone_dialog;
+
+pub mod commit;

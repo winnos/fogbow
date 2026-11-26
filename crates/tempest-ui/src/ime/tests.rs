@@ -804,3 +804,29 @@ fn skipped_eof_caret_preserves_an_adjacent_fitting_mirror(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+fn multiline_line_input_accepts_native_replacement_and_marked_newlines(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    open_line_input(&owner, &mut v);
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.text_target_mut().unwrap().multiline = true;
+            view.replace_text_in_range(None, "first\n", window, cx);
+            view.replace_and_mark_text_in_range(None, "tiếng\nđây", None, window, cx);
+            let input = view.text_target().unwrap();
+            assert_eq!(input.buffer.serialize(), "first\n");
+            assert_eq!(input.text(), "first\ntiếng\nđây");
+            assert_eq!(view.marked_text_range(window, cx), Some(6..15));
+            view.unmark_text(window, cx);
+            assert_eq!(view.marked_text_range(window, cx), None);
+            assert_eq!(
+                view.text_target().unwrap().buffer.serialize(),
+                "first\ntiếng\nđây"
+            );
+            // The shared input callbacks are exercised before the single-line view paints.
+            view.close_line_input(cx);
+        })
+    });
+    assert_eq!(state(&owner, &v).0, "original");
+}
