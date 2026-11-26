@@ -1246,6 +1246,7 @@ pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>)
                     replacement.push('…');
                 }
                 Occurrence {
+                    unresolved_usage: None,
                     range: item.range,
                     line: item.line,
                     column: item.column,

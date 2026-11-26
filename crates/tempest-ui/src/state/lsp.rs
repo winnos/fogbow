@@ -55,6 +55,14 @@ pub struct DefinitionTarget {
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
 }
+#[derive(Clone, Debug)]
+pub struct UsageTarget {
+    pub key: DocumentKey,
+    pub range: tempest_lsp::sync::Range,
+    pub encoding: Encoding,
+}
+
+pub const USAGE_LIMIT: usize = 20_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -379,6 +387,9 @@ pub enum Query {
     WorkspaceSymbols {
         text: String,
     },
+    References {
+        byte: usize,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -417,6 +428,10 @@ pub enum Answer {
     WorkspaceSymbols {
         rows: Vec<SymbolTarget>,
         truncated: bool,
+    },
+    References {
+        targets: Vec<UsageTarget>,
+        capped: bool,
     },
     Stale,
 }
@@ -832,7 +847,7 @@ async fn run(
     server.shutdown().await;
 }
 
-fn byte_range(
+pub(crate) fn byte_range(
     buffer: &Buffer,
     encoding: Encoding,
     range: tempest_lsp::sync::Range,
@@ -849,7 +864,7 @@ thread_local! {
     static RANGE_SCALARS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn byte_ranges(
+pub(crate) fn byte_ranges(
     buffer: &Buffer,
     encoding: Encoding,
     ranges: &[tempest_lsp::sync::Range],
@@ -1066,6 +1081,27 @@ async fn request_at_version(
             }
         }
         Query::WorkspaceSymbols { .. } => unreachable!(),
+        Query::References { byte } => {
+            let mut keys = HashMap::new();
+            let mut targets = tempest_lsp::references::request(connection, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(|target| {
+                    let key = keys
+                        .entry(target.uri)
+                        .or_insert_with_key(|uri| uri_to_key(uri).ok());
+                    Some(UsageTarget {
+                        key: key.as_ref()?.clone(),
+                        range: target.range,
+                        encoding,
+                    })
+                })
+                .take(USAGE_LIMIT + 1)
+                .collect::<Vec<_>>();
+            let capped = targets.len() > USAGE_LIMIT;
+            targets.truncate(USAGE_LIMIT);
+            Answer::References { targets, capped }
+        }
     })
 }
 

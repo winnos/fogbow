@@ -532,7 +532,7 @@ fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixtur
     fixture.environment.log = None;
     let command = fixture.server.clone();
     let capabilities = if capable {
-        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}})
+        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true})
     } else {
         serde_json::json!({})
     };
@@ -540,7 +540,7 @@ fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixtur
     std::fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
     let source = std::fs::read_to_string(&command).unwrap()
         .replace("result=dict(capabilities={})", &format!("result=dict(capabilities=json.loads({:?}))", capabilities.to_string()))
-        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
+        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition','textDocument/references'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
     std::fs::write(command, source).unwrap();
     fixture
 }
@@ -700,6 +700,80 @@ fn two_server_exits_end_in_a_terminal_stop() {
 
 fn protocol_range(start: usize, end: usize) -> serde_json::Value {
     serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
+}
+
+#[test]
+fn references_are_sent_at_the_caret_and_keep_their_ranges_and_files() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let target = fixture.root.join("target.ts");
+        std::fs::write(&target, "let value = 1;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&target).unwrap();
+        let range = protocol_range(4, 9);
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::json!([{"uri":uri,"range":range}]).to_string(),
+        )
+        .unwrap();
+        let (session, key, generation) = open_request_session(&fixture, "ếvalue").await;
+        let Answer::References { targets, capped } = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::References { byte: 3 },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected references");
+        };
+        assert!(!capped);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key, DocumentKey::new(target).unwrap());
+        assert_eq!(serde_json::to_value(targets[0].range).unwrap(), range);
+        session.shutdown().await;
+        let messages = fixture.messages();
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "textDocument/references")
+            .unwrap();
+        assert_eq!(
+            request["params"]["position"],
+            serde_json::json!({"line":0,"character":1})
+        );
+        assert_eq!(request["params"]["context"]["includeDeclaration"], false);
+    });
+}
+
+#[test]
+fn references_for_an_old_version_or_an_unsupported_server_send_no_request() {
+    runtime().block_on(async {
+        for capable in [true, false] {
+            let fixture = request_fixture(capable, Some(serde_json::json!([])));
+            let (session, key, generation) = open_request_session(&fixture, "value").await;
+            let version = if capable { 6 } else { 7 };
+            let answer = query(
+                &session,
+                Some(key),
+                version,
+                generation,
+                Query::References { byte: 0 },
+            )
+            .await;
+            if capable {
+                assert!(matches!(answer, Ok(Answer::Stale)));
+            } else {
+                assert!(matches!(answer, Err(tempest_lsp::rpc::Error::Unsupported)));
+            }
+            session.shutdown().await;
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|m| m["method"] == "textDocument/references")
+            );
+        }
+    });
 }
 
 #[test]

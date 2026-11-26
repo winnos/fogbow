@@ -646,6 +646,7 @@ impl FileNode {
     }
 }
 
+#[derive(Clone)]
 pub struct Occurrence {
     pub range: Range<usize>,
     pub line: usize,
@@ -657,6 +658,11 @@ pub struct Occurrence {
     pub truncated: bool,
     pub kind: Option<UsageKind>,
     pub anchor: Anchor,
+    /// The range is only a row identifier when the source could not be read.
+    pub unresolved_usage: Option<(
+        tempest_lsp::lifecycle::Encoding,
+        tempest_lsp::sync::Position,
+    )>,
 }
 
 impl Occurrence {
@@ -1082,6 +1088,7 @@ mod tests {
             occurrences: positions
                 .iter()
                 .map(|&(byte, line_hash)| Occurrence {
+                    unresolved_usage: None,
                     range: byte..byte + 1,
                     line: byte / 4,
                     column: byte % 4,
