@@ -868,7 +868,7 @@ impl RowStyle {
                 .right
                 .map(|line| data.right.line(line))
                 .unwrap_or_else(|| line_text(&data.left, row.left));
-            self.unified_row(grid, row, text, x, None)
+            self.unified_row(grid, row, text, x, None, None)
         }
     }
 
@@ -890,6 +890,7 @@ impl RowStyle {
             text,
             Pixels::ZERO,
             staging,
+            Some(index),
         )
     }
 
@@ -930,6 +931,7 @@ impl RowStyle {
         text: &str,
         x: Pixels,
         staging: Option<Staging>,
+        preview_index: Option<usize>,
     ) -> AnyElement {
         let changed = row.kind != RowKind::Context;
         grid.when(changed, |el| {
@@ -964,7 +966,12 @@ impl RowStyle {
             changed,
             if row.kind == RowKind::Added { " +" } else { "" },
         ))
-        .child(self.text(text, x, "diff-unified-text"))
+        .child(
+            self.text(text, x, "diff-unified-text")
+                .when_some(preview_index, |el, index| {
+                    el.debug_selector(move || format!("commit-preview-text-{index}"))
+                }),
+        )
         .into_any_element()
     }
 }

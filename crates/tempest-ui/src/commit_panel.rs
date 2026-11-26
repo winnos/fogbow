@@ -1524,7 +1524,8 @@ impl Foundation {
             (hunk.old_start + hunk.old_lines).max(hunk.new_start + hunk.new_lines) as usize
         });
         let style = crate::diff_view::RowStyle::new(longest, a, cx);
-        let ready = preview.can_stage_hunks() && !model.busy;
+        let can_stage = preview.can_stage_hunks();
+        let ready = can_stage && !model.busy;
         let cursor = focused.then_some(self.commit.preview_cursor);
         let lines: Vec<_> = (0..preview.rows.len())
             .map(|hunk| model.selected_lines(hunk))
@@ -1561,7 +1562,7 @@ impl Foundation {
                                     hunk_data.new_lines,
                                     String::from_utf8_lossy(&hunk_data.section)
                                 );
-                                let controls = preview.can_stage_hunks().then(|| {
+                                let controls = can_stage.then(|| {
                                     let owner = owner.clone();
                                     let staged_lines = lines[hunk].clone();
                                     let whole = button(
@@ -1637,22 +1638,25 @@ impl Foundation {
                             }
                             PreviewItem::Line { line, .. } => {
                                 let row = &preview.rows[hunk][line];
-                                let stage = (preview.can_stage_hunks()
-                                    && row.row.kind != RowKind::Context)
-                                    .then(|| {
+                                let stage = can_stage.then(|| {
+                                    let control = if row.row.kind == RowKind::Context {
+                                        div()
+                                            .w(length(a.scales.metric.commit_checkbox_size))
+                                            .into_any_element()
+                                    } else {
                                         let state = if lines[hunk].contains(&line) {
                                             Check::On
                                         } else {
                                             Check::Off
                                         };
-                                        crate::diff_view::Staging::Line(
-                                            checkbox("commit-line-checkbox", state, ready, a)
-                                                .debug_selector(move || {
-                                                    format!("commit-line-{hunk}-{line}")
-                                                })
-                                                .into_any_element(),
-                                        )
-                                    });
+                                        checkbox("commit-line-checkbox", state, ready, a)
+                                            .debug_selector(move || {
+                                                format!("commit-line-{hunk}-{line}")
+                                            })
+                                            .into_any_element()
+                                    };
+                                    crate::diff_view::Staging::Line(control)
+                                });
                                 style.preview_row(
                                     index,
                                     row.row,

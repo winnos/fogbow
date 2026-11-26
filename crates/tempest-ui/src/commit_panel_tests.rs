@@ -772,6 +772,22 @@ fn selecting_a_file_previews_its_git_hunks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn preview_context_and_changed_lines_share_one_text_column(cx: &mut TestAppContext) {
+    let (fixture, _, _) = two_hunks();
+    let mut work = Workbench::open(cx, fixture);
+    work.select_file(Group::Unstaged, FILE);
+    let positions = [
+        "commit-preview-text-1",
+        "commit-preview-text-2",
+        "commit-preview-text-3",
+        "commit-preview-text-4",
+    ]
+    .map(|selector| work.visual.debug_bounds(selector).unwrap().left());
+    // The first hunk starts with context, then a removal and an addition, then more context.
+    assert_eq!(positions, [positions[0]; 4]);
+}
+
+#[gpui::test]
 fn stage_hunk_moves_one_hunk_to_the_index(cx: &mut TestAppContext) {
     let (fixture, first, both) = two_hunks();
     let mut work = Workbench::open(cx, fixture);
