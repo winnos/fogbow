@@ -1044,6 +1044,8 @@ Approve, Fix or pending-user.
 | `tests-window-empty` | pending-manager | pending-manager | The Tests tab shows “No test results”. |
 | `tests-window-search-telex` | pending-manager | pending-manager | The search field shows the Telex mark “tiếng” and the matching test path. |
 | `tests-subject-chooser` | pending-manager | pending-manager | The chooser shows the matched test and spec paths with the first row selected. |
+| `tests-gutter-menu-debug` | pending-manager | pending-manager | The gutter menu highlights Debug directly below Run. |
+| `debug-test-paused` | pending-manager | pending-manager | The Debug dock shows a child test frame and the editor highlights the verified breakpoint. |
 
 ### M5 bar sheet
 

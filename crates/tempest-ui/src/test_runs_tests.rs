@@ -171,8 +171,18 @@ fn wait_for_worker(
     }
 }
 
-fn real_runner_case(cx: &mut TestAppContext, kind: RunnerKind, lock: &Mutex<()>, name: &str) {
-    let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+pub(crate) fn fixture_slot(kind: RunnerKind) -> &'static Mutex<()> {
+    match kind {
+        RunnerKind::Jest => &JEST_FIXTURE,
+        RunnerKind::Vitest => &VITEST_FIXTURE,
+        _ => unreachable!("real UI fixtures cover Jest and Vitest"),
+    }
+}
+
+fn real_runner_case(cx: &mut TestAppContext, kind: RunnerKind, name: &str) {
+    let _guard = fixture_slot(kind)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let runner = kind.name();
     let prepared = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")
@@ -268,7 +278,6 @@ fn real_vitest_gutter_run_reports_statuses_and_durations(cx: &mut TestAppContext
     real_runner_case(
         cx,
         RunnerKind::Vitest,
-        &VITEST_FIXTURE,
         "real_vitest_gutter_run_reports_statuses_and_durations",
     );
 }
@@ -278,7 +287,6 @@ fn real_jest_gutter_run_reports_statuses_and_durations(cx: &mut TestAppContext) 
     real_runner_case(
         cx,
         RunnerKind::Jest,
-        &JEST_FIXTURE,
         "real_jest_gutter_run_reports_statuses_and_durations",
     );
 }
@@ -437,7 +445,12 @@ fn the_run_menu_keeps_tests_that_share_a_line_reachable_after_horizontal_scroll(
         let menu = &view.menu.as_ref().unwrap().state.levels[0].rows;
         assert_eq!(
             menu.iter().map(|row| row.title()).collect::<Vec<_>>(),
-            ["Run 'first'", "Run 'second'"]
+            [
+                "Run 'first'",
+                "Run 'second'",
+                "Debug 'first'",
+                "Debug 'second'"
+            ]
         );
     });
     visual.simulate_keystrokes("down down enter");
@@ -554,4 +567,142 @@ fn quitting_kills_a_running_test_run(cx: &mut TestAppContext) {
     let (_fixture, _view, process) = live_test_run(cx);
     cx.quit();
     assert!(!process.alive());
+}
+
+fn debug_gutter_menu(
+    fixture: &Fixture,
+    view: &Entity<Foundation>,
+    row: usize,
+    cx: &mut TestAppContext,
+) -> VisualTestContext {
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.update(|window, app| view.update(app, |view, cx| view.focus_editor(window, cx)));
+    let icon = crate::run_lane_tests::paint(&mut visual).icons[&row]
+        .2
+        .center();
+    crate::git_gutter_tests::click(&mut visual, icon);
+    visual.run_until_parked();
+    visual
+}
+
+#[gpui::test]
+fn the_gutter_menu_offers_debug_after_run(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let view = open(&fixture, &example(&fixture), cx);
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let level = &view.menu.as_ref().unwrap().state.levels[0];
+        let rows = level
+            .rows
+            .iter()
+            .map(|row| (row.title(), row.enabled))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [("Run 'adds'", true), ("Debug 'adds'", true)]);
+    });
+}
+
+#[gpui::test]
+fn choosing_debug_launches_the_runner_entry_with_the_name_filter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture);
+    let view = open(&fixture, &file, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(
+                fixture.project.join("node_modules/jest/cli.js")
+            )
+        );
+        assert_eq!(request.cwd, fixture.project);
+        assert_eq!(
+            request.args,
+            [
+                "--runTestsByPath",
+                file.to_str().unwrap(),
+                "-t",
+                "^math adds$",
+                "-i",
+                "--testTimeout=86400000",
+            ]
+        );
+        assert!(view.tests.state.last.is_none());
+        assert!(view.tests.requests.is_empty());
+    });
+}
+
+#[gpui::test]
+fn debugging_a_describe_passes_its_descendant_leaves(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = fixture.project.join("example.test.js");
+    fs::write(&file, "describe('math', () => {\n  test('adds', () => {});\n  describe('nested', () => {\n    test('subtracts', () => {});\n  });\n});\n").unwrap();
+    let view = open(&fixture, &file, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 0, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            &request.args[2..4],
+            ["-t", "^(math adds|math nested subtracts)$"]
+        );
+    });
+}
+
+#[gpui::test]
+fn debugging_a_describe_with_a_dynamic_descendant_uses_the_whole_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = fixture.project.join("example.test.js");
+    fs::write(
+        &file,
+        "const name = 'adds';\ndescribe('math', () => {\n  test(name, () => {});\n});\n",
+    )
+    .unwrap();
+    let view = open(&fixture, &file, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.args,
+            [
+                "--runTestsByPath",
+                file.to_str().unwrap(),
+                "-i",
+                "--testTimeout=86400000"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn debug_is_disabled_with_a_reason_when_the_runner_entry_is_missing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    install_stub_runner(&fixture, "#!/bin/sh\nexit 0\n");
+    let view = open(&fixture, &example(&fixture), cx);
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows[0].enabled);
+        assert!(!rows[1].enabled);
+        assert_eq!(
+            view.tooltips.content_for("menu-0-1").unwrap().lines(),
+            ["The runner entry is missing or the runner is outside the project"]
+        );
+        assert!(view.debug_commands().is_empty());
+    });
 }

@@ -27,6 +27,10 @@ pub(crate) fn build(kind: DebugScene) -> io::Result<(tempfile::TempDir, PathBuf)
             "server.js",
             "function start() {\n  const port = 3000;\n  const config = { host: 'localhost', retries: 3 };\n  console.log(`Listening on ${config.host}:${port}`);\n  return port;\n}\n\nstart();\n",
         ),
+        DebugScene::TestPaused => (
+            tempest_ui::test_scenes::DEBUG_TEST_FILE,
+            tempest_ui::test_scenes::DEBUG_TEST_SOURCE,
+        ),
     };
     fs::write(root.join(name), source)?;
     Ok((temporary, root.canonicalize()?))

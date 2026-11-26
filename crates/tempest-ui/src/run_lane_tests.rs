@@ -179,9 +179,11 @@ fn a_press_on_the_run_icon_opens_the_run_menu_and_nothing_else(cx: &mut TestAppC
     owner.read_with(&visual, |view, _| {
         assert!(view.tests.menu_target.is_some());
         let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].title(), "Run 'checkout'");
         assert!(!rows[0].enabled);
+        assert_eq!(rows[1].title(), "Debug 'checkout'");
+        assert!(!rows[1].enabled);
         assert!(view.hunk_popup.is_none());
         let doc = view.documents.active().unwrap();
         assert!(doc.folds.iter().next().is_none() && doc.breakpoints.rows().is_empty());
@@ -319,9 +321,16 @@ fn a_non_test_file_has_no_run_lane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut TestAppContext) {
     for appearance in [Appearance::Dark, Appearance::Light] {
-        for kind in [TestScene::GutterIcons, TestScene::GutterMenu] {
+        for kind in [
+            TestScene::GutterIcons,
+            TestScene::GutterMenu,
+            TestScene::GutterMenuDebug,
+        ] {
             let fixture = Fixture::new(cx, true);
             fs::write(fixture.project.join(GUTTER_FILE), GUTTER_SOURCE).unwrap();
+            if kind == TestScene::GutterMenuDebug {
+                crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+            }
             cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
             let owner = fixture.view(cx);
             let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
@@ -357,6 +366,13 @@ fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut Te
                     let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
                     assert_eq!(row.title(), "Run 'checkout'");
                     assert!(row.enabled);
+                }),
+                TestScene::GutterMenuDebug => owner.read_with(&visual, |view, _| {
+                    let level = &view.menu.as_ref().unwrap().state.levels[0];
+                    assert_eq!(level.rows[0].title(), "Run 'checkout'");
+                    assert_eq!(level.rows[1].title(), "Debug 'checkout'");
+                    assert!(level.rows[1].enabled);
+                    assert_eq!(level.highlighted, Some(1));
                 }),
                 _ => unreachable!("only gutter scenes are arranged here"),
             }

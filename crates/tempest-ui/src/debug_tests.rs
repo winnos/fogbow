@@ -943,9 +943,18 @@ fn debug_window_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
             (DebugScene::WindowPaused, "debug-frame-1"),
             (DebugScene::Console, "debug-console"),
             (DebugScene::WindowEmpty, "dock-empty"),
+            (DebugScene::TestPaused, "debug-frame-1"),
         ] {
             let fixture = node_fixture(cx, true);
-            fs::write(fixture.project.join("server.js"), DEBUGGEE).unwrap();
+            let (file, source) = if kind == DebugScene::TestPaused {
+                (
+                    crate::test_scenes::DEBUG_TEST_FILE,
+                    crate::test_scenes::DEBUG_TEST_SOURCE,
+                )
+            } else {
+                ("server.js", DEBUGGEE)
+            };
+            fs::write(fixture.project.join(file), source).unwrap();
             cx.update(|app| app.set_global(ThemeAdapter::new(theme)));
             let view = fixture.view(cx);
             let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
@@ -967,6 +976,9 @@ fn debug_window_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
                 visual.debug_bounds(selector).is_some(),
                 "{kind:?} {selector}"
             );
+            if kind == DebugScene::TestPaused {
+                assert!(band(&mut visual).is_some());
+            }
         }
     }
 }
@@ -1232,4 +1244,193 @@ fn a_stop_in_a_child_session_highlights_its_line(cx: &mut TestAppContext) {
     view.read_with(&visual, |view, _| {
         assert_eq!(view.paused_row(view.documents.active().unwrap()), Some(1));
     });
+}
+
+fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str) {
+    use std::{path::Path, time::Instant};
+    use tempest_dap::{LaunchConfig, LaunchTarget, Session, protocol::SourceBreakpoint};
+    use tempest_project::TrustStore;
+    use tempest_test::{Status, debug_command, detect, parse_report};
+
+    let _slot = crate::test_runs_tests::fixture_slot(kind)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let runner_name = kind.name();
+    let prepared = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(format!("{runner_name}-sample"));
+    if !prepared
+        .join("node_modules/.bin")
+        .join(runner_name)
+        .is_file()
+    {
+        eprintln!("skipped: {name}: run fixtures/{runner_name}-sample/prepare.sh");
+        return;
+    }
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
+    if tempest_process::find_executable(OsStr::new("node"), &path_env).is_none() {
+        eprintln!("skipped: {name}: node is not on PATH");
+        return;
+    }
+    let app_support = std::env::home_dir()
+        .map(|home| home.join("Library/Application Support/Tempest"))
+        .unwrap_or_default();
+    let adapter_env = std::env::var_os(JS_DEBUG_ENV);
+    let adapter = match tempest_dap::locate(None, adapter_env.as_deref(), &app_support) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            eprintln!("skipped: {name}: {error}");
+            return;
+        }
+    };
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    // The debugger confines its program to the trusted project. Copy runner dependencies
+    // so the entry resolves there and Vitest writes any caches into the temp project.
+    assert!(
+        std::process::Command::new("/bin/cp")
+            .arg("-R")
+            .arg(prepared.join("node_modules"))
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::copy(prepared.join("package.json"), root.join("package.json")).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src/math.test.js");
+    fs::copy(prepared.join("src/math.test.js"), &file).unwrap();
+    let line = fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .position(|line| line.contains("expect(1 + 2).toBe(3);"))
+        .map(|row| u32::try_from(row + 1).unwrap())
+        .unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    let runner = detect(&root, &root).unwrap().unwrap();
+    assert_eq!(runner.kind, kind);
+    let chain = ["math", "add", "adds two numbers"].map(str::to_owned);
+    let (entry, args) = debug_command(&root, &runner, &file, &[chain.to_vec()]).unwrap();
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect::<Vec<_>>();
+    let report_path = support.path().join("jest-result.json");
+    if kind == tempest_test::RunnerKind::Jest {
+        // js-debug captures console calls by default. Persist Jest's test verdict here.
+        args.extend([
+            "--json".into(),
+            format!("--outputFile={}", report_path.display()),
+        ]);
+    }
+
+    let (session, events) = Session::launch(
+        &adapter,
+        LaunchConfig {
+            project_root: &root,
+            target: LaunchTarget::Program(&entry),
+            args: &args,
+            cwd: &runner.package_dir,
+            stop_on_entry: false,
+            path_env: &path_env,
+            breakpoints: vec![(
+                file.clone(),
+                vec![SourceBreakpoint {
+                    line,
+                    condition: None,
+                    log_message: None,
+                }],
+            )],
+        },
+        &trust,
+    )
+    .unwrap();
+
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + WORKER_TIMEOUT;
+    let mut stopped = false;
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| panic!("{name}: {error}; events: {seen:#?}"));
+        seen.push(event.clone());
+        match event {
+            SessionEvent::Stopped {
+                session: id,
+                thread_id: Some(thread),
+                reason,
+                ..
+            } if reason == "breakpoint" => {
+                if kind == tempest_test::RunnerKind::Vitest {
+                    assert!(seen.iter().any(|event| {
+                        matches!(event, SessionEvent::ChildStarted { session, .. } if *session == id)
+                    }), "{seen:#?}");
+                }
+                let frames = session
+                    .stack_trace(id, thread)
+                    .wait(WORKER_TIMEOUT)
+                    .unwrap_or_else(|error| panic!("{name}: {error}; events: {seen:#?}"));
+                let frame = frames.first().expect("breakpoint frame");
+                assert_eq!(frame.line, line, "{frame:?}; events: {seen:#?}");
+                assert_eq!(
+                    frame
+                        .source
+                        .as_ref()
+                        .and_then(|source| source.path.as_deref()),
+                    file.to_str(),
+                    "{frame:?}; events: {seen:#?}",
+                );
+                stopped = true;
+                eprintln!("{name}: {id:?} stopped at src/math.test.js:{line}");
+                session.continue_(id, thread).wait(WORKER_TIMEOUT).unwrap();
+            }
+            SessionEvent::Ended { reason } => {
+                assert!(
+                    stopped,
+                    "{name}: session ended before breakpoint; events: {seen:#?}"
+                );
+                assert_eq!(reason, EndReason::Terminated, "{seen:#?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    if kind == tempest_test::RunnerKind::Jest {
+        let bytes = fs::read(&report_path)
+            .unwrap_or_else(|error| panic!("{name}: no Jest result: {error}; events: {seen:#?}"));
+        let report = parse_report(&bytes).unwrap();
+        let [result] = report.files.as_slice() else {
+            panic!("{name}: expected exactly one file; result: {report:#?}");
+        };
+        assert_eq!(result.path, file);
+        assert!(!result.failed, "{report:#?}");
+        let passed = result
+            .tests
+            .iter()
+            .filter(|test| test.status == Status::Passed);
+        assert_eq!(
+            passed.map(|test| test.names.as_slice()).collect::<Vec<_>>(),
+            [chain.as_slice()]
+        );
+        eprintln!("{name}: Jest reported the selected test passed after resume");
+    }
+}
+
+#[test]
+fn real_jest_debug_stops_inside_a_test() {
+    real_runner_debug_stops(
+        tempest_test::RunnerKind::Jest,
+        "real_jest_debug_stops_inside_a_test",
+    );
+}
+
+#[test]
+fn real_vitest_debug_stops_inside_a_test() {
+    real_runner_debug_stops(
+        tempest_test::RunnerKind::Vitest,
+        "real_vitest_debug_stops_inside_a_test",
+    );
 }

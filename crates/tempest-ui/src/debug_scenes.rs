@@ -40,7 +40,8 @@ impl Foundation {
             | DebugScene::Evaluate
             | DebugScene::EvaluateTelex
             | DebugScene::QuickEvaluate
-            | DebugScene::HoverValue => {
+            | DebugScene::HoverValue
+            | DebugScene::TestPaused => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -113,7 +114,13 @@ impl Foundation {
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
         }
-        let path = root.join("server.js");
+        let test_paused = kind == DebugScene::TestPaused;
+        let filename = if test_paused {
+            crate::test_scenes::DEBUG_TEST_FILE
+        } else {
+            "server.js"
+        };
+        let path = root.join(filename);
         let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
             self.open_document(path, cx);
             return;
@@ -122,6 +129,9 @@ impl Foundation {
             return;
         }
         let paused_line = kind == DebugScene::PausedLine;
+        if test_paused && doc.breakpoints.at(2).is_none() {
+            self.toggle_breakpoint_at(2, cx);
+        }
         if paused_line {
             self.focus_editor(window, cx);
             for row in [1, 2] {
@@ -146,7 +156,12 @@ impl Foundation {
         };
         if kind != DebugScene::WindowEmpty && !self.debug.controller.live() {
             self.debug.controller.launch(LaunchRequest {
-                name: "Development server".into(),
+                name: if test_paused {
+                    "rounds fractional tax"
+                } else {
+                    "Development server"
+                }
+                .into(),
                 root: root.to_owned(),
                 target: LaunchKind::Program(path.clone()),
                 args: Vec::new(),
@@ -154,17 +169,39 @@ impl Foundation {
                 breakpoints: self.breakpoint_sources(),
             });
             let launch = self.debug.controller.launch_id();
+            let paused_session = if test_paused {
+                let child = SessionId(1);
+                self.update_debug(
+                    Update {
+                        launch,
+                        payload: Payload::Event(SessionEvent::ChildStarted {
+                            session: child,
+                            parent: SessionId::ROOT,
+                            name: "Jest".into(),
+                        }),
+                    },
+                    cx,
+                );
+                child
+            } else {
+                SessionId::ROOT
+            };
             for payload in [
                 Payload::Reply(DebugReply::Started),
                 Payload::Event(SessionEvent::Output {
                     session: SessionId::ROOT,
                     category: OutputCategory::Stdout,
-                    text: "Listening on :3000\nGET /health 200\n".into(),
+                    text: if test_paused {
+                        "Jest: rounds fractional tax\n"
+                    } else {
+                        "Listening on :3000\nGET /health 200\n"
+                    }
+                    .into(),
                     source: None,
                     line: None,
                 }),
                 Payload::Event(SessionEvent::Stopped {
-                    session: SessionId::ROOT,
+                    session: paused_session,
                     thread_id: Some(1),
                     reason: "breakpoint".into(),
                     description: None,
@@ -174,21 +211,27 @@ impl Foundation {
             ] {
                 self.update_debug(Update { launch, payload }, cx);
             }
-            if paused_line {
-                let breakpoints = [(2, false), (3, true)]
-                    .map(|(line, verified)| Breakpoint {
+            if paused_line || test_paused {
+                let locations: &[(u32, bool)] = if test_paused {
+                    &[(3, true)]
+                } else {
+                    &[(2, false), (3, true)]
+                };
+                let breakpoints = locations
+                    .iter()
+                    .map(|&(line, verified)| Breakpoint {
                         id: Some(i64::from(line)),
                         verified,
                         message: None,
                         source: None,
                         line: Some(line),
                     })
-                    .to_vec();
+                    .collect();
                 self.update_debug(
                     Update {
                         launch,
                         payload: Payload::Event(SessionEvent::Breakpoints {
-                            session: SessionId::ROOT,
+                            session: paused_session,
                             source: path.clone(),
                             breakpoints,
                         }),
@@ -220,10 +263,15 @@ impl Foundation {
                 );
             }
             let source = Source {
-                name: Some("server.js".into()),
+                name: Some(filename.into()),
                 path: Some(path.display().to_string()),
             };
-            let frames = [("start", 3), ("<module>", 7)]
+            let frames = if test_paused {
+                [("rounds fractional tax", 3), ("<module>", 1)]
+            } else {
+                [("start", 3), ("<module>", 7)]
+            };
+            let frames = frames
                 .into_iter()
                 .enumerate()
                 .map(|(index, (name, line))| StackFrame {
@@ -545,6 +593,14 @@ impl Foundation {
             DebugScene::QuickEvaluate | DebugScene::HoverValue => self
                 .visible_value_hover()
                 .is_some_and(|result| !result.tree.is_empty()),
+            DebugScene::TestPaused => {
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && self.documents.active().is_some_and(|doc| {
+                        doc.name() == crate::test_scenes::DEBUG_TEST_FILE
+                            && self.paused_row(doc) == Some(2)
+                            && self.debug.controller.verified(&doc.path, 0) == Some(true)
+                    })
+            }
         }
     }
 

@@ -125,6 +125,7 @@ pub enum DebugScene {
     EvaluateTelex,
     QuickEvaluate,
     HoverValue,
+    TestPaused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub enum TestScene {
     WindowEmpty,
     WindowSearchTelex,
     SubjectChooser,
+    GutterMenuDebug,
 }
 
 #[derive(Debug)]
@@ -1329,6 +1331,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Tests(TestScene::SubjectChooser)],
     },
+    Scene {
+        name: "tests-gutter-menu-debug",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)],
+    },
+    Scene {
+        name: "debug-test-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1547,5 +1561,17 @@ mod tests {
         let scene = find("perf-test-tree").unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn single_test_debug_scenes_are_registered() {
+        assert_eq!(
+            find("tests-gutter-menu-debug").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)],
+        );
+        assert_eq!(
+            find("debug-test-paused").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
+        );
     }
 }

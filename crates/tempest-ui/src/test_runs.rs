@@ -12,16 +12,17 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{BoxFuture, Either, Shared, select},
 };
-use gpui::{Context, Task};
+use gpui::{Context, Task, Window};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestRequest, detect, list_tests_for,
-    run,
+    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestRequest, debug_command, detect,
+    list_tests_for, run,
 };
 
 use crate::{
     foundation::Foundation,
     state::{
+        debug::{LaunchKind, LaunchRequest},
         documents::{Document, DocumentId},
         label::single_line,
         menu::Row,
@@ -456,7 +457,7 @@ impl Foundation {
         if tests.is_empty() {
             return;
         }
-        let rows = tests
+        let mut rows: Vec<_> = tests
             .iter()
             .enumerate()
             .map(|(index, test)| {
@@ -467,6 +468,14 @@ impl Foundation {
                 row
             })
             .collect();
+        let reason = self.test_debug_disabled_reason(key.path(), None);
+        rows.extend(tests.iter().enumerate().map(|(index, test)| {
+            let name = single_line(test.chain.last().expect("listed test name"));
+            let mut row = Row::choice(format!("Debug '{name}'"), tests.len() + index);
+            row.enabled = reason.is_none();
+            row.disabled_reason = reason;
+            row
+        }));
         let target = MenuTarget {
             document: doc.id,
             version: doc.version,
@@ -478,13 +487,23 @@ impl Foundation {
         self.tests.menu_target = Some(target);
     }
 
-    pub(crate) fn pick_test_run_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn pick_test_run_menu(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(target) = self.tests.menu_target.take() else {
             return;
         };
         self.clear_menu(cx);
-        if self.test_run_disabled_reason().is_none()
-            && let Some(doc) = self.documents.active()
+        let debug = index >= target.chains.len();
+        let index = if debug {
+            index - target.chains.len()
+        } else {
+            index
+        };
+        if let Some(doc) = self.documents.active()
             && doc.id == target.document
             && doc.version == target.version
             && let Some(key) = doc.key()
@@ -496,8 +515,98 @@ impl Foundation {
                 .iter()
                 .any(|test| test.chain == *chain)
         {
-            let scope = self.tests.state.scope_for(key.path(), chain);
-            let _ = self.run_tests(scope, cx);
+            if debug {
+                let file = key.path().to_owned();
+                self.debug_test(&file, chain, None, window, cx);
+            } else if self.test_run_disabled_reason().is_none() {
+                let scope = self.tests.state.scope_for(key.path(), chain);
+                let _ = self.run_tests(scope, cx);
+            }
         }
+    }
+
+    pub(crate) fn test_debug_disabled_reason(
+        &self,
+        file: &Path,
+        kind: Option<RunnerKind>,
+    ) -> Option<&'static str> {
+        self.debug_test_target(file, None, kind).err()
+    }
+
+    pub(crate) fn debug_test(
+        &mut self,
+        file: &Path,
+        chain: &[String],
+        kind: Option<RunnerKind>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(request) = self.debug_test_target(file, Some(chain), kind) {
+            self.start_debug(request, window, cx);
+        }
+    }
+
+    fn debug_test_target(
+        &self,
+        file: &Path,
+        chain: Option<&[String]>,
+        kind: Option<RunnerKind>,
+    ) -> Result<LaunchRequest, &'static str> {
+        if let Some(reason) = self.debug_start_disabled_reason() {
+            return Err(reason);
+        }
+        let root = self
+            .project_root
+            .as_deref()
+            .ok_or("Open a project to debug")?;
+        let package_dir = package_dir_for(file, root).ok_or("No test package in the project")?;
+        let last_runner_for_package = kind.filter(|_| {
+            self.tests
+                .state
+                .last
+                .as_ref()
+                .is_some_and(|last| last.package_dir == package_dir)
+        });
+        let runner = match last_runner_for_package {
+            Some(kind) => Runner {
+                kind,
+                package_dir,
+                bin: None,
+            },
+            None => detect(root, &package_dir)
+                .ok()
+                .flatten()
+                .ok_or("No test runner for this file")?,
+        };
+        if !matches!(runner.kind, RunnerKind::Jest | RunnerKind::Vitest) {
+            return Err("Debug is available for Jest and Vitest");
+        }
+        let chains = if let Some(chain) = chain {
+            match self.tests.state.debug_scope_for(file, chain, runner.kind) {
+                Scope::Test { names, .. } => vec![names],
+                Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
+                Scope::File(_) | Scope::All => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let (entry, args) = debug_command(root, &runner, file, &chains)
+            .ok_or("The runner entry is missing or the runner is outside the project")?;
+        let args = args
+            .iter()
+            .map(|arg| arg.to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Debug test arguments must be valid UTF-8")?;
+        Ok(LaunchRequest {
+            name: chain
+                .and_then(|chain| chain.last())
+                .cloned()
+                .unwrap_or_else(|| runner.kind.name().to_owned()),
+            root: root.to_owned(),
+            target: LaunchKind::Program(entry),
+            args,
+            cwd: runner.package_dir,
+            breakpoints: chain.map_or_else(Vec::new, |_| self.breakpoint_sources()),
+        })
     }
 }

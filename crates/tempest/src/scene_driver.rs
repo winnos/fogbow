@@ -89,6 +89,17 @@ pub fn start(
                 std::process::exit(1);
             }
         }
+        if test_scene == Some(tempest_ui::state::scenes::TestScene::GutterMenuDebug)
+            && let Some((_, root)) = &test_fixture
+        {
+            let root = root.clone();
+            if let Err(error) = executor.spawn(async move {
+                tempest_ui::test_scenes::prepare_test_debug_menu_fixture(&root)
+            }).await {
+                eprintln!("tempest-scene-failed: test debug menu fixture: {error}");
+                std::process::exit(1);
+            }
+        }
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -1225,6 +1236,33 @@ mod tests {
         assert_eq!(
             counterparts(&root.join(SUBJECT_FILE), std::path::Path::is_file),
             [root.join(RESULTS_FILE), root.join(SUBJECT_SPEC_FILE)]
+        );
+    }
+
+    #[test]
+    fn single_test_debug_surfaces_use_temporary_fixtures() {
+        use tempest_ui::{
+            state::scenes::{DebugScene, TestScene, find},
+            test_scenes::{DEBUG_TEST_FILE, DEBUG_TEST_SOURCE, prepare_test_debug_menu_fixture},
+        };
+
+        assert_eq!(
+            find("tests-gutter-menu-debug").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)]
+        );
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        prepare_test_debug_menu_fixture(&root).unwrap();
+        assert!(root.join("node_modules/jest/cli.js").is_file());
+
+        let paused = DebugScene::TestPaused;
+        assert_eq!(
+            find("debug-test-paused").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(paused)]
+        );
+        let (_temporary, root) = crate::debug_fixture::build(paused).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEBUG_TEST_FILE)).unwrap(),
+            DEBUG_TEST_SOURCE
         );
     }
 }

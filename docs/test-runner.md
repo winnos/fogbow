@@ -370,3 +370,11 @@ Tempest looks for sibling `.test` and `.spec` files and matching names in
 and TypeScript extensions. One match opens directly. With several matches,
 use the arrow keys and Enter or click a row. When no file matches, the status
 bar shows a message.
+
+### Debugging a test
+
+Choose **Debug** under the gutter's run icon or select a result and click
+**Debug** in the Tests toolbar. A suite selects its named descendant tests. A
+dynamic descendant requires debugging the whole file. Debugging leaves the
+Tests tree and its recorded results unchanged. The Debug window's Console tab
+shows messages captured by the debugger.

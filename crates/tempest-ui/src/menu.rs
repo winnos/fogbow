@@ -489,7 +489,7 @@ impl Foundation {
             }
             Effect::Pick(index) if self.tests.menu_target.is_some() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
-                    self.pick_test_run_menu(index, cx);
+                    self.pick_test_run_menu(index, window, cx);
                 }
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),

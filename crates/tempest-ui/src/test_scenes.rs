@@ -44,6 +44,34 @@ pub const SUBJECT_SOURCE: &str =
 pub const SUBJECT_SPEC_FILE: &str = "pricing.spec.js";
 pub const SUBJECT_SPEC_SOURCE: &str = "test('keeps zero prices at zero', () => {});\n";
 
+pub const DEBUG_TEST_FILE: &str = "tax.test.js";
+pub const DEBUG_TEST_SOURCE: &str = "test('rounds fractional tax', () => {
+  const total = Math.round(12.455 * 100) / 100;
+  expect(total).toBe(12.46);
+});
+";
+
+pub fn prepare_test_debug_menu_fixture(root: &Path) -> std::io::Result<()> {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"jest":"30"}}"#,
+    )?;
+    let package = root.join("node_modules/jest");
+    let shims = root.join("node_modules/.bin");
+    fs::create_dir_all(&package)?;
+    fs::create_dir_all(&shims)?;
+    fs::write(package.join("package.json"), r#"{"bin":{"jest":"cli.js"}}"#)?;
+    let entry = package.join("cli.js");
+    fs::write(&entry, "#!/usr/bin/env node\n")?;
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755))?;
+    symlink("../jest/cli.js", shims.join("jest"))
+}
+
 impl Foundation {
     pub fn arrange_test_scene(
         &mut self,
@@ -65,7 +93,10 @@ impl Foundation {
             }
             return;
         }
-        if !matches!(kind, TestScene::GutterIcons | TestScene::GutterMenu) {
+        if !matches!(
+            kind,
+            TestScene::GutterIcons | TestScene::GutterMenu | TestScene::GutterMenuDebug
+        ) {
             self.arrange_tests_window(kind, root, window, cx);
             return;
         }
@@ -145,12 +176,15 @@ impl Foundation {
             }
             cx.notify();
         }
-        if kind == TestScene::GutterMenu
+        if matches!(kind, TestScene::GutterMenu | TestScene::GutterMenuDebug)
             && let Some(anchor) = self.test_gutter_menu_anchor(window, cx)
         {
             self.open_test_run_menu(0, anchor, None, cx);
             if let Some(menu) = &mut self.menu {
                 menu.state.key("down");
+                if kind == TestScene::GutterMenuDebug {
+                    menu.state.key("down");
+                }
             }
         }
     }
@@ -162,7 +196,10 @@ impl Foundation {
                     && popup.test_subject_paths.len() >= 2
             });
         }
-        if !matches!(kind, TestScene::GutterIcons | TestScene::GutterMenu) {
+        if !matches!(
+            kind,
+            TestScene::GutterIcons | TestScene::GutterMenu | TestScene::GutterMenuDebug
+        ) {
             return self.dock.visible
                 && self.dock.active == ToolWindowId::Tests
                 && match kind {
@@ -194,6 +231,15 @@ impl Foundation {
             && match kind {
                 TestScene::GutterIcons => self.tests.state.running,
                 TestScene::GutterMenu => self.tests.menu_target.is_some() && self.menu.is_some(),
+                TestScene::GutterMenuDebug => self.menu.as_ref().is_some_and(|menu| {
+                    let level = &menu.state.levels[0];
+                    self.tests.menu_target.is_some()
+                        && level.highlighted == Some(1)
+                        && level
+                            .rows
+                            .get(1)
+                            .is_some_and(|row| row.enabled && row.title() == "Debug 'checkout'")
+                }),
                 _ => unreachable!("called on a gutter scene"),
             }
     }

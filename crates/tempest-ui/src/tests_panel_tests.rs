@@ -529,3 +529,105 @@ fn typing_in_the_editor_leaves_unfocused_test_search_alone(cx: &mut TestAppConte
         );
     });
 }
+
+fn debug_results(
+    fixture: &Fixture,
+    cx: &mut TestAppContext,
+) -> (Entity<Foundation>, VisualTestContext) {
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let (owner, mut visual) = arrange(fixture, TestScene::WindowFailedOutput, cx);
+    owner.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(tempest_test::RunnerKind::Jest);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    (owner, visual)
+}
+
+#[gpui::test]
+fn the_tests_toolbar_debug_button_debugs_the_selected_test(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = debug_results(&fixture, cx);
+    click(&mut visual, "tests-row-3");
+    let previous = owner.read_with(&visual, |view, _| view.tests.state.tree.clone());
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(&request.args[2..4], ["-t", "^pricing totals the order$"]);
+        assert_eq!(view.dock.active, ToolWindowId::Debug);
+        assert_eq!(view.tests.state.tree, previous);
+    });
+}
+
+#[gpui::test]
+fn the_debug_button_is_disabled_while_a_session_is_live(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = debug_results(&fixture, cx);
+    click(&mut visual, "tests-debug");
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.toggle_tool_window(ToolWindowId::Tests, window, cx)
+        });
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tooltips.content_for("tests-debug").unwrap().lines(),
+            ["A debug session is already active"]
+        );
+    });
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.debug_commands().len(), 1);
+        assert_eq!(view.dock.active, ToolWindowId::Tests);
+    });
+}
+
+#[gpui::test]
+fn the_tests_toolbar_debugs_a_result_from_an_earlier_package(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = debug_results(&fixture, cx);
+    let package_dir = fixture.project.join("other-package");
+    fs::create_dir(&package_dir).unwrap();
+    fs::write(
+        package_dir.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5"}}"#,
+    )
+    .unwrap();
+    let other_file = package_dir.join("other.test.js");
+    fs::write(&other_file, "test('other', () => {});\n").unwrap();
+    owner.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(tempest_test::RunnerKind::Vitest);
+        let epoch = view.tests.state.begin(LastRun {
+            package_dir,
+            scope: Scope::File(other_file.clone()),
+        });
+        view.update_test_run(
+            epoch,
+            Ok(TestEvent::Started {
+                file: other_file,
+                names: vec!["other".into()],
+            }),
+            cx,
+        );
+        view.tests.state.stop();
+        cx.notify();
+    });
+    visual.run_until_parked();
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!(
+                "expected a launch of the selected Jest result: {:?}",
+                view.debug_commands()
+            );
+        };
+        assert_eq!(request.cwd, fixture.project);
+        assert_eq!(
+            &request.args[2..4],
+            ["-t", "^pricing rounds fractional tax$"]
+        );
+    });
+}

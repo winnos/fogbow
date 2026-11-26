@@ -231,3 +231,10 @@ Select a Script configuration and click Debug or press ⇧F9. A breakpoint in
 a child Node process can verify and pause independently of the package manager
 process. Save changes before starting the debugger. Unsaved buffer lines can
 differ from the source lines the debugger receives from the runtime.
+
+### Debugging a test
+
+Choose Debug from the gutter's test icon menu or select a result in the Tests
+window and click Debug. Tempest opens the Debug window and reveals the source
+line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
+workers. A long pause may still reach Vitest's worker communication timeout.

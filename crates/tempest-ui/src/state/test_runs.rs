@@ -149,11 +149,36 @@ impl TestRuns {
     }
 
     pub fn scope_for(&self, file: &Path, chain: &[String]) -> Scope {
-        let file_scope = || Scope::File(file.to_owned());
         let Some(listing) = self.listings.get(file) else {
-            return file_scope();
+            return Scope::File(file.to_owned());
         };
-        let mut nodes = listing.nodes.as_slice();
+        Self::scope_for_nodes(file, chain, &listing.nodes)
+    }
+
+    pub(crate) fn debug_scope_for(
+        &self,
+        file: &Path,
+        chain: &[String],
+        runner: tempest_test::RunnerKind,
+    ) -> Scope {
+        if chain.is_empty() || self.listings.contains_key(file) {
+            return self.scope_for(file, chain);
+        }
+        // A result can refer to a file that has never been opened in the editor.
+        std::fs::read_to_string(file).map_or_else(
+            |_| Scope::File(file.to_owned()),
+            |source| {
+                Self::scope_for_nodes(
+                    file,
+                    chain,
+                    &tempest_test::list_tests_for(runner, file, &source),
+                )
+            },
+        )
+    }
+
+    fn scope_for_nodes(file: &Path, chain: &[String], mut nodes: &[TestNode]) -> Scope {
+        let file_scope = || Scope::File(file.to_owned());
         let mut target = None;
         for name in chain {
             let Some(node) = nodes.iter().find(|node| listed_name(node) == name) else {

@@ -1,4 +1,8 @@
-use std::{cell::Cell, ops::Range, path::PathBuf};
+use std::{
+    cell::Cell,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
@@ -12,7 +16,8 @@ use crate::{
     popup::{QueryPaint, paint_query},
     state::{
         dock::ToolWindowId, focus::FocusRegion, label::single_line, line_input::LineInput,
-        measurement::Target, navigation, test_runs::format_duration, virtual_tree::Key,
+        measurement::Target, navigation, test_runs::format_duration, tooltip::Content,
+        virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -386,6 +391,23 @@ impl Foundation {
         let rerun = self.tests_can_rerun();
         let failed = rerun && self.tests_have_failures();
         let running = self.tests.state.running;
+        let debug_reason = self
+            .selected_test_to_debug()
+            .map_or(Some("Select a test or test file to debug"), |(file, _)| {
+                self.test_debug_disabled_reason(file, self.tests.last_runner)
+            });
+        let can_debug = debug_reason.is_none();
+        let debug = header_control("tests-debug", "Debug", "icons/bug.svg", can_debug, a).when(
+            can_debug,
+            |el| {
+                el.on_click(cx.listener(|view, _, window, cx| {
+                    if let Some((file, chain)) = view.selected_test_to_debug() {
+                        let (file, chain) = (file.to_owned(), chain.to_vec());
+                        view.debug_test(&file, &chain, view.tests.last_runner, window, cx);
+                    }
+                }))
+            },
+        );
         div()
             .id("tests-toolbar")
             .debug_selector(|| "tests-toolbar".into())
@@ -428,7 +450,21 @@ impl Foundation {
                         el.on_click(cx.listener(|view, _, _, cx| view.stop_tests(cx)))
                     }),
             )
+            .child(self.tooltips.anchor(
+                "tests-debug",
+                Content::Text(debug_reason.unwrap_or("Debug selected test").into()),
+                debug,
+                a,
+            ))
             .child(self.tests_search_view(a, cx))
+    }
+
+    fn selected_test_to_debug(&self) -> Option<(&Path, &[String])> {
+        let state = &self.tests.state;
+        let tree = state.visible_rows();
+        let key = tree.selected()?;
+        let row = tree.get(key)?;
+        Some((state.file_for(row)?, key.get(2..)?))
     }
 
     pub(crate) fn tests_search_focused(&self) -> bool {

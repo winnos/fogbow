@@ -137,6 +137,15 @@ impl Foundation {
 
     pub(crate) fn debug_disabled_reason(&self) -> Option<&'static str> {
         let entry = self.run_configs.selected()?;
+        self.debug_start_disabled_reason().or_else(|| {
+            self.project_root
+                .as_deref()
+                .and_then(|root| debug_configuration(&entry.target, root).err())
+                .or_else(|| self.run_config_error.map(|error| error.message()))
+        })
+    }
+
+    pub(crate) fn debug_start_disabled_reason(&self) -> Option<&'static str> {
         if self.server_trust() != Some(true) {
             return Some(crate::npm_scripts::TRUST_NOTICE);
         }
@@ -146,10 +155,7 @@ impl Foundation {
         if !self.can_start_run() || self.run_selector_scene {
             return Some("Debug is unavailable while the project is closing");
         }
-        self.project_root
-            .as_deref()
-            .and_then(|root| debug_configuration(&entry.target, root).err())
-            .or_else(|| self.run_config_error.map(|error| error.message()))
+        None
     }
 
     pub(crate) fn debug_target(&self, target: &Target) -> Result<LaunchRequest, &'static str> {
@@ -185,13 +191,23 @@ impl Foundation {
             .filter(|_| self.run_config_error.is_none())
             .and_then(|entry| self.debug_target(&entry.target).ok());
         if let Some(request) = request {
-            self.clear_menu(cx);
-            let commands = self.debug.controller.launch(request);
-            if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
-                self.toggle_tool_window(ToolWindowId::Debug, window, cx);
-            }
-            self.send_debug_commands(commands, cx);
+            self.start_debug(request, window, cx);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn start_debug(
+        &mut self,
+        request: LaunchRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_menu(cx);
+        let commands = self.debug.controller.launch(request);
+        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+            self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        }
+        self.send_debug_commands(commands, cx);
         cx.notify();
     }
 
