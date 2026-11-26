@@ -289,7 +289,7 @@ impl Foundation {
                 ("accepts a voucher", Status::Skipped, 0, Vec::new()),
                 ("formats tiếng Việt", Status::Passed, 1010, Vec::new()),
             ] {
-                state.apply(
+                state.apply_from_runner(
                     epoch,
                     &TestEvent::Finished {
                         file: file.clone(),
@@ -301,6 +301,7 @@ impl Foundation {
                             failures,
                         },
                     },
+                    RunnerKind::Vitest,
                 );
             }
             state.apply(

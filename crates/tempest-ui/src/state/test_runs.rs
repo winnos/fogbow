@@ -1,10 +1,12 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use tempest_test::{Failure, NodeKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode};
+use tempest_test::{
+    Failure, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode,
+};
 
 use super::virtual_tree::{Key, Node, VirtualTree};
 
@@ -63,6 +65,12 @@ struct Listing {
     rows: Vec<GutterTest>,
 }
 
+#[derive(Clone)]
+struct FailureOwner {
+    package_dir: PathBuf,
+    runner: RunnerKind,
+}
+
 #[derive(Default)]
 pub struct TestRuns {
     pub tree: TestTree,
@@ -77,6 +85,7 @@ pub struct TestRuns {
     run_output: Vec<u8>,
     file_output: HashMap<PathBuf, Vec<u8>>,
     invocation_files: Vec<PathBuf>,
+    failure_owners: BTreeMap<PathBuf, BTreeMap<Vec<String>, FailureOwner>>,
     jest_all: bool,
     query: String,
     filtered_rows: Option<VirtualTree<ResultRow>>,
@@ -97,6 +106,16 @@ impl TestRuns {
         };
         if !listing.nodes.is_empty() || !nodes.is_empty() {
             self.tree.set_listed(file, &nodes);
+            if let Some(result) = self.tree.file(file)
+                && let Some(owners) = self.failure_owners.get_mut(file)
+            {
+                owners.retain(|names, _| {
+                    names.is_empty() || has_failed_node(&result.children, names)
+                });
+                if owners.is_empty() {
+                    self.failure_owners.remove(file);
+                }
+            }
             self.rows_dirty = true;
         }
         listing.rows.clear();
@@ -246,6 +265,96 @@ impl TestRuns {
 
     pub fn accepts(&self, epoch: u64) -> bool {
         self.running && epoch == self.epoch
+    }
+
+    pub(crate) fn failed_for_last(
+        &self,
+        runner: RunnerKind,
+    ) -> impl Iterator<Item = (&Path, &[String])> {
+        let package = self.last.as_ref().map(|last| last.package_dir.as_path());
+        let matches = move |owner: &FailureOwner| {
+            Some(owner.package_dir.as_path()) == package && owner.runner == runner
+        };
+        self.failure_owners
+            .iter()
+            .filter(move |(file, _)| package.is_some_and(|package| file.starts_with(package)))
+            .flat_map(move |(file, owners)| {
+                let has_leaves = owners
+                    .iter()
+                    .any(|(names, owner)| !names.is_empty() && matches(owner));
+                owners.iter().filter_map(move |(names, owner)| {
+                    (matches(owner) && (!names.is_empty() || !has_leaves))
+                        .then_some((file.as_path(), names.as_slice()))
+                })
+            })
+    }
+
+    pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
+        if !self.apply(epoch, event) {
+            return;
+        }
+        let Some(last) = &self.last else {
+            return;
+        };
+        let owner = FailureOwner {
+            package_dir: last.package_dir.clone(),
+            runner,
+        };
+        match event {
+            TestEvent::Started { file, names } if !names.is_empty() => {
+                self.record_failure(file, names, false, &owner);
+            }
+            TestEvent::Finished { file, test } if !test.names.is_empty() => {
+                self.record_failure(file, &test.names, test.status == Status::Failed, &owner);
+            }
+            TestEvent::FileFinished { file, failed, .. } => {
+                self.record_failure(file, &[], *failed, &owner);
+            }
+            TestEvent::Completed {
+                report: Some(report),
+                ..
+            } => {
+                if report.all_files {
+                    let paths: HashSet<_> = report.files.iter().map(|file| &file.path).collect();
+                    self.failure_owners.retain(|file, _| paths.contains(file));
+                }
+                for file in &report.files {
+                    if !report.partial {
+                        self.failure_owners.remove(&file.path);
+                    }
+                    self.record_failure(&file.path, &[], file.failed, &owner);
+                    for test in file.tests.iter().filter(|test| !test.names.is_empty()) {
+                        self.record_failure(
+                            &file.path,
+                            &test.names,
+                            test.status == Status::Failed,
+                            &owner,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_failure(
+        &mut self,
+        file: &Path,
+        names: &[String],
+        failed: bool,
+        owner: &FailureOwner,
+    ) {
+        if failed {
+            self.failure_owners
+                .entry(file.to_owned())
+                .or_default()
+                .insert(names.to_vec(), owner.clone());
+        } else if let Some(owners) = self.failure_owners.get_mut(file) {
+            owners.remove(names);
+            if owners.is_empty() {
+                self.failure_owners.remove(file);
+            }
+        }
     }
 
     pub fn apply(&mut self, epoch: u64, event: &TestEvent) -> bool {
@@ -552,6 +661,19 @@ fn gutter_rows(nodes: &[TestNode], chain: &mut Vec<String>, tests: &mut Vec<Gutt
         gutter_rows(&node.children, chain, tests);
         chain.pop();
     }
+}
+
+fn has_failed_node(nodes: &[TreeNode], names: &[String]) -> bool {
+    let Some((name, descendants)) = names.split_first() else {
+        return false;
+    };
+    nodes.iter().filter(|node| node.name == *name).any(|node| {
+        if descendants.is_empty() {
+            node.kind == NodeKind::Test && node.status == Status::Failed
+        } else {
+            node.kind == NodeKind::Suite && has_failed_node(&node.children, descendants)
+        }
+    })
 }
 
 fn matching_nodes<'a>(

@@ -15,8 +15,8 @@ use futures::{
 use gpui::{Context, Task, Window};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestNode, TestRequest, debug_command,
-    detect, list_tests_for, run,
+    Runner, RunnerKind, Scope, TestEvent, TestKiller, TestNode, TestRequest, debug_command, detect,
+    list_tests_for, run,
 };
 
 use crate::{
@@ -336,11 +336,8 @@ impl Foundation {
 
     pub(crate) fn tests_have_failures(&self) -> bool {
         self.tests
-            .state
-            .tree
-            .files
-            .iter()
-            .any(|file| file.status == Status::Failed)
+            .last_runner
+            .is_some_and(|runner| self.tests.state.failed_for_last(runner).next().is_some())
     }
 
     pub(crate) fn rerun_tests(&mut self, failed: bool, cx: &mut Context<Self>) {
@@ -353,7 +350,12 @@ impl Foundation {
             return;
         };
         if failed {
-            let tests = self.tests.state.tree.failed();
+            let tests: Vec<_> = self
+                .tests
+                .state
+                .failed_for_last(kind)
+                .map(|(file, names)| (file.to_owned(), names.to_vec()))
+                .collect();
             if tests.is_empty() {
                 return;
             }
@@ -393,7 +395,11 @@ impl Foundation {
         }
         match event {
             Ok(event) => {
-                self.tests.state.apply(epoch, &event);
+                if let Some(runner) = self.tests.last_runner {
+                    self.tests.state.apply_from_runner(epoch, &event, runner);
+                } else {
+                    self.tests.state.apply(epoch, &event);
+                }
             }
             Err(error) => {
                 self.tests.state.stop();

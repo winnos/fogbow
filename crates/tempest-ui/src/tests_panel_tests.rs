@@ -369,6 +369,62 @@ fn rerun_failed_is_disabled_without_failures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rerun_failed_uses_only_the_last_package_and_runner(cx: &mut TestAppContext) {
+    use tempest_test::RunnerKind::{Jest, Vitest};
+
+    let (fixture, owner) = runner_fixture(cx);
+    let package = fixture.project.join("nested");
+    let file = package.join("current.test.js");
+    owner.update(cx, |view, cx| {
+        for (kind, directory, path, name) in [
+            (
+                Jest,
+                &fixture.project,
+                fixture.project.join(RESULTS_FILE),
+                "other package",
+            ),
+            (Vitest, &package, file.clone(), "other runner"),
+        ] {
+            view.tests.last_runner = Some(kind);
+            let epoch = view.tests.state.begin(LastRun {
+                package_dir: directory.clone(),
+                scope: Scope::File(path.clone()),
+            });
+            view.update_test_run(epoch, Ok(failed_test(path, name)), cx);
+            view.stop_tests(cx);
+        }
+        view.tests.last_runner = Some(Jest);
+        let epoch = view.tests.state.begin(LastRun {
+            package_dir: package,
+            scope: Scope::File(file.clone()),
+        });
+        assert!(!view.action_context().tests_have_failures);
+        view.rerun_tests(true, cx);
+        assert!(view.tests.requests.is_empty());
+        view.update_test_run(epoch, Ok(failed_test(file.clone(), "current")), cx);
+        assert!(view.action_context().tests_have_failures);
+        view.rerun_tests(true, cx);
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Failed(vec![(file, vec!["current".into()])]),
+        );
+    });
+}
+
+fn failed_test(file: std::path::PathBuf, name: &str) -> TestEvent {
+    TestEvent::Finished {
+        file,
+        test: TestReport {
+            names: vec![name.into()],
+            status: Status::Failed,
+            line: None,
+            duration_ms: None,
+            failures: Vec::new(),
+        },
+    }
+}
+
+#[gpui::test]
 fn stop_cancels_the_run_and_returns_the_toolbar_to_idle(cx: &mut TestAppContext) {
     let (fixture, owner, _) = running_fixture(cx);
     let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
