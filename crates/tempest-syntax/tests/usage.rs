@@ -54,6 +54,18 @@ fn assignment_compound_assignment_and_update_are_writes() {
 }
 
 #[test]
+fn for_in_and_for_of_targets_are_writes() {
+    let source = "for (item of values) {} for ({ key: bound } in object) {}";
+    for path in ["a.js", "a.jsx", "a.ts", "a.tsx"] {
+        assert_eq!(
+            classify(path, source, &["item", "values", "key", "bound", "object"]),
+            [Some(Write), Some(Read), Some(Read), Some(Write), Some(Read)],
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn a_declarator_with_a_value_is_a_write_and_one_without_is_a_read() {
     let source = "let initialized: ValueType = seed; let pending;";
     assert_eq!(
@@ -202,6 +214,7 @@ fn classifier_node_kinds_exist_in_their_grammars() {
         "assignment_expression",
         "augmented_assignment_expression",
         "update_expression",
+        "for_in_statement",
         "variable_declarator",
         "array_pattern",
         "object_pattern",

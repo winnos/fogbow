@@ -92,7 +92,9 @@ fn is_write(mut node: Node<'_>) -> bool {
             "array_pattern" | "object_pattern" | "rest_pattern" => {}
             "pair_pattern" if is_child("value") => {}
             "assignment_pattern" | "object_assignment_pattern" if is_child("left") => {}
-            "assignment_expression" | "augmented_assignment_expression" => return is_child("left"),
+            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
+                return is_child("left");
+            }
             "update_expression" => return is_child("argument"),
             "variable_declarator" => {
                 return is_child("name") && parent.child_by_field_name("value").is_some();
