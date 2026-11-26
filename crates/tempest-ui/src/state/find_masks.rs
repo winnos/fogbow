@@ -81,7 +81,9 @@ pub fn scoped(mut masks: Masks, directory: Option<&str>) -> Result<Masks, &'stat
         masks.include.push(format!("{prefix}/**"));
     } else {
         for glob in &mut masks.include {
-            *glob = format!("{prefix}/**/{}", glob.trim_start_matches('/'));
+            if !glob.starts_with('/') {
+                *glob = format!("{prefix}/**/{glob}");
+            }
         }
     }
     Ok(masks)
@@ -132,6 +134,13 @@ mod tests {
     fn a_directory_without_includes_scopes_everything_under_it() {
         let masks = scoped(Masks::default(), Some("src")).unwrap();
         assert_eq!(masks.include, ["src/**"]);
+    }
+
+    #[test]
+    fn rooted_masks_are_not_prefixed_by_the_directory() {
+        let masks = scoped(parse("/src/**/*.ts,*.md,!/src/**/*.spec.ts"), Some("src")).unwrap();
+        assert_eq!(masks.include, ["/src/**/*.ts", "src/**/*.md"]);
+        assert_eq!(masks.exclude, ["/src/**/*.spec.ts"]);
     }
 
     #[test]
