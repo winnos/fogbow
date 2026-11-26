@@ -241,7 +241,10 @@ fn run(
         SyncOperation::Fetch => Feedback::fetched(repo.fetch_all(progress, cancel)?),
         SyncOperation::Update => {
             let outcome = repo.update_project(Integrate::Merge, progress, cancel)?;
-            reload = matches!(outcome, UpdateOutcome::Integrated { .. });
+            reload = matches!(
+                outcome,
+                UpdateOutcome::Integrated { .. } | UpdateOutcome::Stopped(_)
+            );
             Feedback::updated(outcome)
         }
         SyncOperation::Push => {

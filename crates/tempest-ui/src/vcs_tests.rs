@@ -704,6 +704,44 @@ fn update_stopped_by_a_conflict_offers_resolve_and_opens_the_merge_view(cx: &mut
 }
 
 #[gpui::test]
+fn an_update_that_stops_on_conflicts_reloads_other_clean_tabs(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    let clean = "clean.rs";
+    fixture.commit_file(clean, "base clean\n");
+    fixture.git(&["push", "origin", "main"]);
+    fixture.commit_file(FILE, "local\n");
+    advance_remote(&fixture);
+    let second = fixture.root.with_file_name("second");
+    fs::write(second.join(clean), "upstream clean\n").unwrap();
+    tempest_git::fixture::git(&second, &["commit", "-am", "Update clean file"]).unwrap();
+    tempest_git::fixture::git(&second, &["push", "origin", "main"]).unwrap();
+
+    let path = fixture.root.join(clean);
+    fs::File::open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+        .unwrap();
+    let mut h = Harness::new(fixture, cx);
+    h.update(|view, cx| view.open_document(path.clone(), cx));
+    h.visual.run_until_parked();
+    h.read(|view| {
+        let doc = view.documents.active().unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "base clean\n");
+    });
+    h.action(ActionId::UpdateProject);
+    h.drain();
+    let disk = fs::read_to_string(&path).unwrap();
+    assert_eq!(disk, "upstream clean\n");
+    h.read(|view| {
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Update stopped");
+        let doc = view.documents.active().unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), disk);
+    });
+}
+
+#[gpui::test]
 fn update_blocked_by_local_changes_lists_the_paths(cx: &mut TestAppContext) {
     let mut h = Harness::new(tracked(), cx);
     let path = h.open_file();
