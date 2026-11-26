@@ -202,6 +202,12 @@ completion event. Cancellation stops the current invocation and prevents
 the remaining invocations from starting. Jest's
 `--onlyFailures` is unused.
 
+`debug_command` resolves the Jest or Vitest Node entry from the installed
+package's manifest within the project, including packages hoisted within that
+root. It uses the same exact name filter as a normal run. Jest runs in-band
+with a one-day test timeout. Vitest disables its test timeout. Neither command
+adds the Tempest reporter.
+
 ## Coverage
 
 Set `TestRequest.coverage` to request per-file line and branch hit counts.

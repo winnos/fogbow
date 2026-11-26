@@ -1,10 +1,62 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    fs,
     path::{Path, PathBuf},
 };
 
-use crate::{RunnerKind, cypress::Mode};
+use crate::{Runner, RunnerKind, cypress::Mode, detect::ancestry};
+
+pub const DEBUG_TEST_TIMEOUT_MS: u64 = 86_400_000;
+
+/// Build a Node entry and arguments for debugging a Jest or Vitest test file.
+/// The runner entry must resolve within the project, including through symlinks.
+pub fn debug_command(
+    project_root: &Path,
+    runner: &Runner,
+    file: &Path,
+    chains: &[Vec<String>],
+) -> Option<(PathBuf, Vec<OsString>)> {
+    let mut args = match runner.kind {
+        RunnerKind::Jest => vec!["--runTestsByPath".into()],
+        RunnerKind::Vitest => vec!["run".into()],
+        _ => return None,
+    };
+    let root = project_root.canonicalize().ok()?;
+    let package_dir = runner.package_dir.canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    if !file.starts_with(&root) {
+        return None;
+    }
+    let entry =
+        ancestry(&root, &package_dir).find_map(|dir| debug_entry(&root, dir, runner.kind))?;
+    args.push(file.into_os_string());
+    if !chains.is_empty() {
+        args.extend(["-t".into(), name_filter(runner.kind, chains).into()]);
+    }
+    match runner.kind {
+        RunnerKind::Jest => args.extend([
+            "-i".into(),
+            format!("--testTimeout={DEBUG_TEST_TIMEOUT_MS}").into(),
+        ]),
+        RunnerKind::Vitest => args.push("--testTimeout=0".into()),
+        _ => unreachable!("only Jest and Vitest build debug commands"),
+    }
+    Some((entry, args))
+}
+
+fn debug_entry(root: &Path, dir: &Path, kind: RunnerKind) -> Option<PathBuf> {
+    let package = dir.join("node_modules").join(kind.package());
+    let manifest = package.join("package.json").canonicalize().ok()?;
+    if !manifest.starts_with(root) {
+        return None;
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    let bin = manifest.get("bin")?;
+    let relative = bin.as_str().or_else(|| bin.get(kind.name())?.as_str())?;
+    let entry = package.join(relative).canonicalize().ok()?;
+    (entry.starts_with(root) && entry.is_file()).then_some(entry)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scope {

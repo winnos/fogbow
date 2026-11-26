@@ -12,7 +12,7 @@ mod reporter;
 mod run;
 mod tree;
 
-pub use command::{Scope, arguments, name_filter};
+pub use command::{DEBUG_TEST_TIMEOUT_MS, Scope, arguments, debug_command, name_filter};
 pub use coverage::{
     BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov,
 };

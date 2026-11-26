@@ -1,6 +1,8 @@
 use std::{ffi::OsString, path::Path};
 
-use tempest_test::{RunnerKind, Scope, arguments, name_filter};
+use tempest_test::{
+    DEBUG_TEST_TIMEOUT_MS, Runner, RunnerKind, Scope, arguments, debug_command, name_filter,
+};
 
 const JEST: [&str; 4] = [
     "--json",
@@ -393,5 +395,162 @@ fn coverage_arguments_append_only_the_selected_runners_flags() {
             ]
         ]
         .concat()
+    );
+}
+
+fn debug_fixture(kind: RunnerKind) -> (tempfile::TempDir, Runner, std::path::PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("math.test.js");
+    std::fs::write(&file, "").unwrap();
+    let runner = Runner {
+        kind,
+        package_dir: root.path().to_owned(),
+        bin: None,
+    };
+    (root, runner, file.canonicalize().unwrap())
+}
+
+fn install_debug_bin(dir: &Path, kind: RunnerKind, manifest: &str) -> std::path::PathBuf {
+    let package = dir.join("node_modules").join(kind.name());
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    std::fs::write(package.join("package.json"), manifest).unwrap();
+    let entry = package.join("bin/cli.js");
+    std::fs::write(&entry, "").unwrap();
+    entry.canonicalize().unwrap()
+}
+
+#[test]
+fn vitest_debug_command_uses_the_bin_entry_and_disables_the_timeout() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Vitest);
+    let entry = install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
+    let (actual, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &[names(&["math › add", "a (b|c)"])],
+    )
+    .unwrap();
+    assert_eq!(actual, entry);
+    assert_eq!(
+        args,
+        [
+            "run",
+            file.to_str().unwrap(),
+            "-t",
+            r"^math › add > a \(b\|c\)$",
+            "--testTimeout=0"
+        ]
+    );
+}
+
+#[test]
+fn jest_debug_command_runs_in_band_by_path_with_a_long_timeout() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Jest);
+    let entry = install_debug_bin(
+        root.path(),
+        runner.kind,
+        r#"{"bin":{"jest":"./bin/cli.js"}}"#,
+    );
+    let (actual, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &[names(&["math", "a (b|c)"]), names(&["math", "adds"])],
+    )
+    .unwrap();
+    assert_eq!(actual, entry);
+    assert_eq!(
+        args,
+        [
+            "--runTestsByPath",
+            file.to_str().unwrap(),
+            "-t",
+            r"^(math a \(b\|c\)|math adds)$",
+            "-i",
+            "--testTimeout=86400000"
+        ]
+    );
+    assert_eq!(DEBUG_TEST_TIMEOUT_MS, 86_400_000);
+}
+
+#[test]
+fn debug_command_reads_string_and_map_bin_fields() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Jest);
+    for manifest in [
+        r#"{"bin":"bin/cli.js"}"#,
+        r#"{"bin":{"jest":"bin/cli.js"}}"#,
+    ] {
+        let entry = install_debug_bin(root.path(), runner.kind, manifest);
+        assert_eq!(
+            debug_command(root.path(), &runner, &file, &[]).unwrap().0,
+            entry
+        );
+    }
+}
+
+#[test]
+fn debug_command_finds_a_hoisted_package() {
+    let (root, mut runner, file) = debug_fixture(RunnerKind::Jest);
+    let project = root.path().join("workspace");
+    runner.package_dir = project.join("packages/app");
+    std::fs::create_dir_all(&runner.package_dir).unwrap();
+    let local_file = runner.package_dir.join(file.file_name().unwrap());
+    std::fs::write(&local_file, "").unwrap();
+    let manifest = r#"{"bin":{"jest":"bin/cli.js"}}"#;
+    install_debug_bin(root.path(), runner.kind, manifest);
+    assert!(debug_command(&project, &runner, &local_file, &[]).is_none());
+    let entry = install_debug_bin(&project, runner.kind, manifest);
+    assert_eq!(
+        debug_command(&project, &runner, &local_file, &[])
+            .unwrap()
+            .0,
+        entry
+    );
+}
+
+#[test]
+fn debug_command_rejects_an_entry_symlink_outside_the_project() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Jest);
+    let outside = tempfile::tempdir().unwrap();
+    let outside_entry = outside.path().join("runner.js");
+    std::fs::write(&outside_entry, "").unwrap();
+    let entry = install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
+    std::fs::remove_file(&entry).unwrap();
+    std::os::unix::fs::symlink(outside_entry, entry).unwrap();
+    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+}
+
+#[test]
+fn debug_command_is_none_without_a_package_entry() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Vitest);
+    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    install_debug_bin(
+        root.path(),
+        runner.kind,
+        r#"{"bin":{"other":"bin/cli.js"}}"#,
+    );
+    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+}
+
+#[test]
+fn debug_command_is_none_for_other_runners() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Mocha);
+    install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
+    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+}
+
+#[test]
+fn empty_chains_debug_the_whole_file() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Jest);
+    install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
+    let (_, args) = debug_command(root.path(), &runner, &file, &[]).unwrap();
+    assert_eq!(
+        args,
+        [
+            "--runTestsByPath",
+            file.to_str().unwrap(),
+            "-i",
+            "--testTimeout=86400000"
+        ]
     );
 }
