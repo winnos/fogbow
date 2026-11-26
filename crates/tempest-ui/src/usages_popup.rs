@@ -2,12 +2,14 @@
 use crate::{
     actions,
     anchored::AnchoredLayer,
-    find_usages::{ClassifiedUsages, UNSUPPORTED, symbol_at},
-    find_window::{OccurrencePosition, result_label},
+    find_usages::{ClassifiedUsages, UNSUPPORTED, UsageDelivery, grouped_usages, symbol_at},
+    find_window::{Focus, OccurrencePosition, result_label},
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
         anchored::{Side, room},
+        documents::DocumentId,
+        find_results::Source,
         find_usages::{
             PopupRow, PopupSession, PopupStatus, Scope, USAGE_PAGE, UsageQuery, popup_rows,
         },
@@ -25,6 +27,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use tempest_lsp::lifecycle::State;
 use tempest_syntax::UsageKind;
 
 pub(crate) fn register(
@@ -45,6 +48,7 @@ pub(crate) struct Session {
     pub bounds: Rc<Cell<Rect>>,
     cancelled: Arc<AtomicBool>,
     task: Option<Task<()>>,
+    pending_origin: Option<(DocumentId, u64)>,
 }
 
 impl Drop for Session {
@@ -78,15 +82,15 @@ impl Foundation {
             byte,
             scope: Scope::Project,
         };
-        self.begin_usages_popup(query, window, cx);
-        if !context.server_starting {
-            self.start_usages_popup(cx);
-        }
+        let origin = (doc.id, doc.version);
+        self.begin_usages_popup(query, Some(origin), window, cx);
+        self.sync_usages_popup(cx);
     }
 
     pub(crate) fn begin_usages_popup(
         &mut self,
         query: UsageQuery,
+        pending_origin: Option<(DocumentId, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -113,18 +117,74 @@ impl Foundation {
                     files: Arc::from([]),
                     shown: USAGE_PAGE,
                     capped: false,
+                    incomplete: false,
                 },
                 rows: Vec::new(),
                 bounds: Rc::default(),
                 cancelled: Arc::default(),
                 task: None,
+                pending_origin,
             }),
         });
         cx.notify();
     }
 
+    pub(crate) fn sync_usages_popup(&mut self, cx: &mut Context<Self>) {
+        let session = self.popup.as_ref().unwrap().usages.as_ref().unwrap();
+        let Some((id, version)) = session.pending_origin else {
+            return;
+        };
+        if !matches!(session.model.status, PopupStatus::Analysing) {
+            return;
+        }
+        match self.lsp_status.state.as_ref() {
+            Some(State::Starting) => {}
+            Some(State::Ready { .. }) => {
+                let Some((server, connection)) = self
+                    .lsp_status
+                    .server
+                    .zip(self.lsp_status.connection.as_ref())
+                else {
+                    return;
+                };
+                if !connection.capabilities.references {
+                    self.finish_usages_popup(Err(UNSUPPORTED.into()), cx);
+                    return;
+                }
+                let origin = &session.model.query.origin;
+                let doc = self.documents.active().filter(|doc| {
+                    doc.id == id
+                        && doc.version == version
+                        && doc.key() == Some(origin)
+                        && self.lsp_attached.get(&id) == Some(origin)
+                });
+                if let Some(doc) = doc {
+                    if self
+                        .lsp_versions
+                        .get(&(server, origin.clone()))
+                        .is_some_and(|(local, _)| *local == doc.version)
+                    {
+                        self.start_usages_popup(cx);
+                    }
+                } else {
+                    self.finish_usages_popup(
+                        Err("The usages origin is no longer available".into()),
+                        cx,
+                    );
+                }
+            }
+            Some(State::Stopped(reason) | State::NotFound(reason)) => {
+                self.finish_usages_popup(Err(reason.clone()), cx);
+            }
+            None => {
+                self.finish_usages_popup(Err("The language server stopped".into()), cx);
+            }
+        }
+    }
+
     fn start_usages_popup(&mut self, cx: &mut Context<Self>) {
         let session = self.popup.as_mut().unwrap().usages.as_mut().unwrap();
+        session.pending_origin = None;
         session.model.status = PopupStatus::Loading;
         let query = session.model.query.clone();
         let cancelled = session.cancelled.clone();
@@ -165,6 +225,7 @@ impl Foundation {
             Ok(answer) => {
                 session.model.files = answer.files.into();
                 session.model.capped = answer.capped;
+                session.model.incomplete = self.lsp_status.has_progress();
                 update_rows(popup, None);
             }
             Err(error) => {
@@ -186,6 +247,22 @@ impl Foundation {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        if key == "f7" && modifiers.alt && !modifiers.control && !modifiers.shift && !event.is_held
+        {
+            let popup = self.popup.as_mut().unwrap();
+            let session = popup.usages.as_mut().unwrap();
+            if modifiers.platform {
+                session.model.query.scope = session.model.query.scope.cycle();
+                session.model.shown = USAGE_PAGE;
+                if results_available(&session.model.status) {
+                    update_rows(popup, None);
+                }
+                cx.notify();
+            } else {
+                self.handoff_popup_usages(window, cx);
+            }
+            return true;
+        }
         if modifiers.platform || modifiers.alt || modifiers.control || modifiers.shift {
             return true;
         }
@@ -202,6 +279,30 @@ impl Foundation {
             Effect::None => {}
         }
         true
+    }
+
+    fn handoff_popup_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.popup.as_ref().unwrap().usages.as_ref().unwrap();
+        if !results_available(&session.model.status) {
+            return;
+        }
+        let query = session.model.query.clone();
+        let scope = query.scope;
+        let files = session.model.files.clone();
+        let capped = session.model.capped;
+        self.close_popup(window, cx);
+        self.begin_find_session(Source::Usages(query), Focus::Tree, window, cx);
+        let (id, inbox, _) = self.attach_usage_drain(cx);
+        let task = cx.background_executor().spawn(async move {
+            let grouped = grouped_usages(&files, scope, capped);
+            inbox.lock().unwrap().usages = Some(UsageDelivery {
+                request: None,
+                result: Ok(grouped),
+                timing: None,
+            });
+        });
+        self.find_window.set_usage_task(id, task);
+        cx.notify();
     }
 
     fn accept_usages_popup_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,6 +406,9 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let session = popup.usages.as_ref()?;
+        if self.documents.active()?.key() != Some(&session.model.query.origin) {
+            return None;
+        }
         let (anchor, area) = self.caret_anchor_rect(session.model.query.byte, window, cx)?;
         let s = &a.scales;
         let c = &a.theme.color;
@@ -320,7 +424,20 @@ impl Foundation {
         ));
         let row_height = s.metric.picker_row_height;
         let header_height = s.metric.picker_input_height;
-        let footer_height = if session.model.capped { row_height } else { 0. };
+        let footer = match (session.model.incomplete, session.model.capped) {
+            (true, true) => Some("Result limit reached. Server still analysing."),
+            (true, false) => Some("Server still analysing. Results may be incomplete."),
+            (false, true) => Some("Result limit reached"),
+            (false, false) => None,
+        };
+        let message = if matches!(session.model.status, PopupStatus::Loading)
+            && self.lsp_status.has_progress()
+        {
+            Some("Analysing…")
+        } else {
+            session.model.status.message()
+        };
+        let footer_height = if footer.is_some() { row_height } else { 0. };
         let max_rows = ((available - header_height - footer_height - 2. * ring) / row_height)
             .floor()
             .clamp(1., s.metric.picker_max_rows);
@@ -337,6 +454,8 @@ impl Foundation {
             .shadow(shadow(a.theme.shadow.popover))
             .border(length(ring))
             .border_color(color(a.theme.shadow.popover.ring.color))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_popup(window, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
@@ -347,18 +466,57 @@ impl Foundation {
                     .items_center()
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_default))
-                    .child(session.model.query.symbol.clone()),
+                    .gap(length(s.space.step_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(session.model.query.symbol.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(color(c.text_secondary))
+                            .border(length(s.border.hairline))
+                            .border_color(color(c.border_default))
+                            .rounded(length(s.radius.sm))
+                            .px(length(s.space.step_2))
+                            .child(session.model.query.scope.label()),
+                    )
+                    .when(results_available(&session.model.status), |el| {
+                        el.child(
+                            div()
+                                .id("usages-open-find")
+                                .debug_selector(|| "usages-open-find".into())
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(color(c.picker_match))
+                                .child("Open in Find Window")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.handoff_popup_usages(window, cx);
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
                     .h(length((count.max(1) as f32).min(max_rows) * row_height))
                     .overflow_hidden()
-                    .when_some(session.model.status.message(), |el, message| {
+                    .when_some(message, |el, message| {
                         el.flex()
                             .items_center()
                             .px(length(s.metric.menu_row_padding_x))
                             .text_color(color(c.text_muted))
-                            .child(message.to_owned())
+                            .child({
+                                let label = message.to_owned();
+                                div()
+                                    .debug_selector({
+                                        let label = label.clone();
+                                        move || label.clone()
+                                    })
+                                    .child(label)
+                            })
                     })
                     .when(count > 0, |el| {
                         el.child(
@@ -375,7 +533,7 @@ impl Foundation {
                         )
                     }),
             )
-            .when(session.model.capped, |el| {
+            .when_some(footer, |el, footer| {
                 el.child(
                     div()
                         .h(length(footer_height))
@@ -383,7 +541,7 @@ impl Foundation {
                         .flex()
                         .items_center()
                         .text_color(color(c.text_muted))
-                        .child("Result limit reached"),
+                        .child(div().debug_selector(move || footer.into()).child(footer)),
                 )
             });
         Some(
@@ -425,4 +583,8 @@ pub(crate) fn update_rows(popup: &mut crate::popup::Session, selected: Option<us
     if let Some(row) = popup.state.selected {
         popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
     }
+}
+
+fn results_available(status: &PopupStatus) -> bool {
+    matches!(status, PopupStatus::Ready | PopupStatus::Empty)
 }

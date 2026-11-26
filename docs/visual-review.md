@@ -1036,6 +1036,7 @@ Approve, Fix or pending-user.
 | `find-usages-results` | pending-manager | pending-manager | Read, Write and Import badges and counts, one collapsed group, and a selected write with its source preview. |
 | `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
 | `usages-popup` | pending-manager | pending-manager | Eight uses from three files, with the second row selected below the caret. Check the path, usage kind and highlighted symbol in each row. |
+| `usages-popup-analysing` | pending-manager | pending-manager | The symbol and Project files scope stay visible while Analysing… fills the results area. |
 
 ### Search bar sheet
 

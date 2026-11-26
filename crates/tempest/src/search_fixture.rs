@@ -56,7 +56,10 @@ pub fn build(directory: &Path, kind: SearchScene) -> io::Result<PathBuf> {
             fs::write(root.join("src").join(name), text)?;
         }
     }
-    if kind == SearchScene::UsagesPopup {
+    if matches!(
+        kind,
+        SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing
+    ) {
         for (name, text) in [
             (
                 "router.ts",

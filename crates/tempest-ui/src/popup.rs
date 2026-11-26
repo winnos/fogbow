@@ -591,6 +591,14 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.usages.is_some())
+        {
+            self.sync_usages_popup(cx);
+            return;
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();

@@ -35,6 +35,22 @@ pub enum Scope {
     AllPlaces,
 }
 
+impl Scope {
+    pub(crate) fn cycle(self) -> Self {
+        match self {
+            Self::Project => Self::AllPlaces,
+            Self::AllPlaces => Self::Project,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project files",
+            Self::AllPlaces => "All places",
+        }
+    }
+}
+
 pub struct UsageFile {
     pub path: Arc<Path>,
     pub label: Arc<str>,
@@ -383,6 +399,7 @@ pub(crate) struct PopupSession {
     pub files: Arc<[UsageFile]>,
     pub shown: usize,
     pub capped: bool,
+    pub incomplete: bool,
 }
 
 pub(crate) enum PopupStatus {

@@ -2424,6 +2424,10 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.composition().is_none()
+                    && this
+                        .popup
+                        .as_ref()
+                        .is_none_or(|popup| popup.usages.is_none())
                     && this.end_snippet(cx)
                 {
                     cx.stop_propagation();

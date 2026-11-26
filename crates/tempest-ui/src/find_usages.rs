@@ -89,13 +89,14 @@ impl UsageDelivery {
 }
 
 pub(crate) fn grouped_usages(
-    answer: ClassifiedUsages,
+    files: &[UsageFile],
     scope: Scope,
+    capped: bool,
 ) -> (Vec<(GroupKind, FileNode)>, Summary) {
-    let groups = groups(&answer.files, scope);
+    let groups = groups(files, scope);
     let summary = Summary {
         matches: groups.iter().map(|(_, node)| node.occurrences.len()).sum(),
-        capped: answer.capped,
+        capped,
         ..Summary::default()
     };
     (groups, summary)
@@ -164,7 +165,8 @@ impl Foundation {
         let task = cx.background_executor().spawn(async move {
             let answer = task.await;
             let timing = answer.as_ref().ok().and_then(|answer| answer.timing);
-            let result = answer.map(|answer| grouped_usages(answer, query.scope));
+            let result =
+                answer.map(|answer| grouped_usages(&answer.files, query.scope, answer.capped));
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: Some(request),
                 result,
@@ -276,7 +278,7 @@ impl Foundation {
             };
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: None,
-                result: Ok(grouped_usages(answer, scope)),
+                result: Ok(grouped_usages(&answer.files, scope, answer.capped)),
                 timing: None,
             });
         });

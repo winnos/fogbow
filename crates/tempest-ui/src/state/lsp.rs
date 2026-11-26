@@ -1164,6 +1164,10 @@ impl Status {
             _ => (),
         }
     }
+    pub(crate) fn has_progress(&self) -> bool {
+        !self.progress.is_empty()
+    }
+
     pub fn presentation(&self, trust: Option<bool>) -> (Mark, String) {
         if trust.is_none() {
             return (

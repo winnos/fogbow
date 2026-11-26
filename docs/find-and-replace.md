@@ -206,9 +206,19 @@ above the symbol. If the symbol changed or its file closed, press ⌥F7 again
 at its current location. Requests time out after 10 seconds. Find reports
 when the server returns more than the 20,000 usage limit.
 
-
 Press ⌘⌥F7 for **Show Usages** at the caret. Each row shows the source line,
 file path and line number, with a badge when the usage kind is known. Use
 ↑, ↓, Page Up and Page Down to move. Enter opens the selected usage and
 Escape returns focus to the editor. The popup adds 100 rows at a time.
 Select **Show N more** and press Enter to load the next page.
+
+Show Usages starts with **Project files**. Press ⌘⌥F7 again to switch
+between that scope and **All places**, which includes dependency and
+external references returned by the server. The scope filters the same
+answer. **Analysing…** appears while the language server starts or reports
+work in progress before results arrive. The popup flags answers delivered
+during that progress because they may be incomplete.
+
+Press ⌥F7 or click **Open in Find Window** to move the current scope's
+full result set to a Find tab, including rows beyond the current popup page.
+The Find window applies its usual pin and tab reuse rules.

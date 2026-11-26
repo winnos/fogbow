@@ -46,8 +46,11 @@ impl Foundation {
         if self.trust_dialog_visible() || !self.documents_ready() {
             return;
         }
-        if kind == SearchScene::UsagesPopup {
-            self.advance_usages_popup_scene(window, cx);
+        if matches!(
+            kind,
+            SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing
+        ) {
+            self.advance_usages_popup_scene(kind, window, cx);
             return;
         }
         if matches!(kind, SearchScene::UsagesResults | SearchScene::UsagesEmpty) {
@@ -65,7 +68,8 @@ impl Foundation {
                 SearchScene::ReplacePreview | SearchScene::ReplaceOutcome => "session(Cache|Key)",
                 SearchScene::UsagesResults
                 | SearchScene::UsagesEmpty
-                | SearchScene::UsagesPopup => unreachable!(),
+                | SearchScene::UsagesPopup
+                | SearchScene::UsagesPopupAnalysing => unreachable!(),
             };
             let replacing = matches!(
                 kind,
@@ -199,12 +203,25 @@ impl Foundation {
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
-        if kind == SearchScene::UsagesPopup {
+        if matches!(
+            kind,
+            SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing
+        ) {
             return self
                 .popup
                 .as_ref()
                 .and_then(|popup| popup.usages.as_ref())
-                .is_some_and(|popup| popup.rows.len() == 8 && popup.bounds.get().height > 0.);
+                .is_some_and(|popup| {
+                    popup.bounds.get().height > 0.
+                        && if kind == SearchScene::UsagesPopup {
+                            popup.rows.len() == 8
+                        } else {
+                            matches!(
+                                popup.model.status,
+                                crate::state::find_usages::PopupStatus::Analysing
+                            )
+                        }
+                });
         }
         let Some(session) = self.find_window.window.active() else {
             return false;
@@ -240,7 +257,7 @@ impl Foundation {
                 .source
                 .as_ref()
                 .is_some_and(Result::is_ok),
-            SearchScene::UsagesPopup => unreachable!(),
+            SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing => unreachable!(),
             SearchScene::UsagesEmpty => {
                 matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
             }
@@ -320,7 +337,12 @@ impl Foundation {
         }
     }
 
-    fn advance_usages_popup_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn advance_usages_popup_scene(
+        &mut self,
+        kind: SearchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use tempest_lsp::{
             lifecycle::Encoding,
             sync::{Position, Range},
@@ -343,9 +365,13 @@ impl Foundation {
                 symbol: symbol.into(),
                 scope: Scope::Project,
             },
+            None,
             window,
             cx,
         );
+        if kind == SearchScene::UsagesPopupAnalysing {
+            return;
+        }
         let targets = [
             ("router.ts", 0, 9),
             ("router.ts", 1, 5),

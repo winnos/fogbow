@@ -420,3 +420,4 @@ and return focus to the editor.
 - With focus in Find, ⌘R reruns the active search and ⌘W closes its tab. These shortcuts shadow Rerun and Close Tab inside the Find dock.
 - ⌥F7 opens Find Usages for the symbol at the caret when the language server supports references.
 - ⌘⌥F7 opens Show Usages at the caret.
+- In Show Usages, ⌘⌥F7 changes scope and ⌥F7 opens the results in Find.
