@@ -688,6 +688,17 @@ fn double_shift_while_composing_commits_the_mark_first(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_everywhere_telex_scene_becomes_ready_with_a_picker_mark(cx: &mut TestAppContext) {
+    use crate::state::scenes::SearchScene;
+    let mut work = Workbench::new(cx);
+    work.update(|view, window, cx| {
+        view.advance_search_scene(SearchScene::EverywhereTelex, window, cx);
+    });
+    assert_eq!(work.query_input(), ("tiếng".into(), String::new(), true));
+    assert!(work.read(|view| view.search_scene_ready(SearchScene::EverywhereTelex)));
+}
+
+#[gpui::test]
 fn double_shift_inside_the_popup_changes_nothing(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx);
     work.open();

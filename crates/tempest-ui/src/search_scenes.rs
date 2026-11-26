@@ -240,7 +240,10 @@ impl Foundation {
                             .is_some_and(|text| !text.rows.is_empty())
                 }
                 SearchScene::EverywhereTelex => {
-                    session.model.query == "tiếng" && self.composition().is_some()
+                    session.model.query == "tiếng"
+                        && self.line_input.as_ref().is_some_and(|input| {
+                            input.composition().is_some_and(|mark| mark.text == "tiếng")
+                        })
                 }
                 _ => unreachable!(),
             });
