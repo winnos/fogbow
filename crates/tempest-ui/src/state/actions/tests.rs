@@ -701,6 +701,7 @@ fn enabled_rule_table() {
                     UpdateProject,
                     Push,
                     Fetch,
+                    Commit,
                 ])
                 .collect(),
         ),
@@ -712,7 +713,15 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([ShowDiff, Branches, NewBranch, UpdateProject, Push, Fetch])
+                .chain([
+                    ShowDiff,
+                    Branches,
+                    NewBranch,
+                    UpdateProject,
+                    Push,
+                    Fetch,
+                    Commit,
+                ])
                 .collect(),
         ),
         (
@@ -753,7 +762,7 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([Branches, NewBranch, CancelGitOperation])
+                .chain([Branches, NewBranch, CancelGitOperation, Commit])
                 .collect(),
         ),
     ];
@@ -798,6 +807,7 @@ fn enabled_rule_table() {
             Push,
             Fetch,
             CancelGitOperation,
+            Commit,
         ]))
         .copied()
         .collect()
@@ -1045,6 +1055,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Fetch,
         CancelGitOperation,
         CloneRepository,
+        Commit,
     ]
     .into_iter()
     .collect();

@@ -224,12 +224,13 @@ impl Foundation {
         let Some(text) = item.text() else {
             return;
         };
-        if self.text_target().is_some() {
-            self.edit(
-                EditCommand::Insert(&crate::state::line_input::pasted_text(&text)),
-                EditKind::Isolated,
-                cx,
-            );
+        if let Some(input) = self.text_target() {
+            let text = if input.multiline {
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                crate::state::line_input::pasted_text(&text)
+            };
+            self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
             crate::state::clipboard::paste(
                 doc.buffer.as_ref()?,
@@ -408,15 +409,17 @@ impl Foundation {
 
     pub(crate) fn line_input_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let key = &event.keystroke;
+        let multiline = self.text_target().is_some_and(|input| input.multiline);
         if matches!(
             key.key.as_str(),
-            "up" | "down" | "pageup" | "pagedown" | "enter" | "escape" | "tab"
-        ) {
+            "pageup" | "pagedown" | "enter" | "escape" | "tab"
+        ) || !multiline && matches!(key.key.as_str(), "up" | "down")
+        {
             return true;
         }
         if !matches!(
             key.key.as_str(),
-            "backspace" | "delete" | "left" | "right" | "home" | "end"
+            "backspace" | "delete" | "left" | "right" | "home" | "end" | "up" | "down"
         ) {
             return false;
         }
@@ -446,9 +449,8 @@ impl Foundation {
         }
         match id {
             ActionId::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let text = crate::state::line_input::pasted_text(&text);
-                    self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+                if let Some(item) = cx.read_from_clipboard() {
+                    self.paste_item(item, cx);
                 }
             }
             ActionId::Copy | ActionId::Cut => {

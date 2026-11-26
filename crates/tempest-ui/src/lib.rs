@@ -164,3 +164,7 @@ mod vcs_sync;
 mod clone_dialog;
 #[cfg(test)]
 mod clone_dialog_tests;
+
+mod commit_panel;
+#[cfg(test)]
+mod commit_panel_tests;

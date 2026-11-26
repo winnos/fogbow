@@ -589,6 +589,16 @@ impl Theme {
             self.color.surface_overlay,
             4.5,
         );
+        for (name, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.modified", self.color.git_modified),
+            ("git.deleted", self.color.git_deleted),
+            ("diag.error", self.color.diag_error),
+            ("text.muted", self.color.text_muted),
+        ] {
+            add(name, ink, "surface.chrome", self.color.surface_chrome, 3.);
+            add(name, ink, "fill.selected", self.color.fill_selected, 3.);
+        }
         pairs
     }
 }

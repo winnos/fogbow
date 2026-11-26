@@ -1,0 +1,1143 @@
+//! The dock's commit workflow uses the same repository session as the editor.
+use std::sync::{Arc, Weak};
+
+use gpui::{prelude::*, *};
+use tempest_git::{
+    Cancel, Change, GitError, LogQuery, LogRefs, Progress, PushOptions, Repository, Sequence,
+    SyncError,
+};
+use tempest_text::{EditCommand, EditKind};
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        commit::{CommitModel, FileRow, Group},
+        dock::ToolWindowId,
+        focus::FocusRegion,
+        git::Repo,
+        line_input::LineInput,
+        vcs::{Feedback, NextStep, SyncOperation},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) enum Focus {
+    #[default]
+    Files,
+    Preview,
+    Message,
+    Buttons,
+}
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub(crate) model: Option<CommitModel>,
+    pub(crate) focus: Focus,
+    repository: Option<Weak<Repository>>,
+    visible: bool,
+    snapshot: Option<u64>,
+    amend_head: Option<String>,
+    published: Option<bool>,
+    update_project: bool,
+    scroll: Point<Pixels>,
+    message_bounds: Option<Bounds<Pixels>>,
+}
+
+const PUSHED: &str = "The current commit is already on the upstream branch";
+const CHECKING_UPSTREAM: &str = "Checking whether the current commit is on the upstream branch";
+
+impl Foundation {
+    pub(crate) fn advance_commit_scene(
+        &mut self,
+        kind: crate::state::scenes::GitScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::GitScene;
+        if !self.commit_visible() {
+            self.toggle_tool_window(ToolWindowId::Commit, window, cx);
+            return;
+        }
+        let Some(model) = &mut self.commit.model else {
+            return;
+        };
+        match kind {
+            GitScene::CommitWindow if model.message.buffer.is_empty() => {
+                model.message = LineInput::multiline("Tune the cache rollout");
+                cx.notify();
+            }
+            GitScene::CommitComposing if model.message.composition().is_none() => {
+                model.message = LineInput::multiline("Tune the cache rollout\nAdd ");
+                self.focus_commit(Focus::Message, window, cx);
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            }
+            GitScene::CommitAmend if !model.amend => self.toggle_commit_amend(cx),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn commit_scene_ready(&self, kind: crate::state::scenes::GitScene) -> bool {
+        use crate::state::scenes::GitScene;
+        self.commit_visible()
+            && self.commit.model.as_ref().is_some_and(|model| match kind {
+                GitScene::CommitWindow => model.rows.len() >= 3 && !model.message.buffer.is_empty(),
+                GitScene::CommitComposing => {
+                    model.message.composition().is_some() && self.commit.message_bounds.is_some()
+                }
+                GitScene::CommitAmend => model.amend && self.commit.published.is_some(),
+                _ => false,
+            })
+    }
+
+    fn commit_visible(&self) -> bool {
+        self.dock.visible && self.dock.active == ToolWindowId::Commit
+    }
+
+    fn commit_focused(&self) -> bool {
+        self.dock_focused() && self.commit_visible() && self.clone_dialog.is_none()
+    }
+
+    pub(crate) fn commit_message_focused(&self) -> bool {
+        self.commit_focused()
+            && self.commit.focus == Focus::Message
+            && self.commit.model.as_ref().is_some_and(|model| !model.busy)
+    }
+
+    pub(crate) fn sync_commit(&mut self, cx: &mut Context<Self>) {
+        let repository = self
+            .git
+            .session
+            .as_ref()
+            .map(|session| Arc::downgrade(&session.repo));
+        if !matches!(
+            (&self.commit.repository, &repository),
+            (Some(previous), Some(next)) if previous.ptr_eq(next)
+        ) && (self.commit.repository.is_some() || repository.is_some())
+        {
+            self.commit = Host {
+                repository,
+                ..Host::default()
+            };
+        }
+        let visible = self.commit_visible();
+        let opened = visible && !self.commit.visible;
+        self.commit.visible = visible;
+        if !visible {
+            return;
+        }
+        if opened {
+            self.request_git_status();
+        }
+        let Repo::Ready(ready) = &self.git.state.repo else {
+            self.commit.model = None;
+            self.commit.snapshot = None;
+            return;
+        };
+        let epoch = self.git.marker_epoch;
+        if !opened && self.commit.snapshot == Some(epoch) {
+            return;
+        }
+        self.commit.snapshot = Some(epoch);
+        let model = if let Some(model) = &mut self.commit.model {
+            model.refresh(&ready.entries);
+            model
+        } else {
+            self.commit
+                .model
+                .insert(CommitModel::from_status(&ready.entries))
+        };
+        model.update_sequence(&ready.sequence, None);
+        if model.amend && !model.busy && self.commit.amend_head != ready.head.oid {
+            model.toggle_amend(None);
+            model.error = Some("HEAD changed while preparing the amendment".into());
+            self.commit.amend_head = None;
+            self.commit.published = None;
+        }
+        if matches!(ready.sequence, Sequence::Merge { .. }) {
+            self.git_read(
+                Repository::merge_message,
+                move |this, result, cx| {
+                    if this.commit.snapshot == Some(epoch)
+                        && let Repo::Ready(ready) = &this.git.state.repo
+                        && let Some(model) = &mut this.commit.model
+                    {
+                        match result {
+                            Ok(message) => {
+                                model.update_sequence(&ready.sequence, message.as_deref())
+                            }
+                            Err(error) => model.error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    }
+                },
+                cx,
+            );
+        }
+        if self.commit.model.as_ref().is_some_and(|model| model.amend) {
+            self.check_amend_upstream(cx);
+        }
+    }
+
+    fn check_amend_upstream(&mut self, cx: &mut Context<Self>) {
+        self.commit.published = None;
+        let epoch = self.commit.snapshot;
+        self.git_read(
+            head_is_on_upstream,
+            move |this, result, cx| {
+                if this.commit.snapshot == epoch
+                    && let Some(model) = &mut this.commit.model
+                {
+                    match result {
+                        Ok(published) => this.commit.published = Some(published),
+                        Err(error) => model.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn toggle_commit_amend(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = self.commit.model.as_mut().filter(|model| !model.busy) else {
+            return;
+        };
+        if model.amend {
+            model.toggle_amend(None);
+            self.commit.amend_head = None;
+            self.commit.published = None;
+            cx.notify();
+            return;
+        }
+        let Repo::Ready(ready) = &self.git.state.repo else {
+            return;
+        };
+        let Some(head) = ready.head.oid.clone() else {
+            return;
+        };
+        let epoch = self.commit.snapshot;
+        self.git_read(
+            |repo| {
+                repo.head_message()
+                    .map(|message| (message, head_is_on_upstream(repo)))
+            },
+            move |this, result, cx| {
+                if this.commit.snapshot == epoch
+                    && let Some(model) = this
+                        .commit
+                        .model
+                        .as_mut()
+                        .filter(|model| !model.amend && !model.busy)
+                {
+                    match result {
+                        Ok((message, published)) => {
+                            model.toggle_amend(message.as_deref());
+                            if model.amend {
+                                this.commit.amend_head = Some(head);
+                            }
+                            match published {
+                                Ok(published) => this.commit.published = Some(published),
+                                Err(error) => model.error = Some(error.to_string()),
+                            }
+                        }
+                        Err(error) => model.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn commit_push_blocker(&self) -> Option<&'static str> {
+        self.commit.model.as_ref().filter(|model| model.amend)?;
+        match self.commit.published {
+            Some(false) => None,
+            Some(true) => Some(PUSHED),
+            None => Some(CHECKING_UPSTREAM),
+        }
+    }
+
+    pub(crate) fn submit_commit(&mut self, push: bool, cx: &mut Context<Self>) {
+        if push && self.commit_push_blocker().is_some() {
+            return;
+        }
+        let Some(model) = self
+            .commit
+            .model
+            .as_ref()
+            .filter(|model| model.can_commit())
+        else {
+            return;
+        };
+        if model.message.composition().is_some() {
+            return;
+        }
+        let message = model.message.buffer.serialize();
+        let amend = model.amend;
+        let amend_head = self.commit.amend_head.clone();
+        let queued = self.git_write(
+            if push { "Commit and Push" } else { "Commit" },
+            push,
+            move |repo, progress, cancel| {
+                if amend {
+                    if repo.status()?.head.oid != amend_head {
+                        return Err(GitError::Failed {
+                            code: None,
+                            stderr: "HEAD changed while preparing the amendment".into(),
+                        });
+                    }
+                    // Recheck in the serialized job in case a fetch or an external
+                    // Git operation changed the tracking ref since the checkbox.
+                    if push
+                        && head_is_on_upstream(repo)
+                            .map_err(|error| GitError::Parse(error.to_string()))?
+                    {
+                        return Ok(CommitOutcome::Published);
+                    }
+                    repo.commit_amend(&message)?;
+                } else {
+                    repo.commit(&message)?;
+                }
+                Ok::<_, GitError>(CommitOutcome::Committed(
+                    push.then(|| push_commit(repo, progress, cancel)),
+                ))
+            },
+            move |this, result, cx| {
+                let Some(model) = &mut this.commit.model else {
+                    return;
+                };
+                model.busy = false;
+                match result {
+                    Ok(CommitOutcome::Published) => this.commit.published = Some(true),
+                    Err(error) => model.error = Some(error.to_string()),
+                    Ok(CommitOutcome::Committed(feedback)) => {
+                        model.toggle_amend(None);
+                        model.message = LineInput::multiline("");
+                        this.commit.amend_head = None;
+                        this.commit.published = None;
+                        let status = match feedback {
+                            Some(Feedback::Dialog { title, body, next }) => {
+                                model.error = Some(format!("{title}. {body}"));
+                                this.commit.update_project =
+                                    !amend && next == Some(NextStep::UpdateProject);
+                                "Committed".into()
+                            }
+                            Some(Feedback::Status(message)) => format!("Committed. {message}"),
+                            None => "Committed".into(),
+                        };
+                        this.git.state.result_line = Some(status);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        if queued {
+            self.commit.model.as_mut().unwrap().busy = true;
+            self.clear_commit_error();
+            cx.notify();
+        }
+    }
+
+    fn clear_commit_error(&mut self) {
+        self.commit.model.as_mut().unwrap().error = None;
+        self.commit.update_project = false;
+    }
+
+    pub(crate) fn stage_commit_file(&mut self, row: FileRow, cx: &mut Context<Self>) {
+        if row.group == Group::Conflicted
+            || self.commit.model.as_ref().is_none_or(|model| model.busy)
+        {
+            return;
+        }
+        let queued = self.git_write(
+            if row.group == Group::Staged {
+                "Unstage File"
+            } else {
+                "Stage File"
+            },
+            false,
+            move |repo, _, _| {
+                let mut paths = vec![row.path.as_path()];
+                if let Some(original) = &row.orig_path {
+                    paths.push(original);
+                }
+                if row.group == Group::Staged {
+                    repo.unstage(&paths)
+                } else {
+                    repo.stage(&paths)
+                }
+            },
+            |this, result, cx| this.finish_commit_staging(result, cx),
+        );
+        if queued {
+            self.commit.model.as_mut().unwrap().busy = true;
+            self.clear_commit_error();
+            cx.notify();
+        }
+    }
+
+    fn finish_commit_staging(&mut self, result: Result<(), GitError>, cx: &mut Context<Self>) {
+        if let Some(model) = &mut self.commit.model {
+            model.busy = false;
+            model.error = result.err().map(|error| error.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn focus_commit(
+        &mut self,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.commit_message_focused() && focus != Focus::Message {
+            self.commit_composition();
+        }
+        self.commit.focus = focus;
+        self.focus_region(FocusRegion::Dock, window, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn commit_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.commit_focused() || self.commit.model.is_none() {
+            return false;
+        }
+        let key = &event.keystroke;
+        let composing = self.commit_message_focused()
+            && self
+                .text_target()
+                .is_some_and(|input| input.composition().is_some());
+        if composing && matches!(key.key.as_str(), "enter" | "tab" | "escape") {
+            if key.key == "escape" {
+                self.clear_composition();
+            } else {
+                self.commit_composition();
+            }
+            self.reset_caret(cx);
+        } else if key.key == "tab"
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && !key.modifiers.control
+        {
+            let order = [Focus::Files, Focus::Preview, Focus::Message, Focus::Buttons];
+            let index = order
+                .iter()
+                .position(|focus| *focus == self.commit.focus)
+                .unwrap();
+            self.focus_commit(
+                order[(index + if key.modifiers.shift { 3 } else { 1 }) % order.len()],
+                window,
+                cx,
+            );
+        } else if key.key == "enter" && self.commit_message_focused() {
+            if key.modifiers.platform {
+                self.submit_commit(false, cx);
+            } else {
+                self.edit(EditCommand::Newline, EditKind::Typing, cx);
+            }
+        } else if self.commit_message_focused()
+            && key.key != "escape"
+            && self.line_input_key(event, cx)
+        {
+            // Shared line-field movement and deletion.
+        } else if key.modifiers == Modifiers::default() {
+            match (self.commit.focus, key.key.as_str()) {
+                (Focus::Files, "up" | "down") => {
+                    let model = self.commit.model.as_mut().unwrap();
+                    if !model.rows.is_empty() {
+                        let index = selected_index(model).unwrap_or(0);
+                        model.select(if key.key == "up" {
+                            index.saturating_sub(1)
+                        } else {
+                            (index + 1).min(model.rows.len() - 1)
+                        });
+                        cx.notify();
+                    }
+                }
+                (Focus::Files, "space" | "enter") => {
+                    if let Some(row) = self.selected_commit_file() {
+                        if row.group == Group::Conflicted {
+                            self.open_commit_conflict(&row, window, cx);
+                        } else {
+                            self.stage_commit_file(row, cx);
+                        }
+                    }
+                }
+                (Focus::Buttons, "enter" | "space") => self.submit_commit(false, cx),
+                _ => return false,
+            }
+        } else {
+            return false;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        true
+    }
+
+    fn selected_commit_file(&self) -> Option<FileRow> {
+        let model = self.commit.model.as_ref()?;
+        selected_index(model).map(|index| model.rows[index].clone())
+    }
+
+    fn open_commit_conflict(&mut self, row: &FileRow, window: &mut Window, cx: &mut Context<Self>) {
+        if let Repo::Ready(ready) = &self.git.state.repo {
+            let path = ready.worktree.join(&row.path);
+            self.focus_editor(window, cx);
+            self.open_document(path, cx);
+        }
+    }
+
+    pub(crate) fn commit_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let Some(model) = &self.commit.model else {
+            return crate::dock_panels::empty_panel(ToolWindowId::Commit, a);
+        };
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let min = length(s.space.step_0);
+        let groups = [
+            (Group::Staged, "Staged"),
+            (Group::Unstaged, "Unstaged"),
+            (Group::Unversioned, "Unversioned"),
+            (Group::Conflicted, "Conflicted"),
+        ];
+        let tree = div()
+            .id("commit-files")
+            .debug_selector(|| "commit-files".into())
+            .border(length(s.border.hairline))
+            .border_color(color(
+                if self.commit_focused() && self.commit.focus == Focus::Files {
+                    c.focus_ring
+                } else {
+                    c.border_subtle
+                },
+            ))
+            .min_h(length(s.metric.toolbar_button_height))
+            .flex_1()
+            .overflow_y_scroll()
+            .children(groups.into_iter().filter_map(|(group, name)| {
+                let mut rows = model
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.group == group)
+                    .peekable();
+                rows.peek()?;
+                Some(
+                    div()
+                        .child(
+                            div()
+                                .px(length(s.space.step_2))
+                                .text_color(color(c.text_secondary))
+                                .child(name),
+                        )
+                        .children(rows.map(|(index, row)| self.commit_file_row(index, row, a, cx))),
+                )
+            }));
+        div()
+            .id("commit-panel")
+            .debug_selector(|| "commit-panel".into())
+            .flex()
+            .size_full()
+            .min_h(min)
+            .child(
+                div()
+                    .id("commit-controls")
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .w(length(s.metric.commit_list_width))
+                    .flex_shrink_0()
+                    .p(length(s.space.step_2))
+                    .gap(length(s.space.step_2))
+                    .border_r(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .child(tree)
+                    .child(self.commit_message(a, cx))
+                    .child(self.commit_buttons(a, cx)),
+            )
+            .child(
+                div()
+                    .id("commit-preview")
+                    .debug_selector(|| "commit-preview".into())
+                    .flex_1()
+                    .h_full(),
+            )
+            .into_any_element()
+    }
+
+    fn commit_file_row(
+        &self,
+        index: usize,
+        row: &FileRow,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let model = self.commit.model.as_ref().unwrap();
+        let selected = selected_index(model) == Some(index);
+        let state = match row.group {
+            Group::Staged => Check::On,
+            Group::Unstaged
+                if model
+                    .rows
+                    .iter()
+                    .any(|other| other.group == Group::Staged && other.path == row.path) =>
+            {
+                Check::Partial
+            }
+            _ => Check::Off,
+        };
+        let (status, ink) = match (row.group, row.change) {
+            (Group::Conflicted, _) => ("U", c.diag_error),
+            (Group::Unversioned, _) => ("?", c.text_muted),
+            (_, Some(Change::Added)) => ("A", c.git_added),
+            (_, Some(Change::Deleted)) => ("D", c.git_deleted),
+            (_, Some(Change::Renamed)) => ("R", c.git_modified),
+            (_, Some(Change::Copied)) => ("C", c.git_modified),
+            _ => ("M", c.git_modified),
+        };
+        let target = row.clone();
+        let file = row.clone();
+        div()
+            .id(("commit-file", index))
+            .debug_selector(move || format!("commit-file-{index}"))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_2))
+            .px(length(s.space.step_2))
+            .h(length(s.metric.dock_tabstrip_height))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(color(c.fill_selected)))
+            .when(!selected, |el| {
+                el.hover(|style| style.bg(color(c.fill_hover)))
+            })
+            .when(row.group != Group::Conflicted, |el| {
+                let partial = matches!(state, Check::Partial);
+                el.child(
+                    div()
+                        .when(partial, |el| {
+                            el.debug_selector(move || format!("commit-file-partial-{index}"))
+                        })
+                        .child(
+                            checkbox("commit-file-checkbox", state, !model.busy, a)
+                                .debug_selector(move || format!("commit-file-checkbox-{index}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_commit(Focus::Files, window, cx);
+                                    this.commit.model.as_mut().unwrap().select(index);
+                                    this.stage_commit_file(target.clone(), cx);
+                                })),
+                        ),
+                )
+            })
+            .child(div().text_color(color(ink)).child(status))
+            .child(
+                div()
+                    .min_w(length(s.space.step_0))
+                    .truncate()
+                    .child(row.path.to_string_lossy().into_owned()),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus_commit(Focus::Files, window, cx);
+                if let Some(model) = &mut this.commit.model {
+                    model.select(index);
+                }
+                if file.group == Group::Conflicted {
+                    this.open_commit_conflict(&file, window, cx);
+                }
+            }))
+    }
+
+    fn commit_buttons(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let model = self.commit.model.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let can_commit = model.can_commit();
+        let blocker = self.commit_push_blocker();
+        let can_amend = !model.busy
+            && matches!(&self.git.state.repo, Repo::Ready(ready) if ready.head.oid.is_some() && matches!(ready.sequence, Sequence::None));
+        let progress = self.git.state.activity.as_ref().filter(|activity| {
+            model.busy && matches!(activity.title.as_str(), "Commit" | "Commit and Push")
+        });
+        div()
+            .id("commit-buttons")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(length(s.space.step_2))
+            .when_some(progress, |el, activity| {
+                let percent = activity.percent.map(|value| format!("{value}%"));
+                let text = [
+                    Some(activity.title.as_str()),
+                    activity.remote.as_deref(),
+                    activity.phase.as_deref(),
+                    percent.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                el.child(
+                    div()
+                        .id("commit-progress")
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().truncate().child(text))
+                        .when(activity.cancellable, |el| {
+                            el.child(
+                                button("commit-cancel", "Cancel", true, false, a)
+                                    .on_click(cx.listener(|this, _, _, _| this.cancel_git_write())),
+                            )
+                        }),
+                )
+            })
+            .when_some(model.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .id("commit-error")
+                        .debug_selector(|| "commit-error".into())
+                        .border_l(length(s.border.indicator))
+                        .border_color(color(c.diag_error))
+                        .px(length(s.space.step_2))
+                        .text_color(color(c.diag_error))
+                        .child(error),
+                )
+            })
+            .when(self.commit.update_project, |el| {
+                el.child(
+                    button("commit-update", "Update Project", true, false, a).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.start_vcs_sync(SyncOperation::Update, cx);
+                        }),
+                    ),
+                )
+            })
+            .when_some(blocker, |el, reason| {
+                el.child(div().text_color(color(c.text_secondary)).child(reason))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(
+                        div()
+                            .id("commit-amend")
+                            .debug_selector(|| "commit-amend".into())
+                            .flex()
+                            .items_center()
+                            .gap(length(s.space.step_1))
+                            .when(can_amend, |el| {
+                                el.cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_commit(Focus::Buttons, window, cx);
+                                        this.toggle_commit_amend(cx);
+                                    }))
+                            })
+                            .text_color(color(if can_amend {
+                                c.text_primary
+                            } else {
+                                c.text_disabled
+                            }))
+                            .child(checkbox(
+                                "commit-amend-box",
+                                if model.amend { Check::On } else { Check::Off },
+                                can_amend,
+                                a,
+                            ))
+                            .child("Amend"),
+                    )
+                    .child(
+                        button(
+                            "commit-submit",
+                            "Commit",
+                            can_commit,
+                            self.commit_focused() && self.commit.focus == Focus::Buttons,
+                            a,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_commit(Focus::Buttons, window, cx);
+                            this.submit_commit(false, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "commit-and-push",
+                            "Commit and Push",
+                            can_commit && blocker.is_none(),
+                            false,
+                            a,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_commit(Focus::Buttons, window, cx);
+                            this.submit_commit(true, cx);
+                        })),
+                    ),
+            )
+    }
+
+    fn commit_message(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let focused = self.commit_message_focused();
+        let owner = cx.entity();
+        let enabled = !self.commit.model.as_ref().unwrap().busy;
+        div()
+            .id("commit-message")
+            .debug_selector(|| "commit-message".into())
+            .h(length(s.metric.commit_message_min_height))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(if focused {
+                c.focus_ring
+            } else {
+                c.border_default
+            }))
+            .bg(color(c.surface_editor))
+            .when(enabled, |el| {
+                el.cursor(CursorStyle::IBeam).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.focus_commit(Focus::Message, window, cx);
+                        this.commit_composition();
+                        this.input.line_bounds = this.commit.message_bounds;
+                        if let Some(offset) =
+                            this.character_index_for_point(event.position, window, cx)
+                        {
+                            let input = &mut this.commit.model.as_mut().unwrap().message;
+                            input.select_pointer(
+                                input.buffer.utf16_offset_to_byte(offset),
+                                event.modifiers.shift,
+                                event.click_count,
+                            );
+                        }
+                        this.reset_caret(cx);
+                        window.notify_text_input_changed(&this.focus_handle);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let registration = owner
+                            .update(cx, |view, cx| view.paint_commit_message(bounds, window, cx));
+                        if let Some((focus, bounds)) = registration {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    fn paint_commit_message(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(FocusHandle, Bounds<Pixels>)> {
+        let model = self.commit.model.as_ref()?;
+        let input = &model.message;
+        let (buffer, selections) = input.visible_snapshot();
+        let selection = selections.selections[0];
+        let mark = input
+            .composition()
+            .map(|mark| mark.range.start..mark.range.start + mark.text.len());
+        let focused = self.commit_message_focused();
+        let a = cx.global::<ThemeAdapter>();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let padding = length(s.space.step_2);
+        let line_height = length(s.typography.ui_md.line);
+        let zero = Pixels::ZERO;
+        let caret_width = length(s.metric.caret_width);
+        let mark_height = length(s.border.hairline);
+        let placeholder_ink = color(c.text_muted);
+        let selection_ink = color(c.editor_selection);
+        let mark_ink = color(c.text_primary);
+        let caret_ink = color(c.editor_caret);
+        let caret_row = buffer.byte_to_line(selection.head);
+        let row_start = buffer.line_to_byte(caret_row);
+        let caret_line = crate::ime::shape_field_row(&buffer, caret_row, window, cx);
+        let caret_x = caret_line.x_for_index(selection.head - row_start);
+        let caret_y = line_height * caret_row as f32;
+        let viewport = Bounds::new(
+            bounds.origin + point(padding, padding),
+            size(
+                (bounds.size.width - padding * 2.).max(zero),
+                (bounds.size.height - padding * 2.).max(zero),
+            ),
+        );
+        let scroll = &mut self.commit.scroll;
+        scroll.x = scroll
+            .x
+            .min(caret_x)
+            .max(caret_x + caret_width - viewport.size.width)
+            .max(zero);
+        scroll.y = scroll
+            .y
+            .min(caret_y)
+            .max(caret_y + line_height - viewport.size.height)
+            .max(zero);
+        let origin = viewport.origin - *scroll;
+        let input_bounds = Bounds::new(origin, viewport.size);
+        self.commit.message_bounds = Some(input_bounds);
+        let caret = focused && self.caret_visible(cx);
+        window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
+            if buffer.is_empty() && mark.is_none() {
+                let placeholder = crate::ime::shape_field_text(
+                    "Commit message".into(),
+                    placeholder_ink,
+                    window,
+                    cx,
+                );
+                placeholder
+                    .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                    .expect("commit message paint");
+            }
+            let first_row =
+                (f32::from(viewport.top() - origin.y) / f32::from(line_height)).floor() as usize;
+            let end_row =
+                (f32::from(viewport.bottom() - origin.y) / f32::from(line_height)).ceil() as usize;
+            for row in first_row..end_row.min(buffer.line_count()) {
+                let start = buffer.line_to_byte(row);
+                let shaped = if row == caret_row {
+                    caret_line.clone()
+                } else {
+                    crate::ime::shape_field_row(&buffer, row, window, cx)
+                };
+                let end = start + shaped.text.len();
+                let row_origin = origin + point(zero, line_height * row as f32);
+                let paint_range = |range: std::ops::Range<usize>,
+                                   y,
+                                   height,
+                                   ink,
+                                   window: &mut Window| {
+                    if range.start < range.end && range.start <= end && range.end > start {
+                        let left = shaped.x_for_index(range.start.max(start) - start);
+                        let right = if range.end > end {
+                            shaped.width + caret_width
+                        } else {
+                            shaped.x_for_index(range.end - start)
+                        };
+                        window.paint_quad(fill(
+                            Bounds::new(row_origin + point(left, y), size(right - left, height)),
+                            ink,
+                        ));
+                    }
+                };
+                if focused {
+                    paint_range(selection.range(), zero, line_height, selection_ink, window);
+                }
+                shaped
+                    .paint(row_origin, line_height, TextAlign::Left, None, window, cx)
+                    .expect("commit message paint");
+                if let Some(mark) = &mark {
+                    paint_range(
+                        mark.clone(),
+                        line_height - mark_height,
+                        mark_height,
+                        mark_ink,
+                        window,
+                    );
+                }
+                if caret && row == caret_row {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            row_origin + point(caret_x, zero),
+                            size(caret_width, line_height),
+                        ),
+                        caret_ink,
+                    ));
+                }
+            }
+        });
+        if focused {
+            self.input.line_bounds = Some(input_bounds);
+            Some((self.focus_handle.clone(), input_bounds))
+        } else {
+            None
+        }
+    }
+}
+
+fn selected_index(model: &CommitModel) -> Option<usize> {
+    let (group, path) = model.selected.as_ref()?;
+    model
+        .rows
+        .iter()
+        .position(|row| row.group == *group && &row.path == path)
+}
+
+pub(crate) enum Check {
+    Off,
+    On,
+    Partial,
+}
+
+pub(crate) fn checkbox(
+    id: &'static str,
+    state: Check,
+    enabled: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let c = &a.theme.color;
+    let s = &a.scales;
+    let checked = !matches!(state, Check::Off);
+    div()
+        .id(id)
+        .size(length(s.metric.commit_checkbox_size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(length(s.typography.ui_sm.size))
+        .border(length(s.border.hairline))
+        .rounded(length(s.radius.xs))
+        .border_color(color(if !enabled {
+            c.border_subtle
+        } else if checked {
+            c.focus_ring
+        } else {
+            c.border_default
+        }))
+        .when(checked, |el| el.bg(color(c.fill_selected)))
+        .text_color(color(if enabled {
+            c.text_primary
+        } else {
+            c.text_disabled
+        }))
+        .child(match state {
+            Check::Off => "",
+            Check::On => "✓",
+            Check::Partial => "−",
+        })
+}
+
+pub(crate) fn button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    focused: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let c = &a.theme.color;
+    let s = &a.scales;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .h(length(s.metric.toolbar_button_height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(length(s.space.step_2))
+        .rounded(length(s.radius.sm))
+        .border(length(s.border.hairline))
+        .border_color(color(if focused {
+            c.focus_ring
+        } else {
+            c.border_subtle
+        }))
+        .text_color(color(if enabled {
+            c.text_primary
+        } else {
+            c.text_disabled
+        }))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .bg(color(c.fill_selected))
+                .hover(|style| style.bg(color(c.fill_hover)))
+        })
+        .child(label)
+}
+
+enum CommitOutcome {
+    Published,
+    Committed(Option<Feedback>),
+}
+
+fn head_is_on_upstream(repo: &Repository) -> Result<bool, SyncError> {
+    let Some(upstream) = repo.upstream()? else {
+        return Ok(false);
+    };
+    let Some(head) = repo.status()?.head.oid else {
+        return Ok(false);
+    };
+    let branches = repo.remote_branches()?;
+    let Some(branch) = branches.iter().find(|branch| {
+        format!("refs/remotes/{}/{}", branch.remote, branch.name) == upstream.tracking_ref
+    }) else {
+        return Ok(false);
+    };
+    if branch.oid == head {
+        return Ok(true);
+    }
+    // The common unpublished case is ahead of its tracking branch.
+    if repo
+        .log(&LogQuery {
+            refs: LogRefs::Refs(vec![head.clone()]),
+            limit: 128,
+        })?
+        .rows
+        .iter()
+        .any(|row| row.commit.oid == branch.oid)
+    {
+        return Ok(false);
+    }
+    let limit = 256;
+    let mut page = repo.log(&LogQuery {
+        refs: LogRefs::Refs(vec![upstream.tracking_ref]),
+        limit,
+    })?;
+    loop {
+        if page.rows.iter().any(|row| row.commit.oid == head) {
+            return Ok(true);
+        }
+        let Some(cursor) = page.cursor else {
+            return Ok(false);
+        };
+        page = repo.log_more(&cursor, limit)?;
+    }
+}
+
+fn push_commit(repo: &Repository, progress: &mut dyn FnMut(Progress), cancel: &Cancel) -> Feedback {
+    let result = repo
+        .push(&PushOptions::default(), progress, cancel)
+        .or_else(|error| {
+            if !matches!(error, SyncError::NoUpstream) {
+                return Err(error);
+            }
+            let remotes = repo.remotes()?;
+            let [remote] = remotes.as_slice() else {
+                return Err(error);
+            };
+            repo.push(
+                &PushOptions {
+                    remote: Some(remote.clone()),
+                    ..PushOptions::default()
+                },
+                progress,
+                cancel,
+            )
+        });
+    match result {
+        Ok(report) => Feedback::pushed(report),
+        Err(error) => Feedback::error(SyncOperation::Push, error, None),
+    }
+}

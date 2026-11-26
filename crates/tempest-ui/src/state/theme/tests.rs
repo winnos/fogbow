@@ -516,6 +516,9 @@ fn git_tokens_match_the_approved_delta() {
     assert_eq!(metrics.clone_dialog_width, 520.);
     assert_eq!(metrics.clone_dialog_label_width, 88.);
     assert_eq!(metrics.form_field_height, 28.);
+    assert_eq!(metrics.commit_list_width, 320.);
+    assert_eq!(metrics.commit_message_min_height, 72.);
+    assert_eq!(metrics.commit_checkbox_size, 14.);
     for (appearance, added, modified, deleted, added_fill, removed_fill) in [
         (
             Appearance::Dark,

@@ -326,6 +326,9 @@ tokens!(Metric {
     clone_dialog_width: f32 => "clone-dialog.width",
     clone_dialog_label_width: f32 => "clone-dialog.label.width",
     form_field_height: f32 => "form.field.height",
+    commit_list_width: f32 => "commit.list.width",
+    commit_message_min_height: f32 => "commit.message.min-height",
+    commit_checkbox_size: f32 => "commit.checkbox.size",
 
 });
 

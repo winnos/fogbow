@@ -104,6 +104,9 @@ pub enum GitScene {
     CloneDialog,
     CloneProgress,
     CloneInvalid,
+    CommitWindow,
+    CommitComposing,
+    CommitAmend,
 }
 
 #[derive(Debug)]
@@ -1153,6 +1156,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::CloneInvalid)],
     },
+    Scene {
+        name: "git-commit-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitWindow)],
+    },
+    Scene {
+        name: "git-commit-composing",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitComposing)],
+    },
+    Scene {
+        name: "git-commit-amend",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1341,6 +1362,9 @@ mod tests {
             ("git-clone-dialog", GitScene::CloneDialog),
             ("git-clone-progress", GitScene::CloneProgress),
             ("git-clone-invalid", GitScene::CloneInvalid),
+            ("git-commit-window", GitScene::CommitWindow),
+            ("git-commit-composing", GitScene::CommitComposing),
+            ("git-commit-amend", GitScene::CommitAmend),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

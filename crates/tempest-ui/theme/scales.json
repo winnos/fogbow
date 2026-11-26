@@ -235,6 +235,9 @@
     "vcs.popup.width": 360,
     "clone-dialog.width": 520,
     "clone-dialog.label.width": 88,
-    "form.field.height": 28
+    "form.field.height": 28,
+    "commit.list.width": 320,
+    "commit.message.min-height": 72,
+    "commit.checkbox.size": 14
   }
 }

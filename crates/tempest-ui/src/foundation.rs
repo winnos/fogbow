@@ -209,6 +209,7 @@ pub struct Foundation {
     pub(crate) merge: crate::merge_view::Host,
     pub(crate) vcs: crate::vcs_widget::Widget,
     pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
+    pub(crate) commit: crate::commit_panel::Host,
     pub(crate) cloned_project: Option<PathBuf>,
 }
 
@@ -378,6 +379,7 @@ impl Foundation {
             merge: Default::default(),
             vcs: Default::default(),
             clone_dialog: None,
+            commit: Default::default(),
             cloned_project: None,
         };
         let weak = cx.weak_entity();
@@ -1196,12 +1198,18 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.commit_message_focused() {
+            return self.commit.model.as_ref().map(|model| &model.message);
+        }
         if self.clone_dialog.is_some() {
             return self.clone_text();
         }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.commit_message_focused() {
+            return self.commit.model.as_mut().map(|model| &mut model.message);
+        }
         if let Some(form) = &mut self.clone_dialog {
             return (self.dialog.is_none() && !self.project_prompt_open)
                 .then(|| form.model.focused_mut())
@@ -1607,6 +1615,9 @@ impl Foundation {
         self.merge_action_context(&mut context);
         context.git_busy = self.vcs_sync_operation().is_some();
         context.clone_dialog_text = self.clone_text().is_some();
+        if self.commit_message_focused() {
+            crate::state::find::line_action_context(&mut context, self.text_target());
+        }
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1700,6 +1711,7 @@ impl Render for Foundation {
         }
         self.sync_run_dialog_text();
         self.sync_clone_dialog();
+        self.sync_commit(cx);
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
@@ -1753,6 +1765,8 @@ impl Render for Foundation {
             .track_focus(&self.focus_handle)
             .key_context(if self.terminal_focused() {
                 "Tempest Dock Terminal"
+            } else if self.commit_message_focused() {
+                "Tempest Dock CommitMessage"
             } else if context.dock_focused {
                 "Tempest Dock"
             } else {
@@ -2093,6 +2107,14 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Run, window, cx)
                 }))
             })
+            .when(ActionId::Commit.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Commit, window, cx| {
+                    if this.commit_message_focused() {
+                        this.commit_composition();
+                    }
+                    this.toggle_tool_window(ToolWindowId::Commit, window, cx);
+                }))
+            })
             .when(
                 ActionId::HideToolWindow.spec().enabled(&context, true),
                 |el| {
@@ -2340,6 +2362,7 @@ impl Render for Foundation {
                 }
                 if this.npm_scripts_key(event, window, cx)
                     || this.services_key(event, cx)
+                    || this.commit_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();

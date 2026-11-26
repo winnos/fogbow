@@ -985,6 +985,9 @@ Approve, Fix or pending-user.
 | `git-clone-dialog` | pending-manager | pending-manager | The URL field has focus, the Directory follows the source, and Browse and Clone are available. |
 | `git-clone-progress` | pending-manager | pending-manager | The local clone shows Git progress and keeps Cancel visible. |
 | `git-clone-invalid` | pending-manager | pending-manager | The missing parent explains why Clone is disabled. |
+| `git-commit-window` | pending-manager | pending-manager | Staged, Unstaged and Unversioned rows appear above the message, with a mixed checkbox for a partially staged file. |
+| `git-commit-composing` | pending-manager | pending-manager | The second message line shows the marked Telex text. |
+| `git-commit-amend` | pending-manager | pending-manager | Amend is selected and the message shows the current commit text. |
 
 ### Git bar sheet
 
@@ -998,6 +1001,7 @@ Approve, Fix or pending-user.
 | Branch widget and picker | The branch and project labels fit beside the centered title. The picker stays anchored and the group headings do not receive focus. | pending-manager |
 | Git sync | The spinner replaces the branch icon while Git runs. Remote, phase and percentage fit beside the caret position. | pending-manager |
 | Clone dialog | Both fields and their labels align. The focus outline, disabled Clone button and validation message stay legible. | pending-manager |
+| Commit dock | The panel uses `surface.chrome`. Checkboxes use `border.default` or `focus.ring` and `fill.selected` for checked and mixed states. The error strip uses `diag.error`. Git status letters use `git.added`, `git.modified`, `git.deleted`, `diag.error` and `text.muted`, checked against the dock and selected row in both themes. | pending-manager |
 
 ### Git live input checklist
 
@@ -1011,3 +1015,4 @@ Approve, Fix or pending-user.
 | Search and name a branch with Telex in both themes. Check the marked text and candidate position. The first Enter commits the mark. A second Enter opens the selected branch action list or creates the branch. | pending-user |
 | Fetch and update a file remote, then cancel a held push. Verify the status line, the Cancel row, and the focused next step after a rejected push or a stopped merge. | pending-user |
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
+| Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |

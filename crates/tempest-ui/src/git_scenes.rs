@@ -45,6 +45,10 @@ impl Foundation {
             GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid => {
                 self.arrange_clone_scene(fixture, kind, window, cx);
             }
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -66,6 +70,13 @@ impl Foundation {
             return;
         }
         if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend
+        ) {
+            self.advance_commit_scene(kind, window, cx);
             return;
         }
         if kind == GitScene::SyncProgress {
@@ -321,6 +332,9 @@ impl Foundation {
                 matches!(form.model.request(), Err(crate::state::clone_dialog::Invalid::MissingParent))
                     && self.input.line_bounds.is_some()
             }),
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
+                self.commit_scene_ready(kind)
+            }
         }
     }
 }

@@ -355,6 +355,7 @@ expanded when recent projects are available.
 | `Fetch` | Fetch | `Unbound` | Built |
 | `CancelGitOperation` | Cancel Git Operation | `Unbound` | Built |
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
+| `Commit` | Commit | `cmd-k` | Built |
 
 <!-- /actions -->
 

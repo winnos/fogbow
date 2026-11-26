@@ -139,6 +139,27 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&source, &["push", "--", &url, "main"])?;
             remote.canonicalize()
         }
+        GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
+            let worktree = directory.join("commit-repository");
+            fs::create_dir_all(&worktree)?;
+            git(&worktree, &["init", "-b", "main"])?;
+            let cache = worktree.join("cache.ts");
+            let original = "export const timeout = 100;\nexport const retries = 1;\nexport const cacheName = 'default';\n";
+            fs::write(&cache, original)?;
+            git(&worktree, &["add", "--", "cache.ts"])?;
+            git(&worktree, &["commit", "-m", "Add cache settings"])?;
+            fs::write(&cache, original.replace("100", "200"))?;
+            git(&worktree, &["add", "--", "cache.ts"])?;
+            fs::write(
+                &cache,
+                original
+                    .replace("100", "200")
+                    .replace("1;", "3;")
+                    .replace("'default'", "'local'"),
+            )?;
+            fs::write(worktree.join("notes.md"), "# Cache rollout\n")?;
+            worktree.canonicalize()
+        }
     }
 }
 

@@ -111,6 +111,15 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual(ActionId::CloseTerminalSession, "w", "Terminal"),
 ];
 
+pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
+    ActionId::Paste,
+    ActionId::Copy,
+    ActionId::SelectAll,
+    ActionId::Undo,
+    ActionId::Redo,
+    ActionId::Cut,
+];
+
 const fn contextual(
     id: ActionId,
     key: &'static str,
