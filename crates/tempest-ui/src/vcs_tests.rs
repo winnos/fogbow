@@ -703,8 +703,7 @@ fn update_stopped_by_a_conflict_offers_resolve_and_opens_the_merge_view(cx: &mut
     });
 }
 
-#[gpui::test]
-fn an_update_that_stops_on_conflicts_reloads_other_clean_tabs(cx: &mut TestAppContext) {
+fn stopped_update_fixture() -> (Fixture, PathBuf) {
     let fixture = tracked();
     let clean = "clean.rs";
     fixture.commit_file(clean, "base clean\n");
@@ -721,6 +720,12 @@ fn an_update_that_stops_on_conflicts_reloads_other_clean_tabs(cx: &mut TestAppCo
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
         .unwrap();
+    (fixture, path)
+}
+
+#[gpui::test]
+fn an_update_that_stops_on_conflicts_reloads_other_clean_tabs(cx: &mut TestAppContext) {
+    let (fixture, path) = stopped_update_fixture();
     let mut h = Harness::new(fixture, cx);
     h.update(|view, cx| view.open_document(path.clone(), cx));
     h.visual.run_until_parked();
@@ -738,6 +743,55 @@ fn an_update_that_stops_on_conflicts_reloads_other_clean_tabs(cx: &mut TestAppCo
         let doc = view.documents.active().unwrap();
         assert!(!doc.dirty);
         assert_eq!(doc.buffer.as_ref().unwrap().serialize(), disk);
+    });
+}
+
+#[gpui::test]
+fn an_update_that_stops_on_conflicts_preserves_composition(cx: &mut TestAppContext) {
+    let (fixture, path) = stopped_update_fixture();
+    let hook = fixture.sleeping_hook("test-held-fetch");
+    let launcher = fixture.root.with_file_name("bin").join("git");
+    let original = fs::read_to_string(&launcher).unwrap();
+    fs::write(
+        &launcher,
+        original.replacen(
+            "#!/bin/sh\n",
+            r#"#!/bin/sh
+for arg do
+    if [ "$arg" = fetch ]; then
+        .git/hooks/test-held-fetch || exit 1
+        break
+    fi
+done
+"#,
+            1,
+        ),
+    )
+    .unwrap();
+    let mut h = Harness::new(fixture, cx);
+    h.update(|view, cx| view.open_document(path.clone(), cx));
+    h.visual.run_until_parked();
+    h.action(ActionId::UpdateProject);
+    let socket = hook.wait_until_running();
+
+    h.mark("tiếng");
+    h.read(|view| {
+        assert!(!view.documents.active().unwrap().dirty);
+        assert_eq!(view.composition().unwrap().text, "tiếng");
+    });
+    drop(socket);
+    h.drain();
+    assert_eq!(fs::read_to_string(path).unwrap(), "upstream clean\n");
+    assert!(h.read(|view| view.dialog.as_ref().unwrap().title == "Update stopped"));
+    h.visual.simulate_keystrokes("escape");
+    h.visual.run_until_parked();
+    h.read(|view| {
+        assert!(view.dialog.is_none());
+        assert_eq!(
+            view.visible_snapshot().unwrap().0.serialize(),
+            "tiếngbase clean\n"
+        );
+        assert_eq!(view.composition().unwrap().text, "tiếng");
     });
 }
 

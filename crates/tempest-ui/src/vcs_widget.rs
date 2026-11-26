@@ -17,9 +17,10 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         dialog::{Button, Choice, Dialog},
-        documents::{SaveBatch, SavePurpose},
+        documents::{Document, SaveBatch, SavePurpose},
         file_policy::FILE_THRESHOLDS,
         git::{Off, Repo},
+        input::InputIdentity,
         theme::Scales,
         tooltip::Rect,
         vcs::{self, BranchSession, Catalog, Page, Row, Target},
@@ -500,6 +501,16 @@ impl Foundation {
         self.vcs.after_save = None;
     }
 
+    fn vcs_document_has_composition(&self, doc: &Document) -> bool {
+        self.input.composition.as_ref().is_some_and(|composition| {
+            composition.matches(
+                InputIdentity::Document(doc.id),
+                doc.version,
+                &doc.selections,
+            )
+        })
+    }
+
     pub(crate) fn refresh_vcs_documents(&mut self, cx: &mut Context<Self>) {
         self.vcs.reload = None;
         let Repo::Ready(ready) = &self.git.state.repo else {
@@ -512,6 +523,7 @@ impl Foundation {
             .filter_map(|doc| {
                 let file = doc.file.as_ref()?;
                 (!doc.dirty
+                    && !self.vcs_document_has_composition(doc)
                     && doc.read_only_reason.is_none()
                     && doc.merge().is_none()
                     && !doc.is_diff()
@@ -560,6 +572,7 @@ impl Foundation {
                             && doc.path == path
                             && doc.merge().is_none()
                             && !doc.dirty
+                            && !this.vcs_document_has_composition(doc)
                             && doc.file.is_some()
                     }) {
                         continue;
