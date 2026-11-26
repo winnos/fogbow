@@ -196,7 +196,7 @@ impl CommitModel {
     }
 
     /// Supply the snapshot's sequence and, when available, its MERGE_MSG.
-    /// A late message can prefill only before the user edits this merge's draft.
+    /// An empty draft can be prefilled until the user edits it.
     pub fn update_sequence(&mut self, sequence: &Sequence, merge_message: Option<&str>) {
         let Sequence::Merge { head } = sequence else {
             self.merge_head = None;
@@ -208,7 +208,13 @@ impl CommitModel {
                 self.toggle_amend(None);
             }
             self.merge_head = Some(head.clone());
-            self.merge_prefill_revision = Some(self.message.revision);
+            self.merge_prefill_revision = self
+                .message
+                .buffer
+                .serialize()
+                .trim()
+                .is_empty()
+                .then_some(self.message.revision);
         }
         if let Some(message) = merge_message
             && let Some(revision) = self.merge_prefill_revision.take()
@@ -525,6 +531,25 @@ mod tests {
         );
         assert_eq!(repo.sequence().unwrap(), Sequence::None);
         assert_eq!(repo.merge_message().unwrap(), None);
+    }
+
+    #[test]
+    fn a_merge_message_keeps_a_draft_written_before_the_merge() {
+        use std::time::Duration;
+        use tempest_text::{EditCommand, EditKind};
+
+        let mut model = CommitModel::from_status(&[]);
+        model.message.edit(
+            EditCommand::Insert("my message"),
+            EditKind::Typing,
+            Duration::ZERO,
+        );
+        let sequence = Sequence::Merge {
+            head: "merge-head".into(),
+        };
+        model.update_sequence(&sequence, None);
+        model.update_sequence(&sequence, Some("automatic message"));
+        assert_eq!(model.message.text(), "my message");
     }
 
     #[test]
