@@ -499,6 +499,81 @@ fn editing_an_open_target_while_references_are_in_flight_makes_the_row_stale(
 }
 
 #[gpui::test]
+fn stale_reference_before_classification_is_rejected_in_the_tree(cx: &mut TestAppContext) {
+    assert_stale_reference(cx, false, false);
+}
+
+#[gpui::test]
+fn stale_reference_before_classification_is_rejected_in_the_popup(cx: &mut TestAppContext) {
+    assert_stale_reference(cx, true, false);
+}
+
+#[gpui::test]
+fn unreadable_reference_is_rejected_in_the_tree_after_the_file_recovers(cx: &mut TestAppContext) {
+    assert_stale_reference(cx, false, true);
+}
+
+#[gpui::test]
+fn unreadable_reference_is_rejected_in_the_popup_after_the_file_recovers(cx: &mut TestAppContext) {
+    assert_stale_reference(cx, true, true);
+}
+
+fn assert_stale_reference(cx: &mut TestAppContext, popup: bool, unreadable: bool) {
+    let mut work = Workbench::open(cx, true);
+    let original = "// line above\ncount++;\n";
+    let path = work.write("usage.ts", original);
+    let target = location(&path, 1, 0);
+    if unreadable {
+        std::fs::write(&path, [0xff]).unwrap();
+    } else {
+        std::fs::write(&path, "// line above\nother++;\ncount++;\n").unwrap();
+    }
+    work.answer(json!([target]));
+    if popup {
+        work.keys("cmd-alt-f7");
+        work.until(|work| {
+            work.read(|view| {
+                view.popup
+                    .as_ref()
+                    .and_then(|popup| popup.usages.as_ref())
+                    .is_some_and(|usages| !usages.rows.is_empty())
+            })
+        });
+    } else {
+        work.keys("alt-f7");
+        work.done();
+        work.select_group_hit(if unreadable {
+            GroupKind::Other
+        } else {
+            GroupKind::Write
+        });
+    }
+    if unreadable {
+        std::fs::write(&path, original).unwrap();
+    }
+    work.keys("enter");
+    work.until(|work| {
+        work.read(|view| {
+            view.dialog.is_some() || view.documents.active().is_some_and(|doc| doc.path == path)
+        })
+    });
+    work.read(|view| {
+        assert_eq!(
+            view.dialog.as_ref().map(|dialog| dialog.title.as_str()),
+            Some("Usage is stale")
+        );
+        assert_ne!(view.documents.active().unwrap().path, path);
+        if !popup {
+            let session = view.find_window.window.active().unwrap();
+            let Some(RowKey::Occurrence(key)) = &session.selected else {
+                panic!("expected a usage row");
+            };
+            assert!(session.stale_usages.contains(key));
+        }
+    });
+}
+
+#[gpui::test]
 fn alt_f7_commits_marked_text_before_identifying_the_symbol(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, true);
     work.update(|view, window, cx| {

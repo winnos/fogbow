@@ -6,7 +6,9 @@ use crate::{
         dock::ToolWindowId,
         documents::DocumentId,
         editor::{display_byte, expand_tabs},
-        find_results::{FileNode, FindSession, Occurrence, OccurrenceKey, Row, RowKey, SessionId},
+        find_results::{
+            FileNode, FindSession, Occurrence, OccurrenceKey, Row, RowKey, SessionId, UsageValidity,
+        },
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -171,7 +173,7 @@ impl Foundation {
                 session.source,
                 crate::state::find_results::Source::Usages(_)
             ),
-            unresolved: occurrence.unresolved_usage.is_some(),
+            unresolved: occurrence.usage_validity == UsageValidity::Unreadable,
         })
     }
 

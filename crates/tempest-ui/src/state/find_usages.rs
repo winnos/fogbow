@@ -1,6 +1,6 @@
 //! Convert reference locations into the same indexed rows used by text search.
 use super::{
-    find_results::{Anchor, FileNode, GroupKind, Occurrence},
+    find_results::{Anchor, FileNode, GroupKind, Occurrence, UsageValidity},
     lsp::{UsageTarget, byte_ranges},
 };
 use std::{
@@ -60,6 +60,7 @@ pub struct UsageFile {
 
 pub fn classify(
     targets: Vec<UsageTarget>,
+    symbol: &str,
     open: &HashMap<DocumentKey, Buffer>,
     root: &Path,
     cancelled: &AtomicBool,
@@ -87,7 +88,7 @@ pub fn classify(
                 Some(Buffer::new(std::str::from_utf8(&bytes).ok()?))
             });
             let usages = if let Some(buffer) = buffer {
-                classify_file(&path, &buffer, &targets)
+                classify_file(&path, &buffer, &targets, symbol)
             } else {
                 targets.sort_unstable_by_key(|target| {
                     let range = target.range;
@@ -116,7 +117,7 @@ pub fn classify(
                             line_hash: 0,
                             ordinal,
                         },
-                        unresolved_usage: Some((target.encoding, target.range.start)),
+                        usage_validity: UsageValidity::Unreadable,
                     })
                     .collect()
             };
@@ -130,7 +131,12 @@ pub fn classify(
         .collect()
 }
 
-fn classify_file(path: &Path, buffer: &Buffer, targets: &[UsageTarget]) -> Vec<Occurrence> {
+fn classify_file(
+    path: &Path,
+    buffer: &Buffer,
+    targets: &[UsageTarget],
+    symbol: &str,
+) -> Vec<Occurrence> {
     let positions = targets
         .iter()
         .map(|target| target.range)
@@ -168,11 +174,22 @@ fn classify_file(path: &Path, buffer: &Buffer, targets: &[UsageTarget]) -> Vec<O
                 truncated: matched_end < range.end,
                 kind,
                 anchor: Anchor { line_hash, ordinal },
-                unresolved_usage: None,
+                usage_validity: if usage_matches(buffer, range.clone(), symbol) {
+                    UsageValidity::Current
+                } else {
+                    UsageValidity::Stale
+                },
                 range,
             }
         })
         .collect()
+}
+
+pub(crate) fn usage_matches(buffer: &Buffer, range: Range<usize>, symbol: &str) -> bool {
+    range.len() == symbol.len()
+        && buffer
+            .slice(range)
+            .is_ok_and(|text| text.chunks().flat_map(str::bytes).eq(symbol.bytes()))
 }
 
 pub fn preview(buffer: &Buffer, range: &Range<usize>, limit: usize) -> (Arc<str>, Range<usize>) {
@@ -283,7 +300,13 @@ mod tests {
             .collect::<Vec<_>>();
         let open = HashMap::from([(key, Buffer::new(text))]);
         for open in [open, HashMap::new()] {
-            let files = classify(targets.clone(), &open, &root, &AtomicBool::new(false));
+            let files = classify(
+                targets.clone(),
+                "count",
+                &open,
+                &root,
+                &AtomicBool::new(false),
+            );
             let tree = groups(&files, Scope::Project);
             assert_eq!(
                 tree.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
@@ -313,6 +336,7 @@ mod tests {
         assert_ne!(usage.range.start.character, byte);
         let files = classify(
             vec![usage.clone(), usage],
+            "count",
             &HashMap::from([(key, Buffer::new(text))]),
             &root,
             &AtomicBool::new(false),
@@ -345,6 +369,7 @@ mod tests {
                 .into_iter()
                 .flat_map(|key| [target(key, text, 0), target(key, text, 6)])
                 .collect(),
+            "count",
             &HashMap::new(),
             &root,
             &AtomicBool::new(false),
@@ -361,7 +386,10 @@ mod tests {
                     usage.preview.is_empty(),
                     file.path.as_ref() != unknown.path()
                 );
-                assert_eq!(usage.unresolved_usage.is_some(), usage.preview.is_empty());
+                assert_eq!(
+                    usage.usage_validity == UsageValidity::Unreadable,
+                    usage.preview.is_empty()
+                );
             }
         }
     }
@@ -381,11 +409,11 @@ mod tests {
         .map(|key| target(key, text, 0))
         .collect::<Vec<_>>();
         let cancelled = AtomicBool::new(false);
-        let files = classify(targets.clone(), &HashMap::new(), &root, &cancelled);
+        let files = classify(targets.clone(), "count", &HashMap::new(), &root, &cancelled);
         assert_eq!(groups(&files, Scope::Project).len(), 1);
         assert_eq!(groups(&files, Scope::AllPlaces).len(), 3);
         cancelled.store(true, Ordering::Relaxed);
-        assert!(classify(targets, &HashMap::new(), &root, &cancelled).is_empty());
+        assert!(classify(targets, "count", &HashMap::new(), &root, &cancelled).is_empty());
     }
 
     #[test]

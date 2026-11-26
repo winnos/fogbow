@@ -9,7 +9,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         anchored::{Side, room},
         documents::DocumentId,
-        find_results::Source,
+        find_results::{Source, UsageValidity},
         find_usages::{
             PopupRow, PopupSession, PopupStatus, Scope, USAGE_PAGE, UsageQuery, popup_rows,
         },
@@ -321,12 +321,11 @@ impl Foundation {
                 let usage = &file.usages[occurrence];
                 let path = file.path.to_path_buf();
                 let range = usage.range.clone();
-                let position = usage
-                    .unresolved_usage
-                    .map_or(OccurrencePosition::Usage(None), |(encoding, position)| {
-                        OccurrencePosition::Protocol(encoding, position)
-                    });
-                let matched = usage.matched.clone();
+                let position = OccurrencePosition::Usage {
+                    row: None,
+                    stale: usage.usage_validity != UsageValidity::Current,
+                };
+                let matched = Arc::from(session.model.query.symbol.as_str());
                 self.close_popup(window, cx);
                 self.open_occurrence(path, range, position, matched, window, cx);
             }
@@ -379,6 +378,14 @@ impl Foundation {
                         .text_color(color(ink))
                         .child(badge),
                 )
+                .when(usage.usage_validity != UsageValidity::Current, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(color(c.text_muted))
+                            .child("Stale"),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()

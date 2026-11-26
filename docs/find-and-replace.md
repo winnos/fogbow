@@ -208,6 +208,9 @@ above the symbol. If the symbol changed or its file closed, press ⌥F7 again
 at its current location. Requests time out after 10 seconds. Find reports
 when the server returns more than the 20,000 usage limit.
 
+The Find tree and usages popup mark a row stale when its source range cannot
+be checked or no longer matches the symbol. Rerun the search to locate it again.
+
 Press ⌘⌥F7 for **Show Usages** at the caret. Each row shows the source line,
 file path and line number, with a badge when the usage kind is known. Use
 ↑, ↓, Page Up and Page Down to move. Enter opens the selected usage and

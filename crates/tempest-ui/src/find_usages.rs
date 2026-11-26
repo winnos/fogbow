@@ -252,6 +252,7 @@ impl Foundation {
             reply,
         });
         let stale = stale_message(cx);
+        let symbol = query.symbol.clone();
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
                 Ok(Ok(Answer::References {
@@ -259,7 +260,7 @@ impl Foundation {
                     capped,
                     answered,
                 })) => Ok(ClassifiedUsages {
-                    files: classify(targets, &open, &root, &cancelled),
+                    files: classify(targets, &symbol, &open, &root, &cancelled),
                     capped,
                     timing: Some((started, answered)),
                 }),
@@ -284,12 +285,13 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let scope = query.scope;
+        let symbol = query.symbol.clone();
         self.begin_find_session(Source::Usages(query), Focus::Tree, window, cx);
         let (id, inbox, cancelled) = self.attach_usage_drain(cx);
         let root = root.to_owned();
         let task = cx.background_executor().spawn(async move {
             let answer = ClassifiedUsages {
-                files: classify(targets, &Default::default(), &root, &cancelled),
+                files: classify(targets, &symbol, &Default::default(), &root, &cancelled),
                 capped: false,
                 timing: None,
             };

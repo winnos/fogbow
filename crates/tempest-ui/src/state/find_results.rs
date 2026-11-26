@@ -696,11 +696,15 @@ pub struct Occurrence {
     pub truncated: bool,
     pub kind: Option<UsageKind>,
     pub anchor: Anchor,
+    pub usage_validity: UsageValidity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsageValidity {
+    Current,
+    Stale,
     /// The range is only a row identifier when the source could not be read.
-    pub unresolved_usage: Option<(
-        tempest_lsp::lifecycle::Encoding,
-        tempest_lsp::sync::Position,
-    )>,
+    Unreadable,
 }
 
 impl Occurrence {
@@ -1138,7 +1142,7 @@ mod tests {
             occurrences: positions
                 .iter()
                 .map(|&(byte, line_hash)| Occurrence {
-                    unresolved_usage: None,
+                    usage_validity: UsageValidity::Current,
                     range: byte..byte + 1,
                     line: byte / 4,
                     column: byte % 4,

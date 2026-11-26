@@ -510,6 +510,7 @@ impl Foundation {
         .collect();
         let files = crate::state::find_usages::classify(
             targets,
+            symbol,
             &Default::default(),
             &root,
             &AtomicBool::new(false),

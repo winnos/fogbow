@@ -11,7 +11,9 @@ use crate::{
         find_results::{
             Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence,
             OccurrenceKey, Row, RowKey, SessionId, Source, Status, Summary, TextQuery,
+            UsageValidity,
         },
+        find_usages::usage_matches,
         focus::FocusRegion,
         line_input::LineInput,
         measurement::Target,
@@ -1214,22 +1216,24 @@ impl Foundation {
         let Some(root) = &self.find_window.root else {
             return;
         };
+        let (position, matched) = match &session.source {
+            Source::Usages(query) => (
+                OccurrencePosition::Usage {
+                    row: Some((session.id, session.run.epoch, file.key(occurrence))),
+                    stale: occurrence.usage_validity != UsageValidity::Current,
+                },
+                Arc::from(query.symbol.as_str()),
+            ),
+            Source::Text(_) => (
+                OccurrencePosition::Bytes(occurrence.line, occurrence.column),
+                occurrence.matched.clone(),
+            ),
+        };
         self.open_occurrence(
             root.join(file.path.as_ref()),
             occurrence.range.clone(),
-            occurrence.unresolved_usage.map_or(
-                if matches!(session.source, Source::Usages(_)) {
-                    OccurrencePosition::Usage(Some((
-                        session.id,
-                        session.run.epoch,
-                        file.key(occurrence),
-                    )))
-                } else {
-                    OccurrencePosition::Bytes(occurrence.line, occurrence.column)
-                },
-                |(encoding, position)| OccurrencePosition::Protocol(encoding, position),
-            ),
-            occurrence.matched.clone(),
+            position,
+            matched,
             window,
             cx,
         );
@@ -1244,6 +1248,10 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let OccurrencePosition::Usage { row, stale: true } = position {
+            self.show_stale_usage(row, cx);
+            return;
+        }
         self.flush_pending_command(cx);
         self.sync_navigation_history();
         self.focus_editor(window, cx);
@@ -1283,11 +1291,15 @@ impl Foundation {
                         }
                     }
                     Err(error) => {
-                        this.replace_dialog(Some(crate::state::dialog::Dialog::notice(
-                            "Could not open search result".into(),
-                            error.to_string(),
-                        )));
-                        cx.notify();
+                        if let OccurrencePosition::Usage { row, .. } = position {
+                            this.show_stale_usage(row, cx);
+                        } else {
+                            this.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+                                "Could not open search result".into(),
+                                error.to_string(),
+                            )));
+                            cx.notify();
+                        }
                     }
                 }
             });
@@ -1303,32 +1315,26 @@ impl Foundation {
         matched: &str,
         cx: &mut Context<Self>,
     ) {
-        let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
-        let valid = !matches!(position, OccurrencePosition::Protocol(..))
-            && buffer.slice(range.clone()).is_ok_and(|text| {
+        let doc = self.documents.get(id).unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let valid = match position {
+            OccurrencePosition::Usage { .. } => {
+                doc.valid_utf8 && usage_matches(buffer, range.clone(), matched)
+            }
+            OccurrencePosition::Bytes(..) => buffer.slice(range.clone()).is_ok_and(|text| {
                 let text = text.to_string();
                 text == matched || (range.len() > matched.len() && text.starts_with(matched))
-            });
+            }),
+        };
         let byte = match position {
-            OccurrencePosition::Protocol(encoding, position) => encoding.byte(buffer, position),
             _ if valid => range.start,
             OccurrencePosition::Bytes(row, column) => {
                 let line = row.min(buffer.line_count() - 1);
                 let start = buffer.line_to_byte(line);
                 start + column.min(buffer.line(line).map_or(0, |text| text.len_bytes()))
             }
-            OccurrencePosition::Usage(row) => {
-                if let Some((id, epoch, key)) = row
-                    && let Some(session) = self.find_window.window.session_mut(id)
-                    && session.run.epoch == epoch
-                {
-                    session.stale_usages.insert(key);
-                }
-                self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
-                    "Usage is stale".into(),
-                    "The source changed. Rerun the usage search to locate it again.".into(),
-                )));
-                cx.notify();
+            OccurrencePosition::Usage { row, .. } => {
+                self.show_stale_usage(row, cx);
                 return;
             }
         };
@@ -1343,15 +1349,33 @@ impl Foundation {
             };
         }
     }
+
+    fn show_stale_usage(
+        &mut self,
+        row: Option<(SessionId, u64, OccurrenceKey)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, epoch, key)) = row
+            && let Some(session) = self.find_window.window.session_mut(id)
+            && session.run.epoch == epoch
+        {
+            session.stale_usages.insert(key);
+        }
+        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+            "Usage is stale".into(),
+            "The source changed or could not be read. Rerun the usage search to locate it again."
+                .into(),
+        )));
+        cx.notify();
+    }
 }
 
 pub(crate) enum OccurrencePosition {
     Bytes(usize, usize),
-    Usage(Option<(SessionId, u64, OccurrenceKey)>),
-    Protocol(
-        tempest_lsp::lifecycle::Encoding,
-        tempest_lsp::sync::Position,
-    ),
+    Usage {
+        row: Option<(SessionId, u64, OccurrenceKey)>,
+        stale: bool,
+    },
 }
 
 fn milliseconds(value: f32) -> Duration {
@@ -1385,7 +1409,7 @@ pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>)
                     replacement.push('…');
                 }
                 Occurrence {
-                    unresolved_usage: None,
+                    usage_validity: UsageValidity::Current,
                     range: item.range,
                     line: item.line,
                     column: item.column,
@@ -2151,14 +2175,17 @@ impl Foundation {
                         .text_color(color(c.text_muted))
                         .child(format!("{}", occurrence.line.saturating_add(1))),
                 )
-                .when(stale, |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(color(c.text_muted))
-                            .child("Stale"),
-                    )
-                })
+                .when(
+                    stale || occurrence.usage_validity != UsageValidity::Current,
+                    |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(color(c.text_muted))
+                                .child("Stale"),
+                        )
+                    },
+                )
                 .when(
                     matches!(session.source, Source::Usages(_)) && occurrence.kind.is_none(),
                     |el| {
