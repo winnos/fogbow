@@ -50,6 +50,25 @@ pub(crate) struct Session {
     pub usages: Option<crate::usages_popup::Session>,
     pub everywhere: Option<crate::search_everywhere::Session>,
 }
+impl Session {
+    pub(crate) fn empty(max: usize) -> Self {
+        Self {
+            state: Popup::new(Vec::new(), max),
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: None,
+            typescript: None,
+            branches: None,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+            usages: None,
+            everywhere: None,
+        }
+    }
+}
+
 pub(crate) struct TabSession {
     pub ids: Vec<crate::state::documents::DocumentId>,
     control_held: bool,

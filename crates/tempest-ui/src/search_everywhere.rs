@@ -7,7 +7,7 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         lsp::{Answer as LanguageAnswer, Command, Query},
-        popup::{Files, Popup},
+        popup::Files,
         requests::{Current, Slot, Ticket},
         search_everywhere::{
             ActionRows, Answer, FileRows, Model, Row, SourceState, TEXT_MIN_CHARS, TEXT_TAB_CAP,
@@ -19,7 +19,6 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{
-    cell::Cell,
     collections::HashMap,
     path::PathBuf,
     sync::{
@@ -130,7 +129,7 @@ impl Foundation {
         let root = self.project_root.clone().unwrap_or_default();
         let recent = Arc::new(Files::new(root.clone(), self.recent_file_paths(&root), max));
         self.begin_popup(true, window, cx);
-        let scroll = UniformListScrollHandle::new();
+        let popup = PopupSession::empty(max);
         let mut everywhere = Session {
             model: Model::new(recent, ActionRows { ids, ranked }),
             file_work: None,
@@ -141,20 +140,10 @@ impl Foundation {
             started_index: false,
             index_failed: false,
         };
-        everywhere.layout(&scroll, cx);
+        everywhere.layout(&popup.scroll, cx);
         self.popup = Some(PopupSession {
-            state: Popup::new(Vec::new(), max),
-            actions: Vec::new(),
-            files: None,
-            tabs: None,
-            symbols: None,
-            typescript: None,
-            branches: None,
-            scroll,
-            query_scroll: Cell::default(),
-            query_dragging: false,
-            usages: None,
             everywhere: Some(everywhere),
+            ..popup
         });
         cx.notify();
     }

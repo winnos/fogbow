@@ -101,15 +101,6 @@ impl Foundation {
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(crate::popup::Session {
             state: Popup::list_only(Vec::new(), max),
-            actions: Vec::new(),
-            files: None,
-            tabs: None,
-            symbols: None,
-            typescript: None,
-            branches: None,
-            scroll: UniformListScrollHandle::new(),
-            query_scroll: Cell::default(),
-            query_dragging: false,
             usages: Some(Session {
                 model: PopupSession {
                     query,
@@ -125,7 +116,7 @@ impl Foundation {
                 task: None,
                 pending_origin,
             }),
-            everywhere: None,
+            ..crate::popup::Session::empty(max)
         });
         cx.notify();
     }
