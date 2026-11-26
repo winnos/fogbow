@@ -25,6 +25,7 @@ pub struct TestReport {
     pub names: Vec<String>,
     pub status: Status,
     pub line: Option<u32>,
+    pub duration_ms: Option<u64>,
     pub failures: Vec<Failure>,
 }
 
@@ -54,6 +55,7 @@ struct RawTest {
     #[serde(default)]
     status: String,
     location: Option<RawLocation>,
+    duration: Option<f64>,
     #[serde(default)]
     failure_messages: Vec<String>,
 }
@@ -105,6 +107,7 @@ impl RawTest {
             names,
             status: parse_status(&self.status),
             line,
+            duration_ms: duration_ms(self.duration),
             failures: self
                 .failure_messages
                 .iter()
@@ -112,6 +115,12 @@ impl RawTest {
                 .collect(),
         }
     }
+}
+
+pub(crate) fn duration_ms(duration: Option<f64>) -> Option<u64> {
+    duration
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.round() as u64)
 }
 
 pub(crate) fn parse_status(status: &str) -> Status {

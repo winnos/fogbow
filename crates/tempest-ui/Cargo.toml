@@ -29,6 +29,9 @@ tempest-runany = { path = "../tempest-runany" }
 tempest-git = { path = "../tempest-git" }
 tempest-diff = { path = "../tempest-diff" }
 tempest-history = { path = "../tempest-history" }
+tempest-dap = { path = "../tempest-dap" }
+shlex.workspace = true
+tempest-test = { path = "../tempest-test" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

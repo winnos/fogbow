@@ -218,6 +218,7 @@ impl Foundation {
                 }
                 this.ensure_active_tab_visible();
                 this.sync_git_markers(cx);
+                this.sync_test_discovery(cx);
                 this.advance_document_scene(cx);
                 this.request_syntax(request.id, Vec::new(), cx);
                 this.sync_language_server(cx);

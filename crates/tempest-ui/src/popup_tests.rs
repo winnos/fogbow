@@ -1037,8 +1037,13 @@ fn palette_enter_on_a_disabled_command_does_nothing(cx: &mut TestAppContext) {
     v.simulate_input("redo");
     owner.read_with(&v, |view, _| {
         let p = &view.popup.as_ref().unwrap().state;
-        assert_eq!(p.filtered.len(), 1);
-        assert!(!p.items[p.filtered[0].index].enabled);
+        let mut results = p.filtered.iter().map(|row| &p.items[row.index]);
+        assert!(
+            results
+                .clone()
+                .any(|item| item.text == "Redo" && !item.enabled)
+        );
+        assert!(results.all(|item| !item.enabled));
         assert_eq!(p.selected, None);
     });
     v.simulate_keystrokes("enter");

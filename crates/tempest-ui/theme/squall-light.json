@@ -91,7 +91,21 @@
     "merge.resolved-background": "#E4EEEA",
     "usage.read": "#1F64B8",
     "usage.write": "#A85A00",
-    "usage.import": "#6A45C9"
+    "usage.import": "#6A45C9",
+    "breakpoint.enabled": "#B82538",
+    "breakpoint.unverified": "#BD2F43",
+    "breakpoint.disabled": "#5D6578",
+    "editor.paused-line": "#E4F1EC",
+    "breakpoint.paused-arrow": "#FFFFFF",
+    "debug.variable-name": "#563887",
+    "debug.variable-value": "#345825",
+    "debug.variable-type": "#4F5B70",
+    "test.passed": "#227A43",
+    "test.failed": "#C8303F",
+    "test.skipped": "#5D6578",
+    "test.running": "#1F64B8",
+    "test.idle": "#434B5C",
+    "test.duration": "#4F5B70"
   },
   "syntax": {
     "keyword": {

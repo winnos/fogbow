@@ -1064,6 +1064,57 @@ Approve, Fix or pending-user.
 | Find Usages | Press ⌥F7 on a symbol in a TypeScript project and compare Read, Write and Import with the source. Use Enter or F4 to open the previewed usage, then rerun after inserting a line above the origin. | pending-user |
 | Search Everywhere query | Compose tiếng in each tab. Enter and Tab commit the mark in place. Escape clears the mark and keeps the popup open. | pending-user |
 
+## M5 Debug and Test UI review — 2026-11-26
+
+### M5 scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `gutter-breakpoints` | pending-manager | pending-manager | An enabled disc shares the folded function header with a warning dot, a Git change bar and a chevron. The lower line shows a muted disc. |
+| `debug-window-paused` | pending-manager | pending-manager | The Debugger tab shows two frames and the stepping controls are enabled. |
+| `debug-console` | pending-manager | pending-manager | The Console tab shows two lines of session output in a monospace font. |
+| `debug-window-empty` | pending-manager | pending-manager | The Debugger tab shows “No debug session” and disabled controls. |
+| `debug-paused-line` | pending-manager | pending-manager | The paused line spans the editor. The arrow sits over the verified disc, and the previous row shows an unverified ring. |
+| `debug-variables` | pending-manager | pending-manager | A selected frame and stopped thread sit beside a variable tree with expanded locals and an expanded object. Names, values and types remain legible on the selected row. |
+| `debug-watches` | pending-manager | pending-manager | Watch expressions, their values and an evaluation error appear above the scope rows. |
+| `debug-watch-telex` | pending-manager | pending-manager | The inline watch field shows the marked text “tiếng” above the scope rows. |
+| `debug-evaluate` | pending-manager | pending-manager | The Evaluate panel is centered near the top of the editor and shows the expression, value and type. |
+| `debug-evaluate-telex` | pending-manager | pending-manager | The focused Evaluate field shows the Telex mark “tiếng”. |
+| `debug-quick-evaluate` | pending-manager | pending-manager | The value card is anchored to the selected expression and shows an expandable object. |
+| `debug-hover-value` | pending-manager | pending-manager | Hovering the member name displays the paused value and type of `config.host`. |
+| `tests-gutter-icons` | pending-manager | pending-manager | Idle, passed, failed, skipped and running icons appear in one lane. The folded header also shows a breakpoint, diagnostic dot, Git bar and chevron. |
+| `tests-gutter-menu` | pending-manager | pending-manager | The highlighted Run choice sits next to the folded checkout suite's run icon. |
+| `tests-window-results` | pending-manager | pending-manager | The tree shows pass, fail, skip and running glyphs with aligned durations. |
+| `tests-window-failed-output` | pending-manager | pending-manager | The selected failure shows its message, source link and console lines. |
+| `tests-window-empty` | pending-manager | pending-manager | The Tests tab shows “No test results”. |
+| `tests-window-search-telex` | pending-manager | pending-manager | The search field shows the Telex mark “tiếng” and the matching test path. |
+| `tests-subject-chooser` | pending-manager | pending-manager | The chooser shows the matched test and spec paths with the first row selected. |
+| `tests-gutter-menu-debug` | pending-manager | pending-manager | The gutter menu highlights Debug directly below Run. |
+| `debug-test-paused` | pending-manager | pending-manager | The Debug dock shows a child test frame and the editor highlights the verified breakpoint. |
+
+### M5 bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Breakpoint gutter | Check contrast on the editor and current line. The discs sit within the number column and leave the warning dot, change bar and fold strip visible. | pending-manager |
+| Paused line | Check that the band is distinct from the current line and selection. Check that the arrow stays legible over a breakpoint disc. | pending-manager |
+| Frames and variables | Check the boundary between panes, the selected rows and the indentation of the expanded object. | pending-manager |
+| Test gutter | Check all five glyphs on the editor surface and current line. The line numbers, run icon, Git bar and fold strip occupy separate hit areas in test files. | pending-manager |
+
+### M5 live input checklist
+
+| Live input or observation | User result |
+|---|---|
+| Click a number, Option-click the disc, and press ⌘F8 at the primary caret. On a Git-changed row, check the left side toggles the breakpoint and the right side opens the hunk. | pending-user |
+| Compose “tiếng” with Telex and click a gutter row. Check the mark commits once and the breakpoint lands on the row under the pointer. | pending-user |
+| Press ⌘5 and check Debug dock focus. Try F7, F8, ⇧F8 and F9 while paused, with Terminal focused, and after Stop. | pending-user |
+| Switch frames, expand an object and use the arrow keys in Variables. Step and check that surviving expansions reopen. | pending-user |
+| Compose “tiếng” in Add watch. Check the candidate bounds, then press Enter to commit the mark and Enter again to save. Try Escape during composition, paste, edit and remove. | pending-user |
+| Open Evaluate with ⌥F8. Compose “tiếng” and check the candidate position. Press Enter to commit, then Enter to evaluate. Try Escape during composition and click back into the source editor. | pending-user |
+| While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |
+| Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |
+| Compose “tiếng” in Tests search and check the candidate position and live matches. Press Enter to commit the mark and Escape on a new mark to restore the previous query. Test paste and return to the editor. | pending-user |
+
 ## M3 refactoring and intentions review
 
 | Scene | Surface |

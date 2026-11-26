@@ -4,8 +4,14 @@ mod perf_driver;
 mod scene_driver;
 mod search_fixture;
 
+mod debug_fixture;
+
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    iterator::Signals,
+};
 use tempest_ui::{assets::Assets, project_switch, theme_adapter};
 
 struct RuntimeTrust {
@@ -63,10 +69,25 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP]).expect("install quit signals");
+    let signal_handle = signals.handle();
+    let (request_quit, quit_requested) = futures::channel::oneshot::channel();
+    let signal_thread = std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            let _ = request_quit.send(());
+        }
+    });
     tempest_ui::measurement::mark("before application");
     let application = gpui_platform::application();
     tempest_ui::measurement::mark("application created");
     application.with_assets(Assets).run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            if quit_requested.await.is_ok() {
+                // Signals cannot respond to the unsaved documents dialog.
+                cx.update(|app| app.quit());
+            }
+        })
+        .detach();
         cx.set_global(RuntimeTrust {
             _temporary: temporary_trust,
         });
@@ -150,6 +171,8 @@ fn main() {
         .expect("open native foundation window");
         cx.activate(true);
     });
+    signal_handle.close();
+    let _ = signal_thread.join();
 }
 
 fn initial_window_bounds(size: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {

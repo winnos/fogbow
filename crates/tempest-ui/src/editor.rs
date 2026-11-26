@@ -1,6 +1,8 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+mod breakpoints;
 pub(crate) mod changes;
 mod diagnostics;
+mod run_lane;
 
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
@@ -8,9 +10,10 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
+        breakpoints::{BreakpointLook, breakpoint_look},
         diagnostics::{Diagnostics, Severity, hidden_severity},
-        documents::DocumentId,
-        editor::{Viewport, gutter_width, visible_lines},
+        documents::{Document, DocumentId},
+        editor::{GutterLanes, GutterMetrics, Viewport, visible_lines},
         folds::{DisplayMap, Fold, FoldReveal, Folds},
         snippet::VisibleSnippet,
     },
@@ -37,7 +40,6 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
-    change_lane: f32,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -239,6 +241,10 @@ struct DisplayRow {
     hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
+    breakpoint: Option<BreakpointLook>,
+    breakpoint_resolved_line: Option<u32>,
+    paused: bool,
+    test_status: Option<tempest_test::Status>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -261,7 +267,7 @@ pub(crate) struct Layout {
     marks: Vec<crate::state::problems::Mark>,
     caret_display: usize,
     hitbox: Hitbox,
-    gutter: f32,
+    lanes: GutterLanes,
     line_height: f32,
     top: f32,
     coloured: bool,
@@ -524,7 +530,6 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
-            change_lane: self.change_lane_width(doc, cx.global::<ThemeAdapter>()),
             usages: UsagePaint {
                 marks: if doc.usages.version == doc.version {
                     doc.usages.clone()
@@ -1106,12 +1111,34 @@ fn find_reveal_byte(primary: Selection, range: Range<usize>) -> usize {
     }
 }
 
+pub(crate) fn gutter_metrics(a: &ThemeAdapter) -> GutterMetrics {
+    let m = &a.scales.metric;
+    GutterMetrics {
+        pad_left: m.gutter_pad_left,
+        marker_lane: m.gutter_marker_lane,
+        pad_right: m.gutter_pad_right,
+        min_digits: m.gutter_number_min_digits as usize,
+    }
+}
+
 enum FoldPress {
     Unfold(usize),
     Collapse(Fold),
 }
 
 impl Foundation {
+    pub(crate) fn gutter_lanes(
+        &self,
+        doc: Option<&Document>,
+        line_count: usize,
+        cell: f32,
+        a: &ThemeAdapter,
+    ) -> GutterLanes {
+        let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
+        let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
+    }
+
     fn fold_press_at(
         &mut self,
         press: Point<Pixels>,
@@ -1127,15 +1154,9 @@ impl Foundation {
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-            let gutter = gutter_width(
-                buffer.line_count(),
-                cell,
-                scales.metric.gutter_number_min_digits as usize,
-                scales.metric.gutter_pad_left
-                    + scales.metric.gutter_marker_lane
-                    + scales.metric.gutter_pad_right
-                    + self.change_lane_width(doc, a),
-            );
+            let gutter = self
+                .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+                .width;
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
                 (doc.version, self.input.composition_generation),
@@ -1260,15 +1281,9 @@ impl Foundation {
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-        let gutter = gutter_width(
-            buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane_width(doc, a),
-        );
+        let gutter = self
+            .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+            .width;
         let start = buffer.utf16_offset_to_byte(range.start);
         let buffer_row = buffer.byte_to_line(start);
         let display = map.to_display(buffer_row);
@@ -1349,15 +1364,9 @@ impl Foundation {
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-        let gutter = gutter_width(
-            buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane_width(doc, a),
-        );
+        let gutter = self
+            .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+            .width;
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
@@ -1495,17 +1504,15 @@ impl Element for EditorElement {
         let cell: f32 = shape("0".into(), color(a.theme.color.text_primary), a, window)
             .width()
             .into();
-        let gutter = gutter_width(
-            self.buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane,
-        );
         let owner = self.owner.read(cx);
-        let map = owner.documents.get(self.document).map(|doc| {
+        let doc = owner.documents.get(self.document);
+        let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
+        let gutter = lanes.width;
+        let test_file = doc
+            .filter(|_| !lanes.run.is_empty())
+            .and_then(Document::key)
+            .map(|key| key.path());
+        let map = doc.map(|doc| {
             owner.display_map_for(
                 doc,
                 &self.buffer,
@@ -1515,13 +1522,30 @@ impl Element for EditorElement {
         });
         let identity = DisplayMap::default();
         let display_map = map.as_deref().unwrap_or(&identity);
-        let doc = owner.documents.get(self.document);
         let marker_preview = doc
             .zip(self.usages.preview.as_ref())
             .and_then(|(doc, record)| doc.changes.preview(record));
         let change_markers = marker_preview
             .as_ref()
             .or_else(|| doc.map(|doc| &doc.changes));
+        let breakpoints = doc
+            .filter(|doc| doc.supports_breakpoints())
+            .map(|doc| &doc.breakpoints);
+        let breakpoint_preview = breakpoints
+            .zip(self.usages.preview.as_ref())
+            .filter(|(lines, _)| !lines.rows().is_empty())
+            .map(|(lines, record)| {
+                let mut lines = lines.clone();
+                lines.edited(std::slice::from_ref(record));
+                lines
+            });
+        let breakpoints = breakpoint_preview.as_ref().or(breakpoints);
+        let controller = &owner.debug.controller;
+        let live_source = doc.and_then(|doc| doc.key()).filter(|_| controller.live());
+        let enabled_lines = live_source
+            .and(breakpoints)
+            .map(|lines| lines.enabled_lines());
+        let paused_row = doc.and_then(|doc| owner.paused_row(doc));
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
@@ -1658,11 +1682,36 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let requested_line = u32::try_from(index).ok().and_then(|row| row.checked_add(1));
+                let verification = live_source
+                    .zip(enabled_lines.as_ref())
+                    .zip(requested_line)
+                    .and_then(|((key, lines), line)| {
+                        let enabled_index = lines.binary_search(&line).ok()?;
+                        Some((
+                            controller
+                                .verified(key.path(), enabled_index)
+                                .unwrap_or(false),
+                            controller
+                                .resolved_line(key.path(), enabled_index)
+                                .filter(|resolved| *resolved != line),
+                        ))
+                    });
                 DisplayRow {
                     display,
                     header,
                     hidden_severity,
                     chevron,
+                    test_status: test_file.and_then(|file| {
+                        let tests = &owner.tests.state;
+                        let test = tests.gutter_tests_on_row(file, index).first()?;
+                        Some(tests.gutter_status(file, test))
+                    }),
+                    breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
+                        breakpoint_look(line.enabled, verification.map(|(verified, _)| verified))
+                    }),
+                    breakpoint_resolved_line: verification.and_then(|(_, resolved)| resolved),
+                    paused: paused_row == Some(index),
                     change: change_markers.and_then(|markers| {
                         let mut change = changes::row_change(
                             markers,
@@ -1829,7 +1878,7 @@ impl Element for EditorElement {
             marks,
             caret_display,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            gutter,
+            lanes,
             line_height,
             top,
             coloured,
@@ -1847,6 +1896,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let mut diagnostic_targets = Vec::new();
+        let mut breakpoint_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
             let s = &a.scales;
             let c = &a.theme.color;
@@ -1857,7 +1907,7 @@ impl Element for EditorElement {
             let multi_line =
                 self.buffer.byte_to_line(range.start) != self.buffer.byte_to_line(range.end);
             let origin = bounds.origin;
-            let text_left = origin.x + length(layout.gutter);
+            let text_left = origin.x + length(layout.lanes.width);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if !multi_line && v.visible.contains(&layout.caret_display) {
                     let row = layout.caret_display;
@@ -1875,10 +1925,27 @@ impl Element for EditorElement {
                         color(c.editor_current_line),
                     ));
                 }
+                if let Some(row) = layout.rows.iter().find(|row| row.paused) {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(
+                                origin.x,
+                                origin.y
+                                    + length(
+                                        layout.top + row.display as f32 * layout.line_height
+                                            - scroll_y,
+                                    ),
+                            ),
+                            size(bounds.size.width, length(layout.line_height)),
+                        ),
+                        color(c.editor_paused_line),
+                    ));
+                }
                 let text_bounds = Bounds::new(
                     point(text_left, origin.y),
                     size(
-                        (bounds.size.width - length(layout.gutter)).max(length(s.space.step_0)),
+                        (bounds.size.width - length(layout.lanes.width))
+                            .max(length(s.space.step_0)),
                         bounds.size.height,
                     ),
                 );
@@ -2159,30 +2226,102 @@ impl Element for EditorElement {
                         row.index,
                     );
                     let strip = chevron_strip(text_left, y, a);
-                    if let Some(change) = row.change.as_ref().filter(|_| self.change_lane > 0.) {
+                    if let Some(change) = row
+                        .change
+                        .as_ref()
+                        .filter(|_| !layout.lanes.change.is_empty())
+                    {
                         changes::paint_change(
                             change,
                             strip,
-                            self.change_lane,
+                            layout.lanes.change.end - layout.lanes.change.start,
                             row.index,
                             a,
                             window,
                         );
                     }
                     let number_right =
-                        text_left - length(s.metric.gutter_pad_right + self.change_lane);
+                        text_left - length(layout.lanes.width - layout.lanes.numbers.end);
+                    let number_bounds =
+                        breakpoints::numbers_bounds(origin.x, y, layout.line_height, &layout.lanes);
                     #[cfg(test)]
                     crate::git_gutter_tests::observe_number(row.index, number_right);
-                    row.number
-                        .paint(
-                            point(number_right - row.number.width(), y),
-                            length(layout.line_height),
-                            TextAlign::Left,
-                            None,
+                    #[cfg(test)]
+                    crate::breakpoint_gutter_tests::observe_gutter_row(
+                        row.index,
+                        number_bounds,
+                        number_right,
+                        strip,
+                        text_left,
+                        row.chevron.is_some(),
+                    );
+                    let run_bounds = run_lane::lane_bounds(origin.x, strip, &layout.lanes);
+                    #[cfg(test)]
+                    crate::run_lane_tests::observe_row(
+                        row.index,
+                        crate::run_lane_tests::RowPaint {
+                            numbers: number_bounds,
+                            number_right,
+                            run: run_bounds,
+                            fold: strip,
+                            text_left,
+                            chevron: row.chevron.is_some(),
+                            diagnostic: !row.diagnostics.is_empty(),
+                            breakpoint: row.breakpoint.is_some(),
+                        },
+                    );
+                    if let Some(status) = row.test_status {
+                        run_lane::paint_run_icon(status, run_bounds, a, window, cx, row.index);
+                    }
+                    if !row.paused {
+                        row.number
+                            .paint(
+                                point(number_right - row.number.width(), y),
+                                length(layout.line_height),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .expect("gutter paint");
+                    }
+                    if let Some(look) = row.breakpoint {
+                        let current = !multi_line
+                            && v.visible.contains(&layout.caret_display)
+                            && row.display == layout.caret_display;
+                        let background = color(if row.paused {
+                            c.editor_paused_line
+                        } else if current {
+                            c.editor_current_line
+                        } else {
+                            c.surface_editor
+                        });
+                        breakpoints::paint_breakpoint(
+                            look,
+                            number_bounds,
+                            background,
+                            a,
+                            window,
+                            row.index,
+                        );
+                        if let Some(resolved) = row.breakpoint_resolved_line {
+                            breakpoint_tooltips.push((
+                                row.index,
+                                resolved,
+                                number_bounds.intersect(&bounds),
+                            ));
+                        }
+                    }
+                    if row.paused {
+                        breakpoints::paint_paused_arrow(
+                            row.breakpoint,
+                            number_bounds,
+                            a,
                             window,
                             cx,
-                        )
-                        .expect("gutter paint");
+                            row.index,
+                        );
+                    }
                     if let Some(chevron) = row.chevron {
                         chevron.paint(
                             strip,
@@ -2257,7 +2396,7 @@ impl Element for EditorElement {
                             )
                         } else {
                             (
-                                layout.gutter + inset + position,
+                                layout.lanes.width + inset + position,
                                 f32::from(bounds.size.height) - inset - thickness,
                                 thumb,
                                 thickness,
@@ -2282,6 +2421,15 @@ impl Element for EditorElement {
         self.owner.update(cx, |this, _| {
             this.input.bounds = Some((self.document, bounds));
             this.diagnostic_targets = diagnostic_targets;
+            for (row, line, bounds) in breakpoint_tooltips {
+                this.tooltips.anchor_bounds(
+                    format!("breakpoint-row-{row}"),
+                    crate::state::tooltip::Content::Text(format!(
+                        "Breakpoint resolved to line {line}"
+                    )),
+                    bounds,
+                );
+            }
         });
         if self.focused {
             let focus = self.owner.read(cx).focus_handle.clone();
@@ -2342,8 +2490,8 @@ impl Element for EditorElement {
         let rows = layout.rows.clone();
         let viewport = self.viewport.clone();
         let document = self.document;
-        let gutter = layout.gutter;
-        let change_lane = self.change_lane;
+        let gutter = layout.lanes.width;
+        let lanes = layout.lanes.clone();
         let top = layout.top;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
@@ -2358,7 +2506,8 @@ impl Element for EditorElement {
             let Some(row) = rows.iter().min_by_key(|r| r.display.abs_diff(row)) else {
                 return;
             };
-            let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
+            let gutter_x = f32::from(event.position.x - bounds.origin.x);
+            let x = gutter_x - gutter + v.x;
             let row_top = bounds.origin.y + length(top + row.display as f32 * line_height - v.y);
             let within_row =
                 y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
@@ -2367,12 +2516,22 @@ impl Element for EditorElement {
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let run_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && row.test_status.is_some()
+                && lanes.run.contains(&gutter_x);
+            let hits_breakpoint_disc = row.breakpoint.is_some()
+                && breakpoints::disc_bounds(
+                    breakpoints::numbers_bounds(bounds.origin.x, row_top, line_height, &lanes),
+                    cx.global::<ThemeAdapter>(),
+                )
+                .contains(&event.position);
             let change_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
-                && change_lane > 0.
-                && row.change.is_some()
-                && changes::change_hit_rect(strip, change_lane).contains(&event.position);
+                && !hits_breakpoint_disc
+                && lanes.hits(row.change.is_some()).change.contains(&gutter_x);
             let fold_target = event.button == MouseButton::Left
                 && !event.modifiers.control
                 && within_row
@@ -2382,6 +2541,14 @@ impl Element for EditorElement {
                             .placeholder
                             .contains(&point(length(x), event.position.y - row_top))
                     }));
+            let breakpoint_target = event.button == MouseButton::Left
+                && (event.modifiers == Modifiers::default() || event.modifiers == Modifiers::alt())
+                && within_row
+                && (hits_breakpoint_disc
+                    || lanes
+                        .hits(!event.modifiers.alt && row.change.is_some())
+                        .breakpoint
+                        .contains(&gutter_x));
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
@@ -2389,6 +2556,13 @@ impl Element for EditorElement {
                     || this.menu.is_some()
                     || this.documents.active != Some(document)
                 {
+                    return;
+                }
+                if run_target {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    this.run_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
                 if change_target {
@@ -2402,6 +2576,19 @@ impl Element for EditorElement {
                     this.flush_pending_command(cx);
                     this.commit_composition();
                     this.fold_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if breakpoint_target && this.can_toggle_breakpoint() {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    this.breakpoint_press_at(
+                        event.position,
+                        bounds,
+                        event.modifiers.alt,
+                        window,
+                        cx,
+                    );
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }

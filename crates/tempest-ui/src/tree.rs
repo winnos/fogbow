@@ -98,6 +98,10 @@ pub struct ProjectTree {
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
 impl EventEmitter<Arc<IgnoreMatcher>> for ProjectTree {}
+impl EventEmitter<PackageManifestChanged> for ProjectTree {}
+
+pub(crate) struct PackageManifestChanged;
+
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut tree = Self {
@@ -342,11 +346,17 @@ impl ProjectTree {
         }));
     }
 
-    fn handle_watch_event(
+    pub(crate) fn handle_watch_event(
         &mut self,
         event: Result<ProjectEvent, WatchError>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes))
+                if changes.iter().any(|change| change.path.file_name().is_some_and(|name| name == "package.json")))
+        {
+            cx.emit(PackageManifestChanged);
+        }
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {
                 self.rebuild_matcher_and_refresh(cx);

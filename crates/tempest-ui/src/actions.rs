@@ -134,24 +134,16 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
             cx,
         )?);
     }
-    for binding in &keymap.bindings {
-        if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
-            bindings.push(context_binding(
-                binding.keystroke(),
-                action(binding.action),
-                "CommitMessage",
-                cx,
-            )?);
-        }
-    }
-    for binding in &keymap.bindings {
-        if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
-            bindings.push(context_binding(
-                binding.keystroke(),
-                action(binding.action),
-                "FindField",
-                cx,
-            )?);
+    for context in ["CommitMessage", "FindField", "DockText"] {
+        for binding in &keymap.bindings {
+            if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
+                bindings.push(context_binding(
+                    binding.keystroke(),
+                    action(binding.action),
+                    context,
+                    cx,
+                )?);
+            }
         }
     }
     Ok(bindings)
@@ -163,22 +155,16 @@ fn context_binding(
     context: &str,
     cx: &App,
 ) -> Result<KeyBinding, ConfigError> {
-    KeyBinding::load(
-        &key,
-        action,
-        Some(Rc::new(KeyBindingContextPredicate::Identifier(
-            context.to_owned().into(),
-        ))),
-        false,
-        None,
-        cx,
-    )
-    .map_err(|error| ConfigError {
+    let invalid = |message| ConfigError {
         file: "keymap.json".into(),
         line: 1,
         column: 1,
-        message: error.to_string(),
-    })
+        message,
+    };
+    let predicate =
+        KeyBindingContextPredicate::parse(context).map_err(|error| invalid(error.to_string()))?;
+    KeyBinding::load(&key, action, Some(Rc::new(predicate)), false, None, cx)
+        .map_err(|error| invalid(error.to_string()))
 }
 
 pub(crate) fn dock_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {

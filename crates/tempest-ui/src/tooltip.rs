@@ -31,6 +31,22 @@ impl TooltipHost {
     pub fn begin_frame(&self) {
         self.anchors.borrow_mut().clear();
     }
+    pub(crate) fn anchor_bounds(&self, id: String, content: Content, bounds: Bounds<Pixels>) {
+        self.anchors.borrow_mut().insert(
+            id.clone(),
+            Target {
+                id,
+                content,
+                bounds: Rect {
+                    x: bounds.origin.x.into(),
+                    y: bounds.origin.y.into(),
+                    width: bounds.size.width.into(),
+                    height: bounds.size.height.into(),
+                },
+            },
+        );
+    }
+
     pub fn anchor(
         &self,
         id: &str,

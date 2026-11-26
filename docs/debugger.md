@@ -4,6 +4,15 @@
 and attaching to Node.js programs through vscode-js-debug.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
+## Debugger UI
+
+### Breakpoints
+
+Breakpoints follow lines as you edit. Deleting a whole line removes its
+breakpoint. Undo restores the text and leaves its breakpoint removed. If you join
+two lines and then undo the join, a breakpoint from the second line stays on the
+first line.
+
 ## Locating js-debug
 
 `locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,
@@ -60,9 +69,12 @@ no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
 
 ## Launch and attach
 
-`Session::launch` takes a `LaunchConfig` with the project root, Node program,
-arguments, working directory, stop-on-entry flag, PATH and initial
-breakpoints. The program and working directory must resolve inside the project.
+`Session::launch` takes a `LaunchConfig` with the project root, launch target,
+arguments, working directory, stop-on-entry flag, PATH and initial breakpoints.
+`LaunchTarget::Program` runs a Node entry file. `LaunchTarget::Runtime` resolves
+an executable on the supplied PATH and passes its runtime arguments. The program
+and working directory must resolve inside the project. Both targets enable
+js-debug child auto-attach.
 `Session::attach` takes an `AttachConfig` with the project root, inspector host
 and port, PATH and initial breakpoints. `DEFAULT_ATTACH_PORT` is `9229`.
 
@@ -70,7 +82,7 @@ Both calls take an already resolved adapter. They reload persisted project trust
 before looking up any project paths or Node, again before spawning the adapter,
 and again before opening each child connection. [Launch and attach implementation](../crates/tempest-dap/src/launch.rs)
 
-`SessionError` covers untrusted projects, missing Node, overlong socket paths,
+`SessionError` covers untrusted projects, missing Node or runtime executables, overlong socket paths,
 invalid launch paths or adapter startup failures, readiness timeouts, process
 errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
 reports the end reason, including a rejected launch or attach and revoked trust.
@@ -85,8 +97,13 @@ unverified and become verified through a `BreakpointChanged` event when
 js-debug resolves it.
 
 `continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
-`scopes`, `variables`, `evaluate` and `terminate` each return a `Pending`.
+`scopes`, `variables`, `evaluate`, `evaluate_in` and `terminate` each return a `Pending`.
 Call `Pending::wait(timeout)` for the result.
+
+`evaluate` sends the DAP `repl` context. Use `evaluate_in` with
+`EvaluateContext::Watch` for a watch expression or `EvaluateContext::Hover`
+for a hover preview. These contexts let the adapter apply its evaluation
+rules for each surface.
 [Session requests](../crates/tempest-dap/src/session.rs)
 
 ## State model
@@ -124,3 +141,102 @@ cargo test -p tempest-dap --test dap real
 Browser debugging, inline values, exception-breakpoint UI, terminal auto-attach
 and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
+
+Click in the line-number gutter to add or remove a line breakpoint, or press
+⌘F8 to toggle it at the primary caret. Option-click a breakpoint to disable
+or re-enable it. A disabled breakpoint appears muted and stays on its line.
+On changed lines, the right side of the number column opens the Git hunk.
+Use the left side of the gutter or ⌘F8 to toggle a breakpoint there.
+
+Breakpoints on folded lines reappear when you unfold the code. They stay in
+memory when you close and reopen a file within the project. Reloading a file
+keeps its existing breakpoint row numbers within the new file length.
+
+### Session and toolbar
+
+Starting a debug session opens the Debug tool window in the bottom dock.
+Use the Debug stripe button or ⌘5 to toggle it. The Debugger tab shows the
+stopped thread's frames and has controls for Resume, Pause, Step Over, Step
+Into, Step Out, Restart and Stop. Restart relaunches the same configuration.
+The Console tab displays session output and accepts no program input.
+
+With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and
+F9 to resume. These keys still reach a focused terminal. When the session
+ends, F8 and ⇧F8 return to problem navigation and F7 returns to Git change
+navigation.
+
+### Paused line
+
+A stop opens the source file, unfolds the line if needed and scrolls it into
+view. A full-width band and a gutter arrow mark the paused line. Continuing
+execution clears the marker.
+
+Enabled breakpoints are rings until a live adapter verifies them. Verification
+can come from a child session. If the adapter resolves a breakpoint to a
+different line, hover its gutter row to see the resolved line. Tempest resends
+enabled breakpoint rows after edits. Unsaved changes can shift the editor rows
+away from the source lines the running program uses on disk.
+
+### Frames and variables
+
+Each stop selects the top frame. Click another frame to inspect its scopes
+and variables. When several threads are stopped or a child session is live,
+use the Threads selector to switch between available paused threads.
+
+Expand a scope or object to load its children. Tempest reloads expanded paths
+at the next stop and drops paths that have disappeared. Click a Variables row
+to focus the tree. Use Up and Down to move between visible rows, Right to
+expand or enter a branch, and Left to collapse or move to the parent.
+Enter or Space toggles the selected branch.
+
+### Watches
+
+Click **Add watch** at the top of Variables, type an expression and press Enter.
+Click **Edit** or press Enter on a selected watch to replace its expression.
+Click **Remove** or press Delete on a selected watch to remove it. Expand an
+object result with its chevron or Right to inspect its children.
+
+Tempest evaluates watches in the selected frame at every stop and when you
+switch frames. Evaluation errors appear beside their expressions. The watch
+list stays available between sessions while the workbench is open.
+
+With text composition active in the watch editor, Enter commits the marked
+text. Press Enter again to save the watch. Escape cancels the mark first.
+
+### Evaluate
+
+While paused, press ⌥F8 to open Evaluate Expression. Enter runs the expression
+in the selected stack frame. Expand an object result by clicking its chevron.
+The panel shows adapter errors beside the expression. You can keep the panel
+open while clicking in the editor, setting breakpoints and stepping.
+
+Use Up and Down to browse the last 50 distinct expressions and return to your
+draft. The history lasts for the workbench run. Escape closes the panel, and
+ending the debug session closes it automatically. During text composition,
+Enter commits the mark and Escape cancels it.
+
+### Quick evaluate and hover
+
+Select an expression on one line and press ⌥⌘F8 while paused. Tempest
+evaluates the selection in the selected frame and opens a value card at the
+selection. Expand an object result with its chevron.
+
+With hover enabled, rest the pointer on an identifier in the selected frame's
+source file to see its value. Hover follows plain member access such as
+`config.server.port` and uses the adapter's Hover context. If evaluation fails,
+Tempest shows any available language documentation or diagnostic. Resuming
+closes the value card.
+
+### Debugging npm scripts
+
+Select a Script configuration and click Debug or press ⇧F9. A breakpoint in
+a child Node process can verify and pause independently of the package manager
+process. Save changes before starting the debugger. Unsaved buffer lines can
+differ from the source lines the debugger receives from the runtime.
+
+### Debugging a test
+
+Choose Debug from the gutter's test icon menu or select a result in the Tests
+window and click Debug. Tempest opens the Debug window and reveals the source
+line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
+workers. A long pause may still reach Vitest's worker communication timeout.

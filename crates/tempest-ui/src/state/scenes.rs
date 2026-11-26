@@ -73,6 +73,8 @@ pub enum Step {
     Services,
     Git(GitScene),
     Search(SearchScene),
+    Debug(DebugScene),
+    Tests(TestScene),
     Refactor(super::refactor_scenes::RefactorScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,35 @@ impl SearchScene {
                 | Self::EverywhereTelex
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugScene {
+    GutterBreakpoints,
+    WindowPaused,
+    Console,
+    WindowEmpty,
+    PausedLine,
+    Variables,
+    Watches,
+    WatchTelex,
+    Evaluate,
+    EvaluateTelex,
+    QuickEvaluate,
+    HoverValue,
+    TestPaused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestScene {
+    GutterIcons,
+    GutterMenu,
+    WindowResults,
+    WindowFailedOutput,
+    WindowEmpty,
+    WindowSearchTelex,
+    SubjectChooser,
+    GutterMenuDebug,
 }
 
 #[derive(Debug)]
@@ -1335,6 +1366,144 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell],
     },
     Scene {
+        name: "gutter-breakpoints",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)],
+    },
+    Scene {
+        name: "debug-window-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WindowPaused)],
+    },
+    Scene {
+        name: "debug-console",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Console)],
+    },
+    Scene {
+        name: "debug-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WindowEmpty)],
+    },
+    Scene {
+        name: "debug-paused-line",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::PausedLine)],
+    },
+    Scene {
+        name: "debug-variables",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Variables)],
+    },
+    Scene {
+        name: "debug-watches",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Watches)],
+    },
+    Scene {
+        name: "debug-watch-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WatchTelex)],
+    },
+    Scene {
+        name: "perf-debug-vars",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "debug-evaluate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Evaluate)],
+    },
+    Scene {
+        name: "debug-evaluate-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::EvaluateTelex)],
+    },
+    Scene {
+        name: "debug-quick-evaluate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::QuickEvaluate)],
+    },
+    Scene {
+        name: "debug-hover-value",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::HoverValue)],
+    },
+    Scene {
+        name: "tests-gutter-icons",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterIcons)],
+    },
+    Scene {
+        name: "tests-gutter-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterMenu)],
+    },
+    Scene {
+        name: "tests-window-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowResults)],
+    },
+    Scene {
+        name: "tests-window-failed-output",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowFailedOutput)],
+    },
+    Scene {
+        name: "tests-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowEmpty)],
+    },
+    Scene {
+        name: "tests-window-search-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::WindowSearchTelex)],
+    },
+    Scene {
+        name: "perf-test-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "tests-subject-chooser",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::SubjectChooser)],
+    },
+    Scene {
+        name: "tests-gutter-menu-debug",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)],
+    },
+    Scene {
+        name: "debug-test-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
+    },
+    Scene {
         name: "refactor-conflicts",
         tree_required: false,
         tooltip_required: false,
@@ -1430,6 +1599,47 @@ pub fn find(name: &str) -> Result<&'static Scene, String> {
 }
 pub fn names() -> Vec<&'static str> {
     SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn search_scenes_are_registered_with_steps() {
+    for (name, kind) in [
+        ("find-in-files-results", SearchScene::Results),
+        ("find-in-files-empty", SearchScene::Empty),
+        ("find-in-files-searching", SearchScene::Searching),
+        ("find-in-files-telex", SearchScene::Telex),
+        ("find-window-pinned-tabs", SearchScene::PinnedTabs),
+        ("find-window-preview", SearchScene::Preview),
+        ("replace-in-files-preview", SearchScene::ReplacePreview),
+        ("replace-in-files-outcome", SearchScene::ReplaceOutcome),
+        ("find-usages-results", SearchScene::UsagesResults),
+        ("find-usages-empty", SearchScene::UsagesEmpty),
+        ("usages-popup", SearchScene::UsagesPopup),
+        ("usages-popup-analysing", SearchScene::UsagesPopupAnalysing),
+        ("search-everywhere-all", SearchScene::EverywhereAll),
+        ("search-everywhere-classes", SearchScene::EverywhereClasses),
+        ("search-everywhere-text", SearchScene::EverywhereText),
+        ("search-everywhere-telex", SearchScene::EverywhereTelex),
+    ] {
+        let scene = find(name).unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_search_scenes_are_registered_with_steps() {
+    assert_eq!(find("perf-find-tree").unwrap().steps, &[Step::ShowShell]);
+    assert_eq!(
+        find("perf-replace-preview").unwrap().steps,
+        &[Step::ShowShell]
+    );
+    assert_eq!(find("perf-usages").unwrap().steps, &[Step::ShowShell]);
+    assert_eq!(
+        find("perf-search-everywhere").unwrap().steps,
+        &[Step::ShowShell]
+    );
 }
 
 #[cfg(test)]
@@ -1613,45 +1823,37 @@ mod tests {
             );
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn search_scenes_are_registered_with_steps() {
-    for (name, kind) in [
-        ("find-in-files-results", SearchScene::Results),
-        ("find-in-files-empty", SearchScene::Empty),
-        ("find-in-files-searching", SearchScene::Searching),
-        ("find-in-files-telex", SearchScene::Telex),
-        ("find-window-pinned-tabs", SearchScene::PinnedTabs),
-        ("find-window-preview", SearchScene::Preview),
-        ("replace-in-files-preview", SearchScene::ReplacePreview),
-        ("replace-in-files-outcome", SearchScene::ReplaceOutcome),
-        ("find-usages-results", SearchScene::UsagesResults),
-        ("find-usages-empty", SearchScene::UsagesEmpty),
-        ("usages-popup", SearchScene::UsagesPopup),
-        ("usages-popup-analysing", SearchScene::UsagesPopupAnalysing),
-        ("search-everywhere-all", SearchScene::EverywhereAll),
-        ("search-everywhere-classes", SearchScene::EverywhereClasses),
-        ("search-everywhere-text", SearchScene::EverywhereText),
-        ("search-everywhere-telex", SearchScene::EverywhereTelex),
-    ] {
-        let scene = find(name).unwrap();
-        assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);
+    #[test]
+    fn the_gutter_breakpoints_scene_is_registered() {
+        assert_eq!(
+            find("gutter-breakpoints").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)]
+        );
     }
-}
 
-#[cfg(test)]
-#[test]
-fn perf_search_scenes_are_registered_with_steps() {
-    assert_eq!(find("perf-find-tree").unwrap().steps, &[Step::ShowShell]);
-    assert_eq!(
-        find("perf-replace-preview").unwrap().steps,
-        &[Step::ShowShell]
-    );
-    assert_eq!(find("perf-usages").unwrap().steps, &[Step::ShowShell]);
-    assert_eq!(
-        find("perf-search-everywhere").unwrap().steps,
-        &[Step::ShowShell]
-    );
+    #[test]
+    fn perf_debug_vars_is_registered() {
+        let scene = find("perf-debug-vars").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn perf_test_tree_is_registered() {
+        let scene = find("perf-test-tree").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn single_test_debug_scenes_are_registered() {
+        assert_eq!(
+            find("tests-gutter-menu-debug").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)],
+        );
+        assert_eq!(
+            find("debug-test-paused").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
+        );
+    }
 }

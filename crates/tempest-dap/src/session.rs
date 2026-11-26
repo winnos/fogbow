@@ -16,15 +16,31 @@ use tempest_process::{Event as ProcessEvent, ExitStatus, Killer, ProcessError, R
 use tempest_project::TrustStore;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-type Breakpoints = BTreeMap<PathBuf, Vec<SourceBreakpoint>>;
+pub(crate) const CANCELLATION_POLL: Duration = Duration::from_millis(20);
+type Breakpoints = BTreeMap<PathBuf, BreakpointList>;
+
+struct BreakpointList {
+    rows: Vec<SourceBreakpoint>,
+    revision: Option<u64>,
+}
+
+/// The UI surface making a DAP `evaluate` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvaluateContext {
+    Repl,
+    Watch,
+    Hover,
+}
 
 #[derive(Debug)]
 pub enum SessionError {
     Untrusted,
     NodeNotFound,
+    RuntimeNotFound(String),
     SocketPath,
     Adapter(String),
     AdapterTimeout,
+    Cancelled,
     Process(ProcessError),
     Io(io::Error),
     Request(RequestError),
@@ -35,9 +51,11 @@ impl fmt::Display for SessionError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
+            Self::RuntimeNotFound(name) => write!(f, "Runtime {name} is not on PATH"),
             Self::SocketPath => f.write_str("Debug adapter socket path is too long"),
             Self::Adapter(message) => write!(f, "Debug adapter failed: {message}"),
             Self::AdapterTimeout => f.write_str("Debug adapter did not start listening in time"),
+            Self::Cancelled => f.write_str("Debug adapter startup cancelled"),
             Self::Process(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
             Self::Request(error) => error.fmt(f),
@@ -53,6 +71,14 @@ impl std::error::Error for SessionError {
             Self::Request(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+pub(crate) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), SessionError> {
+    if cancelled() {
+        Err(SessionError::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -115,23 +141,71 @@ impl Shared {
             .get(&id)
             .map(|entry| Arc::clone(&entry.connection))
     }
+
+    fn close_connections(&self) {
+        let connections = std::mem::take(&mut *self.connections.lock().unwrap());
+        for entry in connections.into_values() {
+            entry.connection.close();
+        }
+    }
 }
 
 pub struct Session {
     incoming: mpsc::Sender<Incoming>,
     shared: Arc<Shared>,
     launched: bool,
+    killer: Option<Killer>,
+}
+
+/// Out-of-band teardown for a session whose worker may be waiting for a reply.
+pub struct SessionShutdown {
+    incoming: mpsc::Sender<Incoming>,
+    shared: Arc<Shared>,
+    killer: Option<Killer>,
+}
+
+impl SessionShutdown {
+    /// Close the sockets and request adapter termination without waiting for DAP.
+    pub fn request(&self) {
+        self.shared.disconnecting.store(true, Ordering::Release);
+        self.shared.close_connections();
+        if let Some(killer) = &self.killer {
+            killer.kill();
+        }
+        let _ = self.incoming.send(Incoming::End(EndReason::Disconnected));
+    }
+
+    /// Complete process cleanup before reporting the session worker's exit.
+    pub fn wait_for_adapter(&self, timeout: Duration) {
+        if let Some(killer) = &self.killer {
+            killer.kill_now_and_wait(timeout);
+        }
+    }
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn start(
+        transport: Transport,
+        start: Start,
+    ) -> Result<(Self, mpsc::Receiver<SessionEvent>), SessionError> {
+        Self::start_cancellable(transport, start, None)
+    }
+
+    pub(crate) fn start_cancellable(
         mut transport: Transport,
         start: Start,
+        cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Self, mpsc::Receiver<SessionEvent>), SessionError> {
         let (incoming, receiver) = mpsc::channel();
         let root = (transport.connect)().map_err(SessionError::Io)?;
         let root =
             Connection::start(SessionId::ROOT, root, incoming.clone()).map_err(SessionError::Io)?;
+        if cancelled.is_some() {
+            // Keep a stalled handshake write inside the UI shutdown budget too.
+            root.set_write_timeout(Duration::from_secs(1))
+                .map_err(SessionError::Io)?;
+        }
         let killer = transport.process.as_ref().map(Running::killer);
         if let Some(running) = transport.process.take() {
             let incoming = incoming.clone();
@@ -156,7 +230,21 @@ impl Session {
                     started: true,
                 },
             )])),
-            breakpoints: Mutex::new(start.breakpoints.into_iter().collect()),
+            breakpoints: Mutex::new(
+                start
+                    .breakpoints
+                    .into_iter()
+                    .map(|(source, rows)| {
+                        (
+                            source,
+                            BreakpointList {
+                                rows,
+                                revision: None,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
             project_root: start.project_root,
             trust_directory: start.trust_directory,
             emitter: Emitter {
@@ -191,10 +279,16 @@ impl Session {
             start.arguments,
             &shared.breakpoints.lock().unwrap(),
             &shared,
-        );
+            cancelled,
+        )
+        .and_then(|()| {
+            root.set_write_timeout(REQUEST_TIMEOUT)
+                .map_err(SessionError::Io)
+        });
         if let Err(error) = result {
             let reason = match error {
                 SessionError::Untrusted => EndReason::Untrusted,
+                SessionError::Cancelled => EndReason::Disconnected,
                 _ => EndReason::StartFailed(error.to_string()),
             };
             let _ = incoming.send(Incoming::End(reason));
@@ -206,6 +300,7 @@ impl Session {
                 incoming,
                 shared,
                 launched: start.request == "launch",
+                killer,
             },
             events,
         ))
@@ -216,11 +311,36 @@ impl Session {
         source: &Path,
         breakpoints: Vec<SourceBreakpoint>,
     ) -> Result<(), RequestError> {
+        self.set_breakpoint_list(source, breakpoints, None)
+    }
+
+    /// Set a source list and echo its revision in replies, including child sessions.
+    pub fn set_breakpoints_revisioned(
+        &self,
+        source: &Path,
+        breakpoints: Vec<SourceBreakpoint>,
+        revision: u64,
+    ) -> Result<(), RequestError> {
+        self.set_breakpoint_list(source, breakpoints, Some(revision))
+    }
+
+    fn set_breakpoint_list(
+        &self,
+        source: &Path,
+        rows: Vec<SourceBreakpoint>,
+        revision: Option<u64>,
+    ) -> Result<(), RequestError> {
         let mut stored = self.shared.breakpoints.lock().unwrap();
-        if breakpoints.is_empty() {
+        if rows.is_empty() {
             stored.remove(source);
         } else {
-            stored.insert(source.to_owned(), breakpoints.clone());
+            stored.insert(
+                source.to_owned(),
+                BreakpointList {
+                    rows: rows.clone(),
+                    revision,
+                },
+            );
         }
 
         let connections: Vec<_> = self
@@ -234,8 +354,11 @@ impl Session {
             .collect();
         let mut result = Ok(());
         for (id, connection) in connections {
-            let sent =
-                send_breakpoints(&connection, id, source, &breakpoints, &self.shared.emitter);
+            let sent = breakpoint_request(&connection, source, &rows)
+                .wait(REQUEST_TIMEOUT)
+                .map(|breakpoints| {
+                    emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
+                });
             result = result.and(sent);
         }
         result
@@ -301,7 +424,22 @@ impl Session {
         frame_id: Option<i64>,
         expression: &str,
     ) -> Pending<EvaluateResult> {
-        let mut arguments = json!({"expression": expression, "context": "repl"});
+        self.evaluate_in(session, frame_id, expression, EvaluateContext::Repl)
+    }
+
+    pub fn evaluate_in(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        expression: &str,
+        context: EvaluateContext,
+    ) -> Pending<EvaluateResult> {
+        let context = match context {
+            EvaluateContext::Repl => "repl",
+            EvaluateContext::Watch => "watch",
+            EvaluateContext::Hover => "hover",
+        };
+        let mut arguments = json!({"expression": expression, "context": context});
         if let Some(frame_id) = frame_id {
             arguments["frameId"] = json!(frame_id);
         }
@@ -326,6 +464,14 @@ impl Session {
         match result {
             Err(RequestError::Timeout) => Ok(()),
             result => result,
+        }
+    }
+
+    pub fn shutdown_handle(&self) -> SessionShutdown {
+        SessionShutdown {
+            incoming: self.incoming.clone(),
+            shared: Arc::clone(&self.shared),
+            killer: self.killer.clone(),
         }
     }
 
@@ -369,10 +515,7 @@ impl Supervisor {
     }
 
     fn end(&mut self, reason: EndReason) {
-        let connections = std::mem::take(&mut *self.shared.connections.lock().unwrap());
-        for entry in connections.into_values() {
-            entry.connection.close();
-        }
+        self.shared.close_connections();
         if let Some(killer) = &self.killer {
             killer.kill();
         }
@@ -456,6 +599,9 @@ impl Supervisor {
         arguments: Value,
     ) -> Option<EndReason> {
         let command = "startDebugging";
+        if self.shared.disconnecting.load(Ordering::Acquire) {
+            return Some(EndReason::Disconnected);
+        }
         if !self.shared.is_trusted() {
             let _ = parent_connection.respond(seq, command, false, Some("Project is not trusted"));
             return Some(EndReason::Untrusted);
@@ -475,14 +621,20 @@ impl Supervisor {
             .and_then(|stream| Connection::start(id, stream, self.incoming.clone()));
         match connection {
             Ok(connection) => {
-                self.shared.connections.lock().unwrap().insert(
-                    id,
-                    SessionConnection {
-                        connection: Arc::clone(&connection),
-                        parent: Some(parent),
-                        started: false,
-                    },
-                );
+                {
+                    let mut connections = self.shared.connections.lock().unwrap();
+                    if self.shared.disconnecting.load(Ordering::Acquire) {
+                        return Some(EndReason::Disconnected);
+                    }
+                    connections.insert(
+                        id,
+                        SessionConnection {
+                            connection: Arc::clone(&connection),
+                            parent: Some(parent),
+                            started: false,
+                        },
+                    );
+                }
                 let request = if request == "launch" {
                     "launch"
                 } else {
@@ -515,6 +667,7 @@ impl Supervisor {
                         configuration,
                         &breakpoints,
                         &shared,
+                        None,
                     ) {
                         Ok(()) => return,
                         Err(SessionError::Untrusted) => Incoming::End(EndReason::Untrusted),
@@ -568,58 +721,83 @@ fn handshake(
     arguments: Value,
     breakpoints: &Breakpoints,
     shared: &Shared,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
-    connection
-        .request(
-            "initialize",
-            json!({
-                "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
-                "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-                "supportsStartDebuggingRequest": true,
-            }),
-            Ok,
-        )
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
+    let check = || cancelled.map_or(Ok(()), check_cancelled);
+    let wait = |pending: Pending<Value>| wait_for_startup(pending, cancelled);
+    check()?;
+    wait(connection.request(
+        "initialize",
+        json!({
+            "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
+            "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
+            "supportsStartDebuggingRequest": true,
+        }),
+        Ok,
+    ))?;
     for (source, list) in breakpoints {
-        send_breakpoints(connection, id, source, list, &shared.emitter)
-            .map_err(SessionError::Request)?;
+        check()?;
+        let breakpoints = wait_for_startup(
+            breakpoint_request(connection, source, &list.rows),
+            cancelled,
+        )?;
+        emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
     }
-    connection
-        .request("setExceptionBreakpoints", json!({"filters": []}), Ok)
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
-    connection
-        .request("configurationDone", Value::Null, Ok)
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
+    check()?;
+    wait(connection.request("setExceptionBreakpoints", json!({"filters": []}), Ok))?;
+    check()?;
+    wait(connection.request("configurationDone", Value::Null, Ok))?;
     if !shared.is_trusted() {
         return Err(SessionError::Untrusted);
     }
+    check()?;
     connection.request_forwarded(request, arguments);
     Ok(())
 }
 
-fn send_breakpoints(
+fn wait_for_startup<T>(
+    pending: Pending<T>,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<T, SessionError> {
+    match cancelled {
+        Some(cancelled) => pending.wait_cancellable(cancelled),
+        None => pending.wait(REQUEST_TIMEOUT).map_err(SessionError::Request),
+    }
+}
+
+fn breakpoint_request(
     connection: &Connection,
-    session: SessionId,
     source: &Path,
     breakpoints: &[SourceBreakpoint],
-    emitter: &Emitter,
-) -> Result<(), RequestError> {
+) -> Pending<Vec<crate::protocol::Breakpoint>> {
     let source_path = source.to_string_lossy();
     let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
-    let breakpoints = connection
-        .request("setBreakpoints", arguments, |body| {
-            decode_field(body, "breakpoints")
-        })
-        .wait(REQUEST_TIMEOUT)?;
-    emitter.emit(SessionEvent::Breakpoints {
-        session,
-        source: source.to_owned(),
-        breakpoints,
+    connection.request("setBreakpoints", arguments, |body| {
+        decode_field(body, "breakpoints")
+    })
+}
+
+fn emit_breakpoints(
+    emitter: &Emitter,
+    session: SessionId,
+    source: &Path,
+    revision: Option<u64>,
+    breakpoints: Vec<crate::protocol::Breakpoint>,
+) {
+    let source = source.to_owned();
+    emitter.emit(match revision {
+        Some(revision) => SessionEvent::BreakpointsRevision {
+            session,
+            source,
+            revision,
+            breakpoints,
+        },
+        None => SessionEvent::Breakpoints {
+            session,
+            source,
+            breakpoints,
+        },
     });
-    Ok(())
 }
 
 fn decode_field<T: DeserializeOwned>(mut body: Value, field: &str) -> Result<T, String> {
@@ -1132,6 +1310,43 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_stalled_root_handshake_prevents_launch() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let hold = fake.hold(0, "configurationDone");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let (finished, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let cancelled = || signal.load(Ordering::Acquire);
+            let started = Session::start_cancellable(
+                Transport {
+                    connect,
+                    process: None,
+                    socket_dir: None,
+                },
+                Start {
+                    request: "launch",
+                    arguments: json!({}),
+                    breakpoints: Vec::new(),
+                    project_root: project.root.path().canonicalize().unwrap(),
+                    trust_directory: project.support.path().to_owned(),
+                },
+                Some(&cancelled),
+            );
+            finished
+                .send(matches!(started, Err(SessionError::Cancelled)))
+                .unwrap();
+        });
+        hold.wait_for_request();
+        cancelled.store(true, Ordering::Release);
+        assert!(result.recv_timeout(WAIT).unwrap());
+        worker.join().unwrap();
+        hold.release();
+        assert!(fake.connection(0).received("launch").is_empty());
+    }
+
+    #[test]
     fn revoking_trust_during_root_configuration_prevents_attach() {
         let project = Project::trusted();
         let support = project.support.path().join("trust.json");
@@ -1442,7 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_decodes_a_result() {
+    fn evaluate_still_sends_the_repl_context() {
         let (_project, fake, session, _events) = launch();
         let result = session.evaluate(ROOT, Some(0), "a + b").wait(WAIT).unwrap();
         assert_eq!(
@@ -1460,6 +1675,32 @@ mod tests {
                 json!({"expression": "a + b", "frameId": 0, "context": "repl"}),
                 json!({"expression": "1", "context": "repl"}),
             ]
+        );
+    }
+
+    #[test]
+    fn evaluate_in_sends_the_watch_context() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .evaluate_in(ROOT, Some(0), "a + b", EvaluateContext::Watch)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("evaluate"),
+            [json!({"expression": "a + b", "frameId": 0, "context": "watch"})]
+        );
+    }
+
+    #[test]
+    fn evaluate_in_sends_the_hover_context() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .evaluate_in(ROOT, Some(0), "a + b", EvaluateContext::Hover)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("evaluate"),
+            [json!({"expression": "a + b", "frameId": 0, "context": "hover"})]
         );
     }
 

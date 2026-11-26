@@ -252,6 +252,16 @@
     "search-everywhere.width": 720,
     "search-everywhere.section.rows": 5,
     "search-everywhere.tab.height": 30,
+    "gutter.breakpoint-size": 10,
+    "debug.toolbar.height": 28,
+    "debug.frames.width": 280,
+    "debug.tree.indent": 16,
+    "evaluate.panel.width": 520,
+    "evaluate.result.max-rows": 8,
+    "gutter.run-lane": 14,
+    "gutter.run-icon-size": 12,
+    "tests.tree.width": 360,
+    "gutter.run-padding-left": 4,
     "intentions.width": 336,
     "intentions.preview.width": 420
   }

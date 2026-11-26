@@ -49,6 +49,7 @@ pub(crate) struct Session {
     pub query_dragging: bool,
     pub usages: Option<crate::usages_popup::Session>,
     pub everywhere: Option<crate::search_everywhere::Session>,
+    pub test_subject_paths: Vec<PathBuf>,
 }
 impl Session {
     pub(crate) fn empty(max: usize) -> Self {
@@ -65,6 +66,7 @@ impl Session {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         }
     }
 }
@@ -87,6 +89,51 @@ impl Drop for FileSession {
         self.work_cancelled.store(true, Ordering::Relaxed);
     }
 }
+
+impl Foundation {
+    pub(crate) fn open_test_subject_popup(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = paths
+            .iter()
+            .map(|path| Item {
+                text: self
+                    .project_root
+                    .as_ref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned(),
+                enabled: true,
+            })
+            .collect();
+        let max_rows = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        self.cancel_tree_edit(cx);
+        self.begin_popup(false, window, cx);
+        self.close_signature();
+        self.close_completion();
+        self.popup = Some(Session {
+            state: Popup::list_only(items, max_rows),
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: None,
+            typescript: None,
+            branches: None,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+            usages: None,
+            everywhere: None,
+            test_subject_paths: paths,
+        });
+        cx.notify();
+    }
+}
+
 impl Foundation {
     pub(crate) fn begin_typescript_popup(
         &mut self,
@@ -113,6 +160,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -157,6 +205,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -202,6 +251,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -261,6 +311,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -336,6 +387,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -388,6 +440,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -421,6 +474,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
     }
@@ -506,6 +560,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         self.sync_popup(cx);
         cx.notify();
@@ -554,6 +609,7 @@ impl Foundation {
             query_dragging: false,
             usages: None,
             everywhere: None,
+            test_subject_paths: Vec::new(),
         });
         cx.notify();
         self.ensure_quick_open_index(root, index, cx);
@@ -862,6 +918,9 @@ impl Foundation {
                     let path = files.root.join(&listing.paths[index]);
                     self.close_popup(window, cx);
                     self.open_document(path, cx);
+                } else if let Some(path) = popup.test_subject_paths.get(index).cloned() {
+                    self.close_popup(window, cx);
+                    self.open_document(path, cx);
                 } else {
                     let id = popup.actions[index];
                     self.close_popup(window, cx);
@@ -894,7 +953,8 @@ impl Foundation {
             .files
             .as_ref()
             .map(|files| files.root.join(&item.text))
-            .or_else(|| tab.map(|doc| doc.path.clone()));
+            .or_else(|| tab.map(|doc| doc.path.clone()))
+            .or_else(|| popup.test_subject_paths.get(matched.index).cloned());
         let shortcut = popup.actions.get(matched.index).and_then(|id| {
             crate::actions::effective_keymap(cx)
                 .effective_shortcut(*id)
@@ -1034,6 +1094,8 @@ impl Foundation {
             s.metric.vcs_popup_width.min(size.width.into())
         } else if input_only {
             s.metric.go_to_line_width
+        } else if !popup.test_subject_paths.is_empty() {
+            s.metric.picker_width.min(size.width.into())
         } else if list_only && popup.typescript.is_none() {
             s.metric.switcher_width
         } else {

@@ -6888,9 +6888,12 @@ dependencies = [
 name = "tempest"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "libc",
+ "signal-hook",
  "tempest-ui",
  "tempfile",
 ]
@@ -7348,6 +7351,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shlex",
+ "tempest-dap",
  "tempest-diff",
  "tempest-git",
  "tempest-history",
@@ -7357,6 +7362,7 @@ dependencies = [
  "tempest-run",
  "tempest-runany",
  "tempest-syntax",
+ "tempest-test",
  "tempest-text",
  "tempfile",
  "tokio",

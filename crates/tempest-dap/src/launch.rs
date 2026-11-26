@@ -1,7 +1,7 @@
 use crate::protocol::SourceBreakpoint;
-use crate::session::{Start, Transport};
+use crate::session::{CANCELLATION_POLL, Start, Transport, check_cancelled};
 use crate::{JsDebug, Session, SessionError, SessionEvent};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
@@ -16,9 +16,17 @@ pub const DEFAULT_ATTACH_PORT: u16 = 9229;
 const MAX_SOCKET_PATH_BYTES: usize = 103;
 const LISTENING: &[u8] = b"Debug server listening at ";
 
+pub enum LaunchTarget<'a> {
+    Program(&'a Path),
+    Runtime {
+        executable: &'a str,
+        args: &'a [String],
+    },
+}
+
 pub struct LaunchConfig<'a> {
     pub project_root: &'a Path,
-    pub program: &'a Path,
+    pub target: LaunchTarget<'a>,
     pub args: &'a [String],
     pub cwd: &'a Path,
     pub stop_on_entry: bool,
@@ -40,17 +48,40 @@ impl Session {
         config: LaunchConfig<'_>,
         trust: &TrustStore,
     ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::launch_with_cancellation(js_debug, config, trust, None)
+    }
+
+    /// Launch a session, polling the signal until the launch request is sent.
+    pub fn launch_cancellable(
+        js_debug: &JsDebug,
+        config: LaunchConfig<'_>,
+        trust: &TrustStore,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::launch_with_cancellation(js_debug, config, trust, Some(cancelled))
+    }
+
+    fn launch_with_cancellation(
+        js_debug: &JsDebug,
+        config: LaunchConfig<'_>,
+        trust: &TrustStore,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
         let project_root = trusted_root(config.project_root, trust)?;
-        let program = project_path(config.program, &project_root)?;
         let cwd = project_path(config.cwd, &project_root)?;
+        let target = match config.target {
+            LaunchTarget::Program(program) => {
+                ResolvedTarget::Program(project_path(program, &project_root)?)
+            }
+            LaunchTarget::Runtime { executable, args } => {
+                let runtime = find_executable_in(OsStr::new(executable), config.path_env, &cwd)
+                    .ok_or_else(|| SessionError::RuntimeNotFound(executable.to_owned()))?;
+                ResolvedTarget::Runtime(runtime, args)
+            }
+        };
         let node = find_executable_in(OsStr::new("node"), config.path_env, &cwd)
             .ok_or(SessionError::NodeNotFound)?;
-        let arguments = json!({
-            "type": "pwa-node", "request": "launch", "name": "Tempest",
-            "program": dap_path(&program)?, "args": config.args, "cwd": dap_path(&cwd)?,
-            "console": "internalConsole", "stopOnEntry": config.stop_on_entry,
-            "runtimeExecutable": dap_path(&node)?,
-        });
+        let arguments = launch_arguments(target, config.args, &cwd, &node, config.stop_on_entry)?;
         start_adapter(
             js_debug,
             node,
@@ -62,6 +93,7 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            cancelled,
         )
     }
 
@@ -88,8 +120,39 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            None,
         )
     }
+}
+
+enum ResolvedTarget<'a> {
+    Program(PathBuf),
+    Runtime(PathBuf, &'a [String]),
+}
+
+fn launch_arguments(
+    target: ResolvedTarget<'_>,
+    args: &[String],
+    cwd: &Path,
+    node: &Path,
+    stop_on_entry: bool,
+) -> Result<Value, SessionError> {
+    let mut arguments = json!({
+        "type": "pwa-node", "request": "launch", "name": "Tempest",
+        "args": args, "cwd": dap_path(cwd)?, "console": "internalConsole",
+        "stopOnEntry": stop_on_entry, "autoAttachChildProcesses": true,
+    });
+    match target {
+        ResolvedTarget::Program(program) => {
+            arguments["program"] = json!(dap_path(&program)?);
+            arguments["runtimeExecutable"] = json!(dap_path(node)?);
+        }
+        ResolvedTarget::Runtime(executable, args) => {
+            arguments["runtimeExecutable"] = json!(dap_path(&executable)?);
+            arguments["runtimeArgs"] = json!(args);
+        }
+    }
+    Ok(arguments)
 }
 
 fn trusted_root(path: &Path, trust: &TrustStore) -> Result<PathBuf, SessionError> {
@@ -130,6 +193,7 @@ fn start_adapter(
     node: PathBuf,
     path_env: &OsStr,
     start: Start,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(Session, Receiver<SessionEvent>), SessionError> {
     let (directory, socket) = socket_directory()?;
     let spec = Spec {
@@ -145,28 +209,46 @@ fn start_adapter(
     if !TrustStore::load(&start.trust_directory).is_trusted(&start.project_root) {
         return Err(SessionError::Untrusted);
     }
+    if let Some(cancelled) = cancelled {
+        check_cancelled(cancelled)?;
+    }
     let running = spawn(&spec).map_err(SessionError::Process)?;
-    wait_until_listening(&running, Duration::from_secs(10))?;
-    Session::start(
-        Transport {
-            connect: Box::new(move || UnixStream::connect(&socket)),
-            process: Some(running),
-            socket_dir: Some(directory),
-        },
-        start,
-    )
+    let killer = running.killer();
+    let result = (|| {
+        wait_until_listening(&running, Duration::from_secs(10), cancelled)?;
+        Session::start_cancellable(
+            Transport {
+                connect: Box::new(move || UnixStream::connect(&socket)),
+                process: Some(running),
+                socket_dir: Some(directory),
+            },
+            start,
+            cancelled,
+        )
+    })();
+    if result.is_err() && cancelled.is_some_and(|cancelled| cancelled()) {
+        killer.kill_now_and_wait(Duration::from_secs(1));
+    }
+    result
 }
 
-pub(crate) fn wait_until_listening(
+fn wait_until_listening(
     running: &Running,
     timeout: Duration,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
     let deadline = Instant::now() + timeout;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
 
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match running.events().recv_timeout(remaining) {
+        let receive_timeout = if let Some(cancelled) = cancelled {
+            check_cancelled(cancelled)?;
+            remaining.min(CANCELLATION_POLL)
+        } else {
+            remaining
+        };
+        match running.events().recv_timeout(receive_timeout) {
             Ok(Event::Stdout(bytes)) => {
                 stdout.extend(bytes);
                 if stdout
@@ -186,7 +268,7 @@ pub(crate) fn wait_until_listening(
                     String::from_utf8_lossy(&stderr).trim().to_owned(),
                 ));
             }
-            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
     running.killer().kill();
@@ -196,6 +278,7 @@ pub(crate) fn wait_until_listening(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeAdapter;
     use std::fs;
     use std::io;
     use tempfile::TempDir;
@@ -239,7 +322,7 @@ mod tests {
                 &self.debug,
                 LaunchConfig {
                     project_root: root,
-                    program: &program,
+                    target: LaunchTarget::Program(&program),
                     args: &[],
                     cwd: root,
                     stop_on_entry: false,
@@ -262,6 +345,125 @@ mod tests {
         }
     }
 
+    fn received_launch(target: ResolvedTarget<'_>, args: &[String]) -> Value {
+        let root = tempfile::tempdir().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        TrustStore::load(support.path()).trust(root.path()).unwrap();
+        let (fake, connect) = FakeAdapter::new();
+        let arguments = launch_arguments(
+            target,
+            args,
+            Path::new("/project"),
+            Path::new("/bin/node"),
+            true,
+        )
+        .unwrap();
+        let (_session, _events) = Session::start(
+            Transport {
+                connect,
+                process: None,
+                socket_dir: None,
+            },
+            Start {
+                request: "launch",
+                arguments,
+                breakpoints: Vec::new(),
+                project_root: root.path().canonicalize().unwrap(),
+                trust_directory: support.path().to_owned(),
+            },
+        )
+        .unwrap();
+        let connection = fake.connection(0);
+        connection.wait_for("launch");
+        connection.received("launch").pop().unwrap()
+    }
+
+    #[test]
+    fn a_program_launch_sets_auto_attach() {
+        let args = received_launch(
+            ResolvedTarget::Program("/project/app.js".into()),
+            &["file name".into()],
+        );
+        assert_eq!(
+            args,
+            json!({
+                "type": "pwa-node", "request": "launch", "name": "Tempest",
+                "program": "/project/app.js", "args": ["file name"], "cwd": "/project",
+                "console": "internalConsole", "stopOnEntry": true,
+                "runtimeExecutable": "/bin/node", "autoAttachChildProcesses": true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_runtime_launch_sends_the_executable_and_its_arguments() {
+        let runtime_args = ["run".into(), "start".into()];
+        let args = received_launch(
+            ResolvedTarget::Runtime("/bin/npm".into(), &runtime_args),
+            &[],
+        );
+        assert_eq!(
+            args,
+            json!({
+                "type": "pwa-node", "request": "launch", "name": "Tempest",
+                "args": [], "cwd": "/project", "console": "internalConsole", "stopOnEntry": true,
+                "runtimeExecutable": "/bin/npm", "runtimeArgs": ["run", "start"],
+                "autoAttachChildProcesses": true,
+            })
+        );
+    }
+
+    fn runtime_launch(adapter: &Adapter, cwd: &Path, trusted: bool) -> SessionError {
+        let root = adapter.project.path();
+        let mut trust = TrustStore::load(adapter.support.path());
+        if trusted {
+            trust.trust(root).unwrap();
+        }
+        Session::launch(
+            &adapter.debug,
+            LaunchConfig {
+                project_root: root,
+                target: LaunchTarget::Runtime {
+                    executable: "npm",
+                    args: &[],
+                },
+                args: &[],
+                cwd,
+                stop_on_entry: false,
+                path_env: adapter.bin.path().as_os_str(),
+                breakpoints: Vec::new(),
+            },
+            &trust,
+        )
+        .err()
+        .expect("runtime launch must fail before the adapter starts")
+    }
+
+    #[test]
+    fn a_runtime_launch_rejects_a_cwd_outside_the_project() {
+        let adapter = Adapter::new("exit 1");
+        assert!(matches!(runtime_launch(&adapter, adapter.bin.path(), true),
+            SessionError::Adapter(message) if message == "Program is outside the project"));
+    }
+
+    #[test]
+    fn a_runtime_launch_requires_trust() {
+        let adapter = Adapter::new("exit 1");
+        assert!(matches!(
+            runtime_launch(&adapter, adapter.project.path(), false),
+            SessionError::Untrusted
+        ));
+    }
+
+    #[test]
+    fn a_missing_runtime_executable_is_reported() {
+        let adapter = Adapter::new("exit 1");
+        assert!(
+            matches!(runtime_launch(&adapter, adapter.project.path(), true),
+            SessionError::RuntimeNotFound(name) if name == "npm")
+        );
+    }
+
     #[test]
     fn an_adapter_that_exits_before_listening_reports_its_stderr() {
         let adapter = Adapter::new("printf 'boom\\n' >&2\nexit 1");
@@ -275,7 +477,7 @@ mod tests {
         let adapter = Adapter::new("exec /bin/sleep 30");
         let process = adapter.spawn();
         assert!(matches!(
-            wait_until_listening(&process, Duration::from_millis(300)),
+            wait_until_listening(&process, Duration::from_millis(300), None),
             Err(SessionError::AdapterTimeout)
         ));
         assert!(matches!(

@@ -660,6 +660,116 @@ impl Theme {
         ] {
             add("accent.fg", self.color.accent_fg, background, fill, 3.);
         }
+        for (name, ink) in [
+            ("breakpoint.enabled", self.color.breakpoint_enabled),
+            ("breakpoint.unverified", self.color.breakpoint_unverified),
+            ("breakpoint.disabled", self.color.breakpoint_disabled),
+        ] {
+            for background in ["surface.editor", "editor.current-line"] {
+                add(name, ink, background, color(background), 3.);
+            }
+        }
+        let band = "editor.paused-line";
+        let band_color = self.color.editor_paused_line;
+        let arrow = self.color.breakpoint_paused_arrow;
+        for (disc, ink) in [
+            ("breakpoint.enabled", self.color.breakpoint_enabled),
+            ("breakpoint.unverified", self.color.breakpoint_unverified),
+            ("breakpoint.disabled", self.color.breakpoint_disabled),
+        ] {
+            add("breakpoint.paused-arrow", arrow, disc, ink, 3.);
+            add(disc, ink, band, band_color, 3.);
+        }
+        add(
+            "text.primary",
+            self.color.text_primary,
+            band,
+            band_color,
+            4.5,
+        );
+        for (name, ink) in self.syntax.entries() {
+            add(name, ink, band, band_color, 4.5);
+        }
+        for (name, ink) in [
+            ("editor.caret", self.color.editor_caret),
+            ("editor.caret-secondary", self.color.editor_caret_secondary),
+            ("editor.fold-chevron", self.color.editor_fold_chevron),
+            (
+                "editor.fold-chevron-hover",
+                self.color.editor_fold_chevron_hover,
+            ),
+            ("diag.error", self.color.diag_error),
+            ("diag.warning", self.color.diag_warning),
+            ("diag.info", self.color.diag_info),
+            ("diag.hint", self.color.diag_hint),
+        ] {
+            add(name, ink, band, band_color, 3.);
+        }
+        for (background, minimum) in [
+            ("surface.editor", 1.10),
+            ("editor.current-line", 1.05),
+            ("editor.selection", 1.05),
+            ("editor.selection-inactive", 1.05),
+            ("editor.selection-secondary", 1.025),
+            ("editor.selection-secondary-inactive", 1.025),
+        ] {
+            add(band, band_color, background, color(background), minimum);
+        }
+        for (name, ink) in [
+            ("debug.variable-name", self.color.debug_variable_name),
+            ("debug.variable-value", self.color.debug_variable_value),
+            ("debug.variable-type", self.color.debug_variable_type),
+        ] {
+            for background in ["surface.chrome", "fill.hover", "fill.selected"] {
+                add(name, ink, background, color(background), 4.5);
+            }
+        }
+        for (name, ink) in [
+            ("debug.variable-name", self.color.debug_variable_name),
+            ("debug.variable-value", self.color.debug_variable_value),
+            ("debug.variable-type", self.color.debug_variable_type),
+        ] {
+            add(name, ink, "surface.raised", self.color.surface_raised, 4.5);
+        }
+        for (name, ink) in [
+            ("test.passed", self.color.test_passed),
+            ("test.failed", self.color.test_failed),
+            ("test.skipped", self.color.test_skipped),
+            ("test.running", self.color.test_running),
+            ("test.idle", self.color.test_idle),
+        ] {
+            for (background, fill) in [
+                ("surface.editor", self.color.surface_editor),
+                ("editor.current-line", self.color.editor_current_line),
+                ("editor.paused-line", self.color.editor_paused_line),
+            ] {
+                add(name, ink, background, fill, 3.);
+            }
+        }
+        for (background, fill) in [
+            ("surface.editor", self.color.surface_editor),
+            ("fill.hover", self.color.fill_hover),
+            ("fill.selected", self.color.fill_selected),
+        ] {
+            add(
+                "test.duration",
+                self.color.test_duration,
+                background,
+                fill,
+                4.5,
+            );
+            for (name, ink) in [
+                ("test.passed", self.color.test_passed),
+                ("test.failed", self.color.test_failed),
+                ("test.skipped", self.color.test_skipped),
+                ("test.running", self.color.test_running),
+                ("test.idle", self.color.test_idle),
+            ] {
+                if background != "surface.editor" {
+                    add(name, ink, background, fill, 3.);
+                }
+            }
+        }
         pairs
     }
 }

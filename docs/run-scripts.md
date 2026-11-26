@@ -187,3 +187,22 @@ The interactive terminal core is the pty module of tempest-process.
 `tempest-run` owns `RunConfiguration` and `Target`, which `tempest-runany`
 re-exports and `tempest-scaffold` uses to describe the dev script.
 [Model](../crates/tempest-run/src/config.rs) · [Run Anything core](run-anything.md) · [Project scaffold](project-scaffold.md)
+
+## Debugging a configuration
+
+Select a Command configuration such as `node src/app.js --sample "two words"`
+and click Debug or press ⇧F9. Use a trusted project with vscode-js-debug installed.
+[Installing js-debug](debugger.md#installing-js-debug)
+Tempest resolves the program relative to the configuration's working directory,
+then passes the arguments directly to Node. The command can contain quoted
+arguments. Use literal values and omit shell metacharacters, environment
+assignments and Node flags before the program. The Debug button explains why
+an unsupported configuration is disabled.
+
+For a Script configuration, Debug launches the selected package manager from
+the package directory and attaches to child Node processes. The launch uses
+the same package-manager selection as Run.
+
+Save your files before debugging so breakpoint line numbers in the editor match
+the files Node executes. Switching projects, closing the workbench window or
+quitting requests that the debugging session disconnect.

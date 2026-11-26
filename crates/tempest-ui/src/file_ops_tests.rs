@@ -731,6 +731,55 @@ fn trashing_a_clean_open_file_closes_its_tab_without_asking(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn trashing_files_and_folders_discards_open_and_parked_breakpoints(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let standalone = temp.path().join("single.ts");
+    let open = folder.join("open.ts");
+    let closed = folder.join("closed.ts");
+    let other = temp.path().join("folder-other.ts");
+    let mut work = Workbench::new(temp.path(), cx);
+    let _trash = work.redirect_trash();
+    for file in [&standalone, &other, &closed, &open] {
+        fs::write(file, "const value = 1;").unwrap();
+        let id = work.open(file);
+        work.update(|view, _, cx| {
+            view.toggle_breakpoint_at(0, cx);
+            if file == &closed {
+                view.documents.close(id);
+            }
+        });
+    }
+
+    work.update(|view, _, cx| view.request_trash(standalone.clone(), cx));
+    work.settle();
+    assert!(!standalone.exists());
+    let sources = work.read(|view, _| view.breakpoint_sources());
+    assert!(!sources.iter().any(|(path, _)| path.ends_with("single.ts")));
+
+    work.update(|view, _, cx| view.request_trash(folder.clone(), cx));
+    work.settle();
+    assert!(!folder.exists());
+    let sources = work.read(|view, _| view.breakpoint_sources());
+    assert_eq!(sources, [(other.canonicalize().unwrap(), vec![1])]);
+
+    fs::create_dir(&folder).unwrap();
+    fs::write(&closed, "const replacement = 2;").unwrap();
+    work.open(&closed);
+    work.read(|view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .breakpoints
+                .rows()
+                .is_empty()
+        )
+    });
+}
+
+#[gpui::test]
 fn trashing_dirty_files_asks_once_and_never_offers_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("dirty.ts");

@@ -25,6 +25,7 @@ module.exports = class TempestReporter {
       names: [...result.ancestorTitles, result.title],
       status: ['passed', 'failed', 'todo'].includes(result.status) ? result.status : 'skipped',
       line: result.location?.line ?? null,
+      duration: result.duration,
       messages: result.failureMessages || [],
     });
   }

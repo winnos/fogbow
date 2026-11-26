@@ -141,6 +141,7 @@ fn result_records_carry_status_line_and_failures() {
                 names: vec!["math".into(), "test".into()],
                 status: Status::Failed,
                 line: Some(4),
+                duration_ms: None,
                 failures: vec![Failure {
                     message: "expected 3".into(),
                     location: Some(Location {
@@ -150,6 +151,48 @@ fn result_records_carry_status_line_and_failures() {
                     }),
                 }],
             },
+        }]
+    );
+}
+
+#[test]
+fn a_result_record_carries_its_duration() {
+    let line = record(
+        r#"{"event":"result","file":"/p/test.js","names":["test"],"status":"passed","duration":13.8,"messages":[]}"#,
+    );
+    let events = StreamSplitter::new(MARKER).push(&line);
+    let [TestEvent::Finished { test, .. }] = events.as_slice() else {
+        panic!("expected a finished test, got {events:?}");
+    };
+    assert_eq!(test.duration_ms, Some(14));
+}
+
+#[test]
+fn a_result_record_without_a_duration_reads_none() {
+    for line in [
+        r#"{"event":"result","file":"/p/test.js","names":["test"],"status":"skipped","messages":[]}"#,
+        r#"{"event":"result","file":"/p/test.js","names":["test"],"status":"skipped","duration":null,"messages":[]}"#,
+    ] {
+        let events = StreamSplitter::new(MARKER).push(&record(line));
+        let [TestEvent::Finished { test, .. }] = events.as_slice() else {
+            panic!("expected a finished test, got {events:?}");
+        };
+        assert_eq!(test.duration_ms, None);
+    }
+}
+
+#[test]
+fn a_console_record_becomes_a_test_output_event() {
+    let line = record(
+        r#"{"event":"console","file":"/p/test.js","names":["math","test"],"stderr":true,"text":"oops\n"}"#,
+    );
+    assert_eq!(
+        StreamSplitter::new(MARKER).push(&line),
+        [TestEvent::TestOutput {
+            file: "/p/test.js".into(),
+            names: vec!["math".into(), "test".into()],
+            stderr: true,
+            text: "oops\n".into(),
         }]
     );
 }

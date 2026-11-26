@@ -63,6 +63,8 @@ pub(crate) fn panel(
                 - a.scales.border.hairline;
             view.find_window_view(panel_height, a, cx)
         }
+        ToolWindowId::Debug => view.debug_view(a, cx),
+        ToolWindowId::Tests => view.tests_view(a, cx),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
     }
 }
@@ -78,6 +80,8 @@ pub(crate) fn deactivate(
         ToolWindowId::Run | ToolWindowId::NpmScripts | ToolWindowId::Services => {}
         ToolWindowId::Commit => {}
         ToolWindowId::Find => view.commit_find_field_mark(window, cx),
+        ToolWindowId::Debug => {}
+        ToolWindowId::Tests => {}
         ToolWindowId::RefactorPreview => {}
     }
 }
@@ -93,6 +97,8 @@ pub(crate) fn console_key(
         ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
         ToolWindowId::Commit => None,
         ToolWindowId::Find => None,
+        ToolWindowId::Debug => None,
+        ToolWindowId::Tests => None,
         ToolWindowId::RefactorPreview => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
