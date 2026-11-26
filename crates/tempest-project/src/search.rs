@@ -105,6 +105,11 @@ impl FileFingerprint {
             hash: hasher.finish(),
         }
     }
+
+    /// Compare with fresh raw bytes from a disk file.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        self.length == bytes.len() && self.hash == Self::of(bytes).hash
+    }
 }
 
 #[derive(Debug)]
