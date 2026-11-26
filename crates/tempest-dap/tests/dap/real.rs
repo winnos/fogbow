@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tempest_dap::protocol::{SourceBreakpoint, StackFrame};
 use tempest_dap::{
-    AttachConfig, DebugState, EndReason, JS_DEBUG_ENV, JsDebug, LaunchConfig, Session,
-    SessionEvent, SessionId, locate,
+    AttachConfig, DebugState, EndReason, JS_DEBUG_ENV, JsDebug, LaunchConfig, LaunchTarget,
+    Session, SessionEvent, SessionId, locate,
 };
 use tempest_process::{Event, ExitStatus, Running, Spec, find_executable, spawn};
 use tempest_project::TrustStore;
@@ -74,7 +74,7 @@ impl Project {
             js_debug,
             LaunchConfig {
                 project_root: &self.root,
-                program,
+                target: LaunchTarget::Program(program),
                 args: &[],
                 cwd: &self.root,
                 stop_on_entry: false,

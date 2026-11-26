@@ -67,9 +67,12 @@ no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
 
 ## Launch and attach
 
-`Session::launch` takes a `LaunchConfig` with the project root, Node program,
-arguments, working directory, stop-on-entry flag, PATH and initial
-breakpoints. The program and working directory must resolve inside the project.
+`Session::launch` takes a `LaunchConfig` with the project root, launch target,
+arguments, working directory, stop-on-entry flag, PATH and initial breakpoints.
+`LaunchTarget::Program` runs a Node entry file. `LaunchTarget::Runtime` resolves
+an executable on the supplied PATH and passes its runtime arguments. The program
+and working directory must resolve inside the project. Both targets enable
+js-debug child auto-attach.
 `Session::attach` takes an `AttachConfig` with the project root, inspector host
 and port, PATH and initial breakpoints. `DEFAULT_ATTACH_PORT` is `9229`.
 
@@ -77,7 +80,7 @@ Both calls take an already resolved adapter. They reload persisted project trust
 before looking up any project paths or Node, again before spawning the adapter,
 and again before opening each child connection. [Launch and attach implementation](../crates/tempest-dap/src/launch.rs)
 
-`SessionError` covers untrusted projects, missing Node, overlong socket paths,
+`SessionError` covers untrusted projects, missing Node or runtime executables, overlong socket paths,
 invalid launch paths or adapter startup failures, readiness timeouts, process
 errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
 reports the end reason, including a rejected launch or attach and revoked trust.

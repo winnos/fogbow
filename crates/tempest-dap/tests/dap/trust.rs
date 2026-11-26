@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use tempest_dap::{
-    AttachConfig, DEFAULT_ATTACH_PORT, JsDebug, LaunchConfig, Session, SessionError,
+    AttachConfig, DEFAULT_ATTACH_PORT, JsDebug, LaunchConfig, LaunchTarget, Session, SessionError,
 };
 use tempest_project::TrustStore;
 
@@ -39,7 +39,7 @@ impl Project {
             &self.js_debug,
             LaunchConfig {
                 project_root: self.files.path(),
-                program,
+                target: LaunchTarget::Program(program),
                 args: &[],
                 cwd: self.files.path(),
                 stop_on_entry: false,
@@ -112,7 +112,7 @@ fn launch_reports_node_missing_from_the_supplied_path() {
         &project.js_debug,
         LaunchConfig {
             project_root: project.files.path(),
-            program: &program,
+            target: LaunchTarget::Program(&program),
             args: &[],
             cwd: project.files.path(),
             stop_on_entry: false,
@@ -160,7 +160,7 @@ impl Project {
             &self.js_debug,
             LaunchConfig {
                 project_root: self.files.path(),
-                program: &program,
+                target: LaunchTarget::Program(&program),
                 args: &[],
                 cwd: self.files.path(),
                 stop_on_entry: false,

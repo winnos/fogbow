@@ -1,7 +1,7 @@
 use crate::protocol::SourceBreakpoint;
 use crate::session::{Start, Transport};
 use crate::{JsDebug, Session, SessionError, SessionEvent};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
@@ -16,9 +16,17 @@ pub const DEFAULT_ATTACH_PORT: u16 = 9229;
 const MAX_SOCKET_PATH_BYTES: usize = 103;
 const LISTENING: &[u8] = b"Debug server listening at ";
 
+pub enum LaunchTarget<'a> {
+    Program(&'a Path),
+    Runtime {
+        executable: &'a str,
+        args: &'a [String],
+    },
+}
+
 pub struct LaunchConfig<'a> {
     pub project_root: &'a Path,
-    pub program: &'a Path,
+    pub target: LaunchTarget<'a>,
     pub args: &'a [String],
     pub cwd: &'a Path,
     pub stop_on_entry: bool,
@@ -41,16 +49,20 @@ impl Session {
         trust: &TrustStore,
     ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
         let project_root = trusted_root(config.project_root, trust)?;
-        let program = project_path(config.program, &project_root)?;
         let cwd = project_path(config.cwd, &project_root)?;
+        let target = match config.target {
+            LaunchTarget::Program(program) => {
+                ResolvedTarget::Program(project_path(program, &project_root)?)
+            }
+            LaunchTarget::Runtime { executable, args } => {
+                let runtime = find_executable_in(OsStr::new(executable), config.path_env, &cwd)
+                    .ok_or_else(|| SessionError::RuntimeNotFound(executable.to_owned()))?;
+                ResolvedTarget::Runtime(runtime, args)
+            }
+        };
         let node = find_executable_in(OsStr::new("node"), config.path_env, &cwd)
             .ok_or(SessionError::NodeNotFound)?;
-        let arguments = json!({
-            "type": "pwa-node", "request": "launch", "name": "Tempest",
-            "program": dap_path(&program)?, "args": config.args, "cwd": dap_path(&cwd)?,
-            "console": "internalConsole", "stopOnEntry": config.stop_on_entry,
-            "runtimeExecutable": dap_path(&node)?,
-        });
+        let arguments = launch_arguments(target, config.args, &cwd, &node, config.stop_on_entry)?;
         start_adapter(
             js_debug,
             node,
@@ -90,6 +102,36 @@ impl Session {
             },
         )
     }
+}
+
+enum ResolvedTarget<'a> {
+    Program(PathBuf),
+    Runtime(PathBuf, &'a [String]),
+}
+
+fn launch_arguments(
+    target: ResolvedTarget<'_>,
+    args: &[String],
+    cwd: &Path,
+    node: &Path,
+    stop_on_entry: bool,
+) -> Result<Value, SessionError> {
+    let mut arguments = json!({
+        "type": "pwa-node", "request": "launch", "name": "Tempest",
+        "args": args, "cwd": dap_path(cwd)?, "console": "internalConsole",
+        "stopOnEntry": stop_on_entry, "autoAttachChildProcesses": true,
+    });
+    match target {
+        ResolvedTarget::Program(program) => {
+            arguments["program"] = json!(dap_path(&program)?);
+            arguments["runtimeExecutable"] = json!(dap_path(node)?);
+        }
+        ResolvedTarget::Runtime(executable, args) => {
+            arguments["runtimeExecutable"] = json!(dap_path(&executable)?);
+            arguments["runtimeArgs"] = json!(args);
+        }
+    }
+    Ok(arguments)
 }
 
 fn trusted_root(path: &Path, trust: &TrustStore) -> Result<PathBuf, SessionError> {
@@ -196,6 +238,7 @@ pub(crate) fn wait_until_listening(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeAdapter;
     use std::fs;
     use std::io;
     use tempfile::TempDir;
@@ -239,7 +282,7 @@ mod tests {
                 &self.debug,
                 LaunchConfig {
                     project_root: root,
-                    program: &program,
+                    target: LaunchTarget::Program(&program),
                     args: &[],
                     cwd: root,
                     stop_on_entry: false,
@@ -260,6 +303,125 @@ mod tests {
             })
             .unwrap()
         }
+    }
+
+    fn received_launch(target: ResolvedTarget<'_>, args: &[String]) -> Value {
+        let root = tempfile::tempdir().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        TrustStore::load(support.path()).trust(root.path()).unwrap();
+        let (fake, connect) = FakeAdapter::new();
+        let arguments = launch_arguments(
+            target,
+            args,
+            Path::new("/project"),
+            Path::new("/bin/node"),
+            true,
+        )
+        .unwrap();
+        let (_session, _events) = Session::start(
+            Transport {
+                connect,
+                process: None,
+                socket_dir: None,
+            },
+            Start {
+                request: "launch",
+                arguments,
+                breakpoints: Vec::new(),
+                project_root: root.path().canonicalize().unwrap(),
+                trust_directory: support.path().to_owned(),
+            },
+        )
+        .unwrap();
+        let connection = fake.connection(0);
+        connection.wait_for("launch");
+        connection.received("launch").pop().unwrap()
+    }
+
+    #[test]
+    fn a_program_launch_sets_auto_attach() {
+        let args = received_launch(
+            ResolvedTarget::Program("/project/app.js".into()),
+            &["file name".into()],
+        );
+        assert_eq!(
+            args,
+            json!({
+                "type": "pwa-node", "request": "launch", "name": "Tempest",
+                "program": "/project/app.js", "args": ["file name"], "cwd": "/project",
+                "console": "internalConsole", "stopOnEntry": true,
+                "runtimeExecutable": "/bin/node", "autoAttachChildProcesses": true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_runtime_launch_sends_the_executable_and_its_arguments() {
+        let runtime_args = ["run".into(), "start".into()];
+        let args = received_launch(
+            ResolvedTarget::Runtime("/bin/npm".into(), &runtime_args),
+            &[],
+        );
+        assert_eq!(
+            args,
+            json!({
+                "type": "pwa-node", "request": "launch", "name": "Tempest",
+                "args": [], "cwd": "/project", "console": "internalConsole", "stopOnEntry": true,
+                "runtimeExecutable": "/bin/npm", "runtimeArgs": ["run", "start"],
+                "autoAttachChildProcesses": true,
+            })
+        );
+    }
+
+    fn runtime_launch(adapter: &Adapter, cwd: &Path, trusted: bool) -> SessionError {
+        let root = adapter.project.path();
+        let mut trust = TrustStore::load(adapter.support.path());
+        if trusted {
+            trust.trust(root).unwrap();
+        }
+        Session::launch(
+            &adapter.debug,
+            LaunchConfig {
+                project_root: root,
+                target: LaunchTarget::Runtime {
+                    executable: "npm",
+                    args: &[],
+                },
+                args: &[],
+                cwd,
+                stop_on_entry: false,
+                path_env: adapter.bin.path().as_os_str(),
+                breakpoints: Vec::new(),
+            },
+            &trust,
+        )
+        .err()
+        .expect("runtime launch must fail before the adapter starts")
+    }
+
+    #[test]
+    fn a_runtime_launch_rejects_a_cwd_outside_the_project() {
+        let adapter = Adapter::new("exit 1");
+        assert!(matches!(runtime_launch(&adapter, adapter.bin.path(), true),
+            SessionError::Adapter(message) if message == "Program is outside the project"));
+    }
+
+    #[test]
+    fn a_runtime_launch_requires_trust() {
+        let adapter = Adapter::new("exit 1");
+        assert!(matches!(
+            runtime_launch(&adapter, adapter.project.path(), false),
+            SessionError::Untrusted
+        ));
+    }
+
+    #[test]
+    fn a_missing_runtime_executable_is_reported() {
+        let adapter = Adapter::new("exit 1");
+        assert!(
+            matches!(runtime_launch(&adapter, adapter.project.path(), true),
+            SessionError::RuntimeNotFound(name) if name == "npm")
+        );
     }
 
     #[test]

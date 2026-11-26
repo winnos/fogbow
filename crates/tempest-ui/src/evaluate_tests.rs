@@ -932,7 +932,9 @@ fn real_js_debug_hover_context_returns_a_value_without_resuming() {
         ffi::OsStr,
         time::{Duration, Instant},
     };
-    use tempest_dap::{JS_DEBUG_ENV, LaunchConfig, Session, locate, protocol::SourceBreakpoint};
+    use tempest_dap::{
+        JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Session, locate, protocol::SourceBreakpoint,
+    };
 
     const NAME: &str = "real_js_debug_hover_context_returns_a_value_without_resuming";
     let support = tempfile::tempdir().unwrap();
@@ -968,7 +970,7 @@ fn real_js_debug_hover_context_returns_a_value_without_resuming() {
         &adapter,
         LaunchConfig {
             project_root: &root,
-            program: &program,
+            target: LaunchTarget::Program(&program),
             args: &[],
             cwd: &root,
             stop_on_entry: false,

@@ -14,7 +14,7 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, UniformListScrollHandle, Window};
 use tempest_dap::{
-    EndReason, JS_DEBUG_ENV, LaunchConfig, Pending, Session, SessionEvent, locate,
+    EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent, locate,
     protocol::SourceBreakpoint,
 };
 use tempest_project::TrustStore;
@@ -564,7 +564,7 @@ fn launch_session(
         &adapter,
         LaunchConfig {
             project_root: &request.root,
-            program: &program,
+            target: LaunchTarget::Program(&program),
             args: &request.args,
             cwd: &request.cwd,
             stop_on_entry: false,

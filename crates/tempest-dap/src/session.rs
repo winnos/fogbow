@@ -30,6 +30,7 @@ pub enum EvaluateContext {
 pub enum SessionError {
     Untrusted,
     NodeNotFound,
+    RuntimeNotFound(String),
     SocketPath,
     Adapter(String),
     AdapterTimeout,
@@ -43,6 +44,7 @@ impl fmt::Display for SessionError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
+            Self::RuntimeNotFound(name) => write!(f, "Runtime {name} is not on PATH"),
             Self::SocketPath => f.write_str("Debug adapter socket path is too long"),
             Self::Adapter(message) => write!(f, "Debug adapter failed: {message}"),
             Self::AdapterTimeout => f.write_str("Debug adapter did not start listening in time"),
