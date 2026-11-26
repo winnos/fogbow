@@ -800,11 +800,29 @@ fn both_apply_actions_are_disabled_during_closed_file_writes(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn capped_results_disable_replace_all_but_keep_selected_replace(cx: &mut TestAppContext) {
+fn capped_results_disable_bulk_replace_but_keep_occurrence_replace(cx: &mut TestAppContext) {
     let text = "hit\n".repeat(20_001);
     let mut work = Workbench::open(cx, &[("a.ts", &text)]);
     let _history = work.with_history();
     work.replace_search("hit", "new", false, "");
+    work.select_replace_row(0);
+    for group in [false, true] {
+        work.update(|view, window, cx| {
+            if group {
+                use crate::state::find_results::{GroupKind, RowKey};
+                view.find_window.window.active_mut().unwrap().selected =
+                    Some(RowKey::Group(GroupKind::All));
+            }
+            let context = view.action_context();
+            assert!(
+                !ActionId::ReplaceSelectedInFiles
+                    .spec()
+                    .enabled(&context, true)
+            );
+            view.request_find_replace(false, window, cx);
+            assert!(view.find_window.replace.confirmation.is_none());
+        });
+    }
     work.select_replace_row(1);
     work.read(|view, _| {
         use crate::state::actions::ActionId;
@@ -823,6 +841,13 @@ fn capped_results_disable_replace_all_but_keep_selected_replace(cx: &mut TestApp
             .is_none()
     );
     assert_eq!(work.disk("a.ts"), text);
+    work.click("find-replace");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(
+        work.disk("a.ts"),
+        format!("new\n{}", "hit\n".repeat(20_000))
+    );
 }
 
 #[gpui::test]

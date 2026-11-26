@@ -176,6 +176,8 @@ Backspace or Delete to toggle its exclusion.
 
 Select an occurrence or file row and choose **Replace** to apply the included
 matches in that selection. **Replace All** applies all included preview matches.
+When results are capped, you can replace individual occurrences. Narrow the
+search to replace a file, group, or all matches.
 Open files stay unsaved, including files with existing unsaved edits. One Undo
 in each affected editor tab reverts that file's replacements. **Save All** is
 available afterward.

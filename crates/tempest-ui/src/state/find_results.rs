@@ -398,6 +398,9 @@ impl FindSession {
         let Some(row) = self.selected.as_ref() else {
             return false;
         };
+        if !self.replace_scope_allowed(Some(row)) {
+            return false;
+        }
         let Some((g, f, o)) = self.tree.locate(row) else {
             return false;
         };
@@ -411,12 +414,19 @@ impl FindSession {
         }
     }
 
+    fn replace_scope_allowed(&self, scope: Option<&RowKey>) -> bool {
+        !self.results_capped() || matches!(scope, Some(RowKey::Occurrence(_)))
+    }
+
     pub fn plan_replacements(
         &self,
         scope: Option<&RowKey>,
         open_document: impl Fn(&Path) -> Option<DocumentId>,
     ) -> ReplacePlan {
         let mut plan = ReplacePlan::default();
+        if !self.replace_scope_allowed(scope) {
+            return plan;
+        }
         let files: Box<dyn Iterator<Item = &FileNode> + '_> = if let Some(scope) = scope {
             let Some((g, file, _)) = self.tree.locate(scope) else {
                 return plan;

@@ -2007,7 +2007,7 @@ impl Foundation {
             button(
                 Focus::ReplaceAll,
                 if session.results_capped() {
-                    "Narrow the search to replace all"
+                    "Narrow the search to replace multiple matches"
                 } else {
                     "Replace All"
                 },
