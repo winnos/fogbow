@@ -517,9 +517,20 @@ impl Foundation {
         {
             if debug {
                 let file = key.path().to_owned();
-                self.debug_test(&file, chain, None, window, cx);
+                self.debug_test(
+                    &file,
+                    chain,
+                    u32::try_from(target.row + 1).ok(),
+                    None,
+                    window,
+                    cx,
+                );
             } else if self.test_run_disabled_reason().is_none() {
-                let scope = self.tests.state.scope_for(key.path(), chain);
+                let scope = self.tests.state.scope_for(
+                    key.path(),
+                    chain,
+                    u32::try_from(target.row + 1).ok(),
+                );
                 let _ = self.run_tests(scope, cx);
             }
         }
@@ -530,18 +541,19 @@ impl Foundation {
         file: &Path,
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
-        self.debug_test_target(file, None, kind).err()
+        self.debug_test_target(file, None, None, kind).err()
     }
 
     pub(crate) fn debug_test(
         &mut self,
         file: &Path,
         chain: &[String],
+        line: Option<u32>,
         kind: Option<RunnerKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(request) = self.debug_test_target(file, Some(chain), kind) {
+        if let Ok(request) = self.debug_test_target(file, Some(chain), line, kind) {
             self.start_debug(request, window, cx);
         }
     }
@@ -550,6 +562,7 @@ impl Foundation {
         &self,
         file: &Path,
         chain: Option<&[String]>,
+        line: Option<u32>,
         kind: Option<RunnerKind>,
     ) -> Result<LaunchRequest, &'static str> {
         if let Some(reason) = self.debug_start_disabled_reason() {
@@ -582,7 +595,11 @@ impl Foundation {
             return Err("Debug is available for Jest and Vitest");
         }
         let chains = if let Some(chain) = chain {
-            match self.tests.state.debug_scope_for(file, chain, runner.kind) {
+            match self
+                .tests
+                .state
+                .debug_scope_for(file, chain, line, runner.kind)
+            {
                 Scope::Test { names, .. } => vec![names],
                 Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
                 Scope::File(_) | Scope::All => Vec::new(),

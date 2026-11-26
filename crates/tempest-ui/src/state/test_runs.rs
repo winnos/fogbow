@@ -148,21 +148,22 @@ impl TestRuns {
             .unwrap_or(test.status)
     }
 
-    pub fn scope_for(&self, file: &Path, chain: &[String]) -> Scope {
+    pub fn scope_for(&self, file: &Path, chain: &[String], line: Option<u32>) -> Scope {
         let Some(listing) = self.listings.get(file) else {
             return Scope::File(file.to_owned());
         };
-        Self::scope_for_nodes(file, chain, &listing.nodes)
+        Self::scope_for_nodes(file, chain, line, &listing.nodes)
     }
 
     pub(crate) fn debug_scope_for(
         &self,
         file: &Path,
         chain: &[String],
+        line: Option<u32>,
         runner: tempest_test::RunnerKind,
     ) -> Scope {
         if chain.is_empty() || self.listings.contains_key(file) {
-            return self.scope_for(file, chain);
+            return self.scope_for(file, chain, line);
         }
         // A result can refer to a file that has never been opened in the editor.
         std::fs::read_to_string(file).map_or_else(
@@ -171,40 +172,47 @@ impl TestRuns {
                 Self::scope_for_nodes(
                     file,
                     chain,
+                    line,
                     &tempest_test::list_tests_for(runner, file, &source),
                 )
             },
         )
     }
 
-    fn scope_for_nodes(file: &Path, chain: &[String], mut nodes: &[TestNode]) -> Scope {
+    fn scope_for_nodes(
+        file: &Path,
+        chain: &[String],
+        line: Option<u32>,
+        nodes: &[TestNode],
+    ) -> Scope {
         let file_scope = || Scope::File(file.to_owned());
-        let mut target = None;
-        for name in chain {
-            let Some(node) = nodes.iter().find(|node| listed_name(node) == name) else {
-                return file_scope();
-            };
-            if node.dynamic || node.name.is_none() {
-                return file_scope();
-            }
-            target = Some(node);
-            nodes = &node.children;
-        }
-        match target.map(|node| node.kind) {
-            Some(NodeKind::Test) => Scope::Test {
+        let mut matches = Vec::new();
+        matching_nodes(nodes, chain, line, &mut matches);
+        let [target] = matches.as_slice() else {
+            return file_scope();
+        };
+        let selectable = |names: &[String]| {
+            let mut matches = Vec::new();
+            matching_nodes(nodes, names, None, &mut matches);
+            matches.len() == 1
+        };
+        match target.kind {
+            NodeKind::Test if selectable(chain) => Scope::Test {
                 file: file.to_owned(),
                 names: chain.to_vec(),
             },
-            Some(NodeKind::Suite) => {
+            NodeKind::Suite => {
                 let mut tests = Vec::new();
-                if collect_leaves(file, nodes, &mut chain.to_vec(), &mut tests) && !tests.is_empty()
+                if collect_leaves(file, &target.children, &mut chain.to_vec(), &mut tests)
+                    && !tests.is_empty()
+                    && tests.iter().all(|(_, names)| selectable(names))
                 {
                     Scope::Failed(tests)
                 } else {
                     file_scope()
                 }
             }
-            None => file_scope(),
+            _ => file_scope(),
         }
     }
 
@@ -533,6 +541,29 @@ fn gutter_rows(nodes: &[TestNode], chain: &mut Vec<String>, tests: &mut Vec<Gutt
     }
 }
 
+fn matching_nodes<'a>(
+    nodes: &'a [TestNode],
+    chain: &[String],
+    line: Option<u32>,
+    matches: &mut Vec<&'a TestNode>,
+) {
+    let Some((name, descendants)) = chain.split_first() else {
+        return;
+    };
+    for node in nodes.iter().filter(|node| listed_name(node) == name) {
+        if node.dynamic || node.name.is_none() {
+            continue;
+        }
+        if descendants.is_empty() {
+            if line.is_none_or(|line| line == node.line) {
+                matches.push(node);
+            }
+        } else {
+            matching_nodes(&node.children, descendants, line, matches);
+        }
+    }
+}
+
 fn collect_leaves(
     file: &Path,
     nodes: &[TestNode],
@@ -608,7 +639,7 @@ mod tests {
         let state = listed(SOURCE);
         let chain = names(&["math", "adds"]);
         assert_eq!(
-            state.scope_for(Path::new(FILE), &chain),
+            state.scope_for(Path::new(FILE), &chain, None),
             Scope::Test {
                 file: FILE.into(),
                 names: chain
@@ -620,7 +651,7 @@ mod tests {
     fn a_describe_runs_its_descendant_leaves() {
         let state = listed(SOURCE);
         assert_eq!(
-            state.scope_for(Path::new(FILE), &names(&["math"])),
+            state.scope_for(Path::new(FILE), &names(&["math"]), None),
             Scope::Failed(vec![
                 (FILE.into(), names(&["math", "adds"])),
                 (FILE.into(), names(&["math", "nested", "subtracts"])),
@@ -634,11 +665,11 @@ mod tests {
         let rows = state.gutter_tests(Path::new(FILE));
         assert!(rows[3].dynamic);
         assert_eq!(
-            state.scope_for(Path::new(FILE), &names(&["math"])),
+            state.scope_for(Path::new(FILE), &names(&["math"]), None),
             Scope::File(FILE.into())
         );
         assert_eq!(
-            state.scope_for(Path::new(FILE), &rows[3].chain),
+            state.scope_for(Path::new(FILE), &rows[3].chain, Some(4)),
             Scope::File(FILE.into())
         );
     }
@@ -1018,15 +1049,27 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: a describe that shares its name with an earlier sibling runs the earlier block's tests, because scope_for matches the chain by name and takes the first block"]
     fn running_the_second_of_two_same_named_describes_runs_its_own_tests() {
         let source = "describe('math', () => {\n  it('adds', () => {});\n});\ndescribe('math', () => {\n  it('subtracts', () => {});\n});";
         let state = listed(source);
         let rows = state.gutter_tests(Path::new(FILE));
         assert_eq!((rows[2].row, rows[2].kind), (3, NodeKind::Suite));
-        let Scope::Failed(tests) = state.scope_for(Path::new(FILE), &rows[2].chain) else {
-            panic!("a describe runs its leaves");
-        };
-        assert!(tests.contains(&(FILE.into(), names(&["math", "subtracts"]))));
+        let file = Path::new(FILE);
+        let chain = &rows[2].chain;
+        let expected = Scope::Failed(vec![(FILE.into(), names(&["math", "subtracts"]))]);
+        assert_eq!(state.scope_for(file, chain, Some(4)), expected);
+        assert_eq!(
+            state.debug_scope_for(file, chain, Some(4), tempest_test::RunnerKind::Jest),
+            expected
+        );
+        let ambiguous = listed(&source.replace("subtracts", "adds"));
+        assert_eq!(
+            ambiguous.scope_for(file, chain, Some(4)),
+            Scope::File(FILE.into())
+        );
+        assert_eq!(
+            ambiguous.debug_scope_for(file, chain, Some(4), tempest_test::RunnerKind::Jest),
+            Scope::File(FILE.into())
+        );
     }
 }
