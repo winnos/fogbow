@@ -1,15 +1,15 @@
 //! Literal code actions and exact server data for deferred resolution.
 use crate::{
-    command::Command,
+    command::{self, Command, RefactorArgs},
     diagnostics::Diagnostic,
     lifecycle::Connection,
     rpc::Error,
-    sync::Range,
+    sync::{Position, Range, path_to_uri},
     workspace_edit::{self, WorkspaceEdit},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
@@ -117,6 +117,155 @@ pub async fn resolve(connection: Connection, action: &Action) -> Result<Action, 
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Preview,
+    Apply,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivered {
+    Edit {
+        edit: WorkspaceEdit,
+        /// TsserverRequest edits use UTF-16, regardless of the connection encoding.
+        source: EditSource,
+        /// Position in the initiating document after applying the edit.
+        rename: Option<Position>,
+    },
+    /// Apply-only. The edit arrived as a separate lifecycle ApplyEdit event.
+    Held,
+    PreviewUnavailable,
+}
+
+impl Delivered {
+    pub fn source(&self) -> Option<EditSource> {
+        match self {
+            Self::Edit { source, .. } => Some(*source),
+            Self::Held => Some(EditSource::HeldApplyEdit),
+            Self::PreviewUnavailable => None,
+        }
+    }
+}
+
+const APPLY_REFACTORING: &str = "_typescript.applyRefactoring";
+
+fn is_refactor_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "refactor.extract.constant"
+            | "refactor.extract.function"
+            | "refactor.extract.type"
+            | "refactor.extract.interface"
+            | "refactor.inline.variable"
+    ) || kind.starts_with("refactor.rewrite.")
+}
+
+impl Action {
+    pub fn is_supported(&self) -> bool {
+        self.raw["disabled"].is_null()
+            && self.kind.as_deref().is_none_or(|kind| {
+                matches!(kind, "quickfix" | "source")
+                    || kind.starts_with("quickfix.")
+                    || kind.starts_with("source.")
+                    || is_refactor_kind(kind)
+            })
+    }
+}
+
+pub async fn deliver(
+    connection: Connection,
+    uri: &str,
+    action: &Action,
+    purpose: Purpose,
+) -> Result<Delivered, Error> {
+    if !action.is_supported() {
+        return Err(Error::Unsupported);
+    }
+    if let Some(edit) = &action.edit {
+        return Ok(Delivered::Edit {
+            edit: edit.clone(),
+            source: EditSource::Inline,
+            rename: None,
+        });
+    }
+    let resolved;
+    let action = if action.command.is_none()
+        && connection
+            .capabilities
+            .code_action
+            .as_ref()
+            .is_some_and(|options| options.resolve)
+    {
+        resolved = resolve(connection.clone(), action).await?;
+        if !resolved.is_supported() {
+            return Err(Error::Unsupported);
+        }
+        if let Some(edit) = resolved.edit {
+            return Ok(Delivered::Edit {
+                edit,
+                source: EditSource::Resolved,
+                rename: None,
+            });
+        }
+        &resolved
+    } else {
+        action
+    };
+    let advertised = |name| {
+        connection
+            .capabilities
+            .execute_commands
+            .iter()
+            .any(|command| command == name)
+    };
+    if let Some(command) = &action.command {
+        let allowed = match command.command.as_str() {
+            APPLY_REFACTORING if action.kind.as_deref().is_some_and(is_refactor_kind) => {
+                let args = command
+                    .arguments
+                    .as_deref()
+                    .and_then(|arguments| arguments.first())
+                    .ok_or(Error::Unsupported)
+                    .and_then(RefactorArgs::parse)?;
+                if advertised("typescript.tsserverRequest")
+                    && let Ok(response) =
+                        command::get_edits_for_refactor(connection.clone(), &args).await
+                    && let Ok((edit, rename)) =
+                        command::convert_refactor_edit(&response, uri, existing_file_uri)
+                {
+                    return Ok(Delivered::Edit {
+                        edit,
+                        source: EditSource::TsserverRequest,
+                        rename,
+                    });
+                }
+                true
+            }
+            "_typescript.applyCodeActionCommand"
+            | "_typescript.applyFixAllCodeAction"
+            | "_typescript.organizeImports" => true,
+            _ => false,
+        };
+        if purpose == Purpose::Apply && allowed && advertised(command.command.as_str()) {
+            command::execute(connection, command).await?;
+            return Ok(Delivered::Held);
+        }
+    }
+    match purpose {
+        Purpose::Preview => Ok(Delivered::PreviewUnavailable),
+        Purpose::Apply => Err(Error::Unsupported),
+    }
+}
+
+fn existing_file_uri(path: &Path) -> Result<String, Error> {
+    if !path.is_file() {
+        return Err(Error::Protocol(
+            "tsserver refactor target is not an existing file".into(),
+        ));
+    }
+    path_to_uri(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +354,221 @@ mod tests {
                         .await
                         .unwrap()
                         .is_empty()
+                );
+            },
+        );
+    }
+
+    fn refactor(path: &Path, kind: &str) -> Value {
+        json!({"title":"Extract","kind":kind,"command":{
+            "title":"Extract","command":"_typescript.applyRefactoring","arguments":[{
+                "file":path,"startLine":1,"startOffset":11,"endLine":1,"endOffset":14,
+                "refactor":"Extract Symbol","action":"constant_scope_0","extension":{"nested":[1,null]}
+            }]
+        }})
+    }
+
+    fn command_frame(id: u32, name: &str, arguments: &Value) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"workspace/executeCommand","params":{
+            "command":name,"arguments":arguments
+        }})
+    }
+
+    fn reply(id: u32, result: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"result":result})
+    }
+
+    #[test]
+    fn deliver_uses_inline_then_resolve_then_tsserver_then_held_apply() {
+        use crate::{
+            capabilities::CodeActionOptions, lifecycle::Encoding, workspace_edit::Operation,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tiếng text.ts");
+        std::fs::write(&path, "\"tiếng 😀\"a+b;").unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let command_only = refactor(&path, "refactor.extract.constant");
+        let unresolved = json!({"title":"Fix","kind":"quickfix","data":{"opaque":true}});
+        let mut resolved = unresolved.clone();
+        resolved["edit"] = json!({"changes":{URI:[]}});
+        let mut inline = command_only.clone();
+        inline["edit"] = resolved["edit"].clone();
+        let result = json!({"type":"response","success":true,"body":{"edits":[{
+            "fileName":path,"textChanges":[{
+                "start":{"line":1,"offset":11},"end":{"line":1,"offset":14},"newText":"local"
+            }]
+        }]}});
+        let args = &command_only["command"]["arguments"];
+        exchange(
+            vec![
+                Expect(
+                    json!({"jsonrpc":"2.0","id":1,"method":"codeAction/resolve","params":unresolved}),
+                ),
+                Send(reply(1, resolved)),
+                Expect(command_frame(
+                    2,
+                    "typescript.tsserverRequest",
+                    &json!(["getEditsForRefactor", args[0]]),
+                )),
+                Send(reply(2, result)),
+                Expect(command_frame(3, "_typescript.applyRefactoring", args)),
+                Send(reply(3, Value::Null)),
+            ],
+            async move |mut connection| {
+                connection.encoding = Encoding::Utf8;
+                let caps = Arc::make_mut(&mut connection.capabilities);
+                caps.code_action = Some(CodeActionOptions { resolve: true });
+                caps.execute_commands = vec![
+                    "_typescript.applyRefactoring".into(),
+                    "typescript.tsserverRequest".into(),
+                ];
+                for (raw, purpose, source) in [
+                    (inline, Purpose::Apply, EditSource::Inline),
+                    (unresolved, Purpose::Preview, EditSource::Resolved),
+                    (
+                        command_only.clone(),
+                        Purpose::Apply,
+                        EditSource::TsserverRequest,
+                    ),
+                ] {
+                    let delivered =
+                        deliver(connection.clone(), &uri, &parse(raw).unwrap(), purpose)
+                            .await
+                            .unwrap();
+                    assert_eq!(delivered.source(), Some(source));
+                    if source == EditSource::TsserverRequest {
+                        let Delivered::Edit { edit, .. } = delivered else {
+                            panic!("expected a converted edit");
+                        };
+                        let [
+                            Operation::Edit {
+                                uri: target, edits, ..
+                            },
+                        ] = edit.operations.as_slice()
+                        else {
+                            panic!("expected one document edit");
+                        };
+                        assert_eq!(target, &uri);
+                        assert_eq!(edits[0].range.start.character, 10);
+                        assert_eq!(edits[0].range.end.character, 13);
+                    }
+                }
+                Arc::make_mut(&mut connection.capabilities)
+                    .execute_commands
+                    .pop();
+                let action = parse(command_only).unwrap();
+                assert_eq!(
+                    deliver(connection.clone(), &uri, &action, Purpose::Preview).await,
+                    Ok(Delivered::PreviewUnavailable)
+                );
+                let held = deliver(connection, &uri, &action, Purpose::Apply)
+                    .await
+                    .unwrap();
+                assert_eq!(held, Delivered::Held);
+                assert_eq!(held.source(), Some(EditSource::HeldApplyEdit));
+            },
+        );
+    }
+
+    #[test]
+    fn deliver_treats_each_bad_tsserver_answer_as_apply_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.ts");
+        std::fs::write(&path, "const value = a+b;").unwrap();
+        let raw = refactor(&path, "refactor.extract.constant");
+        for response in [
+            json!({"error":{"code":-32603,"message":"Internal error"}}),
+            json!({"result":null}),
+            json!({"result":{"edits":"x"}}),
+            json!({"result":{"success":false,"message":"Refactor failed"}}),
+            json!({"result":{"type":"response","success":true,"body":{
+                "notApplicableReason":"Selection changed",
+                "edits":[{"fileName":path,"textChanges":[{
+                    "start":{"line":1,"offset":15},"end":{"line":1,"offset":18},"newText":"local"
+                }]}]
+            }}}),
+        ] {
+            let mut preview_reply = response.clone();
+            preview_reply["jsonrpc"] = json!("2.0");
+            preview_reply["id"] = json!(1);
+            let mut apply_reply = preview_reply.clone();
+            apply_reply["id"] = json!(2);
+            let args = &raw["command"]["arguments"];
+            let r2_args = json!(["getEditsForRefactor", args[0]]);
+            let action = parse(raw.clone()).unwrap();
+            exchange(
+                vec![
+                    Expect(command_frame(1, "typescript.tsserverRequest", &r2_args)),
+                    Send(preview_reply),
+                    Expect(command_frame(2, "typescript.tsserverRequest", &r2_args)),
+                    Send(apply_reply),
+                    Expect(command_frame(3, "_typescript.applyRefactoring", args)),
+                    Send(reply(3, Value::Null)),
+                ],
+                async move |mut connection| {
+                    Arc::make_mut(&mut connection.capabilities).execute_commands = vec![
+                        "_typescript.applyRefactoring".into(),
+                        "typescript.tsserverRequest".into(),
+                    ];
+                    assert_eq!(
+                        deliver(connection.clone(), URI, &action, Purpose::Preview).await,
+                        Ok(Delivered::PreviewUnavailable),
+                        "{response}"
+                    );
+                    assert_eq!(
+                        deliver(connection, URI, &action, Purpose::Apply).await,
+                        Ok(Delivered::Held),
+                        "{response}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn deliver_refuses_disabled_kinds_and_unapproved_or_unadvertised_commands() {
+        let mut disabled = refactor(Path::new("/project/source.ts"), "refactor.extract.constant");
+        disabled["disabled"] = json!({"reason":"Selection changed"});
+        let commands = [
+            refactor(Path::new("/project/source.ts"), "refactor.move.newFile"),
+            refactor(Path::new("/project/source.ts"), "refactor.inline.function"),
+            disabled,
+            json!({"title":"Generic","command":"typescript.tsserverRequest","arguments":["other"]}),
+            json!({"title":"Unexpected","command":"server.custom"}),
+            json!({"title":"Unavailable","command":"_typescript.organizeImports"}),
+        ];
+        exchange(
+            vec![
+                Expect(command_frame(
+                    1,
+                    "_typescript.applyFixAllCodeAction",
+                    &json!([7]),
+                )),
+                Send(reply(1, Value::Null)),
+            ],
+            async move |mut connection| {
+                Arc::make_mut(&mut connection.capabilities).execute_commands = vec![
+                    "_typescript.applyRefactoring".into(),
+                    "typescript.tsserverRequest".into(),
+                    "server.custom".into(),
+                    "_typescript.applyFixAllCodeAction".into(),
+                ];
+                for raw in commands {
+                    let action = parse(raw.clone()).unwrap();
+                    assert_eq!(
+                        deliver(connection.clone(), URI, &action, Purpose::Apply).await,
+                        Err(Error::Unsupported),
+                        "{raw}"
+                    );
+                }
+                let fix_all = parse(json!({
+                    "title":"Fix all","command":"_typescript.applyFixAllCodeAction","arguments":[7]
+                }))
+                .unwrap();
+                assert_eq!(
+                    deliver(connection, URI, &fix_all, Purpose::Apply).await,
+                    Ok(Delivered::Held)
                 );
             },
         );

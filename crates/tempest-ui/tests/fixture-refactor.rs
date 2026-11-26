@@ -11,7 +11,7 @@ use std::{
 };
 use tempest_lsp::{
     capabilities,
-    code_action::{self, Action, Trigger},
+    code_action::{self, Action, Delivered, EditSource, Purpose, Trigger},
     command::{self, RefactorArgs},
     definition::{self, Location},
     diagnostics::Diagnostic,
@@ -775,6 +775,11 @@ fn every_refactor_preview_matches_the_edit_pushed_by_a_fresh_server() {
             r1.baseline(root).await;
             let edit = cancel_fallback(&mut r1, &row).await;
             assert_same_edits(&body, &edit);
+            let delivery =
+                code_action::deliver(r2.connection(), &source.uri, &row, Purpose::Preview)
+                    .await
+                    .unwrap();
+            assert_converted_refactor(root, &source, case, &body, &edit, delivery);
             r1.stop().await;
         }
         r2.stop().await;
@@ -1222,4 +1227,124 @@ fn prepare_rename_returns_a_bare_identifier_range_and_rename_returns_unversioned
         }
         probe.stop().await;
     });
+}
+
+fn assert_converted_refactor(
+    root: &Path,
+    source: &Source,
+    case: &Case,
+    body: &Value,
+    pushed: &WorkspaceEdit,
+    delivery: Delivered,
+) {
+    let Delivered::Edit {
+        edit,
+        source: edit_source,
+        rename,
+    } = delivery
+    else {
+        panic!("{} did not deliver an edit: {delivery:?}", case.action);
+    };
+    assert_eq!(edit_source, EditSource::TsserverRequest, "{}", case.action);
+    assert_eq!(rename, body.get("renameLocation").map(position));
+    assert_eq!(edit.operations.len(), pushed.operations.len());
+    assert_eq!(edit.annotations, pushed.annotations);
+
+    let mut edited = BTreeMap::new();
+    for file in [OPERATIONS, CONSUMER] {
+        let document = Source::read(root, file);
+        if !edit.operations.iter().any(
+            |operation| matches!(operation, Operation::Edit { uri, .. } if uri == &document.uri),
+        ) {
+            continue;
+        }
+        let edits = document_edits(&edit, &document.uri);
+        assert_eq!(edits, document_edits(pushed, &document.uri));
+        let mut buffer = Buffer::new(&document.text);
+        let mut selection = SelectionSet::caret(0);
+        Transaction::new(
+            changes(&buffer, edits),
+            selection.clone(),
+            selection.clone(),
+        )
+        .apply(&mut buffer, &mut selection)
+        .unwrap();
+        if document.uri == source.uri
+            && let Some(rename) = rename
+        {
+            let identifier = match case.kind {
+                "refactor.extract.constant" => "newLocal",
+                "refactor.extract.function" => "newFunction",
+                "refactor.extract.type" | "refactor.extract.interface" => "NewType",
+                kind => panic!("unexpected rename for {kind}"),
+            };
+            let byte = Encoding::Utf16.byte(&buffer, rename);
+            assert!(buffer.to_string()[byte..].starts_with(identifier));
+        }
+        edited.insert(file, buffer.serialize());
+    }
+    assert_eq!(edited.len(), edit.operations.len());
+    let text = &edited[case.file];
+    let expected = match (case.kind, case.action) {
+        ("refactor.extract.constant", _) => [
+            "const newLocal = base * 2 + 1;",
+            "return \"tiếng 😀\".length + (newLocal);",
+        ]
+        .as_slice(),
+        ("refactor.extract.function", "function_scope_0") => [
+            "return \"tiếng 😀\".length + (newFunction());",
+            "\n    function newFunction() {",
+        ]
+        .as_slice(),
+        ("refactor.extract.function", "function_scope_1") => [
+            "return \"tiếng 😀\".length + (newFunction(base));",
+            "\nfunction newFunction(base: number) {",
+        ]
+        .as_slice(),
+        ("refactor.extract.type", _) => ["type NewType = {", "profile(value: NewType)"].as_slice(),
+        ("refactor.extract.interface", _) => {
+            ["interface NewType {", "profile(value: NewType)"].as_slice()
+        }
+        ("refactor.inline.variable", _) => {
+            ["export function movement(distance: number) {\n  return distance * 2 + 1;"].as_slice()
+        }
+        ("refactor.rewrite.parameters.toDestructured", _) => {
+            ["repeatLabel({ label, count }: { label: string; count: number; })"].as_slice()
+        }
+        ("refactor.rewrite.export.named", _) => {
+            assert!(edited[CONSUMER].contains(
+                r#"import { repeatLabel, score, defaultExample } from "./library/operations.js";"#
+            ));
+            ["export function defaultExample()"].as_slice()
+        }
+        ("refactor.rewrite.export.default", _) => {
+            ["export default function namedExample()"].as_slice()
+        }
+        ("refactor.rewrite.arrow.braces.add", _) => {
+            ["arrowExample = (value: number) => {\n    return value + 1;"].as_slice()
+        }
+        ("refactor.rewrite.arrow.braces.remove", _) => {
+            ["arrowBlock = (value: number) => value + 2;"].as_slice()
+        }
+        ("refactor.rewrite.function.named", _) => {
+            ["export function arrowExample(value: number)"].as_slice()
+        }
+        ("refactor.rewrite.function.anonymous", _) => {
+            ["arrowExample = function(value: number)"].as_slice()
+        }
+        ("refactor.rewrite.function.arrow", _) => {
+            ["functionExample = (value: number) => value - 1;"].as_slice()
+        }
+        ("refactor.rewrite.function.returnType", _) => {
+            ["profile(value: { name: string; points: number }): string"].as_slice()
+        }
+        (kind, action) => panic!("missing expected text for {kind}: {action}"),
+    };
+    for fragment in expected {
+        assert!(
+            text.contains(fragment),
+            "{}: missing {fragment:?} in {text}",
+            case.action
+        );
+    }
 }

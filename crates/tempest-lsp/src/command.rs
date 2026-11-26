@@ -1,7 +1,13 @@
 //! Workspace commands and the single supported tsserver request.
-use crate::{lifecycle::Connection, rpc::Error};
+use crate::{
+    lifecycle::Connection,
+    rpc::Error,
+    sync::{Position, Range},
+    workspace_edit::{Operation, TextEdit, WorkspaceEdit},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Command {
@@ -56,6 +62,128 @@ pub async fn get_edits_for_refactor(
         "workspace/executeCommand",
         json!({"command":"typescript.tsserverRequest","arguments":["getEditsForRefactor",args.0]}),
     ).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefactorEditInfo {
+    #[serde(default)]
+    edits: Vec<FileEdits>,
+    rename_filename: Option<PathBuf>,
+    rename_location: Option<OneBasedPosition>,
+    not_applicable_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileEdits {
+    file_name: PathBuf,
+    text_changes: Vec<RefactorTextChange>,
+    #[serde(default)]
+    is_new_file: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefactorTextChange {
+    start: OneBasedPosition,
+    end: OneBasedPosition,
+    new_text: String,
+}
+
+#[derive(Deserialize)]
+struct OneBasedPosition {
+    line: usize,
+    offset: usize,
+}
+
+impl OneBasedPosition {
+    fn utf16(self) -> Result<Position, Error> {
+        let invalid = || Error::Protocol("expected a one-based tsserver position".into());
+        Ok(Position {
+            line: self.line.checked_sub(1).ok_or_else(invalid)?,
+            character: self.offset.checked_sub(1).ok_or_else(invalid)?,
+        })
+    }
+}
+
+/// Convert tsserver's UTF-16 positions independently of the negotiated LSP encoding.
+/// The caller supplies the URI mapping for existing files.
+pub(crate) fn convert_refactor_edit(
+    response: &Value,
+    uri: &str,
+    existing_file_uri: impl Fn(&Path) -> Result<String, Error>,
+) -> Result<(WorkspaceEdit, Option<Position>), Error> {
+    let body = if response.get("type").is_some()
+        || response.get("success").is_some()
+        || response.get("body").is_some()
+    {
+        if response["type"] != "response"
+            || response["success"] != true
+            || response
+                .get("command")
+                .is_some_and(|name| name != "getEditsForRefactor")
+            || response.get("edits").is_some()
+        {
+            return Err(Error::Protocol("invalid tsserver refactor response".into()));
+        }
+        &response["body"]
+    } else {
+        response
+    };
+    let info = RefactorEditInfo::deserialize(body)
+        .map_err(|error| Error::Protocol(format!("invalid tsserver refactor edit: {error}")))?;
+    if let Some(reason) = info.not_applicable_reason {
+        return Err(Error::Protocol(reason));
+    }
+    if info.edits.is_empty() {
+        return Err(Error::Protocol(
+            "tsserver returned no refactor edits".into(),
+        ));
+    }
+
+    let mut edit = WorkspaceEdit::default();
+    for file in info.edits {
+        if file.is_new_file || !file.file_name.is_absolute() || file.text_changes.is_empty() {
+            return Err(Error::Protocol(
+                "invalid tsserver refactor file edits".into(),
+            ));
+        }
+        let uri = existing_file_uri(&file.file_name)?;
+        let mut edits = Vec::with_capacity(file.text_changes.len());
+        for change in file.text_changes {
+            let start = change.start.utf16()?;
+            let end = change.end.utf16()?;
+            if (start.line, start.character) > (end.line, end.character) {
+                return Err(Error::Protocol(
+                    "tsserver refactor range ends before its start".into(),
+                ));
+            }
+            edits.push(TextEdit {
+                range: Range { start, end },
+                new_text: change.new_text,
+                annotation: None,
+            });
+        }
+        edit.operations.push(Operation::Edit {
+            uri,
+            version: None,
+            edits,
+        });
+    }
+
+    let rename = match (info.rename_filename, info.rename_location) {
+        (None, None) => None,
+        (Some(file), Some(location)) if file.is_absolute() && existing_file_uri(&file)? == uri => {
+            Some(location.utf16()?)
+        }
+        _ => {
+            return Err(Error::Protocol(
+                "invalid tsserver refactor rename target".into(),
+            ));
+        }
+    };
+    Ok((edit, rename))
 }
 
 #[cfg(test)]
@@ -144,6 +272,128 @@ mod tests {
                 RefactorArgs::parse(&value),
                 Err(Error::Protocol(_))
             ));
+        }
+    }
+
+    fn edit_body(path: &Path) -> Value {
+        json!({"edits":[{"fileName":path,"textChanges":[{
+            "start":{"line":1,"offset":11},"end":{"line":1,"offset":14},"newText":"local"
+        }]}]})
+    }
+
+    #[test]
+    fn converter_keeps_utf16_offsets_and_percent_encodes_the_file_uri() {
+        use crate::lifecycle::Encoding;
+        use tempest_text::Buffer;
+
+        let path = Path::new("/project/tiếng text.ts");
+        let uri = "file:///project/ti%E1%BA%BFng%20text.ts";
+        let body = edit_body(path);
+        let (edit, rename) = convert_refactor_edit(&body, uri, |path| {
+            Ok(url::Url::from_file_path(path).unwrap().into())
+        })
+        .unwrap();
+        assert_eq!(rename, None);
+        assert!(edit.annotations.is_empty());
+        let [
+            Operation::Edit {
+                uri: target,
+                version: None,
+                edits,
+            },
+        ] = edit.operations.as_slice()
+        else {
+            panic!("expected an unversioned edit: {edit:?}");
+        };
+        assert_eq!(target, uri);
+        let [change] = edits.as_slice() else {
+            panic!("expected one replacement: {edits:?}");
+        };
+        let text = "\"tiếng 😀\"a+b;";
+        let buffer = Buffer::new(text);
+        let start = Encoding::Utf16.byte(&buffer, change.range.start);
+        let end = Encoding::Utf16.byte(&buffer, change.range.end);
+        assert_eq!(&text[start..end], "a+b");
+        assert_ne!(Encoding::Utf8.byte(&buffer, change.range.start), start);
+        assert_eq!(change.new_text, "local");
+        assert_eq!(change.annotation, None);
+    }
+
+    #[test]
+    fn converter_accepts_the_body_and_envelope_and_keeps_the_post_edit_rename() {
+        let path = Path::new("/project/main.ts");
+        let uri = "file:///project/main.ts";
+        let mut body = edit_body(path);
+        body["renameFilename"] = json!(path);
+        body["renameLocation"] = json!({"line":2,"offset":4});
+        let envelope = json!({
+            "type":"response","command":"getEditsForRefactor","success":true,"body":body
+        });
+        let file_uri = |_: &Path| Ok(uri.into());
+        let bare = convert_refactor_edit(&body, uri, file_uri).unwrap();
+        assert_eq!(
+            convert_refactor_edit(&envelope, uri, file_uri).unwrap(),
+            bare
+        );
+        assert_eq!(
+            bare.1,
+            Some(Position {
+                line: 1,
+                character: 3
+            })
+        );
+        assert!(matches!(
+            convert_refactor_edit(&body, "file:///project/other.ts", file_uri),
+            Err(Error::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn converter_rejects_a_missing_file_without_returning_partial_edits() {
+        let folder = tempfile::tempdir().unwrap();
+        let existing = folder.path().join("existing.ts");
+        let missing = folder.path().join("missing.ts");
+        std::fs::write(&existing, "").unwrap();
+        let uri = crate::sync::path_to_uri(&existing).unwrap();
+        let mut body = edit_body(&existing);
+        body["edits"]
+            .as_array_mut()
+            .unwrap()
+            .push(edit_body(&missing)["edits"][0].clone());
+        assert!(convert_refactor_edit(&body, &uri, |path| crate::sync::path_to_uri(path)).is_err());
+    }
+
+    #[test]
+    fn converter_rejects_empty_malformed_and_new_file_edits() {
+        let body = edit_body(Path::new("/project/main.ts"));
+        let mut zero = body.clone();
+        zero["edits"][0]["textChanges"][0]["start"]["offset"] = json!(0);
+        let mut backwards = body.clone();
+        backwards["edits"][0]["textChanges"][0]["end"]["offset"] = json!(9);
+        let mut creates_file = body.clone();
+        creates_file["edits"][0]["isNewFile"] = json!(true);
+        let mut alone = body.clone();
+        alone["renameLocation"] = json!({"line":2,"offset":4});
+        for response in [
+            Value::Null,
+            json!({"edits":[]}),
+            json!({"edits":"x"}),
+            json!({"edits":[{"fileName":"/project/main.ts","textChanges":[]}]}),
+            json!({"type":"response","success":false,"body":body}),
+            json!({"type":"response","success":true,"command":"other","body":body}),
+            json!({"body":body}),
+            zero,
+            backwards,
+            creates_file,
+            alone,
+        ] {
+            assert!(
+                matches!(
+                    convert_refactor_edit(&response, "", |_| Ok("file:///project/main.ts".into())),
+                    Err(Error::Protocol(_))
+                ),
+                "{response}"
+            );
         }
     }
 }
