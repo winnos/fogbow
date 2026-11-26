@@ -1063,4 +1063,26 @@ mod tests {
             assert!(base_step(&step));
         }
     }
+
+    #[test]
+    fn debugger_surfaces_use_the_driver_fixture() {
+        use tempest_ui::state::scenes::{DebugScene, find};
+
+        for (name, kind) in [
+            ("debug-window-paused", DebugScene::WindowPaused),
+            ("debug-console", DebugScene::Console),
+            ("debug-window-empty", DebugScene::WindowEmpty),
+            ("debug-paused-line", DebugScene::PausedLine),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Debug(kind)]);
+            let (_temporary, root) = crate::debug_fixture::build(kind).unwrap();
+            assert!(
+                std::fs::read_to_string(root.join("server.js"))
+                    .unwrap()
+                    .contains("function start()"),
+                "{name}"
+            );
+        }
+    }
 }

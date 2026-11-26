@@ -284,6 +284,9 @@ impl DebugController {
                 != lines
         {
             self.dirty_paths.insert(path.clone());
+            for session in &mut self.state.sessions {
+                session.breakpoints.remove(&path);
+            }
             if lines.is_empty() {
                 self.sources.remove(&path);
             } else {
@@ -291,6 +294,26 @@ impl DebugController {
             }
         }
         Vec::new()
+    }
+
+    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, Vec<u32>)>) {
+        // The editor supplies the sources in path order, including parked files.
+        let removed: Vec<_> = self
+            .sources
+            .keys()
+            .filter(|path| {
+                sources
+                    .binary_search_by(|(candidate, _)| candidate.cmp(path))
+                    .is_err()
+            })
+            .cloned()
+            .collect();
+        for path in removed {
+            self.breakpoints_changed(path, Vec::new());
+        }
+        for (path, lines) in sources {
+            self.breakpoints_changed(path, lines);
+        }
     }
 
     pub fn flush(&mut self) -> Vec<DebugCommand> {
@@ -417,7 +440,7 @@ impl DebugController {
     }
 
     fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
-        if !self.live() {
+        if !self.live() || self.dirty_paths.contains(path) {
             return None;
         }
         self.state

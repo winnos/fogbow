@@ -608,6 +608,52 @@ impl Theme {
                 add(name, ink, background, color(background), 3.);
             }
         }
+        let band = "editor.paused-line";
+        let band_color = self.color.editor_paused_line;
+        let arrow = self.color.breakpoint_paused_arrow;
+        for (disc, ink) in [
+            ("breakpoint.enabled", self.color.breakpoint_enabled),
+            ("breakpoint.unverified", self.color.breakpoint_unverified),
+            ("breakpoint.disabled", self.color.breakpoint_disabled),
+        ] {
+            add("breakpoint.paused-arrow", arrow, disc, ink, 3.);
+            add(disc, ink, band, band_color, 3.);
+        }
+        add(
+            "text.primary",
+            self.color.text_primary,
+            band,
+            band_color,
+            4.5,
+        );
+        for (name, ink) in self.syntax.entries() {
+            add(name, ink, band, band_color, 4.5);
+        }
+        for (name, ink) in [
+            ("editor.caret", self.color.editor_caret),
+            ("editor.caret-secondary", self.color.editor_caret_secondary),
+            ("editor.fold-chevron", self.color.editor_fold_chevron),
+            (
+                "editor.fold-chevron-hover",
+                self.color.editor_fold_chevron_hover,
+            ),
+            ("diag.error", self.color.diag_error),
+            ("diag.warning", self.color.diag_warning),
+            ("diag.info", self.color.diag_info),
+            ("diag.hint", self.color.diag_hint),
+        ] {
+            add(name, ink, band, band_color, 3.);
+        }
+        for (background, minimum) in [
+            ("surface.editor", 1.10),
+            ("editor.current-line", 1.05),
+            ("editor.selection", 1.05),
+            ("editor.selection-inactive", 1.05),
+            ("editor.selection-secondary", 1.025),
+            ("editor.selection-secondary-inactive", 1.025),
+        ] {
+            add(band, band_color, background, color(background), minimum);
+        }
         pairs
     }
 }

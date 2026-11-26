@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use gpui::{Context, Window};
 use tempest_dap::{
     OutputCategory, SessionEvent, SessionId,
-    protocol::{Source, StackFrame},
+    protocol::{Breakpoint, Source, StackFrame},
 };
 
 use crate::{
@@ -30,7 +30,10 @@ impl Foundation {
     ) {
         match kind {
             DebugScene::GutterBreakpoints => self.arrange_gutter_breakpoints(root, window, cx),
-            DebugScene::WindowPaused | DebugScene::Console | DebugScene::WindowEmpty => {
+            DebugScene::WindowPaused
+            | DebugScene::Console
+            | DebugScene::WindowEmpty
+            | DebugScene::PausedLine => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -111,7 +114,22 @@ impl Foundation {
         if doc.buffer.is_none() || !self.active_syntax_ready() {
             return;
         }
-        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+        let paused_line = kind == DebugScene::PausedLine;
+        if paused_line {
+            self.focus_editor(window, cx);
+            for row in [1, 2] {
+                if self
+                    .documents
+                    .active()
+                    .unwrap()
+                    .breakpoints
+                    .at(row)
+                    .is_none()
+                {
+                    self.toggle_breakpoint_at(row, cx);
+                }
+            }
+        } else if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
             self.toggle_tool_window(ToolWindowId::Debug, window, cx);
         }
         self.debug.tab = if kind == DebugScene::Console {
@@ -126,7 +144,7 @@ impl Foundation {
                 target: LaunchKind::Program(path.clone()),
                 args: Vec::new(),
                 cwd: root.to_owned(),
-                breakpoints: Vec::new(),
+                breakpoints: self.breakpoint_sources(),
             });
             let launch = self.debug.controller.launch_id();
             for payload in [
@@ -148,6 +166,28 @@ impl Foundation {
                 }),
             ] {
                 self.update_debug(Update { launch, payload }, cx);
+            }
+            if paused_line {
+                let breakpoints = [(2, false), (3, true)]
+                    .map(|(line, verified)| Breakpoint {
+                        id: Some(i64::from(line)),
+                        verified,
+                        message: None,
+                        source: None,
+                        line: Some(line),
+                    })
+                    .to_vec();
+                self.update_debug(
+                    Update {
+                        launch,
+                        payload: Payload::Event(SessionEvent::Breakpoints {
+                            session: SessionId::ROOT,
+                            source: path.clone(),
+                            breakpoints,
+                        }),
+                    },
+                    cx,
+                );
             }
             let controller = &self.debug.controller;
             let ticket = controller.ticket(controller.selected_session().expect("scene stop"));
@@ -207,6 +247,11 @@ impl Foundation {
                 self.debug_dock_ready(DebugTab::Debugger)
                     && self.debug.controller.phase == Phase::Idle
             }
+            DebugScene::PausedLine => self.documents.active().is_some_and(|doc| {
+                self.paused_row(doc) == Some(2)
+                    && self.debug.controller.verified(&doc.path, 0) == Some(false)
+                    && self.debug.controller.verified(&doc.path, 1) == Some(true)
+            }),
         }
     }
 

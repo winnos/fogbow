@@ -154,3 +154,15 @@ With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and
 F9 to resume. These keys still reach a focused terminal. When the session
 ends, F8 and ⇧F8 return to problem navigation and F7 returns to Git change
 navigation.
+
+### Paused line
+
+A stop opens the source file, unfolds the line if needed and scrolls it into
+view. A full-width band and a gutter arrow mark the paused line. Continuing
+execution clears the marker.
+
+Enabled breakpoints are rings until a live adapter verifies them. Verification
+can come from a child session. If the adapter resolves a breakpoint to a
+different line, hover its gutter row to see the resolved line. Tempest resends
+enabled breakpoint rows after edits. Unsaved changes can shift the editor rows
+away from the source lines the running program uses on disk.

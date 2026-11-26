@@ -42,7 +42,7 @@ pub(crate) fn node_fixture(cx: &mut TestAppContext, trusted: bool) -> Fixture {
     fixture
 }
 
-fn launch(fixture: &Fixture, cx: &mut TestAppContext) {
+pub(crate) fn launch(fixture: &Fixture, cx: &mut TestAppContext) {
     cx.simulate_keystrokes(fixture.window.into(), "shift-f9");
     cx.run_until_parked();
 }
@@ -290,7 +290,7 @@ fn real_quitting_ends_a_live_debug_session(cx: &mut TestAppContext) {
     assert!(exit.now_or_never().is_some(), "debug worker survived quit");
 }
 
-fn stopped(view: &mut Foundation, cx: &mut gpui::Context<Foundation>) {
+pub(crate) fn stopped(view: &mut Foundation, cx: &mut gpui::Context<Foundation>) {
     view.debug_reply(DebugReply::Started, cx);
     view.debug_inject(
         SessionEvent::Stopped {
@@ -866,4 +866,222 @@ fn debug_window_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
             );
         }
     }
+}
+
+pub(crate) fn frames_at(
+    view: &mut Foundation,
+    path: &std::path::Path,
+    line: u32,
+    cx: &mut gpui::Context<Foundation>,
+) {
+    use tempest_dap::protocol::{Source, StackFrame};
+
+    let controller = &view.debug.controller;
+    let ticket = controller.ticket(controller.selected_session().unwrap());
+    view.debug_reply(
+        DebugReply::Frames {
+            ticket,
+            thread: 7,
+            result: Ok(vec![StackFrame {
+                id: 1,
+                name: "start".into(),
+                source: Some(Source {
+                    name: None,
+                    path: Some(path.to_str().unwrap().into()),
+                }),
+                line,
+                column: 1,
+            }]),
+        },
+        cx,
+    );
+}
+
+fn band(visual: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::ScaledPixels>> {
+    visual.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let ink = crate::theme_adapter::color(
+            app.global::<crate::theme_adapter::ThemeAdapter>()
+                .theme
+                .color
+                .editor_paused_line,
+        );
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == ink.into())
+            .map(|quad| quad.bounds)
+    })
+}
+
+#[gpui::test]
+fn a_stop_highlights_the_paused_line_and_reveals_it(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("long.js");
+    fs::write(&path, "console.log('line');\n".repeat(180)).unwrap();
+    view.update(cx, |view, cx| view.open_document(path.clone(), cx));
+    cx.run_until_parked();
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 151, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let bounds = band(&mut visual).expect("paused line fill");
+    let editor = visual.debug_bounds("editor-region").unwrap();
+    assert!(bounds.size.width.as_f32() >= f32::from(editor.size.width));
+    view.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.paused_row(doc), Some(150));
+        assert!(doc.viewport.borrow().visible.contains(&150));
+        assert_eq!(
+            doc.selections.selections[0].head,
+            doc.buffer.as_ref().unwrap().line_to_byte(150)
+        );
+    });
+}
+
+#[gpui::test]
+fn a_stop_in_an_unopened_file_opens_it(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("server.js");
+    fs::write(&path, "const port = 3000;\nconsole.log(port);\n").unwrap();
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        assert!(!view.documents.tabs.iter().any(|doc| doc.path == path));
+        stopped(view, cx);
+        frames_at(view, &path, 2, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.path, path);
+        assert_eq!(view.paused_row(doc), Some(1));
+        assert_eq!(doc.selections.selections[0].head, 19);
+    });
+}
+
+#[gpui::test]
+fn a_stop_inside_a_fold_unfolds_to_the_line(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            assert!(view.active_syntax_ready());
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+            view.editor_command(ActionId::Fold, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(view.read_with(&visual, |view, _| {
+        view.documents.active().unwrap().folds.header(0).is_some()
+    }));
+    visual.simulate_keystrokes("shift-f9");
+    visual.run_until_parked();
+    view.update(&mut visual, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 2, cx);
+    });
+    visual.run_until_parked();
+    assert!(band(&mut visual).is_some());
+    assert!(view.read_with(&visual, |view, _| {
+        view.documents.active().unwrap().folds.header(0).is_none()
+    }));
+}
+
+#[gpui::test]
+fn resume_clears_the_paused_line(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &fixture.project.join("app.js"), 2, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(band(&mut visual).is_some());
+    visual.simulate_keystrokes("f9");
+    view.update(&mut visual, |view, cx| {
+        let Some(DebugCommand::Resume { ticket, thread }) = view.debug_commands().last().cloned()
+        else {
+            panic!("missing Resume command");
+        };
+        view.debug_reply(
+            DebugReply::Control {
+                ticket,
+                thread,
+                action: DebugAction::Resume,
+                result: Ok(()),
+            },
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    assert!(band(&mut visual).is_none());
+}
+
+#[gpui::test]
+fn a_resume_before_source_open_completes_drops_the_navigation(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("unopened.js");
+    fs::write(&path, "console.log('unopened');\n").unwrap();
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 1, cx);
+        view.debug_inject(
+            SessionEvent::Continued {
+                session: SessionId::ROOT,
+                thread_id: 7,
+                all_threads_continued: true,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.documents.tabs.iter().all(|doc| doc.path != path));
+        assert!(view.debug.controller.paused_location().is_none());
+    });
+}
+
+#[gpui::test]
+fn toggling_a_breakpoint_while_live_resends_that_file_once(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.toggle_breakpoint_at(2, cx);
+        view.toggle_breakpoint_at(4, cx);
+        view.toggle_breakpoint_enabled_at(4, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    band(&mut visual);
+    band(&mut visual);
+    view.read_with(&visual, |view, _| {
+        assert!(matches!(view.debug_commands(), [DebugCommand::Launch(_), DebugCommand::SetBreakpoints { path: sent, lines }] if *sent == path && lines == &[3]));
+    });
+    visual.simulate_keystrokes("escape cmd-up enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines }) if *sent == path && lines == &[4]));
+    });
+    view.update(&mut visual, |view, cx| view.toggle_breakpoint_at(3, cx));
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines }) if *sent == path && lines.is_empty()));
+        assert_eq!(view.debug_commands().len(), 4);
+    });
 }

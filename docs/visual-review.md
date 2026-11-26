@@ -1029,12 +1029,14 @@ Approve, Fix or pending-user.
 | `debug-window-paused` | pending-manager | pending-manager | The Debugger tab shows two frames and the stepping controls are enabled. |
 | `debug-console` | pending-manager | pending-manager | The Console tab shows two lines of session output in a monospace font. |
 | `debug-window-empty` | pending-manager | pending-manager | The Debugger tab shows “No debug session” and disabled controls. |
+| `debug-paused-line` | pending-manager | pending-manager | The paused line spans the editor. The arrow sits over the verified disc, and the previous row shows an unverified ring. |
 
 ### M5 bar sheet
 
 | Surface | Visual check | Result |
 |---|---|---|
 | Breakpoint gutter | Check contrast on the editor and current line. The discs sit within the number column and leave the warning dot, change bar and fold strip visible. | pending-manager |
+| Paused line | Check that the band is distinct from the current line and selection. Check that the arrow stays legible over a breakpoint disc. | pending-manager |
 
 ### M5 live input checklist
 

@@ -7,7 +7,9 @@ use crate::{
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
-use gpui::{BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size};
+use gpui::{
+    App, BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size,
+};
 use std::path::PathBuf;
 
 pub(super) fn paint_breakpoint(
@@ -56,6 +58,53 @@ pub(super) fn paint_breakpoint(
     ));
     #[cfg(test)]
     crate::breakpoint_gutter_tests::observe_breakpoint(row, look, disc);
+    #[cfg(not(test))]
+    let _ = row;
+}
+
+pub(super) fn paint_paused_arrow(
+    look: Option<BreakpointLook>,
+    row_bounds: Bounds<Pixels>,
+    a: &ThemeAdapter,
+    window: &mut Window,
+    cx: &mut App,
+    row: usize,
+) {
+    let colors = &a.theme.color;
+    let scales = &a.scales;
+    // A ring has the paused-line fill behind its center. A solid disc needs
+    // the contrasting ink instead.
+    let solid = matches!(look, Some(BreakpointLook::Solid | BreakpointLook::Muted));
+    let ink = if solid {
+        colors.breakpoint_paused_arrow
+    } else {
+        colors.text_primary
+    };
+    let diameter = if look.is_some() {
+        scales.metric.gutter_breakpoint_size
+    } else {
+        scales.metric.icon_sm
+    };
+    let glyph = length(diameter)
+        .min(row_bounds.size.width)
+        .min(row_bounds.size.height);
+    let bounds = Bounds::new(
+        row_bounds.center() - point(glyph / 2., glyph / 2.),
+        size(glyph, glyph),
+    );
+    if let Err(error) = window.paint_svg(
+        bounds,
+        "icons/arrow-right.svg".into(),
+        Some(include_bytes!("../../assets/icons/arrow-right.svg")),
+        Default::default(),
+        color(ink),
+        cx,
+    ) {
+        log::error!("could not paint the paused-line arrow: {error}");
+        return;
+    }
+    #[cfg(test)]
+    crate::breakpoint_gutter_tests::observe_paused_arrow(row, bounds);
     #[cfg(not(test))]
     let _ = row;
 }

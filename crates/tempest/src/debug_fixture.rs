@@ -10,7 +10,10 @@ pub(crate) fn build(kind: DebugScene) -> io::Result<(tempfile::TempDir, PathBuf)
             "server.js",
             "function configure() {\n  const retries = 3;\n  return { retries };\n}\n\nconst configuration = configure();\nconsole.log(configuration);\n",
         ),
-        DebugScene::WindowPaused | DebugScene::Console | DebugScene::WindowEmpty => (
+        DebugScene::WindowPaused
+        | DebugScene::Console
+        | DebugScene::WindowEmpty
+        | DebugScene::PausedLine => (
             "server.js",
             "function start() {\n  const port = 3000;\n  console.log(`Listening on :${port}`);\n  return port;\n}\n\nstart();\n",
         ),

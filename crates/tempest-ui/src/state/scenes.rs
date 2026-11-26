@@ -116,6 +116,7 @@ pub enum DebugScene {
     WindowPaused,
     Console,
     WindowEmpty,
+    PausedLine,
 }
 
 #[derive(Debug)]
@@ -1206,6 +1207,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::WindowEmpty)],
+    },
+    Scene {
+        name: "debug-paused-line",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::PausedLine)],
     },
 ];
 

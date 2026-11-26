@@ -253,7 +253,7 @@ fn fold_tokens_match_the_approved_delta() {
                         || pair.background.starts_with("editor.fold-")
                 })
                 .count(),
-            26
+            28 // Includes both chevron inks on the paused-line fill.
         );
     }
     let scales = Scales::load().unwrap();
@@ -653,12 +653,43 @@ fn debug_and_test_tokens_match_the_approved_delta() {
     assert_eq!(metrics.gutter_breakpoint_size, 10.);
     assert_eq!(metrics.debug_toolbar_height, 28.);
     assert_eq!(metrics.debug_frames_width, 280.);
-    for (appearance, enabled, unverified, disabled) in [
-        (Appearance::Dark, "#FA6378", "#FF8C98", "#8790A3"),
-        (Appearance::Light, "#B82538", "#BD2F43", "#5D6578"),
+    for (appearance, enabled, unverified, disabled, paused, arrow) in [
+        (
+            Appearance::Dark,
+            "#FA6378",
+            "#FF8C98",
+            "#8790A3",
+            "#132731",
+            "#151920",
+        ),
+        (
+            Appearance::Light,
+            "#B82538",
+            "#BD2F43",
+            "#5D6578",
+            "#E4F1EC",
+            "#FFFFFF",
+        ),
     ] {
         let theme = Theme::load(appearance).unwrap();
         let pairs = theme.contrast_pairs();
+        assert_eq!(
+            theme.color.editor_paused_line,
+            Color::parse(paused).unwrap()
+        );
+        assert_eq!(
+            theme.color.breakpoint_paused_arrow,
+            Color::parse(arrow).unwrap()
+        );
+        let has = |foreground, background, minimum| {
+            assert!(
+                pairs.iter().any(|pair| pair.foreground == foreground
+                    && pair.background == background
+                    && pair.minimum == minimum
+                    && pair.ratio >= pair.minimum),
+                "{appearance:?}: {foreground} on {background}"
+            );
+        };
         for (name, ink, hex) in [
             (
                 "breakpoint.enabled",
@@ -677,17 +708,40 @@ fn debug_and_test_tokens_match_the_approved_delta() {
             ),
         ] {
             assert_eq!(ink, Color::parse(hex).unwrap());
-            for background in ["surface.editor", "editor.current-line"] {
-                assert!(
-                    pairs.iter().any(|pair| {
-                        pair.foreground == name
-                            && pair.background == background
-                            && pair.minimum == 3.
-                            && pair.ratio >= pair.minimum
-                    }),
-                    "{appearance:?}: {name} on {background}"
-                );
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.paused-line",
+            ] {
+                has(name, background, 3.);
             }
+            has("breakpoint.paused-arrow", name, 3.);
+        }
+        has("text.primary", "editor.paused-line", 4.5);
+        for (ink, _) in theme.syntax.entries() {
+            has(ink, "editor.paused-line", 4.5);
+        }
+        for ink in [
+            "editor.caret",
+            "editor.caret-secondary",
+            "editor.fold-chevron",
+            "editor.fold-chevron-hover",
+            "diag.error",
+            "diag.warning",
+            "diag.info",
+            "diag.hint",
+        ] {
+            has(ink, "editor.paused-line", 3.);
+        }
+        for (background, minimum) in [
+            ("surface.editor", 1.10),
+            ("editor.current-line", 1.05),
+            ("editor.selection", 1.05),
+            ("editor.selection-inactive", 1.05),
+            ("editor.selection-secondary", 1.025),
+            ("editor.selection-secondary-inactive", 1.025),
+        ] {
+            has("editor.paused-line", background, minimum);
         }
     }
 }

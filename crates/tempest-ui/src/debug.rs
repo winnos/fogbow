@@ -42,6 +42,7 @@ type Exit = Shared<BoxFuture<'static, ()>>;
 pub(crate) struct Host {
     pub(crate) controller: DebugController,
     pub(crate) tab: crate::debug_panel::DebugTab,
+    canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -203,6 +204,7 @@ impl Foundation {
         if update.launch != self.debug.controller.launch_id() {
             return;
         }
+        let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {
                 if matches!(event, SessionEvent::Ended { .. }) {
@@ -218,7 +220,103 @@ impl Foundation {
             }
         };
         self.send_debug_commands(commands, cx);
+        let location = self.debug.controller.paused_location();
+        if location != previous_location {
+            self.debug.canonical_pause = None;
+            if let Some((path, line)) = location {
+                self.reveal_paused_location(path, line, cx);
+            }
+        }
         cx.notify();
+    }
+
+    pub(crate) fn paused_row(&self, doc: &crate::state::documents::Document) -> Option<usize> {
+        let (path, line) = self.debug.controller.paused_location()?;
+        let matches = doc.matches_file_path(&path)
+            || self
+                .debug
+                .canonical_pause
+                .as_ref()
+                .is_some_and(|(key, number)| doc.key() == Some(key) && *number == line);
+        matches.then_some(usize::try_from(line.checked_sub(1)?).ok()?)
+    }
+
+    fn reveal_paused_location(&mut self, path: PathBuf, line: u32, cx: &mut Context<Self>) {
+        if line == 0 || !path.is_absolute() {
+            return;
+        }
+        if let Some(key) = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.matches_file_path(&path) && doc.buffer.is_some())
+            .and_then(|doc| doc.key().cloned())
+        {
+            self.place_paused_location(key, None, line, cx);
+            return;
+        }
+        let controller = &self.debug.controller;
+        let Some(session) = controller.selected_session() else {
+            return;
+        };
+        let ticket = controller.ticket(session);
+        let root = self.project_root.clone();
+        let source = path.clone();
+        let open = cx
+            .background_executor()
+            .spawn(async move { crate::document_view::read_document(source, root) });
+        cx.spawn(async move |view, cx| {
+            let Ok(opened) = open.await else { return };
+            let key = opened.0.disk.key().clone();
+            let _ = view.update(cx, |view, cx| {
+                let controller = &view.debug.controller;
+                if controller.accepts_stop(ticket)
+                    && controller.paused_location().as_ref() == Some(&(path, line))
+                {
+                    view.place_paused_location(key, Some(opened), line, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn place_paused_location(
+        &mut self,
+        key: tempest_project::DocumentKey,
+        opened: Option<crate::document_view::ConfiguredOpen>,
+        line: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        let Some(id) = self.activate_configured_navigation(&key, opened) else {
+            return;
+        };
+        let buffer = self
+            .documents
+            .get(id)
+            .and_then(|doc| doc.buffer.as_ref())
+            .unwrap();
+        let row = line as usize - 1;
+        if row >= buffer.line_count() {
+            return;
+        }
+        let byte = buffer.line_to_byte(row);
+        self.debug.canonical_pause = Some((key, line));
+        self.place_navigation(id, byte, cx);
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        self.close_signature();
+        self.notify_selection_changed(cx);
+    }
+
+    pub(crate) fn sync_debug_breakpoints(&mut self, cx: &mut Context<Self>) {
+        if self.debug.controller.live() {
+            let sources = self.breakpoint_sources();
+            self.debug.controller.sync_breakpoint_sources(sources);
+            let commands = self.debug.controller.flush();
+            self.send_debug_commands(commands, cx);
+        }
     }
 
     pub(crate) fn send_debug_commands(

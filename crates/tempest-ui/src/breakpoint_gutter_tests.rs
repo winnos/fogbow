@@ -31,6 +31,7 @@ struct Paint {
     rows: BTreeMap<usize, GutterRow>,
     breakpoints: BTreeMap<usize, BreakpointLook>,
     discs: BTreeMap<usize, Bounds<Pixels>>,
+    arrows: BTreeMap<usize, (Bounds<Pixels>, Option<Bounds<Pixels>>)>,
 }
 
 thread_local! {
@@ -66,6 +67,16 @@ pub(crate) fn observe_breakpoint(row: usize, look: BreakpointLook, disc: Bounds<
         if let Some(paint) = paint.borrow_mut().as_mut() {
             paint.breakpoints.insert(row, look);
             paint.discs.insert(row, disc);
+        }
+    });
+}
+
+pub(crate) fn observe_paused_arrow(row: usize, bounds: Bounds<Pixels>) {
+    PAINT.with(|paint| {
+        if let Some(paint) = paint.borrow_mut().as_mut() {
+            paint
+                .arrows
+                .insert(row, (bounds, paint.discs.get(&row).copied()));
         }
     });
 }
@@ -508,4 +519,166 @@ fn breakpoint_sources_follow_a_rename_and_stay_inside_the_project(cx: &mut TestA
             enabled: true
         }]
     );
+}
+
+fn breakpoint_reply(
+    view: &mut Foundation,
+    path: &std::path::Path,
+    session: tempest_dap::SessionId,
+    resolved: u32,
+    verified: bool,
+    cx: &mut gpui::Context<Foundation>,
+) {
+    view.debug_inject(
+        tempest_dap::SessionEvent::Breakpoints {
+            session,
+            source: path.to_owned(),
+            breakpoints: vec![tempest_dap::protocol::Breakpoint {
+                id: Some(101),
+                verified,
+                line: Some(resolved),
+                message: None,
+                source: None,
+            }],
+        },
+        cx,
+    );
+}
+
+#[gpui::test]
+fn breakpoints_show_a_ring_until_verified_then_a_disc(cx: &mut TestAppContext) {
+    use crate::debug_tests::{launch, node_fixture};
+    use tempest_dap::SessionId;
+    let fixture = node_fixture(cx, true);
+    let path = fixture.project.join("app.js");
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| view.toggle_breakpoint_at(1, cx));
+    launch(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Ring);
+    owner.update(&mut visual, |view, cx| {
+        breakpoint_reply(view, &path, SessionId::ROOT, 2, false, cx)
+    });
+    assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Ring);
+    owner.update(&mut visual, |view, cx| {
+        breakpoint_reply(view, &path, SessionId::ROOT, 2, true, cx)
+    });
+    assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Solid);
+}
+
+#[gpui::test]
+fn a_breakpoint_verified_only_in_a_child_session_shows_a_disc(cx: &mut TestAppContext) {
+    use crate::debug_tests::{launch, node_fixture};
+    use tempest_dap::{SessionEvent, SessionId};
+    let fixture = node_fixture(cx, true);
+    let path = fixture.project.join("app.js");
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| view.toggle_breakpoint_at(1, cx));
+    launch(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let child = SessionId(2);
+    owner.update(&mut visual, |view, cx| {
+        breakpoint_reply(view, &path, SessionId::ROOT, 2, false, cx);
+        view.debug_inject(
+            SessionEvent::ChildStarted {
+                session: child,
+                parent: SessionId::ROOT,
+                name: "child".into(),
+            },
+            cx,
+        );
+        breakpoint_reply(view, &path, child, 3, true, cx);
+    });
+    assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Solid);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.debug.controller.resolved_line(&path, 0), Some(3))
+    });
+    owner.update(&mut visual, |view, cx| {
+        view.debug_inject(SessionEvent::ChildEnded { session: child }, cx)
+    });
+    assert_eq!(paint(&mut visual).breakpoints[&1], BreakpointLook::Ring);
+}
+
+#[gpui::test]
+fn a_resolved_line_shows_in_the_row_tooltip(cx: &mut TestAppContext) {
+    use crate::debug_tests::{launch, node_fixture};
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| view.toggle_breakpoint_at(1, cx));
+    launch(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    owner.update(&mut visual, |view, cx| {
+        breakpoint_reply(
+            view,
+            &fixture.project.join("app.js"),
+            tempest_dap::SessionId::ROOT,
+            3,
+            true,
+            cx,
+        );
+    });
+    let row = paint(&mut visual).rows[&1].numbers;
+    owner.read_with(&visual, |view, _| {
+        let center = row.center();
+        let id = view
+            .tooltips
+            .target_at(center.x.into(), center.y.into())
+            .unwrap();
+        assert_eq!(id, "breakpoint-row-1");
+        assert_eq!(
+            view.tooltips.content_for(&id).unwrap().lines(),
+            ["Breakpoint resolved to line 3"]
+        );
+    });
+}
+
+#[gpui::test]
+fn the_arrow_paints_above_the_disc_on_a_breakpoint_row(cx: &mut TestAppContext) {
+    use crate::debug_tests::{frames_at, launch, node_fixture, stopped};
+    let fixture = node_fixture(cx, true);
+    let path = fixture.project.join("app.js");
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| view.toggle_breakpoint_at(1, cx));
+    launch(&fixture, cx);
+    owner.update(cx, |view, cx| {
+        stopped(view, cx);
+        breakpoint_reply(view, &path, tempest_dap::SessionId::ROOT, 2, true, cx);
+        frames_at(view, &path, 2, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let painted = paint(&mut visual);
+    assert_eq!(painted.breakpoints[&1], BreakpointLook::Solid);
+    let (arrow, under) = painted.arrows[&1];
+    let disc = under.expect("disc painted before arrow");
+    assert_eq!(disc.center(), arrow.center());
+    assert_eq!(disc.center(), painted.rows[&1].numbers.center());
+}
+
+#[gpui::test]
+fn the_paused_line_scene_shows_a_ring_and_a_verified_disc_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{debug_tests::node_fixture, state::theme::Appearance};
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let fixture = node_fixture(cx, true);
+        let owner = fixture.view(cx);
+        std::fs::write(fixture.project.join("server.js"), SOURCE).unwrap();
+        cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let kind = DebugScene::PausedLine;
+        for _ in 0..3 {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    if !view.debug_scene_ready(kind) {
+                        view.arrange_debug_scene(kind, &fixture.project, window, cx);
+                    }
+                })
+            });
+            visual.run_until_parked();
+        }
+        assert!(owner.read_with(&visual, |view, _| view.debug_scene_ready(kind)));
+        let painted = paint(&mut visual);
+        assert_eq!(painted.breakpoints[&1], BreakpointLook::Ring);
+        assert_eq!(painted.breakpoints[&2], BreakpointLook::Solid);
+        assert!(painted.arrows[&2].1.is_some());
+    }
 }

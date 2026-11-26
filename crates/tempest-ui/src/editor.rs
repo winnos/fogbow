@@ -241,6 +241,8 @@ struct DisplayRow {
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
     breakpoint: Option<BreakpointLook>,
+    breakpoint_resolved_line: Option<u32>,
+    paused: bool,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -1531,6 +1533,12 @@ impl Element for EditorElement {
                 lines
             });
         let breakpoints = breakpoint_preview.as_ref().or(breakpoints);
+        let controller = &owner.debug.controller;
+        let live_source = doc.and_then(|doc| doc.key()).filter(|_| controller.live());
+        let enabled_lines = live_source
+            .and(breakpoints)
+            .map(|lines| lines.enabled_lines());
+        let paused_row = doc.and_then(|doc| owner.paused_row(doc));
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
@@ -1667,14 +1675,31 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let requested_line = u32::try_from(index).ok().and_then(|row| row.checked_add(1));
+                let verification = live_source
+                    .zip(enabled_lines.as_ref())
+                    .zip(requested_line)
+                    .and_then(|((key, lines), line)| {
+                        let enabled_index = lines.binary_search(&line).ok()?;
+                        Some((
+                            controller
+                                .verified(key.path(), enabled_index)
+                                .unwrap_or(false),
+                            controller
+                                .resolved_line(key.path(), enabled_index)
+                                .filter(|resolved| *resolved != line),
+                        ))
+                    });
                 DisplayRow {
                     display,
                     header,
                     hidden_severity,
                     chevron,
-                    breakpoint: breakpoints
-                        .and_then(|lines| lines.at(index))
-                        .map(|line| breakpoint_look(line.enabled, None)),
+                    breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
+                        breakpoint_look(line.enabled, verification.map(|(verified, _)| verified))
+                    }),
+                    breakpoint_resolved_line: verification.and_then(|(_, resolved)| resolved),
+                    paused: paused_row == Some(index),
                     change: change_markers.and_then(|markers| {
                         let mut change = changes::row_change(
                             markers,
@@ -1859,6 +1884,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let mut diagnostic_targets = Vec::new();
+        let mut breakpoint_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
             let s = &a.scales;
             let c = &a.theme.color;
@@ -1885,6 +1911,22 @@ impl Element for EditorElement {
                             size(bounds.size.width, length(layout.line_height)),
                         ),
                         color(c.editor_current_line),
+                    ));
+                }
+                if let Some(row) = layout.rows.iter().find(|row| row.paused) {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(
+                                origin.x,
+                                origin.y
+                                    + length(
+                                        layout.top + row.display as f32 * layout.line_height
+                                            - scroll_y,
+                                    ),
+                            ),
+                            size(bounds.size.width, length(layout.line_height)),
+                        ),
+                        color(c.editor_paused_line),
                     ));
                 }
                 let text_bounds = Bounds::new(
@@ -2206,21 +2248,25 @@ impl Element for EditorElement {
                         text_left,
                         row.chevron.is_some(),
                     );
-                    row.number
-                        .paint(
-                            point(number_right - row.number.width(), y),
-                            length(layout.line_height),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        )
-                        .expect("gutter paint");
+                    if !row.paused {
+                        row.number
+                            .paint(
+                                point(number_right - row.number.width(), y),
+                                length(layout.line_height),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .expect("gutter paint");
+                    }
                     if let Some(look) = row.breakpoint {
                         let current = !multi_line
                             && v.visible.contains(&layout.caret_display)
                             && row.display == layout.caret_display;
-                        let background = color(if current {
+                        let background = color(if row.paused {
+                            c.editor_paused_line
+                        } else if current {
                             c.editor_current_line
                         } else {
                             c.surface_editor
@@ -2231,6 +2277,23 @@ impl Element for EditorElement {
                             background,
                             a,
                             window,
+                            row.index,
+                        );
+                        if let Some(resolved) = row.breakpoint_resolved_line {
+                            breakpoint_tooltips.push((
+                                row.index,
+                                resolved,
+                                number_bounds.intersect(&bounds),
+                            ));
+                        }
+                    }
+                    if row.paused {
+                        breakpoints::paint_paused_arrow(
+                            row.breakpoint,
+                            number_bounds,
+                            a,
+                            window,
+                            cx,
                             row.index,
                         );
                     }
@@ -2333,6 +2396,15 @@ impl Element for EditorElement {
         self.owner.update(cx, |this, _| {
             this.input.bounds = Some((self.document, bounds));
             this.diagnostic_targets = diagnostic_targets;
+            for (row, line, bounds) in breakpoint_tooltips {
+                this.tooltips.anchor_bounds(
+                    format!("breakpoint-row-{row}"),
+                    crate::state::tooltip::Content::Text(format!(
+                        "Breakpoint resolved to line {line}"
+                    )),
+                    bounds,
+                );
+            }
         });
         if self.focused {
             let focus = self.owner.read(cx).focus_handle.clone();

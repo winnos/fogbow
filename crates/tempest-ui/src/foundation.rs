@@ -1681,6 +1681,7 @@ impl Render for Foundation {
         self.sync_git_markers(cx);
         self.sync_hunk_popup(cx);
         self.sync_diff_tab(cx);
+        self.sync_debug_breakpoints(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

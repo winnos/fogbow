@@ -102,6 +102,8 @@ tokens!(Colors {
     breakpoint_enabled: Color => "breakpoint.enabled",
     breakpoint_unverified: Color => "breakpoint.unverified",
     breakpoint_disabled: Color => "breakpoint.disabled",
+    editor_paused_line: Color => "editor.paused-line",
+    breakpoint_paused_arrow: Color => "breakpoint.paused-arrow",
 });
 
 tokens!(Syntax {

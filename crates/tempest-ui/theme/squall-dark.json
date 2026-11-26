@@ -91,7 +91,9 @@
     "merge.resolved-background": "#1E2B2B",
     "breakpoint.enabled": "#FA6378",
     "breakpoint.unverified": "#FF8C98",
-    "breakpoint.disabled": "#8790A3"
+    "breakpoint.disabled": "#8790A3",
+    "editor.paused-line": "#132731",
+    "breakpoint.paused-arrow": "#151920"
   },
   "syntax": {
     "keyword": {
