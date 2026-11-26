@@ -22,22 +22,29 @@ const TRUNCATED: &str = "[Output truncated]";
 #[derive(Default)]
 struct Console {
     text: String,
-    pending: Vec<u8>,
+    pending: [Vec<u8>; 2],
     truncated: bool,
 }
 
 impl Console {
-    fn append_bytes(&mut self, bytes: &[u8], limit: usize, remaining: &mut usize) -> bool {
+    fn append_bytes(
+        &mut self,
+        stderr: bool,
+        bytes: &[u8],
+        limit: usize,
+        remaining: &mut usize,
+    ) -> bool {
         if bytes.is_empty() || self.truncated {
             return false;
         }
         let before = self.text.len();
         let capacity = limit.saturating_sub(before).min(*remaining);
         let take = bytes.len().min(capacity + 3);
-        let input = if self.pending.is_empty() {
+        let pending = &mut self.pending[usize::from(stderr)];
+        let input = if pending.is_empty() {
             Cow::Borrowed(&bytes[..take])
         } else {
-            let mut input = std::mem::take(&mut self.pending);
+            let mut input = std::mem::take(pending);
             input.extend_from_slice(&bytes[..take]);
             Cow::Owned(input)
         };
@@ -57,7 +64,7 @@ impl Console {
                     .error_len()
                     .is_none()
             {
-                self.pending.extend_from_slice(invalid);
+                pending.extend_from_slice(invalid);
             } else if !append_text(&mut self.text, "�", limit, remaining) {
                 self.truncated = true;
                 break;
@@ -65,15 +72,17 @@ impl Console {
         }
         self.truncated |= take < bytes.len();
         if self.truncated {
-            self.pending.clear();
+            self.pending.iter_mut().for_each(Vec::clear);
         }
         self.truncated || self.text.len() != before
     }
 
     fn finish(&mut self, limit: usize, remaining: &mut usize) {
-        if !self.pending.is_empty() {
-            self.pending.clear();
-            self.truncated |= !append_text(&mut self.text, "�", limit, remaining);
+        for pending in &mut self.pending {
+            if !pending.is_empty() {
+                pending.clear();
+                self.truncated |= !append_text(&mut self.text, "�", limit, remaining);
+            }
         }
     }
 
@@ -545,8 +554,9 @@ impl TestRuns {
                 self.finish_invocation_output();
                 true
             }
-            TestEvent::Output { bytes, .. } => {
+            TestEvent::Output { stderr, bytes } => {
                 let mut changed = self.run_output.append_bytes(
+                    *stderr,
                     bytes,
                     RUN_OUTPUT_LIMIT,
                     &mut self.remaining_output,
@@ -556,7 +566,12 @@ impl TestRuns {
                         .file_output
                         .get_mut(file)
                         .expect("started invocation")
-                        .append_bytes(bytes, FILE_OUTPUT_LIMIT, &mut self.remaining_output);
+                        .append_bytes(
+                            *stderr,
+                            bytes,
+                            FILE_OUTPUT_LIMIT,
+                            &mut self.remaining_output,
+                        );
                 }
                 changed
             }
@@ -1513,6 +1528,36 @@ mod tests {
                 state.output_for(&result_key(&["math", "adds"])).console,
             ),
             ("run log\n".into(), "hello".into()),
+        );
+    }
+
+    #[test]
+    fn interleaved_output_decodes_utf8_per_stream() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        state.apply(
+            epoch,
+            &TestEvent::InvocationStarted {
+                files: vec![FILE.into()],
+            },
+        );
+        for (stderr, bytes) in [(false, 0xc3), (true, b'!'), (false, 0xa9)] {
+            state.apply(
+                epoch,
+                &TestEvent::Output {
+                    stderr,
+                    bytes: vec![bytes],
+                },
+            );
+        }
+        state.apply(epoch, &TestEvent::InvocationEnded);
+        state.flush_rows();
+        assert_eq!(
+            (
+                state.output_for(&names(&["results"])).console,
+                state.output_for(&result_key(&["math", "adds"])).console,
+            ),
+            ("!é".into(), "!é".into()),
         );
     }
 
