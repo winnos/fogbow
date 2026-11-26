@@ -12,6 +12,8 @@ mod cherry_pick;
 mod clone;
 #[path = "git/commit.rs"]
 mod commit;
+#[path = "git/commit_amend.rs"]
+mod commit_amend;
 #[path = "git/conflict.rs"]
 mod conflict;
 #[path = "git/conflict_resolve.rs"]

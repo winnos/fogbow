@@ -1,25 +1,81 @@
-use std::{ffi::OsString, time::Duration};
+use std::{ffi::OsString, fs, io, time::Duration};
+
+use tempest_process::ProcessError;
 
 use crate::{GitError, Repository, invoke::Mode};
 
 impl Repository {
     /// Commit the staged changes with the supplied message.
     pub fn commit(&self, message: &str) -> Result<(), GitError> {
-        self.commit_with_timeout(message, None)
+        self.commit_with_timeout(message, false, None)
+    }
+
+    /// Amend HEAD with the staged changes and the supplied message.
+    pub fn commit_amend(&self, message: &str) -> Result<(), GitError> {
+        self.commit_with_timeout(message, true, None)
     }
 
     fn commit_with_timeout(
         &self,
         message: &str,
+        amend: bool,
         timeout: Option<Duration>,
     ) -> Result<(), GitError> {
-        self.git.invoke(
-            &["commit", "--quiet", "--cleanup=verbatim", "-F", "-"].map(OsString::from),
-            message.as_bytes(),
-            Mode::Write,
-            timeout,
-        )?;
+        let mut args = vec!["commit".into(), "--quiet".into()];
+        if amend {
+            args.push("--amend".into());
+        }
+        args.extend(["--cleanup=verbatim", "-F", "-"].map(OsString::from));
+        self.git
+            .invoke(&args, message.as_bytes(), Mode::Write, timeout)?;
         Ok(())
+    }
+
+    /// Read HEAD's full commit message. An unborn HEAD has no message.
+    pub fn head_message(&self) -> Result<Option<String>, GitError> {
+        let head = self.git.invoke_raw(
+            &["rev-parse", "--verify", "--quiet", "HEAD"].map(OsString::from),
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        let oid = match head.code {
+            Some(0) => String::from_utf8_lossy(&head.stdout),
+            Some(1) => return Ok(None),
+            code => {
+                return Err(GitError::Failed {
+                    code,
+                    stderr: String::from_utf8_lossy(&head.stderr).into_owned(),
+                });
+            }
+        };
+        let message = self.git.invoke(
+            &[
+                "log",
+                "-1",
+                "--no-show-signature",
+                "--no-notes",
+                "--no-decorate",
+                "--encoding=UTF-8",
+                "--format=format:%B",
+                oid.trim_end(),
+                "--",
+            ]
+            .map(OsString::from),
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        Ok(Some(String::from_utf8_lossy(&message).into_owned()))
+    }
+
+    /// Read Git's per-worktree MERGE_MSG, if present.
+    pub fn merge_message(&self) -> Result<Option<String>, GitError> {
+        match fs::read(self.git_dir()?.join("MERGE_MSG")) {
+            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(GitError::Process(ProcessError::Io(error))),
+        }
     }
 }
 
@@ -89,7 +145,7 @@ mod tests {
             "/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > .git/hook-child.pid\nwait",
         );
 
-        let result = repo.commit_with_timeout("slow hook", Some(Duration::from_secs(1)));
+        let result = repo.commit_with_timeout("slow hook", false, Some(Duration::from_secs(1)));
         let pid: libc::pid_t = fs::read_to_string(fixture.root.join(".git/hook-child.pid"))
             .unwrap()
             .trim()

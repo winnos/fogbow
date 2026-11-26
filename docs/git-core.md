@@ -256,3 +256,12 @@ rows. The operation changes only the index of a modified regular text file
 with unchanged mode. Refresh the patch after a write or if the index blob
 has changed. When a partial selection moves an unterminated line away from
 the end of the file, the constructed blob adds its required line terminator.
+
+## Amend
+
+`commit_amend(message)` rewrites HEAD with the staged tree and the supplied
+message. Git runs commit hooks and keeps the original parents. A message-only
+amend is allowed. `head_message()` returns the full message, including embedded
+newlines and lines beginning with `#`, or `None` before the first commit.
+`merge_message()` reads the per-worktree `MERGE_MSG` for use with a merge
+sequence.
