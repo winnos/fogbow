@@ -137,7 +137,8 @@ impl Foundation {
         let c = &a.theme.color;
         let active = self.dock.active;
         let (body, limits) = Self::dock_limits(a, window);
-        let panel = crate::dock_panels::panel(self, active, a, cx);
+        let height = limits.clamp(self.dock.height, body);
+        let panel = crate::dock_panels::panel(self, active, height, a, cx);
         let weak = cx.weak_entity();
         let handle = div()
             .id("dock-resize-handle")
@@ -254,7 +255,7 @@ impl Foundation {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .h(length(limits.clamp(self.dock.height, body)))
+                .h(length(height))
                 .overflow_hidden()
                 .bg(color(c.surface_chrome))
                 .child(handle)

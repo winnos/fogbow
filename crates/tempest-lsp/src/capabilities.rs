@@ -12,6 +12,7 @@ pub struct ServerCapabilities {
     pub workspace_symbol: bool,
     pub signature_help: Option<SignatureOptions>,
     pub completion: Option<CompletionOptions>,
+    pub references: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionOptions {
@@ -73,6 +74,7 @@ impl ServerCapabilities {
             workspace_symbol: supported("workspaceSymbolProvider"),
             signature_help,
             completion,
+            references: supported("referencesProvider"),
         }
     }
 }
@@ -106,7 +108,8 @@ pub fn client() -> Value {
             "typeDefinition":{"linkSupport":true},
             "implementation":{"linkSupport":true},
             "documentHighlight":{},
-            "documentSymbol":{"hierarchicalDocumentSymbolSupport":true}
+            "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+            "references":{}
         },
         "workspace":{"symbol":{}},
         "window":{"workDoneProgress":true}
@@ -174,6 +177,7 @@ mod tests {
             "documentHighlightProvider",
             "documentSymbolProvider",
             "workspaceSymbolProvider",
+            "referencesProvider",
         ]
         .into_iter()
         .map(|key| (key.to_owned(), value.clone()))
@@ -191,6 +195,7 @@ mod tests {
                     && caps.document_highlight
                     && caps.document_symbol
                     && caps.workspace_symbol
+                    && caps.references
             );
         }
     }
@@ -262,5 +267,10 @@ mod tests {
             }
         }
         check(&client());
+    }
+
+    #[test]
+    fn the_client_advertises_references() {
+        assert_eq!(client()["textDocument"]["references"], json!({}));
     }
 }

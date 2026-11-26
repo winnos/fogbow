@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-debug-vars perf-test-tree]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1335,6 +1335,72 @@ submitted frames with a new result scroll position and matching side panes.
 | `merge_scroll_frame_p95` | Draw start to submission while scrolling the real result editor and both side panes | Report above 10 ms |
 
 All six readings are informational.
+
+## Search and usages views
+
+Run `scripts/perf.sh <label> perf-find-tree` with the frozen binary, pinned TypeScript v5.9.3 fixture, and a main display with a known refresh rate. The driver opens `src/compiler/checker.ts`, invokes Find in Files, sets the mask to `tests/cases/conformance/**/*.ts`, and types the literal `function`. At commit `c63de15a992d37f0d6cec03ac7631872838602cb`, a case-insensitive fixed-string count over those files finds 9,753 hits in 2,077 files.
+
+After the final result count is submitted, the driver collapses and expands the tree, presses Page Down 50 times, then collapses and expands again. Each navigation sample requires a submitted frame with a changed scroll offset. Each expansion sample requires a submitted frame with a changed visible row count. A valid record has a completed workload, at least 5,000 matches in at least 300 files, and at least 50 scroll samples.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `find_tree_first_result_ms` | Last query keystroke to the first submitted frame with a result | 500 ms |
+| `find_tree_search_ms` | Last query keystroke to the submitted final count | Informational |
+| `find_tree_scroll_frame_p95` | Draw start to submission for Page Down | 10 ms |
+| `find_tree_expand_all_ms` | Cmd-= to submission, worst sample | 16 ms |
+| `find_tree_collapse_all_ms` | Cmd-- to submission, worst sample | 16 ms |
+
+These rows are informational.
+
+### Replace in Project preview
+
+Run `scripts/perf.sh <label> perf-replace-preview` with the same frozen binary,
+pinned TypeScript fixture and display. The driver opens Replace in Files,
+loads the Find tree workload, types a five-character replacement, and clears
+it. It repeats the cycle four times. The scenario only refreshes previews.
+
+A valid record includes at least 5,000 matches and 20 samples. Each sample
+ends at the first submitted frame showing the new preview.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `replace_preview_keystroke_p95` | Replacement keystroke to the submitted refreshed preview, p95 | 500 ms (informational) |
+
+### Find Usages
+
+Run `scripts/perf.sh <label> perf-usages` with the frozen binary, the pinned
+TypeScript v5.9.3 fixture, and a main display with a known refresh rate. The
+driver opens `src/compiler/checker.ts`, goes to the `getTypeOfSymbol`
+declaration, and warms tsserver with a hover request before pressing ⌥F7.
+At the fixture pin, the identifier appears 175 times in the checker source.
+A valid run must show at least 100 references in the submitted Find tree.
+
+| Reading | Definition | Report above |
+|---|---|---|
+| `usages_response_ms` | Time from dispatch to the decoded references answer. | 500 ms |
+| `usages_tree_ms` | Time from the answer through classification to the first submitted frame of its results tree. | 100 ms |
+
+Both readings are informational. A warm-up or references timeout yields
+`NOT MEASURED` with the reason. Track the first-page cost for the usages
+popup if `usages_tree_ms` exceeds 100 ms on the pinned fixture.
+
+### Search Everywhere
+
+Run `scripts/perf.sh <label> perf-search-everywhere` with the frozen
+binary, pinned TypeScript v5.9.3 fixture and a main display with a known
+refresh rate. The driver dispatches Search Everywhere, then types
+`checke` one keystroke at a time in Files and All, clearing the query
+between tabs. Three rounds produce 18 samples per tab. A valid run
+requires a non-empty file index and a submitted frame for each result.
+The All sample includes the project text search once its section is eligible.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `search_everywhere_open_ms` | Action dispatch to the first submitted popup frame | 100 ms |
+| `search_everywhere_files_keystroke_p95` | Keystroke to the submitted Files results, p95 | 16 ms |
+| `search_everywhere_all_keystroke_p95` | Keystroke to the submitted All results, p95 | 16 ms |
+
+All three readings are informational.
 
 ## Debug variables tree
 

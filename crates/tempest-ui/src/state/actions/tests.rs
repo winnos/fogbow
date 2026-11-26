@@ -374,6 +374,8 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        FindToolWindow,
+        SearchEverywhere,
         Debug,
         Tests,
     ]
@@ -412,6 +414,8 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        FindToolWindow,
+        SearchEverywhere,
         Debug,
         Tests,
     ]
@@ -778,6 +782,73 @@ fn enabled_rule_table() {
         ),
         (
             ActionContext {
+                has_project: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([FindInFiles, ReplaceInFiles])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_references: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([FindUsages, ShowUsages])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                find_sessions: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    NextOccurrence,
+                    PreviousOccurrence,
+                    RerunFind,
+                    CloseFindTab,
+                    PinFindTab,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                find_results_focus: true,
+                multiple_find_tabs: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    NextOccurrence,
+                    PreviousOccurrence,
+                    ExpandAllResults,
+                    CollapseAllResults,
+                    RerunFind,
+                    CloseFindTab,
+                    NextFindTab,
+                    PreviousFindTab,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                find_replace_ready: true,
+                find_replace_selected: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ReplaceSelectedInFiles, ReplaceAllInFiles])
+                .collect(),
+        ),
+        (
+            ActionContext {
                 can_toggle_breakpoint: true,
                 ..ready()
             },
@@ -914,6 +985,21 @@ fn enabled_rule_table() {
             CancelGitOperation,
             Commit,
             StageSelection,
+            FindInFiles,
+            NextOccurrence,
+            PreviousOccurrence,
+            ExpandAllResults,
+            CollapseAllResults,
+            RerunFind,
+            CloseFindTab,
+            PinFindTab,
+            ReplaceInFiles,
+            ReplaceSelectedInFiles,
+            ReplaceAllInFiles,
+            FindUsages,
+            ShowUsages,
+            NextFindTab,
+            PreviousFindTab,
             ToggleLineBreakpoint,
             ToggleBreakpointEnabled,
             DebugSelected,
@@ -1180,6 +1266,23 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CloneRepository,
         Commit,
         StageSelection,
+        FindInFiles,
+        FindToolWindow,
+        NextOccurrence,
+        PreviousOccurrence,
+        ExpandAllResults,
+        CollapseAllResults,
+        RerunFind,
+        CloseFindTab,
+        PinFindTab,
+        ReplaceInFiles,
+        ReplaceSelectedInFiles,
+        ReplaceAllInFiles,
+        FindUsages,
+        ShowUsages,
+        SearchEverywhere,
+        NextFindTab,
+        PreviousFindTab,
         ToggleLineBreakpoint,
         ToggleBreakpointEnabled,
         DebugSelected,

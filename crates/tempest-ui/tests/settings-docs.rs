@@ -105,6 +105,19 @@ fn documented_action_titles_bindings_and_availability_match_the_table() {
             .shortcut
             .as_ref()
             .map(|key| key.keystroke())
+            .or_else(|| {
+                tempest_ui::state::keymap::CHORD_DEFAULTS
+                    .iter()
+                    .find_map(|(action, strokes)| {
+                        (*action == spec.id).then(|| {
+                            strokes
+                                .iter()
+                                .map(|stroke| stroke.keystroke())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                    })
+            })
             .unwrap_or_else(|| "Unbound".into());
         assert_eq!(row[2], binding, "{} default key", spec.identifier);
         assert_eq!(

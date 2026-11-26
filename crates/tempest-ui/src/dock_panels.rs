@@ -45,6 +45,7 @@ pub(crate) fn terminal_notice(a: &ThemeAdapter) -> impl IntoElement {
 pub(crate) fn panel(
     view: &Foundation,
     id: ToolWindowId,
+    dock_height: f32,
     a: &ThemeAdapter,
     cx: &Context<Foundation>,
 ) -> AnyElement {
@@ -54,6 +55,14 @@ pub(crate) fn panel(
         ToolWindowId::NpmScripts => view.npm_scripts_view(a, cx),
         ToolWindowId::Services => view.services_view(a, cx),
         ToolWindowId::Commit => view.commit_view(a, cx),
+        ToolWindowId::Find => {
+            let metric = &a.scales.metric;
+            let panel_height = dock_height
+                - metric.dock_resize_handle
+                - metric.dock_tabstrip_height
+                - a.scales.border.hairline;
+            view.find_window_view(panel_height, a, cx)
+        }
         ToolWindowId::Debug => view.debug_view(a, cx),
         ToolWindowId::Tests => view.tests_view(a, cx),
     }
@@ -69,6 +78,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Terminal => view.commit_terminal_mark(window, cx),
         ToolWindowId::Run | ToolWindowId::NpmScripts | ToolWindowId::Services => {}
         ToolWindowId::Commit => {}
+        ToolWindowId::Find => view.commit_find_field_mark(window, cx),
         ToolWindowId::Debug => {}
         ToolWindowId::Tests => {}
     }
@@ -84,6 +94,7 @@ pub(crate) fn console_key(
         ToolWindowId::Services => view.selected_service(),
         ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
         ToolWindowId::Commit => None,
+        ToolWindowId::Find => None,
         ToolWindowId::Debug => None,
         ToolWindowId::Tests => None,
     };

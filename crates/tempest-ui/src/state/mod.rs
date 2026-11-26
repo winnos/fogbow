@@ -95,6 +95,12 @@ pub mod vcs;
 pub mod clone_dialog;
 
 pub mod commit;
+
+pub mod find_masks;
+pub mod find_results;
+pub mod find_usages;
+pub mod search_everywhere;
+
 pub mod debug;
 pub mod virtual_tree;
 

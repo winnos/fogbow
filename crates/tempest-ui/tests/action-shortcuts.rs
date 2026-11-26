@@ -30,7 +30,8 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .count()
                 + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
                 + tempest_ui::state::keymap::CONTEXT_DEFAULTS.len()
-                + 2 * tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
+                + 3 * tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
+                + tempest_ui::state::keymap::CHORD_DEFAULTS.len()
         );
         assert_eq!(
             bindings

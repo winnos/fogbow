@@ -134,24 +134,16 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
             cx,
         )?);
     }
-    for binding in &keymap.bindings {
-        if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
-            bindings.push(context_binding(
-                binding.keystroke(),
-                action(binding.action),
-                "CommitMessage",
-                cx,
-            )?);
-        }
-    }
-    for binding in &keymap.bindings {
-        if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
-            bindings.push(context_binding(
-                binding.keystroke(),
-                action(binding.action),
-                "DockText",
-                cx,
-            )?);
+    for context in ["CommitMessage", "FindField", "DockText"] {
+        for binding in &keymap.bindings {
+            if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
+                bindings.push(context_binding(
+                    binding.keystroke(),
+                    action(binding.action),
+                    context,
+                    cx,
+                )?);
+            }
         }
     }
     Ok(bindings)

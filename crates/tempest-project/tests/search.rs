@@ -8,7 +8,8 @@ use std::{
 
 use support::TestDirectory;
 use tempest_project::{
-    FileMatches, SearchError, SearchRequest, SearchSummary, open_file, search_project,
+    FileMatches, FileSelection, ReplaceOutcome, ReplaceRequest, SearchError, SearchRequest,
+    SearchSummary, open_file, replace_in_files, search_project, search_project_with_overlay,
 };
 use tempest_text::{Buffer, SearchOptions, SearchQuery};
 
@@ -36,6 +37,21 @@ fn run(request: &SearchRequest) -> (Vec<FileMatches>, SearchSummary) {
         events.lock().unwrap().push(event);
     })
     .unwrap();
+    let mut events = events.into_inner().unwrap();
+    events.sort_by(|a, b| a.path.cmp(&b.path));
+    (events, summary)
+}
+
+fn run_overlay(
+    request: &SearchRequest,
+    overlay: impl Fn(&Path) -> Option<Buffer> + Sync,
+) -> (Vec<FileMatches>, SearchSummary) {
+    let events = Mutex::new(Vec::new());
+    let summary =
+        search_project_with_overlay(request, &overlay, &AtomicBool::new(false), &|event| {
+            events.lock().unwrap().push(event);
+        })
+        .unwrap();
     let mut events = events.into_inner().unwrap();
     events.sort_by(|a, b| a.path.cmp(&b.path));
     (events, summary)
@@ -516,4 +532,226 @@ fn cancelling_from_another_thread_returns_promptly() {
         latency < Duration::from_millis(500),
         "search took {latency:?} to stop after cancel"
     );
+}
+
+#[test]
+fn overlay_text_replaces_the_disk_text_of_a_visited_file() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "needle on disk");
+    let (events, summary) = run_overlay(&request(&dir.0, "needle"), |_| {
+        Some(Buffer::new("first\r\ntiếng needle in buffer\r\n"))
+    });
+    assert_eq!(paths(&events), [Path::new("open.ts")]);
+    assert!(!events[0].read_only);
+    assert_eq!(events[0].matches.len(), 1);
+    let found = &events[0].matches[0];
+    let start = "first\ntiếng ".len();
+    assert_eq!(found.range, start..start + "needle".len());
+    assert_eq!(found.preview, "tiếng needle in buffer");
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn a_match_that_exists_only_in_the_buffer_is_found() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "disk");
+    write(&dir.0, "closed.ts", "needle on disk");
+    let (events, summary) = run_overlay(&request(&dir.0, "needle"), |path| {
+        (path == Path::new("open.ts")).then(|| Buffer::new("needle in buffer"))
+    });
+    assert_eq!(paths(&events), ["closed.ts", "open.ts"].map(Path::new));
+    assert_eq!(events[0].matches[0].preview, "needle on disk");
+    assert_eq!(events[1].matches[0].preview, "needle in buffer");
+    assert_eq!(summary.files_searched, 2);
+}
+
+#[test]
+fn a_buffer_without_the_match_hides_the_disk_match() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "needle on disk");
+    let (events, summary) = run_overlay(&request(&dir.0, "needle"), |_| {
+        Some(Buffer::new("removed from buffer"))
+    });
+    assert!(events.is_empty());
+    assert_eq!(summary.matches, 0);
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn gitignore_and_masks_still_decide_whether_an_overlaid_file_is_visited() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "src/.gitignore", "generated.ts\n");
+    for path in [
+        "src/generated.ts",
+        "src/main.spec.ts",
+        "src/main.ts",
+        "src/main.js",
+    ] {
+        write(&dir.0, path, "disk");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    query.exclude.push("*.spec.ts".into());
+    let (events, summary) = run_overlay(&query, |_| Some(Buffer::new("needle")));
+    assert_eq!(paths(&events), [Path::new("src/main.ts")]);
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn the_overlay_is_asked_with_root_relative_paths_and_only_for_visited_files() {
+    let dir = TestDirectory::new();
+    for path in [
+        "src/open.ts",
+        "src/closed.ts",
+        "dist/out.ts",
+        "src/readme.txt",
+    ] {
+        write(&dir.0, path, "no match");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    query.exclude.push("dist/**".into());
+    let asked = Mutex::new(Vec::new());
+    let (events, _) = run_overlay(&query, |path| {
+        asked.lock().unwrap().push(path.to_owned());
+        (path == Path::new("src/open.ts")).then(|| Buffer::new("needle"))
+    });
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort();
+    assert_eq!(asked, ["src/closed.ts", "src/open.ts"].map(PathBuf::from));
+    assert_eq!(paths(&events), [Path::new("src/open.ts")]);
+}
+
+#[test]
+fn an_overlaid_file_is_scanned_even_when_its_disk_bytes_are_binary_or_too_large() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "binary.ts", b"\0needle");
+    fs::File::create(dir.0.join("large.ts"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let query = request(&dir.0, "needle");
+    let (disk_events, disk) = run(&query);
+    assert!(disk_events.is_empty());
+    assert_eq!((disk.skipped_binary, disk.skipped_too_large), (1, 1));
+    let (events, summary) = run_overlay(&query, |_| Some(Buffer::new("needle")));
+    assert_eq!(paths(&events), ["binary.ts", "large.ts"].map(Path::new));
+    assert!(events.iter().all(|event| !event.read_only));
+    assert_eq!(summary.files_searched, 2);
+    assert_eq!((summary.skipped_binary, summary.skipped_too_large), (0, 0));
+}
+
+#[test]
+fn the_replacement_preview_is_computed_from_the_overlay_text() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "disk-42");
+    let mut query = request(&dir.0, r"(\w+)-(\d+)");
+    query.options.regex = true;
+    query.replace_with = Some("$2:$1".into());
+    let (events, _) = run_overlay(&query, |_| Some(Buffer::new("draft-17")));
+    assert_eq!(paths(&events), [Path::new("open.ts")]);
+    let found = &events[0].matches[0];
+    assert_eq!(found.matched, "draft-17");
+    assert_eq!(found.replacement.as_deref(), Some("17:draft"));
+}
+
+#[test]
+fn the_match_cap_and_cancellation_apply_to_overlaid_files() {
+    use std::sync::atomic::Ordering;
+
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "disk");
+    let query = request(&dir.0, "needle");
+    let buffer = Buffer::new(&"needle ".repeat(20_001));
+    let (events, summary) = run_overlay(&query, |_| Some(buffer.snapshot()));
+    assert_eq!(paths(&events), [Path::new("open.ts")]);
+    assert_eq!(events[0].matches.len(), 20_000);
+    assert_eq!(summary.matches, 20_000);
+    assert!(summary.capped);
+    assert!(!summary.cancelled);
+
+    let cancelled = AtomicBool::new(false);
+    let summary = search_project_with_overlay(
+        &query,
+        &|_| {
+            cancelled.store(true, Ordering::Relaxed);
+            Some(buffer.snapshot())
+        },
+        &cancelled,
+        &|_| panic!("cancelled overlay delivered a result"),
+    )
+    .unwrap();
+    assert!(summary.cancelled);
+    assert_eq!(summary.matches, 0);
+}
+
+#[test]
+fn a_file_deleted_on_disk_is_not_searched_through_its_overlay() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "deleted.ts", "needle on disk");
+    let buffer = Buffer::new("needle in buffer");
+    fs::remove_file(dir.0.join("deleted.ts")).unwrap();
+    let (events, summary) = run_overlay(&request(&dir.0, "needle"), |path| {
+        assert_ne!(path, Path::new("deleted.ts"));
+        Some(buffer.snapshot())
+    });
+    assert!(events.is_empty());
+    assert_eq!(summary.files_searched, 0);
+}
+
+#[test]
+fn an_overlay_fingerprint_cannot_authorize_replacement_in_an_empty_disk_file() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "open.ts", "");
+    let mut query = request(&dir.0, "^");
+    query.options.regex = true;
+    let (events, _) = run_overlay(&query, |_| Some(Buffer::new("unsaved")));
+    assert_eq!(paths(&events), [Path::new("open.ts")]);
+    assert_eq!(events[0].matches[0].range, 0..0);
+    let applied = replace_in_files(&ReplaceRequest {
+        root: query.root,
+        pattern: query.pattern,
+        options: query.options,
+        replace_with: "inserted".into(),
+        files: vec![FileSelection {
+            path: events[0].path.clone(),
+            fingerprint: events[0].fingerprint,
+            ranges: vec![events[0].matches[0].range.clone()],
+        }],
+    })
+    .unwrap();
+    assert_eq!(applied[0].outcome, ReplaceOutcome::Stale);
+    assert!(fs::read(dir.0.join("open.ts")).unwrap().is_empty());
+}
+
+#[test]
+fn line_identity_survives_trimmed_whitespace_and_covers_the_unshown_tail() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.txt");
+    let request = SearchRequest {
+        root: root.path().canonicalize().unwrap(),
+        pattern: "needle".into(),
+        options: SearchOptions::default(),
+        include: vec![],
+        exclude: vec![],
+        include_node_modules: false,
+        replace_with: None,
+    };
+    let line = format!("needle needle {} before", "x".repeat(512));
+    let search = |text: &str| {
+        fs::write(&path, text).unwrap();
+        let hits = Mutex::new(Vec::new());
+        search_project(&request, &AtomicBool::new(false), &|file| {
+            hits.lock().unwrap().extend(file.matches);
+        })
+        .unwrap();
+        hits.into_inner().unwrap()
+    };
+    let before = search(&line);
+    let moved = search(&format!("prefix\n  {line}  "));
+    let changed = search(&line.replace("before", "after"));
+    assert_eq!(before[0].line_hash, before[1].line_hash);
+    assert_eq!(before[0].line_hash, moved[0].line_hash);
+    assert_eq!(before[0].preview, changed[0].preview);
+    assert_ne!(before[0].line_hash, changed[0].line_hash);
 }

@@ -1308,6 +1308,152 @@ class GitTests(unittest.TestCase):
 
 
 
+class SearchTests(unittest.TestCase):
+    def record(self):
+        return {'scroll_samples': [9999] * 50, 'search': {
+            'complete': True,
+            'tree_rows': 5000,
+            'tree_files': 300,
+            'first_result_ms': 305,
+            'search_ms': 953,
+            'scroll_ms': list(range(1, 51)),
+            'expand_all_ms': [8, 12],
+            'collapse_all_ms': [6, 5],
+        }}
+
+    def test_find_tree_rows_use_search_samples(self):
+        self.assertEqual(perf.search_readings(self.record()), {
+            'find_tree_first_result_ms': 305,
+            'find_tree_search_ms': 953,
+            'find_tree_scroll_frame_p95': 48,
+            'find_tree_expand_all_ms': 12,
+            'find_tree_collapse_all_ms': 6,
+        })
+
+    def test_find_tree_with_too_few_rows_is_invalid(self):
+        for field, value in [('tree_rows', 4999), ('tree_files', 299),
+                             ('complete', False), ('scroll_ms', [1] * 49),
+                             ('expand_all_ms', []), ('first_result_ms', float('nan'))]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['search'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-find-tree'):
+                    perf.search_readings(record)
+
+    def test_search_readings_are_informational_and_never_gate(self):
+        values = perf.search_readings(self.record())
+        values['find_tree_first_result_ms'] = 999
+        values['find_tree_collapse_all_ms'] = 999
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('find_tree_first_result_ms | informational | 999.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+        self.assertIn('find_tree_collapse_all_ms | informational | 999.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+
+    def test_missing_search_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, perf.search_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            f'{name} | informational | n/a | NOT MEASURED'
+            for name in perf.SEARCH_INFORMATIONAL_ROWS
+        ])
+
+
+    def test_replace_preview_p95_uses_search_samples(self):
+        record = self.record()
+        record['search']['replace_preview_ms'] = list(reversed(range(501, 521)))
+        values = perf.replace_preview_readings(record)
+        self.assertEqual(values, {'replace_preview_keystroke_p95': 519})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('replace_preview_keystroke_p95 | informational | 519.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+
+    def test_replace_preview_with_too_few_samples_is_invalid(self):
+        for field, value in [('replace_preview_ms', [1] * 19),
+                             ('replace_preview_ms', [1] * 19 + [float('inf')]),
+                             ('tree_rows', 4999), ('complete', False)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['search']['replace_preview_ms'] = [1] * 20
+                record['search'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-replace-preview'):
+                    perf.replace_preview_readings(record)
+
+    def test_usages_rows_use_search_samples(self):
+        values = perf.usages_readings({'search': {
+            'complete': True, 'usage_count': 174,
+            'usages_response_ms': 600, 'usages_classify_ms': 120,
+        }})
+        self.assertEqual(values, {'usages_response_ms': 600, 'usages_tree_ms': 120})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('usages_response_ms | informational | 600.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+        self.assertIn('usages_tree_ms | informational | 120.000 ms | '
+                      'informational; above report threshold 100 ms', rows)
+
+    def test_usages_with_too_few_results_or_invalid_timings_is_invalid(self):
+        for field, value in [('usage_count', 99), ('usage_count', True),
+                             ('complete', False), ('usages_response_ms', -1),
+                             ('usages_classify_ms', float('nan'))]:
+            with self.subTest(field=field):
+                search = {'complete': True, 'usage_count': 174,
+                          'usages_response_ms': 1, 'usages_classify_ms': 2}
+                search[field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-usages'):
+                    perf.usages_readings({'search': search})
+
+    def test_a_usages_timeout_reports_not_measured(self):
+        for reason in ['warm-up hover timed out', 'references request timed out']:
+            with self.subTest(reason=reason):
+                values = perf.usages_readings({'search': {
+                    'complete': False, 'usage_count': 0, 'usages_timeout': reason,
+                }})
+                rows, missed = perf.compare({}, values)
+                self.assertFalse(missed)
+                self.assertEqual(rows, [
+                    f'usages_response_ms | informational | n/a | NOT MEASURED ({reason})',
+                    f'usages_tree_ms | informational | n/a | NOT MEASURED ({reason})',
+                ])
+
+    def test_search_everywhere_rows_use_search_samples(self):
+        values = perf.search_everywhere_readings({'search': {
+            'complete': True, 'everywhere_index_files': 700,
+            'everywhere_open_ms': 105, 'everywhere_files_ms': list(reversed(range(1, 21))),
+            'everywhere_all_ms': list(range(301, 321)),
+        }})
+        self.assertEqual(values, {
+            'search_everywhere_open_ms': 105,
+            'search_everywhere_files_keystroke_p95': 19,
+            'search_everywhere_all_keystroke_p95': 319,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('search_everywhere_open_ms | informational | 105.000 ms | '
+                      'informational; above report threshold 100 ms', rows)
+        self.assertIn('search_everywhere_all_keystroke_p95 | informational | 319.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+
+    def test_search_everywhere_with_too_few_samples_is_invalid(self):
+        for field, value in [('everywhere_files_ms', [2] * 17),
+                             ('everywhere_all_ms', [2] * 17),
+                             ('everywhere_files_ms', [2] * 17 + [float('inf')]),
+                             ('everywhere_open_ms', -1),
+                             ('everywhere_index_files', 0),
+                             ('everywhere_index_files', True),
+                             ('complete', False)]:
+            with self.subTest(field=field):
+                search = {
+                    'complete': True, 'everywhere_index_files': 700,
+                    'everywhere_open_ms': 10, 'everywhere_files_ms': [3] * 18,
+                    'everywhere_all_ms': [50] * 18,
+                }
+                search[field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-search-everywhere'):
+                    perf.search_everywhere_readings({'search': search})
+
 class DebugVarsTests(unittest.TestCase):
     def record(self):
         return {'scroll_samples': [9999] * 300, 'debug_vars': {

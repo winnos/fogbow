@@ -2,6 +2,7 @@ mod git_fixture;
 mod menus;
 mod perf_driver;
 mod scene_driver;
+mod search_fixture;
 
 mod debug_fixture;
 

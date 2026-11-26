@@ -48,7 +48,7 @@ impl Foundation {
             .map(|input| input.visible_snapshot())
             .or_else(|| self.visible_snapshot())
     }
-    fn input_composition(&self) -> Option<&Composition> {
+    pub(crate) fn input_composition(&self) -> Option<&Composition> {
         if let Some(input) = self.text_target() {
             input.composition()
         } else {

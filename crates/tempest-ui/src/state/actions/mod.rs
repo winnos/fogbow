@@ -42,6 +42,11 @@ impl<Key: AsRef<str>> Shortcut<Key> {
             "space" => "Space".into(),
             "home" => "↖".into(),
             "end" => "↘".into(),
+            "shift" => "⇧".into(),
+            "control" => "⌃".into(),
+            "alt" => "⌥".into(),
+            "platform" => "⌘".into(),
+            "function" => "fn".into(),
             key => key.to_uppercase(),
         });
         text
@@ -128,6 +133,14 @@ pub struct ActionContext {
     pub git_busy: bool,
     pub clone_dialog_text: bool,
     pub commit_focus: bool,
+    pub has_project: bool,
+    pub find_sessions: bool,
+    pub find_results_focus: bool,
+    pub find_replace_ready: bool,
+    pub find_replace_selected: bool,
+    pub can_references: bool,
+    pub server_starting: bool,
+    pub multiple_find_tabs: bool,
     pub can_toggle_breakpoint: bool,
     pub breakpoint_at_caret: bool,
     pub can_debug_selected: bool,
@@ -433,6 +446,42 @@ fn git_busy(c: &ActionContext) -> bool {
 
 fn commit_focus(c: &ActionContext) -> bool {
     c.commit_focus
+}
+
+fn find_in_files(c: &ActionContext) -> bool {
+    c.has_project
+}
+
+fn find_session(c: &ActionContext) -> bool {
+    c.find_sessions
+}
+
+fn find_tab(c: &ActionContext) -> bool {
+    find_session(c) || find_results(c)
+}
+
+fn find_results(c: &ActionContext) -> bool {
+    c.find_results_focus
+}
+
+fn find_tabs(c: &ActionContext) -> bool {
+    c.find_results_focus && c.multiple_find_tabs
+}
+
+fn replace_in_files_apply(c: &ActionContext) -> bool {
+    c.find_replace_ready
+}
+
+fn replace_in_files_selected(c: &ActionContext) -> bool {
+    c.find_replace_selected
+}
+
+fn find_usages(c: &ActionContext) -> bool {
+    definition(c) && c.can_references
+}
+
+fn show_usages(c: &ActionContext) -> bool {
+    caret_command(c) && !c.large_file && (c.server_ready && c.can_references || c.server_starting)
 }
 
 fn breakpoint_toggle(c: &ActionContext) -> bool {

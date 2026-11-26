@@ -99,7 +99,8 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 "typeDefinition":{"linkSupport":true},
                 "implementation":{"linkSupport":true},
                 "documentHighlight":{},
-                "documentSymbol":{"hierarchicalDocumentSymbolSupport":true}
+                "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+                "references":{}
             },
             "workspace":{"symbol":{}},
             "window":{"workDoneProgress":true}

@@ -89,7 +89,8 @@ file, as described below.
 
 Use toolkit keystroke spelling: `cmd`, `ctrl`, `alt`, and `shift`, followed by
 the key with hyphens, for example `cmd-shift-p`. A space separates chord strokes.
-There are no chords in the defaults. Entries apply in order over the defaults;
+The defaults have one chord. Press `shift shift` to open Search Everywhere.
+Entries apply in order over the defaults, and
 the last entry for a complete key sequence wins. An additional key for an
 action keeps its original default unless that key is removed with `null`.
 Removing a user entry from the file restores the corresponding default on reload.
@@ -357,6 +358,23 @@ expanded when recent projects are available.
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
 | `Commit` | Commit | `cmd-k` | Built |
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
+| `FindInFiles` | Find in Files… | `shift-cmd-f` | Built |
+| `FindToolWindow` | Find Tool Window | `cmd-3` | Built |
+| `NextOccurrence` | Next Occurrence | Unbound | Built |
+| `PreviousOccurrence` | Previous Occurrence | Unbound | Built |
+| `ExpandAllResults` | Expand All Results | Unbound | Built |
+| `CollapseAllResults` | Collapse All Results | Unbound | Built |
+| `RerunFind` | Rerun Search | Unbound | Built |
+| `CloseFindTab` | Close Search Tab | Unbound | Built |
+| `PinFindTab` | Pin Search Tab | Unbound | Built |
+| `ReplaceInFiles` | Replace in Files… | `shift-cmd-r` | Built |
+| `ReplaceSelectedInFiles` | Replace Selected in Files | Unbound | Built |
+| `ReplaceAllInFiles` | Replace All in Files | Unbound | Built |
+| `FindUsages` | Find Usages | `alt-f7` | Built |
+| `ShowUsages` | Show Usages | `alt-cmd-f7` | Built |
+| `SearchEverywhere` | Search Everywhere… | `shift shift` | Built |
+| `NextFindTab` | Next Find Tab | Unbound | Built |
+| `PreviousFindTab` | Previous Find Tab | Unbound | Built |
 | `ToggleLineBreakpoint` | Toggle Line Breakpoint | `cmd-f8` | Built |
 | `ToggleBreakpointEnabled` | Toggle Breakpoint Enabled | `Unbound` | Built |
 | `DebugSelected` | Debug Configuration | `shift-f9` | Built |
@@ -376,6 +394,8 @@ expanded when recent projects are available.
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
 
 <!-- /actions -->
+
+With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 
@@ -412,6 +432,19 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+## Search bindings
+
+- ⌘⇧F opens Find in Files with the query focused.
+- ⌘⇧R opens Replace in Files with the query focused. Tab moves to the replacement field.
+- ⌘3 shows or hides the Find tool window, including before the first search.
+- The query, file mask, and directory fields take ⌘A, ⌘C, ⌘V, and ⌘Z while they have dock focus.
+- In the Find results context, ⌘= and ⌘- expand and collapse all results. ⌘⌥↓ and ⌘⌥↑ select the next and previous match. Outside Find, these shortcuts keep their editor behavior.
+- With focus in Find, ⌘R reruns the active search and ⌘W closes its tab. These shortcuts shadow Rerun and Close Tab inside the Find dock.
+- ⌥F7 opens Find Usages for the symbol at the caret when the language server supports references.
+- ⌘⌥F7 opens Show Usages at the caret.
+- In Show Usages, ⌘⌥F7 changes scope and ⌥F7 opens the results in Find.
+- Tap Shift twice within one second with no intervening key to open Search Everywhere. In the terminal the gesture has no effect. To remove it, add `{"key":"shift shift","action":null}` to `keymap.json`.
 
 ## Debugger and test bindings
 

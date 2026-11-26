@@ -43,6 +43,51 @@ impl Session {
 }
 
 impl Foundation {
+    pub(crate) fn request_find_tab_menu(
+        &mut self,
+        id: crate::state::find_results::SessionId,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .find_window
+            .window
+            .sessions
+            .iter()
+            .find(|tab| tab.id == id)
+        else {
+            return;
+        };
+        let context = self.action_context();
+        if context.dialog_open || context.popup_open {
+            return;
+        }
+        let mut pin = Row::action(ActionId::PinFindTab, &context, true);
+        pin.label = Some(if tab.pinned { "Unpin" } else { "Pin" }.into());
+        self.commit_composition();
+        self.clear_menu(cx);
+        self.find_window.menu_target = Some(id);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(vec![
+                pin,
+                Row::action(ActionId::CloseFindTab, &context, true),
+            ]),
+            anchor: Rect {
+                x: pointer.x.into(),
+                y: pointer.y.into(),
+                ..Rect::default()
+            },
+            protected: None,
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+            scroll: None,
+        });
+        cx.notify();
+    }
+
     pub fn request_tab_menu(
         &mut self,
         id: crate::state::documents::DocumentId,
@@ -212,6 +257,7 @@ impl Foundation {
         self.menu = None;
         self.menu_target = None;
         self.tab_menu_target = None;
+        self.find_window.menu_target = None;
         self.project_menu_target = false;
         self.run_menu_target = false;
         self.tests.menu_target = None;

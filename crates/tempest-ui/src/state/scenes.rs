@@ -72,6 +72,7 @@ pub enum Step {
     RunDevServer,
     Services,
     Git(GitScene),
+    Search(SearchScene),
     Debug(DebugScene),
     Tests(TestScene),
 }
@@ -109,6 +110,38 @@ pub enum GitScene {
     CommitWindow,
     CommitComposing,
     CommitAmend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchScene {
+    Results,
+    Empty,
+    Searching,
+    Telex,
+    PinnedTabs,
+    Preview,
+    ReplacePreview,
+    ReplaceOutcome,
+    UsagesResults,
+    UsagesEmpty,
+    UsagesPopup,
+    UsagesPopupAnalysing,
+    EverywhereAll,
+    EverywhereClasses,
+    EverywhereText,
+    EverywhereTelex,
+}
+
+impl SearchScene {
+    pub fn is_everywhere(self) -> bool {
+        matches!(
+            self,
+            Self::EverywhereAll
+                | Self::EverywhereClasses
+                | Self::EverywhereText
+                | Self::EverywhereTelex
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1206,6 +1239,132 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
     },
     Scene {
+        name: "find-in-files-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Results)],
+    },
+    Scene {
+        name: "find-in-files-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Empty)],
+    },
+    Scene {
+        name: "find-in-files-searching",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Searching)],
+    },
+    Scene {
+        name: "find-in-files-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Telex)],
+    },
+    Scene {
+        name: "perf-find-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "find-window-pinned-tabs",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::PinnedTabs)],
+    },
+    Scene {
+        name: "find-window-preview",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Preview)],
+    },
+    Scene {
+        name: "replace-in-files-preview",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::ReplacePreview)],
+    },
+    Scene {
+        name: "replace-in-files-outcome",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::ReplaceOutcome)],
+    },
+    Scene {
+        name: "perf-replace-preview",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "find-usages-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesResults)],
+    },
+    Scene {
+        name: "find-usages-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesEmpty)],
+    },
+    Scene {
+        name: "perf-usages",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "usages-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesPopup)],
+    },
+    Scene {
+        name: "usages-popup-analysing",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Search(SearchScene::UsagesPopupAnalysing),
+        ],
+    },
+    Scene {
+        name: "search-everywhere-all",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereAll)],
+    },
+    Scene {
+        name: "search-everywhere-classes",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Search(SearchScene::EverywhereClasses),
+        ],
+    },
+    Scene {
+        name: "search-everywhere-text",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereText)],
+    },
+    Scene {
+        name: "search-everywhere-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereTelex)],
+    },
+    Scene {
+        name: "perf-search-everywhere",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "gutter-breakpoints",
         tree_required: false,
         tooltip_required: false,
@@ -1358,6 +1517,47 @@ pub fn find(name: &str) -> Result<&'static Scene, String> {
 }
 pub fn names() -> Vec<&'static str> {
     SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn search_scenes_are_registered_with_steps() {
+    for (name, kind) in [
+        ("find-in-files-results", SearchScene::Results),
+        ("find-in-files-empty", SearchScene::Empty),
+        ("find-in-files-searching", SearchScene::Searching),
+        ("find-in-files-telex", SearchScene::Telex),
+        ("find-window-pinned-tabs", SearchScene::PinnedTabs),
+        ("find-window-preview", SearchScene::Preview),
+        ("replace-in-files-preview", SearchScene::ReplacePreview),
+        ("replace-in-files-outcome", SearchScene::ReplaceOutcome),
+        ("find-usages-results", SearchScene::UsagesResults),
+        ("find-usages-empty", SearchScene::UsagesEmpty),
+        ("usages-popup", SearchScene::UsagesPopup),
+        ("usages-popup-analysing", SearchScene::UsagesPopupAnalysing),
+        ("search-everywhere-all", SearchScene::EverywhereAll),
+        ("search-everywhere-classes", SearchScene::EverywhereClasses),
+        ("search-everywhere-text", SearchScene::EverywhereText),
+        ("search-everywhere-telex", SearchScene::EverywhereTelex),
+    ] {
+        let scene = find(name).unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_search_scenes_are_registered_with_steps() {
+    assert_eq!(find("perf-find-tree").unwrap().steps, &[Step::ShowShell]);
+    assert_eq!(
+        find("perf-replace-preview").unwrap().steps,
+        &[Step::ShowShell]
+    );
+    assert_eq!(find("perf-usages").unwrap().steps, &[Step::ShowShell]);
+    assert_eq!(
+        find("perf-search-everywhere").unwrap().steps,
+        &[Step::ShowShell]
+    );
 }
 
 #[cfg(test)]

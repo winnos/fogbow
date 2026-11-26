@@ -21,8 +21,10 @@ pub(crate) struct Limits {
     pub preview_bytes: usize,
 }
 
+pub const PROJECT_MATCH_LIMIT: usize = 20_000;
+
 pub(crate) const LIMITS: Limits = Limits {
-    max_matches: 20_000,
+    max_matches: PROJECT_MATCH_LIMIT,
     max_file_bytes: 16 * 1024 * 1024,
     preview_bytes: 256,
 };
@@ -81,9 +83,11 @@ pub struct SearchMatch {
     pub truncated: bool,
     pub replacement: Option<String>,
     pub replacement_truncated: bool,
+    /// Identifies the complete trimmed first line within the current process.
+    pub line_hash: u64,
 }
 
-/// Identifies the raw bytes observed by this process.
+/// Identifies the raw bytes observed by this process or marks a buffer overlay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileFingerprint {
     length: usize,
@@ -91,6 +95,12 @@ pub struct FileFingerprint {
 }
 
 impl FileFingerprint {
+    // The length lies outside the range of any byte slice.
+    const OVERLAY: Self = Self {
+        length: usize::MAX,
+        hash: 0,
+    };
+
     pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
@@ -98,6 +108,11 @@ impl FileFingerprint {
             length: bytes.len(),
             hash: hasher.finish(),
         }
+    }
+
+    /// Compare with fresh raw bytes from a disk file.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        self.length == bytes.len() && self.hash == Self::of(bytes).hash
     }
 }
 
@@ -147,12 +162,37 @@ pub fn search_project(
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_with_limits(request, &LIMITS, cancelled, sink)
+    search_project_with_overlay(request, &|_| None, cancelled, sink)
+}
+
+/// Search visited files, using a buffer snapshot when the overlay provides one.
+/// Walker threads call the overlay and sink concurrently with root-relative paths.
+pub fn search_project_with_overlay(
+    request: &SearchRequest,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_project_within(request, None, overlay, cancelled, sink)
+}
+
+/// Search within a root-relative directory, in addition to the request's masks.
+/// Keep the walk rooted at the project so its ignore rules still apply.
+pub fn search_project_within(
+    request: &SearchRequest,
+    directory: Option<&Path>,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_with_limits(request, &LIMITS, directory, overlay, cancelled, sink)
 }
 
 pub(crate) fn search_with_limits(
     request: &SearchRequest,
     limits: &Limits,
+    directory: Option<&Path>,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
@@ -209,28 +249,32 @@ pub(crate) fn search_with_limits(
                 .path()
                 .strip_prefix(root)
                 .expect("walked path is under root");
+            if directory.is_some_and(|directory| !path.starts_with(directory)) {
+                return WalkState::Continue;
+            }
             // Filter here so an include cannot override an earlier gitignore decision.
             if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
                 return WalkState::Continue;
             }
-            let bytes = match read_source(entry.path(), limits.max_file_bytes) {
-                Ok(bytes) => bytes,
-                Err(skip) => {
-                    match skip {
-                        FileSkip::Unreadable => &skipped_unreadable,
-                        FileSkip::Binary => &skipped_binary,
-                        FileSkip::TooLarge => &skipped_too_large,
+            let (buffer, read_only, fingerprint) = if let Some(buffer) = overlay(path) {
+                (buffer, false, FileFingerprint::OVERLAY)
+            } else {
+                let bytes = match read_source(entry.path(), limits.max_file_bytes) {
+                    Ok(bytes) => bytes,
+                    Err(skip) => {
+                        match skip {
+                            FileSkip::Unreadable => &skipped_unreadable,
+                            FileSkip::Binary => &skipped_binary,
+                            FileSkip::TooLarge => &skipped_too_large,
+                        }
+                        .fetch_add(1, Ordering::Relaxed);
+                        return WalkState::Continue;
                     }
-                    .fetch_add(1, Ordering::Relaxed);
-                    return WalkState::Continue;
-                }
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                let read_only = matches!(text, Cow::Owned(_));
+                (Buffer::new(&text), read_only, FileFingerprint::of(&bytes))
             };
-            let text = String::from_utf8_lossy(&bytes);
-            let read_only = matches!(text, Cow::Owned(_));
-            let buffer = Buffer::new(&text);
-            drop(text);
-            let fingerprint = FileFingerprint::of(&bytes);
-            drop(bytes);
             files_searched.fetch_add(1, Ordering::Relaxed);
 
             let Some(found) = budget.scan(&query, &buffer, &stopped) else {
@@ -244,6 +288,8 @@ pub(crate) fn search_with_limits(
                 capped.store(true, Ordering::Relaxed);
             }
             if granted > 0 {
+                let mut last_line = None;
+                let mut line_hash = 0;
                 sink(FileMatches {
                     path: path.to_owned(),
                     read_only,
@@ -256,7 +302,22 @@ pub(crate) fn search_with_limits(
                             let replacement = template.as_ref().and_then(|template| {
                                 query.replacement_for_match(&buffer, range.clone(), template)
                             });
-                            describe_match(&buffer, range, limits.preview_bytes, replacement)
+                            let line = buffer.byte_to_line(range.start);
+                            if last_line != Some(line) {
+                                last_line = Some(line);
+                                let mut hasher = DefaultHasher::new();
+                                let text = buffer.line(line).expect("matched line").to_string();
+                                hasher.write(text.trim().as_bytes());
+                                line_hash = hasher.finish();
+                            }
+                            describe_match(
+                                &buffer,
+                                range,
+                                limits.preview_bytes,
+                                replacement,
+                                line,
+                                line_hash,
+                            )
                         })
                         .collect(),
                 });
@@ -337,8 +398,9 @@ fn describe_match(
     range: Range<usize>,
     limit: usize,
     mut replacement: Option<String>,
+    line: usize,
+    line_hash: u64,
 ) -> SearchMatch {
-    let line = buffer.byte_to_line(range.start);
     let line_start = buffer.line_to_byte(line);
     let column = range.start - line_start;
     let line_end = buffer.line_to_byte(line + 1) - usize::from(line + 1 < buffer.line_count());
@@ -383,6 +445,7 @@ fn describe_match(
         truncated,
         replacement,
         replacement_truncated,
+        line_hash,
     }
 }
 
@@ -439,11 +502,17 @@ mod tests {
                 replace_with: None,
             };
             let delivered = AtomicUsize::new(0);
-            let summary =
-                search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
+            let summary = search_with_limits(
+                &request,
+                &limits,
+                None,
+                &|_| None,
+                &AtomicBool::new(false),
+                &|event| {
                     delivered.fetch_add(event.matches.len(), Ordering::Relaxed);
-                })
-                .unwrap();
+                },
+            )
+            .unwrap();
             assert_eq!(delivered.into_inner(), files.min(10));
             assert_eq!(summary.matches, files.min(10));
             assert_eq!(
@@ -488,9 +557,16 @@ mod tests {
             max_file_bytes: 6,
             ..LIMITS
         };
-        let summary = search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
-            assert_eq!(event.path, Path::new("small.txt"));
-        })
+        let summary = search_with_limits(
+            &request,
+            &limits,
+            None,
+            &|_| None,
+            &AtomicBool::new(false),
+            &|event| {
+                assert_eq!(event.path, Path::new("small.txt"));
+            },
+        )
         .unwrap();
         assert_eq!(summary.skipped_too_large, 1);
         assert_eq!(summary.files_searched, 1);

@@ -54,6 +54,47 @@ pub fn start(
             Step::Git(kind) => Some(*kind),
             _ => None,
         });
+        let git_view_scene = matches!(git_scene, Some(
+            tempest_ui::state::scenes::GitScene::DiffSideBySide
+                | tempest_ui::state::scenes::GitScene::DiffUnified
+                | tempest_ui::state::scenes::GitScene::MergeView
+                | tempest_ui::state::scenes::GitScene::MergeResolved
+                | tempest_ui::state::scenes::GitScene::BranchesPopup
+                | tempest_ui::state::scenes::GitScene::BranchActions
+                | tempest_ui::state::scenes::GitScene::BranchNew
+                | tempest_ui::state::scenes::GitScene::WidgetOff
+                | tempest_ui::state::scenes::GitScene::SyncProgress
+                | tempest_ui::state::scenes::GitScene::SyncError
+                | tempest_ui::state::scenes::GitScene::CloneDialog
+                | tempest_ui::state::scenes::GitScene::CloneProgress
+                | tempest_ui::state::scenes::GitScene::CloneInvalid
+                | tempest_ui::state::scenes::GitScene::CommitWindow
+                | tempest_ui::state::scenes::GitScene::CommitComposing
+                | tempest_ui::state::scenes::GitScene::CommitAmend
+        ));
+        let git_fixture = if let Some(kind) = git_scene {
+            let directory = trust_directory.clone();
+            Some(executor.spawn(async move { crate::git_fixture::build(kind, &directory) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Git fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut git_arranged = false;
+        let mut git_ready_frame = None;
+        let search_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Search(kind) => Some(*kind),
+            _ => None,
+        });
+        let search_fixture = search_scene.map(|kind| {
+            crate::search_fixture::build(&trust_directory, kind).unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: search fixture: {error}");
+                std::process::exit(1);
+            })
+        });
+        let mut search_arranged = false;
+        let mut search_ready_frame = None;
         let debug_scene = scene.steps.iter().find_map(|step| match step {
             Step::Debug(kind) => Some(*kind),
             _ => None,
@@ -100,35 +141,6 @@ pub fn start(
                 std::process::exit(1);
             }
         }
-        let git_view_scene = matches!(git_scene, Some(
-            tempest_ui::state::scenes::GitScene::DiffSideBySide
-                | tempest_ui::state::scenes::GitScene::DiffUnified
-                | tempest_ui::state::scenes::GitScene::MergeView
-                | tempest_ui::state::scenes::GitScene::MergeResolved
-                | tempest_ui::state::scenes::GitScene::BranchesPopup
-                | tempest_ui::state::scenes::GitScene::BranchActions
-                | tempest_ui::state::scenes::GitScene::BranchNew
-                | tempest_ui::state::scenes::GitScene::WidgetOff
-                | tempest_ui::state::scenes::GitScene::SyncProgress
-                | tempest_ui::state::scenes::GitScene::SyncError
-                | tempest_ui::state::scenes::GitScene::CloneDialog
-                | tempest_ui::state::scenes::GitScene::CloneProgress
-                | tempest_ui::state::scenes::GitScene::CloneInvalid
-                | tempest_ui::state::scenes::GitScene::CommitWindow
-                | tempest_ui::state::scenes::GitScene::CommitComposing
-                | tempest_ui::state::scenes::GitScene::CommitAmend
-        ));
-        let git_fixture = if let Some(kind) = git_scene {
-            let directory = trust_directory.clone();
-            Some(executor.spawn(async move { crate::git_fixture::build(kind, &directory) }).await.unwrap_or_else(|error| {
-                eprintln!("tempest-scene-failed: Git fixture: {error}");
-                std::process::exit(1);
-            }))
-        } else {
-            None
-        };
-        let mut git_arranged = false;
-        let mut git_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -330,6 +342,32 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let search_ready = search_scene.zip(search_fixture.as_ref()).is_none_or(|(kind, fixture)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !search_arranged {
+                        view.arrange_search_scene(kind, fixture, &trust_directory, window, cx);
+                        search_arranged = true;
+                    }
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
+                    view.advance_search_scene(kind, window, cx);
+                    view.search_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    search_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *search_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let debug_ready = debug_scene.zip(debug_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -354,6 +392,7 @@ pub fn start(
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
+            let arranged = arranged && search_ready;
             let arranged = arranged && debug_ready;
             let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
                 if !foreground || !steps_arranged {
@@ -515,6 +554,7 @@ fn arrange(
             Step::ShowSpecimen => view.show_specimen(cx),
             Step::Fold(_) => {}
             Step::Git(_) => {}
+            Step::Search(_) => {}
             Step::Debug(_) => {}
             Step::Tests(_) => {}
         }

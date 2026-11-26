@@ -599,6 +599,67 @@ impl Theme {
             add(name, ink, "surface.chrome", self.color.surface_chrome, 3.);
             add(name, ink, "fill.selected", self.color.fill_selected, 3.);
         }
+        for (background, fill) in [
+            ("surface.chrome", self.color.surface_chrome),
+            ("fill.selected-inactive", self.color.fill_selected_inactive),
+            ("fill.hover", self.color.fill_hover),
+        ] {
+            add(
+                "picker.match",
+                self.color.picker_match,
+                background,
+                fill,
+                4.5,
+            );
+        }
+        for (name, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.deleted", self.color.git_deleted),
+        ] {
+            add(
+                name,
+                ink,
+                "fill.selected-inactive",
+                self.color.fill_selected_inactive,
+                3.,
+            );
+            add(name, ink, "fill.hover", self.color.fill_hover, 3.);
+        }
+        for (name, ink) in [
+            ("usage.read", self.color.usage_read),
+            ("usage.write", self.color.usage_write),
+            ("usage.import", self.color.usage_import),
+        ] {
+            for (background, fill) in [
+                ("surface.chrome", self.color.surface_chrome),
+                ("fill.selected", self.color.fill_selected),
+                ("fill.selected-inactive", self.color.fill_selected_inactive),
+                ("fill.hover", self.color.fill_hover),
+                ("surface.overlay", self.color.surface_overlay),
+            ] {
+                add(name, ink, background, fill, 3.);
+            }
+        }
+        for (name, ink) in [
+            ("text.primary", self.color.text_primary),
+            ("text.secondary", self.color.text_secondary),
+            ("text.muted", self.color.text_muted),
+            ("picker.match", self.color.picker_match),
+        ] {
+            add(
+                name,
+                ink,
+                "surface.overlay",
+                self.color.surface_overlay,
+                4.5,
+            );
+        }
+        for (background, fill) in [
+            ("fill.active", self.color.fill_active),
+            ("fill.selected", self.color.fill_selected),
+        ] {
+            add("accent.fg", self.color.accent_fg, background, fill, 3.);
+        }
         for (name, ink) in [
             ("breakpoint.enabled", self.color.breakpoint_enabled),
             ("breakpoint.unverified", self.color.breakpoint_unverified),

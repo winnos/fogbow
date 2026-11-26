@@ -61,6 +61,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-completion"
                 || scene == "perf-fold"
                 || scene == "perf-git"
+                || scene == "perf-find-tree"
+                || scene == "perf-replace-preview"
+                || scene == "perf-usages"
+                || scene == "perf-search-everywhere"
             {
                 let path = if matches!(
                     scene,
@@ -72,6 +76,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-completion"
                         | "perf-fold"
                         | "perf-git"
+                        | "perf-find-tree"
+                        | "perf-replace-preview"
+                        | "perf-usages"
+                        | "perf-search-everywhere"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -125,6 +133,22 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-git" {
                     run_git(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-find-tree" {
+                    run_find_tree(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-replace-preview" {
+                    run_replace_preview(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-usages" {
+                    run_usages(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-search-everywhere" {
+                    run_search_everywhere(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3088,6 +3112,355 @@ fn scroll_git_diff(
         scroll_git_diff(window, view, mode, (step + 1) % 600);
         window.refresh();
     });
+}
+
+async fn prepare_find_tree(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    open: Box<dyn gpui::Action>,
+) {
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(open, cx);
+    })
+    .expect("Find dock window");
+    let type_key = |window: &mut Window, cx: &mut App, key: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+    };
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_find_tree_field_ready(),
+        "the laid-out Find query field",
+    )
+    .await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.prepare_perf_find_tree(cx))
+            .expect("empty Find tree with a conformance test mask");
+        for key in ["f", "u", "n", "c", "t", "i", "o"] {
+            type_key(window, cx, key);
+        }
+        view.read(cx)
+            .begin_perf_find_tree()
+            .expect("Find dock query");
+        type_key(window, cx, "n");
+    })
+    .expect("Find tree final query key");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(15),
+        |view| view.perf_find_tree_ready(),
+        "a submitted Find tree with at least 5000 matches in 300 files",
+    )
+    .await;
+}
+
+async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::FindTreeOperation::{Collapse, Expand, PageDown};
+
+    prepare_find_tree(view, cx, Box::new(tempest_ui::actions::FindInFiles)).await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx);
+    })
+    .expect("Find tree focus");
+    let operations = [(Collapse, "cmd--"), (Expand, "cmd-=")]
+        .into_iter()
+        .chain(std::iter::repeat_n((PageDown, "pagedown"), 50))
+        .chain([(Collapse, "cmd--"), (Expand, "cmd-=")]);
+    for (op, stroke) in operations {
+        // Await a new sample because the on-next-frame callback is itself asynchronous.
+        let before = measurement::record(|m| {
+            let search = m.search.as_ref().unwrap();
+            search.scroll_ms.len() + search.expand_all_ms.len() + search.collapse_all_ms.len()
+        })
+        .unwrap();
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                assert!(owner.read(cx).start_perf_find_tree_operation(op));
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            });
+            window.refresh();
+        })
+        .expect("Find tree operation frame");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| {
+                    m.search.as_ref().is_some_and(|search| {
+                        search.operation_done()
+                            && search.scroll_ms.len()
+                                + search.expand_all_ms.len()
+                                + search.collapse_all_ms.len()
+                                > before
+                    })
+                })
+                .unwrap_or(false)
+            },
+            "a submitted Find tree operation",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_find_tree()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("Find tree shutdown");
+}
+
+async fn run_replace_preview(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    prepare_find_tree(view, cx, Box::new(tempest_ui::actions::ReplaceInFiles)).await;
+    let key = |window: &mut Window, cx: &mut App, key: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+    };
+    cx.update(|window, cx| {
+        require_foreground(window);
+        key(window, cx, "tab");
+    })
+    .expect("replacement field focus");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_find_tree_field_ready() && view.perf_replace_preview_epoch().is_some(),
+        "the laid-out replacement field",
+    )
+    .await;
+
+    for cycle in 0..4 {
+        for (index, stroke) in ["a", "l", "p", "h", "a"].into_iter().enumerate() {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    assert!(owner.read(cx).start_perf_replace_preview_keystroke());
+                    key(window, cx, stroke);
+                });
+                window.refresh();
+            })
+            .expect("replacement preview input frame");
+            let samples = cycle * 5 + index + 1;
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(15),
+                |_| {
+                    measurement::record(|m| {
+                        m.search.as_ref().unwrap().replace_preview_ms.len() == samples
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted replacement preview frame",
+            )
+            .await;
+        }
+        let before = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let before = view.read(cx).perf_replace_preview_epoch().unwrap();
+                key(window, cx, "cmd-a");
+                key(window, cx, "backspace");
+                before
+            })
+            .expect("clear replacement field");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |view| {
+                view.perf_replace_preview_epoch()
+                    .is_some_and(|epoch| epoch > before)
+            },
+            "the refreshed deletion preview",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_replace_preview()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("replacement preview shutdown");
+}
+
+async fn run_usages(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+    let text = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned TypeScript checker")
+        .replace("\r\n", "\n");
+    let byte = text
+        .find("function getTypeOfSymbol(symbol: Symbol)")
+        .expect("pinned Find Usages symbol")
+        + "function ".len();
+
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(60),
+        Foundation::language_server_settled,
+        "TypeScript server readiness for Find Usages",
+    )
+    .await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(byte, false, false, cx);
+            assert!(matches!(
+                view.arrange_language_hover(measurement::HoverProbe::Server, window, cx),
+                measurement::HoverArrangement::Ready
+            ));
+        });
+    })
+    .expect("warm TypeScript with one hover request");
+    let warm = wait_for_language(
+        view,
+        cx,
+        (Instant::now() + Duration::from_secs(12)).into(),
+        |_| measurement::record(|m| m.hover_show_ms.is_some()).unwrap_or(false),
+        "the warm-up hover answer",
+    )
+    .await
+    .is_ok();
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.read(cx)
+            .begin_perf_usages()
+            .expect("Find Usages measurement");
+        if warm {
+            window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            if !window.is_action_available(&tempest_ui::actions::FindUsages, cx) {
+                fail("the Find Usages action");
+            }
+            window.dispatch_keystroke(gpui::Keystroke::parse("alt-f7").unwrap(), cx);
+        } else {
+            measurement::record(|m| {
+                m.search.as_mut().unwrap().usages_timeout = Some("warm-up hover timed out");
+            });
+            measurement::collect(cx);
+            cx.quit();
+        }
+    })
+    .expect("Find Usages input");
+    if !warm {
+        return;
+    }
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(15),
+        Foundation::perf_usages_finished,
+        "a submitted Find Usages tree",
+    )
+    .await;
+    cx.update(|_, cx| {
+        view.read(cx)
+            .finish_perf_usages()
+            .unwrap_or_else(|error| fail(&error));
+        measurement::collect(cx);
+        cx.quit();
+    })
+    .expect("Find Usages shutdown");
+}
+
+async fn run_search_everywhere(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::{actions::SearchEverywhere, state::search_everywhere::Tab};
+    const STROKES: [&str; 6] = ["c", "h", "e", "c", "k", "e"];
+    let key = |window: &mut Window, cx: &mut App, stroke: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+    };
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.read(cx)
+            .begin_perf_search_everywhere()
+            .expect("Search Everywhere measurement");
+        window.dispatch_action(Box::new(SearchEverywhere), cx);
+    })
+    .expect("Search Everywhere window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |_| {
+            measurement::record(|m| m.search.as_ref().unwrap().everywhere_open_ms.is_some())
+                .unwrap_or(false)
+        },
+        "the submitted Search Everywhere popup",
+    )
+    .await;
+
+    for round in 0..3 {
+        for (tab, switch) in [(Tab::Files, "tab"), (Tab::All, "shift-tab")] {
+            cx.update(|window, cx| {
+                require_foreground(window);
+                for stroke in ["cmd-a", "backspace", switch, switch] {
+                    key(window, cx, stroke);
+                }
+            })
+            .expect("clear Search Everywhere and switch tabs");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(15),
+                |view| view.perf_search_everywhere_empty(tab),
+                "an empty query in the selected Search Everywhere tab",
+            )
+            .await;
+            for (index, stroke) in STROKES.into_iter().enumerate() {
+                let owner = view.clone();
+                cx.update(|window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        require_foreground(window);
+                        assert!(owner.read(cx).start_perf_search_everywhere_key(tab));
+                        key(window, cx, stroke);
+                    });
+                    window.refresh();
+                })
+                .expect("Search Everywhere input frame");
+                let expected = round * STROKES.len() + index + 1;
+                language_wait(
+                    view,
+                    cx,
+                    Instant::now() + Duration::from_secs(15),
+                    |_| {
+                        measurement::record(|m| {
+                            let search = m.search.as_ref().unwrap();
+                            let samples = if tab == Tab::All {
+                                &search.everywhere_all_ms
+                            } else {
+                                &search.everywhere_files_ms
+                            };
+                            samples.len() == expected
+                        })
+                        .unwrap_or(false)
+                    },
+                    "the submitted Search Everywhere results for the keystroke",
+                )
+                .await;
+            }
+        }
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_search_everywhere()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("Search Everywhere shutdown");
 }
 
 type InMemoryWorkload = for<'a> fn(
