@@ -846,3 +846,42 @@ fn rerun_while_running_kills_the_old_runner_and_tracks_only_the_new_one(cx: &mut
     cx.quit();
     assert!(!new.alive());
 }
+
+#[gpui::test]
+fn the_debug_gutter_scene_opens_the_menu_once_and_reaches_readiness(cx: &mut TestAppContext) {
+    use crate::{
+        state::scenes::TestScene,
+        test_scenes::{GUTTER_FILE, GUTTER_SOURCE, prepare_test_debug_menu_fixture},
+    };
+
+    let fixture = Fixture::new(cx, false);
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, cx| view.answer_folder_trust(false, cx));
+    prepare_test_debug_menu_fixture(&fixture.next).unwrap();
+    fs::write(fixture.next.join(GUTTER_FILE), GUTTER_SOURCE).unwrap();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let initial_generation = owner.read_with(&visual, |view, _| view.menu_generation);
+    let kind = TestScene::GutterMenuDebug;
+    for _ in 0..8 {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                if !view.test_scene_ready(kind) {
+                    view.arrange_test_scene(kind, &fixture.next, window, cx);
+                }
+            });
+        });
+        visual.run_until_parked();
+        crate::run_lane_tests::paint(&mut visual);
+    }
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.menu_generation - initial_generation,
+            1,
+            "the polling scene repeatedly reopened and repainted the menu"
+        );
+        assert!(
+            view.test_scene_ready(kind),
+            "the Debug row never became ready"
+        );
+    });
+}

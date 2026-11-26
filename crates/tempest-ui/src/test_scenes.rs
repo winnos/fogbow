@@ -80,16 +80,18 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let requires_trust = matches!(
+            kind,
+            TestScene::WindowFailedOutput | TestScene::GutterMenuDebug
+        );
         if self.project_root.as_deref() != Some(root) {
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
-            if kind == TestScene::WindowFailedOutput
-                && let Some(directory) = self.config_directory.clone()
-            {
+            if requires_trust && let Some(directory) = self.config_directory.clone() {
                 self.begin_folder_trust(directory, cx);
             }
         }
-        if kind == TestScene::WindowFailedOutput && self.trust_dialog_visible() {
+        if requires_trust && self.trust_dialog_visible() {
             self.answer_folder_trust(true, cx);
         }
         if kind == TestScene::SubjectChooser {
@@ -177,7 +179,7 @@ impl Foundation {
                 state.apply(
                     epoch,
                     &TestEvent::Started {
-                        file: path,
+                        file: path.clone(),
                         names: vec!["saves the receipt".into()],
                     },
                 );
@@ -185,6 +187,9 @@ impl Foundation {
             cx.notify();
         }
         if matches!(kind, TestScene::GutterMenu | TestScene::GutterMenuDebug)
+            && self.menu.is_none()
+            && (kind != TestScene::GutterMenuDebug
+                || self.test_debug_disabled_reason(&path, None).is_none())
             && let Some(anchor) = self.test_gutter_menu_anchor(window, cx)
         {
             self.open_test_run_menu(0, anchor, None, cx);
