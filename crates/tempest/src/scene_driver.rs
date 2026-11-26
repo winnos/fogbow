@@ -1234,7 +1234,9 @@ mod tests {
         let (_temporary, root) = test_gutter_fixture().unwrap();
         test_subject_fixture(&root).unwrap();
         assert_eq!(
-            counterparts(&root.join(SUBJECT_FILE), std::path::Path::is_file),
+            counterparts(&root, &root.join(SUBJECT_FILE), |candidate| {
+                candidate.canonicalize().ok().filter(|path| path.is_file())
+            }),
             [root.join(RESULTS_FILE), root.join(SUBJECT_SPEC_FILE)]
         );
     }
