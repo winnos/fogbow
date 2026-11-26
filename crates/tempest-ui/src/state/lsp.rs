@@ -62,7 +62,7 @@ pub struct UsageTarget {
     pub encoding: Encoding,
 }
 
-pub const USAGE_LIMIT: usize = 20_000;
+pub use tempest_lsp::references::REFERENCE_LIMIT as USAGE_LIMIT;
 pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
@@ -1087,8 +1087,9 @@ async fn request_at_version(
             let locations =
                 tempest_lsp::references::request(connection, uri, position(byte)).await?;
             let answered = std::time::Instant::now();
+            let capped = locations.len() > USAGE_LIMIT;
             let mut keys = HashMap::new();
-            let mut targets = locations
+            let targets = locations
                 .into_iter()
                 .filter_map(|target| {
                     let key = keys
@@ -1100,10 +1101,8 @@ async fn request_at_version(
                         encoding,
                     })
                 })
-                .take(USAGE_LIMIT + 1)
-                .collect::<Vec<_>>();
-            let capped = targets.len() > USAGE_LIMIT;
-            targets.truncate(USAGE_LIMIT);
+                .take(USAGE_LIMIT)
+                .collect();
             Answer::References {
                 targets,
                 capped,

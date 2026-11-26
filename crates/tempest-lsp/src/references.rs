@@ -6,6 +6,9 @@ use crate::{
     sync::Position,
 };
 use serde_json::json;
+use std::collections::HashSet;
+
+pub const REFERENCE_LIMIT: usize = 20_000;
 
 pub async fn request(
     connection: Connection,
@@ -28,13 +31,17 @@ pub async fn request(
             )
             .await?,
     )?;
-    let mut unique = Vec::with_capacity(locations.len());
-    for location in locations {
-        if !unique.contains(&location) {
-            unique.push(location);
-        }
-    }
-    Ok(unique)
+    Ok(bounded_unique(locations.iter()))
+}
+
+fn bounded_unique<'a>(locations: impl Iterator<Item = &'a Location>) -> Vec<Location> {
+    let mut seen = HashSet::new();
+    locations
+        .filter(|location| seen.insert(*location))
+        // Keep one extra distinct location so the caller can flag truncation.
+        .take(REFERENCE_LIMIT + 1)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -116,6 +123,39 @@ mod tests {
                 serde_json::from_value::<Vec<Location>>(json!([b, a, c])).unwrap()
             );
         });
+    }
+
+    #[test]
+    fn a_large_duplicate_answer_keeps_only_the_bounded_prefix_of_unique_locations() {
+        run(async {
+            let response = (0..25_000)
+                .flat_map(|line| {
+                    let location = json!({"uri":"file:///a.ts","range":range(line)});
+                    [location.clone(), location]
+                })
+                .collect::<Vec<_>>();
+            let actual = answer(json!(response)).await.unwrap();
+            // The caller uses the extra distinct location to detect truncation.
+            assert_eq!(actual.len(), REFERENCE_LIMIT + 1);
+            for (column, location) in actual.iter().enumerate() {
+                assert_eq!(location.range.start.character, column);
+            }
+        });
+    }
+
+    #[test]
+    fn deduplication_stops_examining_locations_once_the_limit_is_known() {
+        let locations = (0..25_000)
+            .map(|column| Location {
+                uri: URI.into(),
+                range: serde_json::from_value(range(column)).unwrap(),
+            })
+            .collect::<Vec<_>>();
+        let mut visited = 0;
+        let candidates = locations.iter().flat_map(|location| [location, location]);
+        let actual = bounded_unique(candidates.inspect(|_| visited += 1));
+        assert_eq!(actual.len(), REFERENCE_LIMIT + 1);
+        assert_eq!(visited, 2 * REFERENCE_LIMIT + 1);
     }
 
     #[test]
