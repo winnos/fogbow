@@ -67,18 +67,27 @@ pub fn counterparts(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf>
                 found.push(candidate);
             }
         } else {
+            let sibling_names = [
+                format!("{stem}.test.{extension}"),
+                format!("{stem}.spec.{extension}"),
+            ];
             found.extend(
-                [
-                    parent.join(format!("{stem}.test.{extension}")),
-                    parent.join(format!("{stem}.spec.{extension}")),
-                    parent.join("__tests__").join(format!("{stem}.{extension}")),
-                    parent
-                        .join("__tests__")
-                        .join(format!("{stem}.test.{extension}")),
-                ]
-                .into_iter()
-                .filter(|candidate| exists(candidate)),
+                sibling_names
+                    .iter()
+                    .map(|name| parent.join(name))
+                    .filter(|candidate| exists(candidate)),
             );
+            let plain_name = format!("{stem}.{extension}");
+            for ancestor in parent.ancestors() {
+                let relative = parent.strip_prefix(ancestor).expect("ancestor of parent");
+                let directory = ancestor.join("__tests__").join(relative);
+                found.extend(
+                    std::iter::once(&plain_name)
+                        .chain(&sibling_names)
+                        .map(|name| directory.join(name))
+                        .filter(|candidate| exists(candidate)),
+                );
+            }
         }
     }
     found
@@ -135,6 +144,18 @@ mod tests {
             matches("src/math.js", &expected),
             expected.map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn nested_tests_and_subjects_find_each_other_through_ancestor_tests_directories() {
+        let subject = "src/nested/deep/math.ts";
+        for test in [
+            "src/__tests__/nested/deep/math.spec.ts",
+            "src/nested/__tests__/deep/math.test.ts",
+        ] {
+            assert_eq!(matches(test, &[subject]), [PathBuf::from(subject)]);
+            assert_eq!(matches(subject, &[test]), [PathBuf::from(test)]);
+        }
     }
 
     #[test]
