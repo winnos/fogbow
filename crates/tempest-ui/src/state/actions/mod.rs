@@ -131,6 +131,8 @@ pub struct ActionContext {
     pub has_project: bool,
     pub find_sessions: bool,
     pub find_results_focus: bool,
+    pub find_replace_ready: bool,
+    pub find_replace_selected: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -441,4 +443,12 @@ fn find_tab(c: &ActionContext) -> bool {
 
 fn find_results(c: &ActionContext) -> bool {
     c.find_results_focus
+}
+
+fn replace_in_files_apply(c: &ActionContext) -> bool {
+    c.find_replace_ready
+}
+
+fn replace_in_files_selected(c: &ActionContext) -> bool {
+    c.find_replace_selected
 }

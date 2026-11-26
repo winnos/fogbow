@@ -119,6 +119,7 @@ pub enum SearchScene {
     PinnedTabs,
     Preview,
     ReplacePreview,
+    ReplaceOutcome,
 }
 
 #[derive(Debug)]
@@ -1234,6 +1235,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Search(SearchScene::ReplacePreview)],
     },
+    Scene {
+        name: "replace-in-files-outcome",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::ReplaceOutcome)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1445,6 +1452,7 @@ fn search_scenes_are_registered_with_steps() {
         ("find-window-pinned-tabs", SearchScene::PinnedTabs),
         ("find-window-preview", SearchScene::Preview),
         ("replace-in-files-preview", SearchScene::ReplacePreview),
+        ("replace-in-files-outcome", SearchScene::ReplaceOutcome),
     ] {
         let scene = find(name).unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);

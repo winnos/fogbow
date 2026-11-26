@@ -27,6 +27,9 @@ impl Foundation {
         if kind != SearchScene::Searching {
             self.open_document(fixture.join("src/router.ts"), cx);
         }
+        if kind == SearchScene::ReplaceOutcome {
+            self.open_document(fixture.join("src/cache.ts"), cx);
+        }
         // Start after the trust prompt has closed and the document is ready.
         self.find_window_scene_started = false;
     }
@@ -48,8 +51,12 @@ impl Foundation {
                 SearchScene::Telex => "",
                 SearchScene::PinnedTabs => "session",
                 SearchScene::Preview => "sessionKey",
-                SearchScene::ReplacePreview => "session(Cache|Key)",
+                SearchScene::ReplacePreview | SearchScene::ReplaceOutcome => "session(Cache|Key)",
             };
+            let replacing = matches!(
+                kind,
+                SearchScene::ReplacePreview | SearchScene::ReplaceOutcome
+            );
             self.begin_text_find(
                 TextQuery {
                     pattern: pattern.into(),
@@ -59,10 +66,10 @@ impl Foundation {
                         String::new()
                     },
                     options: SearchOptions {
-                        regex: kind == SearchScene::ReplacePreview,
+                        regex: replacing,
                         ..SearchOptions::default()
                     },
-                    replace: (kind == SearchScene::ReplacePreview).then(|| "project$1".into()),
+                    replace: replacing.then(|| "project$1".into()),
                     ..TextQuery::default()
                 },
                 window,
@@ -144,6 +151,37 @@ impl Foundation {
             self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
             self.select_find_row(1, cx);
         }
+        if kind == SearchScene::ReplaceOutcome
+            && let Some(session) = self.find_window.window.active()
+            && matches!(session.run.status, Status::Done(_))
+            && session.replace_outcome.is_none()
+            && self.find_window.replace.running.is_none()
+            && self.find_window.replace.confirmation.is_none()
+        {
+            let doc = self
+                .documents
+                .tabs
+                .iter_mut()
+                .find(|doc| doc.path.ends_with("src/cache.ts"))
+                .unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            let change = tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(
+                    end..end,
+                    "// Edited since preview\n",
+                )],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            );
+            doc.apply(
+                &change,
+                tempest_text::EditKind::Isolated,
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+            self.request_find_replace(true, window, cx);
+            self.confirm_find_replace(window, cx);
+        }
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
@@ -170,6 +208,11 @@ impl Foundation {
                 .source
                 .as_ref()
                 .is_some_and(Result::is_ok),
+            SearchScene::ReplaceOutcome => {
+                session.replace_outcome.as_ref().is_some_and(|outcome| {
+                    outcome.files == 2 && outcome.stale == 1 && outcome.save_all
+                })
+            }
         }
     }
 

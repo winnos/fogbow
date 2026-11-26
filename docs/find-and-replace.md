@@ -173,3 +173,17 @@ In Regex mode, [replacement text](#replacement-text) supports numbered and
 named groups and case operators. Use a mask such as `*.ts,!*.spec.ts` to include
 TypeScript files and skip test files. Select a match or file row and press
 Backspace or Delete to toggle its exclusion.
+
+Select an occurrence or file row and choose **Replace** to apply the included
+matches in that selection. **Replace All** applies all included preview matches.
+Open files stay unsaved, including files with existing unsaved edits. One Undo
+in each affected editor tab reverts that file's replacements. **Save All** is
+available afterward.
+
+If any affected files are closed, the Find window asks for confirmation in the
+replacement row. The warning gives the number of closed files whose changes
+cannot be undone in Tempest. Each closed file receives one atomic write after
+Tempest records its previous bytes in [local history](local-history.md). Files
+above the history store's 8 MiB limit, or whose revision could not be recorded,
+are skipped. The outcome also reports read-only files and files that changed
+since the preview. Rerun the search to refresh stale matches.

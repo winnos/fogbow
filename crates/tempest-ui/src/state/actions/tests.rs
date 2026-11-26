@@ -817,6 +817,17 @@ fn enabled_rule_table() {
                 ])
                 .collect(),
         ),
+        (
+            ActionContext {
+                find_replace_ready: true,
+                find_replace_selected: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ReplaceSelectedInFiles, ReplaceAllInFiles])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -870,6 +881,8 @@ fn enabled_rule_table() {
             CloseFindTab,
             PinFindTab,
             ReplaceInFiles,
+            ReplaceSelectedInFiles,
+            ReplaceAllInFiles,
         ]))
         .copied()
         .collect()
@@ -1129,6 +1142,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CloseFindTab,
         PinFindTab,
         ReplaceInFiles,
+        ReplaceSelectedInFiles,
+        ReplaceAllInFiles,
     ]
     .into_iter()
     .collect();

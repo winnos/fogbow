@@ -170,5 +170,6 @@ mod commit_panel;
 mod commit_panel_tests;
 
 mod find_preview;
+mod find_replace;
 mod find_window;
 mod search_scenes;

@@ -254,3 +254,470 @@ fn the_candidate_window_sits_under_the_replace_field(cx: &mut TestAppContext) {
         assert!(candidate.size.width > gpui::Pixels::ZERO);
     });
 }
+
+use crate::state::{documents::DocumentEdit, find_results::ReplaceOutcome};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use tempest_history::{HistoryStore, Retention};
+use tempest_text::{Change, EditKind, Transaction};
+
+impl Workbench {
+    fn with_history(&mut self) -> HistoryStore {
+        let path = self.root.path().join(".support");
+        self.update(|view, _, _| view.begin_git_trust(path.clone()));
+        HistoryStore::open(&path, Retention::default()).unwrap()
+    }
+
+    fn select_replace_row(&mut self, row: usize) {
+        self.update(|view, window, cx| {
+            view.focus_find_window(Focus::Tree, window, cx);
+            view.select_find_row(row, cx);
+        });
+    }
+
+    fn confirm_replace(&mut self) {
+        assert!(
+            self.visual
+                .debug_bounds("find-replace-confirmation")
+                .is_some()
+        );
+        self.click("find-confirm-replace");
+    }
+
+    fn replaced(&mut self) {
+        self.until(|view| {
+            view.find_window.replace.running.is_none()
+                && view
+                    .find_window
+                    .window
+                    .active()
+                    .unwrap()
+                    .replace_outcome
+                    .is_some()
+        });
+    }
+
+    fn outcome<R>(&self, read: impl FnOnce(&ReplaceOutcome) -> R) -> R {
+        self.read(|view, _| {
+            read(
+                view.find_window
+                    .window
+                    .active()
+                    .unwrap()
+                    .replace_outcome
+                    .as_ref()
+                    .unwrap(),
+            )
+        })
+    }
+
+    fn disk(&self, path: &str) -> String {
+        fs::read_to_string(self.root.path().join(path)).unwrap()
+    }
+
+    fn buffer(&self, path: &str) -> (String, bool) {
+        let absolute = self.root.path().join(path).canonicalize().unwrap();
+        self.read(|view, _| {
+            let doc = view
+                .documents
+                .tabs
+                .iter()
+                .find(|doc| doc.matches_file_path(&absolute))
+                .unwrap();
+            (doc.buffer.as_ref().unwrap().serialize(), doc.dirty)
+        })
+    }
+
+    fn append_unsaved(&mut self, path: &str, text: &str) {
+        let absolute = self.root.path().join(path).canonicalize().unwrap();
+        self.update(|view, _, cx| {
+            let doc = view
+                .documents
+                .tabs
+                .iter_mut()
+                .find(|doc| doc.matches_file_path(&absolute))
+                .unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            let transaction = Transaction::new(
+                vec![Change::new(end..end, text)],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            );
+            doc.apply(&transaction, EditKind::Isolated, Duration::ZERO)
+                .unwrap();
+            cx.notify();
+        });
+    }
+
+    fn replay(&mut self, path: &str, edit: DocumentEdit<'_>) {
+        let absolute = self.root.path().join(path).canonicalize().unwrap();
+        self.update(|view, _, cx| {
+            let doc = view
+                .documents
+                .tabs
+                .iter_mut()
+                .find(|doc| doc.matches_file_path(&absolute))
+                .unwrap();
+            doc.apply(edit, EditKind::Isolated, Duration::ZERO).unwrap();
+            cx.notify();
+        });
+    }
+}
+
+#[gpui::test]
+fn replacing_two_occurrences_of_an_open_file_one_after_the_other_applies_both(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit hit")]);
+    work.open_file("a.ts");
+    work.replace_search("hit", "replacement", false, "");
+    work.select_replace_row(1);
+    work.click("find-replace");
+    work.replaced();
+    assert_eq!(work.buffer("a.ts"), ("replacement hit".into(), true));
+    assert_eq!(work.matches(), 1);
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        let selected = session.selected.as_ref().unwrap();
+        let tree_file = session.tree.files().next().unwrap();
+        assert_eq!(session.tree.index_of(selected), Some(1));
+        assert_eq!(tree_file.occurrences[0].range, 12..15);
+        let doc = view.documents.active().unwrap();
+        assert_eq!(tree_file.overlay_version, Some((doc.id, doc.version)));
+    });
+    work.click("find-replace");
+    work.replaced();
+    assert_eq!(
+        work.buffer("a.ts"),
+        ("replacement replacement".into(), true)
+    );
+    assert_eq!(work.disk("a.ts"), "hit hit");
+    work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.stale), (1, 0)));
+    assert_eq!(work.matches(), 0);
+}
+
+#[gpui::test]
+fn replacing_two_occurrences_of_a_closed_file_one_after_the_other_applies_both(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a[1].ts", "hit hit")]);
+    let history = work.with_history();
+    work.replace_search("hit", "replacement", false, "");
+    work.select_replace_row(1);
+    for expected in ["replacement hit", "replacement replacement"] {
+        work.click("find-replace");
+        work.confirm_replace();
+        work.replaced();
+        assert_eq!(work.disk("a[1].ts"), expected);
+        work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.stale), (1, 0)));
+    }
+    let path = work.root.path().join("a[1].ts");
+    let revisions = history.revisions(&path).unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(
+        history.content(&path, revisions[0].id).unwrap(),
+        b"replacement hit"
+    );
+    assert_eq!(history.content(&path, revisions[1].id).unwrap(), b"hit hit");
+}
+
+#[gpui::test]
+fn two_open_files_each_receive_one_undo_step_and_are_left_unsaved(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("dirty.ts", "hit hit\n"), ("clean.ts", "hit hit\n")]);
+    work.open_file("dirty.ts");
+    work.append_unsaved("dirty.ts", "earlier unsaved text\n");
+    work.open_file("clean.ts");
+    work.replace_search("hit", "new", false, "");
+    work.click("find-replace-all");
+    work.replaced();
+    assert!(work.visual.debug_bounds("find-replace-save-all").is_some());
+    for (path, suffix) in [("dirty.ts", "earlier unsaved text\n"), ("clean.ts", "")] {
+        assert_eq!(work.buffer(path), (format!("new new\n{suffix}"), true));
+        assert_eq!(work.disk(path), "hit hit\n");
+        work.replay(path, DocumentEdit::Undo);
+        assert_eq!(
+            work.buffer(path),
+            (format!("hit hit\n{suffix}"), !suffix.is_empty())
+        );
+        work.replay(path, DocumentEdit::Redo);
+        assert_eq!(work.buffer(path), (format!("new new\n{suffix}"), true));
+    }
+}
+
+#[gpui::test]
+fn closed_file_confirmation_precedes_one_atomic_write_and_history_revision(
+    cx: &mut TestAppContext,
+) {
+    use std::io::Read as _;
+    let mut work = Workbench::open(cx, &[("a.ts", "hit\r\nhit\r\n"), ("b.ts", "hit")]);
+    let history = work.with_history();
+    work.open_file("b.ts");
+    work.replace_search("hit", "new", false, "");
+    let path = work.root.path().join("a.ts");
+    let mut before = fs::File::open(&path).unwrap();
+    let inode = before.metadata().unwrap().ino();
+    work.click("find-replace-all");
+    work.read(|view, _| {
+        assert_eq!(
+            view.find_window
+                .replace
+                .confirmation
+                .as_ref()
+                .unwrap()
+                .message(),
+            "Replace 3 in 2 files? 1 file is not open and cannot be undone in Tempest.",
+        );
+    });
+    assert!(history.revisions(&path).unwrap().is_empty());
+    assert_eq!(work.buffer("b.ts"), ("hit".into(), false));
+    work.keys("escape");
+    assert!(
+        work.visual
+            .debug_bounds("find-replace-confirmation")
+            .is_none()
+    );
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    work.click("find-replace-all");
+    work.keys("enter");
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "new\r\nnew\r\n");
+    assert_ne!(fs::metadata(&path).unwrap().ino(), inode);
+    let mut before_bytes = Vec::new();
+    before.read_to_end(&mut before_bytes).unwrap();
+    assert_eq!(before_bytes, b"hit\r\nhit\r\n");
+    let revisions = history.revisions(&path).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(
+        history.content(&path, revisions[0].id).unwrap(),
+        before_bytes
+    );
+    assert_eq!(work.buffer("b.ts"), ("new".into(), true));
+}
+
+#[gpui::test]
+fn replacing_a_file_row_skips_excluded_occurrences_and_other_files(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit hit hit"), ("b.ts", "hit")]);
+    work.open_file("a.ts");
+    work.open_file("b.ts");
+    work.replace_search("hit", "replacement", false, "");
+    work.select_replace_row(2);
+    work.keys("backspace");
+    work.select_replace_row(0);
+    work.click("find-replace");
+    work.replaced();
+    assert_eq!(
+        work.buffer("a.ts"),
+        ("replacement hit replacement".into(), true)
+    );
+    assert_eq!(work.buffer("b.ts"), ("hit".into(), false));
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert_eq!(session.excluded.len(), 1);
+        assert_eq!(session.excluded.iter().next().unwrap().range, 12..15);
+    });
+    work.click("find-replace-all");
+    work.replaced();
+    assert_eq!(
+        work.buffer("a.ts"),
+        ("replacement hit replacement".into(), true)
+    );
+    assert_eq!(work.buffer("b.ts"), ("replacement".into(), true));
+}
+
+#[gpui::test]
+fn regex_groups_are_expanded_at_apply_time_and_masks_limit_closed_files(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("a.ts", "item1 item2 item3"),
+            ("b.spec.ts", "item4"),
+            ("c.js", "item5"),
+        ],
+    );
+    let _history = work.with_history();
+    work.replace_search(r"item(\d)", "project-$1", true, "*.ts,!*.spec.ts");
+    work.select_replace_row(2);
+    work.keys("backspace");
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "project-1 item2 project-3");
+    assert_eq!(work.disk("b.spec.ts"), "item4");
+    assert_eq!(work.disk("c.js"), "item5");
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert_eq!(session.excluded.len(), 1);
+        assert_eq!(session.excluded.iter().next().unwrap().range, 10..15);
+        assert!(!session.can_replace());
+    });
+}
+
+#[gpui::test]
+fn replace_only_reruns_keep_anchored_exclusions_after_external_edits(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit stay\nhit change\n")]);
+    let _history = work.with_history();
+    work.replace_search("hit", "first", false, "");
+    work.select_replace_row(1);
+    work.keys("backspace");
+    fs::write(
+        work.root.path().join("a.ts"),
+        "prefix\nhit stay\nhit change\n",
+    )
+    .unwrap();
+    work.field(Focus::Replace);
+    work.keys("cmd-a");
+    work.input("second");
+    work.finished();
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "prefix\nhit stay\nsecond change\n");
+    fs::write(
+        work.root.path().join("a.ts"),
+        "prefix\nhit edited\nsecond change\n",
+    )
+    .unwrap();
+    work.field(Focus::Replace);
+    work.keys("cmd-a");
+    work.input("third");
+    work.finished();
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert!(status_text(session, false).contains("1 exclusion dropped because files changed"));
+    });
+}
+
+#[gpui::test]
+fn stale_open_and_disk_files_and_read_only_files_remain_in_the_results(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("dirty.ts", "hit"),
+            ("disk.ts", "hit"),
+            ("locked.ts", "hit"),
+            ("skip.ts", "hit"),
+            ("updated.ts", "hit"),
+            ("last.ts", "hit"),
+        ],
+    );
+    let history = work.with_history();
+    work.open_file("dirty.ts");
+    work.open_file("locked.ts");
+    work.open_file("updated.ts");
+    let invalid = work.root.path().join("skip.ts");
+    fs::write(&invalid, b"hit \xff").unwrap();
+    let disk = work.root.path().join("disk.ts");
+    work.replace_search("hit", "new", false, "");
+    work.update(|view, _, _| {
+        let locked = view
+            .documents
+            .tabs
+            .iter_mut()
+            .find(|doc| doc.path.ends_with("locked.ts"))
+            .unwrap();
+        locked.read_only_reason = Some("Read-only test tab".into());
+    });
+    work.append_unsaved("dirty.ts", " changed");
+    fs::write(&disk, "hit changed").unwrap();
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    work.outcome(|outcome| {
+        assert_eq!(
+            (
+                outcome.replaced,
+                outcome.files,
+                outcome.stale,
+                outcome.read_only
+            ),
+            (2, 2, 2, 2)
+        );
+        assert!(outcome.failed.is_empty());
+    });
+    assert_eq!(work.matches(), 4);
+    assert_eq!(work.buffer("dirty.ts"), ("hit changed".into(), true));
+    assert_eq!(work.buffer("locked.ts"), ("hit".into(), false));
+    assert_eq!(work.disk("disk.ts"), "hit changed");
+    assert!(history.revisions(&disk).unwrap().is_empty());
+    assert!(history.revisions(&invalid).unwrap().is_empty());
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert_eq!(status_text(session, false),
+            "Replaced 2 in 2 files · 2 changed since the preview, rerun to include them · 2 read-only");
+    });
+}
+
+#[gpui::test]
+fn a_file_opened_since_the_preview_is_stale(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
+    work.replace_search("hit", "new", false, "");
+    work.open_file("a.ts");
+    work.click("find-replace-all");
+    work.replaced();
+    assert!(
+        work.visual
+            .debug_bounds("find-replace-confirmation")
+            .is_none()
+    );
+    work.outcome(|outcome| assert_eq!((outcome.stale, outcome.read_only), (1, 0)));
+    assert_eq!(work.buffer("a.ts"), ("hit".into(), false));
+    assert_eq!(work.disk("a.ts"), "hit");
+}
+
+#[gpui::test]
+fn a_closed_file_without_history_is_not_written(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
+    work.replace_search("hit", "new", false, "");
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "hit");
+    work.outcome(|outcome| {
+        assert_eq!(outcome.no_history, 1);
+        assert!(crate::find_replace::outcome_text(outcome).contains("local history"));
+    });
+}
+
+#[gpui::test]
+fn a_closed_read_only_file_and_a_file_above_the_history_limit_are_not_written(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("read-only.txt", "hit"), ("large.txt", "hit")]);
+    let history = work.with_history();
+    let readonly = work.root.path().join("read-only.txt");
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o444)).unwrap();
+    let large = work.root.path().join("large.txt");
+    let mut bytes = b"hit\n".to_vec();
+    bytes.extend("other\n".bytes().cycle().take(8 * 1024 * 1024));
+    fs::write(&large, &bytes).unwrap();
+    work.replace_search("hit", "new", false, "");
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    work.outcome(|outcome| assert_eq!((outcome.no_history, outcome.read_only), (1, 1)));
+    assert_eq!(work.disk("read-only.txt"), "hit");
+    assert_eq!(fs::read(&large).unwrap(), bytes);
+    assert!(history.revisions(&readonly).unwrap().is_empty());
+    assert!(history.revisions(&large).unwrap().is_empty());
+}
+
+#[gpui::test]
+fn both_apply_actions_are_disabled_during_closed_file_writes(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit hit")]);
+    let _history = work.with_history();
+    work.replace_search("hit", "new", false, "");
+    work.select_replace_row(1);
+    work.click("find-replace-all");
+    work.update(|view, window, cx| {
+        view.confirm_find_replace(window, cx);
+        assert!(view.find_window.replace.running.is_some());
+        let context = view.action_context();
+        for id in [
+            ActionId::ReplaceSelectedInFiles,
+            ActionId::ReplaceAllInFiles,
+        ] {
+            assert!(!id.spec().enabled(&context, true));
+        }
+    });
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "new new");
+}

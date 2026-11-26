@@ -367,6 +367,8 @@ expanded when recent projects are available.
 | `CloseFindTab` | Close Search Tab | Unbound | Built |
 | `PinFindTab` | Pin Search Tab | Unbound | Built |
 | `ReplaceInFiles` | Replace in Files… | `shift-cmd-r` | Built |
+| `ReplaceSelectedInFiles` | Replace Selected in Files | Unbound | Built |
+| `ReplaceAllInFiles` | Replace All in Files | Unbound | Built |
 
 <!-- /actions -->
 

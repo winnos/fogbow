@@ -43,6 +43,10 @@ pub(crate) enum Focus {
     #[default]
     Tree,
     Preview,
+    ReplaceSelected,
+    ReplaceAll,
+    ConfirmReplace,
+    CancelReplace,
 }
 
 impl Focus {
@@ -74,6 +78,10 @@ impl Focus {
             Self::Directory => "find-directory",
             Self::Tree => "find-results-list",
             Self::Preview => "find-preview",
+            Self::ReplaceSelected => "find-replace",
+            Self::ReplaceAll => "find-replace-all",
+            Self::ConfirmReplace => "find-confirm-replace",
+            Self::CancelReplace => "find-cancel-replace",
         }
     }
 }
@@ -97,6 +105,7 @@ pub(crate) struct Host {
     saved_scroll: HashMap<SessionId, UniformListScrollHandle>,
     pub(crate) menu_target: Option<SessionId>,
     pub(crate) preview: crate::find_preview::Host,
+    pub(crate) replace: crate::find_replace::Host,
     fields: [FieldLayout; 4],
     #[cfg(test)]
     pub built_rows: Cell<usize>,
@@ -126,7 +135,7 @@ impl Host {
         self.tab_scroll.scroll_to_item(self.window.active);
     }
 
-    fn text_query(&self) -> Option<(SessionId, TextQuery)> {
+    pub(crate) fn text_query(&self) -> Option<(SessionId, TextQuery)> {
         let session = self.window.active()?;
         let Source::Text(query) = &session.source else {
             return None;
@@ -143,6 +152,20 @@ impl Host {
             },
         ))
     }
+
+    fn replacing(&self, id: SessionId) -> bool {
+        self.replace
+            .running
+            .as_ref()
+            .is_some_and(|(running, _)| id == *running)
+    }
+
+    pub(crate) fn text_query_current(&self) -> bool {
+        self.pending.is_none()
+            && self
+                .text_query()
+                .is_some_and(|(id, query)| self.wanted.get(&id) == Some(&query))
+    }
 }
 
 type OverlayVersions = HashMap<PathBuf, (DocumentId, u64)>;
@@ -158,6 +181,7 @@ struct Live {
     cancel: Arc<AtomicBool>,
     inbox: Arc<Mutex<Inbox>>,
     overlay_versions: OverlayVersions,
+    unavailable: HashMap<PathBuf, DocumentId>,
     replace_only: bool,
     _drain: Task<()>,
 }
@@ -242,6 +266,20 @@ pub(crate) fn register(
             view.toggle_find_pin(id, window, cx);
         }
     });
+    result_action!(
+        ReplaceSelectedInFiles,
+        view,
+        window,
+        cx,
+        view.request_find_replace(false, window, cx)
+    );
+    result_action!(
+        ReplaceAllInFiles,
+        view,
+        window,
+        cx,
+        view.request_find_replace(true, window, cx)
+    );
     element
 }
 
@@ -254,6 +292,7 @@ impl Foundation {
         let session = self.find_window.window.active()?;
         if !self.find_window_focused()
             || session.pinned
+            || self.find_window.replacing(session.id)
             || !matches!(session.source, Source::Text(_))
         {
             return None;
@@ -265,17 +304,30 @@ impl Foundation {
         if !self.find_window_focused() {
             return None;
         }
-        let session = self.find_window.window.active_mut()?;
+        let host = &mut self.find_window;
+        let id = host.window.active()?.id;
+        if host.replacing(id) {
+            return None;
+        }
+        let session = host.window.active_mut()?;
         if session.pinned || !matches!(session.source, Source::Text(_)) {
             return None;
         }
-        self.find_window.focus.field_mut(&mut session.header)
+        host.focus.field_mut(&mut session.header)
     }
 
     pub(crate) fn find_window_action_context(&self, context: &mut ActionContext) {
         context.has_project = self.canonical_file_operation_root.is_some();
         context.find_sessions = self.find_window.window.active().is_some();
         context.find_results_focus = self.find_window_focused();
+        context.find_replace_ready =
+            self.find_replace_ready() && self.find_window.replace.confirmation.is_none();
+        context.find_replace_selected = context.find_replace_ready
+            && self
+                .find_window
+                .window
+                .active()
+                .is_some_and(FindSession::can_replace_selected);
     }
 
     pub(crate) fn commit_find_field_mark(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,6 +420,7 @@ impl Foundation {
     ) {
         let host = &mut self.find_window;
         host.pending.take();
+        host.replace.confirmation = None;
         host.root.clone_from(&self.canonical_file_operation_root);
         host.save_scroll();
         host.window.begin(Source::Text(query));
@@ -410,6 +463,7 @@ impl Foundation {
         };
         self.commit_composition();
         if index != self.find_window.window.active {
+            self.find_window.replace.confirmation = None;
             if self.find_window.pending.is_some()
                 || self
                     .find_window
@@ -479,6 +533,7 @@ impl Foundation {
         host.window.close(id);
         if active {
             host.pending.take();
+            host.replace.confirmation = None;
             host.restore_scroll();
             host.focus = Focus::Tree;
             self.input.line_bounds = None;
@@ -517,8 +572,15 @@ impl Foundation {
             return;
         };
         let (id, query) = wanted;
-        if self.find_window.wanted.get(&id) == Some(&query) {
+        if self.find_window.replacing(id) || self.find_window.wanted.get(&id) == Some(&query) {
             return;
+        }
+        self.find_window.replace.confirmation = None;
+        if matches!(
+            self.find_window.focus,
+            Focus::ConfirmReplace | Focus::CancelReplace
+        ) {
+            self.find_window.focus = Focus::Tree;
         }
         self.find_window.wanted.insert(id, query);
         self.find_window.live.remove(&id);
@@ -541,11 +603,18 @@ impl Foundation {
         let Some((id, query)) = self.find_window.text_query() else {
             return;
         };
+        if self.find_window.replacing(id) {
+            return;
+        }
         let Some(root) = self.canonical_file_operation_root.clone() else {
             return;
         };
         let host = &mut self.find_window;
         host.pending.take();
+        host.replace.confirmation = None;
+        if matches!(host.focus, Focus::ConfirmReplace | Focus::CancelReplace) {
+            host.focus = Focus::Tree;
+        }
         host.live.remove(&id);
         host.wanted.insert(id, query.clone());
         let session = host.window.active_mut().unwrap();
@@ -580,26 +649,31 @@ impl Foundation {
         };
         let mut overlays = HashMap::new();
         let mut versions = HashMap::new();
+        let mut unavailable = HashMap::new();
         for doc in &self.documents.tabs {
-            let Some((path, buffer)) = doc
+            let Some(path) = doc
                 .key()
                 .and_then(|key| key.path().strip_prefix(&root).ok())
-                .zip(doc.buffer.as_ref())
             else {
                 continue;
             };
             if doc.valid_utf8
                 && doc.mode == crate::state::file_policy::FileMode::Normal
                 && doc.view.is_none()
+                && let Some(buffer) = &doc.buffer
             {
                 overlays.insert(path.to_owned(), buffer.snapshot());
                 versions.insert(path.to_owned(), (doc.id, doc.version));
+            } else if !doc.is_diff() {
+                unavailable.insert(path.to_owned(), doc.id);
             }
         }
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         self.attach_find_drain(id, epoch, inbox.clone(), cancel.clone(), versions, cx);
-        self.find_window.live.get_mut(&id).unwrap().replace_only = replace_only;
+        let live = self.find_window.live.get_mut(&id).unwrap();
+        live.replace_only = replace_only;
+        live.unavailable = unavailable;
         cx.background_executor()
             .spawn(async move {
                 let finished = search_project_with_overlay(
@@ -651,6 +725,7 @@ impl Foundation {
                 cancel,
                 inbox,
                 overlay_versions,
+                unavailable: HashMap::new(),
                 replace_only: false,
                 _drain: drain,
             },
@@ -697,7 +772,10 @@ impl Foundation {
                 .into_iter()
                 .map(|file| {
                     let version = live.overlay_versions.get(&file.path).copied();
-                    (GroupKind::All, result_file(file, version))
+                    let unavailable = live.unavailable.get(&file.path).copied();
+                    let mut node = result_file(file, version);
+                    node.unavailable_open = unavailable;
+                    (GroupKind::All, node)
                 })
                 .collect();
             if live.replace_only {
@@ -762,12 +840,31 @@ impl Foundation {
                 Focus::Directory,
                 Focus::Tree,
                 Focus::Preview,
+                Focus::ReplaceSelected,
+                Focus::ReplaceAll,
+                Focus::ConfirmReplace,
+                Focus::CancelReplace,
             ]
             .into_iter()
             .filter(|focus| match focus {
                 Focus::Tree => true,
                 Focus::Preview => self.find_window.preview.target.is_some(),
-                _ => !session.pinned && focus.field(&session.header).is_some(),
+                Focus::ReplaceSelected => {
+                    self.find_window.replace.confirmation.is_none()
+                        && self.find_replace_ready()
+                        && session.can_replace_selected()
+                }
+                Focus::ReplaceAll => {
+                    self.find_window.replace.confirmation.is_none() && self.find_replace_ready()
+                }
+                Focus::ConfirmReplace | Focus::CancelReplace => {
+                    self.find_window.replace.confirmation.is_some()
+                }
+                _ => {
+                    !session.pinned
+                        && !self.find_window.replacing(session.id)
+                        && focus.field(&session.header).is_some()
+                }
             })
             .collect();
             let index = order
@@ -785,6 +882,28 @@ impl Foundation {
                 window,
                 cx,
             );
+        } else if key.modifiers == Modifiers::default()
+            && key.key == "escape"
+            && self.find_window.replace.confirmation.is_some()
+        {
+            self.cancel_find_replace(window, cx);
+        } else if key.modifiers == Modifiers::default()
+            && key.key == "enter"
+            && matches!(
+                self.find_window.focus,
+                Focus::ReplaceSelected
+                    | Focus::ReplaceAll
+                    | Focus::ConfirmReplace
+                    | Focus::CancelReplace
+            )
+        {
+            match self.find_window.focus {
+                Focus::ReplaceSelected => self.request_find_replace(false, window, cx),
+                Focus::ReplaceAll => self.request_find_replace(true, window, cx),
+                Focus::ConfirmReplace => self.confirm_find_replace(window, cx),
+                Focus::CancelReplace => self.cancel_find_replace(window, cx),
+                _ => unreachable!(),
+            }
         } else if field.is_some() {
             if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "down" | "enter")
             {
@@ -814,7 +933,9 @@ impl Foundation {
                 "left" | "right" => self.expand_find_row(key.key == "right", cx),
                 "backspace" | "delete" => {
                     let session = self.find_window.window.active_mut().unwrap();
-                    if let Some(key) = session.selected.clone() {
+                    if self.find_window.replace.running.is_none()
+                        && let Some(key) = session.selected.clone()
+                    {
                         session.toggle_excluded(&key);
                         cx.notify();
                     }
@@ -1108,6 +1229,7 @@ pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>)
         read_only: file.read_only,
         fingerprint: version.is_none().then_some(file.fingerprint),
         overlay_version: version,
+        unavailable_open: None,
         occurrences: file
             .matches
             .into_iter()
@@ -1424,7 +1546,11 @@ impl Foundation {
                         } else {
                             c.text_muted
                         }))
-                        .child(status_text(session, self.find_window.pending.is_some())),
+                        .child(if self.find_window.replacing(active) {
+                            "Replacing…".into()
+                        } else {
+                            status_text(session, self.find_window.pending.is_some())
+                        }),
                 )
             })
     }
@@ -1438,6 +1564,7 @@ impl Foundation {
     ) -> Stateful<Div> {
         let s = &a.scales;
         let c = &a.theme.color;
+        let editable = !session.pinned && !self.find_window.replacing(session.id);
         let mut header = div()
             .id("find-header")
             .flex()
@@ -1457,9 +1584,10 @@ impl Foundation {
             ("word", "Words", query.options.whole_word),
             ("regex", "Regex", query.options.regex),
         ] {
-            let toggle = crate::find::find_toggle(icon, selected, !session.pinned, a).on_click(
+            let toggle = crate::find::find_toggle(icon, selected, editable, a).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    if let Some(session) = this.find_window.window.active_mut()
+                    if editable
+                        && let Some(session) = this.find_window.window.active_mut()
                         && !session.pinned
                         && let Source::Text(query) = &mut session.source
                     {
@@ -1492,7 +1620,7 @@ impl Foundation {
             .border(length(s.border.hairline))
             .border_color(color(c.border_default))
             .text_color(color(c.text_secondary))
-            .when(!session.pinned, |el| {
+            .when(editable, |el| {
                 el.cursor_pointer().hover(|el| el.bg(color(c.fill_hover)))
             })
             .child(if session.header.directory_shown {
@@ -1500,10 +1628,10 @@ impl Foundation {
             } else {
                 "Project"
             })
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.commit_composition();
                 let session = this.find_window.window.active_mut().unwrap();
-                if !session.pinned {
+                if editable && !session.pinned {
                     session.header.directory_shown ^= true;
                     let focus = if session.header.directory_shown {
                         Focus::Directory
@@ -1544,9 +1672,10 @@ impl Foundation {
         let owner = cx.entity();
         let s = &a.scales;
         let c = &a.theme.color;
-        let focused =
-            self.find_window_focused() && self.find_window.focus == focus && !session.pinned;
-        let invalid = session.header.error.is_some() && focus == Focus::Query;
+        let editable = !session.pinned && !self.find_window.replacing(session.id);
+        let focused = self.find_window_focused() && self.find_window.focus == focus && editable;
+        let invalid =
+            session.header.error.is_some() && (focus == Focus::Query || focus == Focus::Replace);
         let id = focus.selector();
         div()
             .id(id)
@@ -1569,7 +1698,7 @@ impl Foundation {
                 c.border_default
             }))
             .bg(color(c.surface_editor))
-            .when(!session.pinned, |el| {
+            .when(editable, |el| {
                 el.cursor(CursorStyle::IBeam).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1645,7 +1774,7 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let s = &a.scales;
-        div()
+        let row = div()
             .id("find-replace-row")
             .debug_selector(|| "find-replace-row".into())
             .flex()
@@ -1656,24 +1785,83 @@ impl Foundation {
             .gap(length(s.space.step_1))
             .border_b(length(s.border.hairline))
             .border_color(color(a.theme.color.border_subtle))
-            .child(
-                self.find_header_field(Focus::Replace, "Replace with", session, a, cx)
-                    .flex_1(),
+            .text_size(length(s.typography.ui_sm.size));
+        let button = |focus: Focus, label, enabled| {
+            crate::commit_panel::button(
+                focus.selector(),
+                label,
+                enabled,
+                self.find_window_focused() && self.find_window.focus == focus,
+                a,
             )
-            .child(crate::commit_panel::button(
-                "find-replace",
-                "Replace",
-                false,
-                false,
-                a,
-            ))
-            .child(crate::commit_panel::button(
-                "find-replace-all",
-                "Replace All",
-                false,
-                false,
-                a,
-            ))
+            .flex_shrink_0()
+        };
+        if let Some(confirmation) = &self.find_window.replace.confirmation {
+            return row
+                .child(
+                    div()
+                        .id("find-replace-confirmation")
+                        .debug_selector(|| "find-replace-confirmation".into())
+                        .min_w(length(s.space.step_0))
+                        .flex_1()
+                        .line_clamp(2)
+                        .text_color(color(a.theme.color.text_primary))
+                        .child(confirmation.message()),
+                )
+                .child(button(Focus::ConfirmReplace, "Replace", true).on_click(
+                    cx.listener(|this, _, window, cx| this.confirm_find_replace(window, cx)),
+                ))
+                .child(button(Focus::CancelReplace, "Cancel", true).on_click(
+                    cx.listener(|this, _, window, cx| this.cancel_find_replace(window, cx)),
+                ));
+        }
+        let ready = self.find_replace_ready();
+        let busy = self.find_window.replacing(session.id);
+        row.child(
+            self.find_header_field(Focus::Replace, "Replace with", session, a, cx)
+                .flex_1(),
+        )
+        .child(
+            button(
+                Focus::ReplaceSelected,
+                if busy { "Replacing…" } else { "Replace" },
+                ready && session.can_replace_selected(),
+            )
+            .when(ready && session.can_replace_selected(), |el| {
+                el.on_click(
+                    cx.listener(|this, _, window, cx| this.request_find_replace(false, window, cx)),
+                )
+            }),
+        )
+        .child(
+            button(Focus::ReplaceAll, "Replace All", ready).when(ready, |el| {
+                el.on_click(
+                    cx.listener(|this, _, window, cx| this.request_find_replace(true, window, cx)),
+                )
+            }),
+        )
+        .when(
+            !busy
+                && session
+                    .replace_outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.save_all),
+            |el| {
+                el.child(
+                    crate::commit_panel::button(
+                        "find-replace-save-all",
+                        "Save All",
+                        true,
+                        false,
+                        a,
+                    )
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(actions::SaveAll), cx);
+                    })),
+                )
+            },
+        )
     }
 
     fn find_result_row(
@@ -1888,7 +2076,9 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
     let Status::Done(summary) = &session.run.status else {
         return "Type to search the project".into();
     };
-    let mut status = if summary.capped {
+    let mut status = if let Some(outcome) = &session.replace_outcome {
+        crate::find_replace::outcome_text(outcome)
+    } else if summary.capped {
         "Results capped at 20,000".into()
     } else if summary.matches == 0 {
         "No matches".into()

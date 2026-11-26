@@ -159,6 +159,7 @@ pub struct FindSession {
     pub excluded: HashSet<OccurrenceKey>,
     excluded_counts: HashMap<Arc<Path>, usize>,
     pub dropped_exclusions: usize,
+    pub replace_outcome: Option<ReplaceOutcome>,
     receiving: bool,
     pending_exclusions: HashMap<Arc<Path>, Vec<Exclusion>>,
     expansion: HashMap<(GroupKind, Arc<Path>), bool>,
@@ -177,6 +178,7 @@ impl FindSession {
             excluded: HashSet::new(),
             excluded_counts: HashMap::new(),
             dropped_exclusions: 0,
+            replace_outcome: None,
             receiving: false,
             pending_exclusions: HashMap::new(),
             expansion: HashMap::new(),
@@ -187,6 +189,7 @@ impl FindSession {
         self.run.epoch += 1;
         self.run.status = Status::Searching;
         self.header.error = None;
+        self.replace_outcome = None;
         self.receiving = false;
         self.run.epoch
     }
@@ -272,6 +275,7 @@ impl FindSession {
                     && old.path == new.path
                     && old.revision() == new.revision()
                     && old.read_only == new.read_only
+                    && old.unavailable_open == new.unavailable_open
                     && old.occurrences.len() == new.occurrences.len()
                     && old
                         .occurrences
@@ -361,6 +365,223 @@ impl FindSession {
         !file.occurrences.is_empty()
             && self.excluded_counts.get(&file.path).copied() == Some(file.occurrences.len())
     }
+
+    pub fn can_replace(&self) -> bool {
+        matches!(&self.source, Source::Text(query) if query.replace.is_some())
+            && matches!(&self.run.status, Status::Done(summary) if summary.matches > self.excluded.len())
+    }
+
+    pub fn can_replace_selected(&self) -> bool {
+        let Some(row) = self.selected.as_ref() else {
+            return false;
+        };
+        let Some((g, f, o)) = self.tree.locate(row) else {
+            return false;
+        };
+        let Some(f) = f else {
+            return self.can_replace();
+        };
+        let file = &self.tree.groups[g].files[f];
+        match o {
+            Some(o) => !self.excluded.contains(&file.key(&file.occurrences[o])),
+            None => !self.file_excluded(file),
+        }
+    }
+
+    pub fn plan_replacements(
+        &self,
+        scope: Option<&RowKey>,
+        open_document: impl Fn(&Path) -> Option<DocumentId>,
+    ) -> ReplacePlan {
+        let mut plan = ReplacePlan::default();
+        let files: Box<dyn Iterator<Item = &FileNode> + '_> = if let Some(scope) = scope {
+            let Some((g, file, _)) = self.tree.locate(scope) else {
+                return plan;
+            };
+            let files = &self.tree.groups[g].files;
+            Box::new(file.map_or(files.as_slice(), |f| &files[f..=f]).iter())
+        } else {
+            Box::new(self.tree.files())
+        };
+        for file in files {
+            let ranges: Vec<_> = file
+                .occurrences
+                .iter()
+                .filter_map(|hit| {
+                    let key = file.key(hit);
+                    (!self.excluded.contains(&key)
+                        && !matches!(scope, Some(RowKey::Occurrence(selected)) if *selected != key))
+                    .then_some(key.range)
+                })
+                .collect();
+            if ranges.is_empty() {
+                continue;
+            }
+            let target = ReplaceFile {
+                path: file.path.clone(),
+                ranges,
+                read_only: file.read_only,
+                fingerprint: file.fingerprint,
+                overlay_version: file.overlay_version,
+                unavailable_open: file.unavailable_open,
+            };
+            if let Some(id) = open_document(&file.path) {
+                plan.open.push((id, target));
+            } else {
+                plan.closed.push(target);
+            }
+        }
+        plan.sort();
+        plan
+    }
+
+    pub fn refresh_after_replace(&mut self, mut files: HashMap<Arc<Path>, ReplacedFile>) {
+        let index = self
+            .selected
+            .as_ref()
+            .and_then(|key| self.tree.index_of(key));
+        for group in &mut self.tree.groups {
+            for file in &mut group.files {
+                let Some(refresh) = files.remove(&file.path) else {
+                    continue;
+                };
+                let path = file.path.clone();
+                let mut remaining = HashSet::new();
+                let mut survivors = HashSet::new();
+                let mut remapped_selection = None;
+                let mut edits = refresh.edits.iter().peekable();
+                let (mut old_end, mut new_end) = (0, 0);
+                file.occurrences.retain(|hit| {
+                    let old = file_key(&path, hit.range.clone());
+                    if refresh
+                        .edits
+                        .binary_search_by_key(&(hit.range.start, hit.range.end), |(range, _)| {
+                            (range.start, range.end)
+                        })
+                        .is_ok()
+                    {
+                        if self.selected.as_ref() == Some(&RowKey::Occurrence(old)) {
+                            self.selected = None;
+                        }
+                        return false;
+                    }
+                    if !refresh.scanned {
+                        return true;
+                    }
+                    while let Some((range, length)) =
+                        edits.next_if(|(range, _)| range.end <= hit.range.start)
+                    {
+                        new_end += range.start - old_end + length;
+                        old_end = range.end;
+                    }
+                    let start = new_end + hit.range.start - old_end;
+                    let mapped = start..start + hit.range.len();
+                    let survives = refresh
+                        .file
+                        .as_ref()
+                        .is_some_and(|new| new.occurrence(&mapped).is_some());
+                    if survives {
+                        survivors.insert(mapped.clone());
+                    }
+                    if self.excluded.remove(&old) {
+                        if survives {
+                            remaining.insert(file_key(&path, mapped.clone()));
+                        } else {
+                            self.dropped_exclusions += 1;
+                        }
+                    }
+                    if self.selected.as_ref() == Some(&RowKey::Occurrence(old)) {
+                        remapped_selection =
+                            Some(survives.then(|| RowKey::Occurrence(file_key(&path, mapped))));
+                    }
+                    false
+                });
+                self.excluded.extend(remaining);
+                if let Some(selection) = remapped_selection {
+                    self.selected = selection;
+                }
+                if let Some(mut new) = refresh.file {
+                    new.expanded = file.expanded;
+                    new.occurrences.retain(|hit| survivors.contains(&hit.range));
+                    *file = new;
+                }
+            }
+            group.files.retain(|file| !file.occurrences.is_empty());
+            group.reindex();
+        }
+        self.tree.reindex();
+        self.count_exclusions();
+        self.reconcile_selection();
+        if self.selected.is_none()
+            && let Some(index) = index
+        {
+            self.selected = self
+                .tree
+                .row(index.min(self.tree.len().saturating_sub(1)))
+                .map(|row| row.key());
+        }
+        if let Status::Done(summary) = &mut self.run.status {
+            (summary.files, summary.matches) = self.tree.counts();
+        }
+    }
+}
+
+fn file_key(path: &Arc<Path>, range: Range<usize>) -> OccurrenceKey {
+    OccurrenceKey {
+        path: path.clone(),
+        range,
+    }
+}
+
+#[derive(Default, PartialEq)]
+pub struct ReplacePlan {
+    pub open: Vec<(DocumentId, ReplaceFile)>,
+    pub closed: Vec<ReplaceFile>,
+}
+
+impl ReplacePlan {
+    fn sort(&mut self) {
+        self.open.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
+        self.closed.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+
+    pub fn counts(&self) -> (usize, usize) {
+        let matches = self
+            .open
+            .iter()
+            .map(|(_, file)| file)
+            .chain(&self.closed)
+            .map(|file| file.ranges.len())
+            .sum();
+        (matches, self.open.len() + self.closed.len())
+    }
+}
+
+#[derive(PartialEq)]
+pub struct ReplaceFile {
+    pub path: Arc<Path>,
+    pub ranges: Vec<Range<usize>>,
+    pub read_only: bool,
+    pub fingerprint: Option<FileFingerprint>,
+    pub overlay_version: Option<(DocumentId, u64)>,
+    pub unavailable_open: Option<DocumentId>,
+}
+
+pub struct ReplacedFile {
+    pub edits: Vec<(Range<usize>, usize)>,
+    pub file: Option<FileNode>,
+    pub scanned: bool,
+}
+
+#[derive(Default)]
+pub struct ReplaceOutcome {
+    pub replaced: usize,
+    pub files: usize,
+    pub stale: usize,
+    pub read_only: usize,
+    pub no_history: usize,
+    pub failed: Vec<(Arc<Path>, String)>,
+    pub save_all: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -398,6 +619,7 @@ pub struct FileNode {
     pub read_only: bool,
     pub fingerprint: Option<FileFingerprint>,
     pub overlay_version: Option<(DocumentId, u64)>,
+    pub unavailable_open: Option<DocumentId>,
     pub occurrences: Vec<Occurrence>,
 }
 
@@ -856,6 +1078,7 @@ mod tests {
             read_only: false,
             fingerprint: None,
             overlay_version: None,
+            unavailable_open: None,
             occurrences: positions
                 .iter()
                 .map(|&(byte, line_hash)| Occurrence {
@@ -883,6 +1106,36 @@ mod tests {
 
     fn session() -> FindSession {
         FindSession::new(SessionId(0), source())
+    }
+
+    #[test]
+    fn a_replace_plan_splits_open_and_closed_files_and_drops_exclusions() {
+        let mut session = session();
+        session
+            .tree
+            .insert_file(GroupKind::All, file("a.ts", &[(0, 1), (12, 2)]));
+        session
+            .tree
+            .insert_file(GroupKind::All, file("b.ts", &[(3, 1)]));
+        let excluded = session.tree.row(1).unwrap().key();
+        session.toggle_excluded(&excluded);
+        let plan = session.plan_replacements(None, |path| (path == Path::new("a.ts")).then_some(1));
+        assert_eq!(plan.counts(), (2, 2));
+        assert_eq!(plan.open[0].0, 1);
+        assert_eq!(plan.open[0].1.ranges[0].start, 12);
+        assert_eq!(&*plan.closed[0].path, Path::new("b.ts"));
+    }
+
+    #[test]
+    fn a_replace_plan_for_one_occurrence_names_one_range() {
+        let mut session = session();
+        session
+            .tree
+            .insert_file(GroupKind::All, file("a.ts", &[(0, 1), (12, 2)]));
+        let selected = session.tree.row(2).unwrap().key();
+        let plan = session.plan_replacements(Some(&selected), |_| None);
+        assert_eq!(plan.counts(), (1, 1));
+        assert_eq!(plan.closed[0].ranges[0].start, 12);
     }
 
     #[test]
