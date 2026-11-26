@@ -79,7 +79,7 @@ pub use sync::{
 use tempest_process::ProcessError;
 pub use watch::{GitChange, GitWatcher};
 
-pub use clone::clone;
+pub use clone::{clone, clone_url_has_password};
 
 #[derive(Debug)]
 pub enum GitError {

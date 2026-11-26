@@ -91,6 +91,30 @@ fn an_option_like_url_is_refused() {
 }
 
 #[test]
+fn a_clone_url_with_a_password_is_refused_before_git_starts() {
+    let fixture = source();
+    // The launcher records any unexpected spawn and exits without using the network.
+    fixture.script("git", ": > git-started\nexit 1");
+    let destination = fixture.root.with_file_name("clone");
+    let result = run(
+        &fixture,
+        "https://user:pw@example.invalid/x.git",
+        &destination,
+    );
+    assert!(
+        !fixture.marker.exists(),
+        "Git started before URL validation"
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("credential helper")
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
 fn the_ext_transport_runs_nothing() {
     let fixture = source();
     let destination = fixture.root.with_file_name("clone");

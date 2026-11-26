@@ -14,6 +14,19 @@ use crate::{
     sync::{drain, failure},
 };
 
+/// Whether the URL authority includes a password in its userinfo.
+pub fn clone_url_has_password(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    !scheme.contains('/')
+        && rest
+            .split(['/', '?', '#'])
+            .next()
+            .and_then(|authority| authority.rsplit_once('@'))
+            .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
 /// Clone into a new or empty directory. Relative sources are resolved by Git
 /// from the destination's parent. Call from a background thread.
 pub fn clone(
@@ -28,6 +41,11 @@ pub fn clone(
     }
     if url.trim().is_empty() || url.trim_start().starts_with('-') {
         return Err(invalid("Enter a repository URL or local path"));
+    }
+    if clone_url_has_password(url) {
+        return Err(invalid(
+            "Remove the password from the URL and use Git's credential helper.",
+        ));
     }
     let (Some(name), Some(parent)) = (destination.file_name(), destination.parent()) else {
         return Err(invalid("Choose a destination directory"));
@@ -75,6 +93,8 @@ pub fn clone(
     let args = [
         OsString::from("-c"),
         "protocol.ext.allow=never".into(),
+        "-c".into(),
+        "transfer.credentialsInUrl=die".into(),
         "clone".into(),
         "--progress".into(),
         "--".into(),

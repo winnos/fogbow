@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_git::Progress;
+use tempest_git::{Progress, clone_url_has_password};
 use tempest_text::{Buffer, SelectionSet};
 
 use super::{git::Activity, line_input::LineInput};
@@ -27,6 +27,7 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Invalid {
     Url,
+    Credentials,
     Transport,
     MissingSource,
     Directory,
@@ -39,6 +40,9 @@ impl Invalid {
     pub fn message(self) -> &'static str {
         match self {
             Self::Url => "Enter a repository URL or local path.",
+            Self::Credentials => {
+                "Remove the password from the URL and use Git's credential helper."
+            }
             Self::Transport => "The ext transport is disabled.",
             Self::MissingSource => "The local repository path does not exist.",
             Self::Directory => "Choose a destination directory.",
@@ -130,6 +134,9 @@ impl Form {
         }
         if source.starts_with("ext::") {
             return Err(Invalid::Transport);
+        }
+        if clone_url_has_password(source) {
+            return Err(Invalid::Credentials);
         }
         let source = if source.starts_with("file://") {
             tempest_lsp::sync::uri_to_key(source).map_err(|_| Invalid::MissingSource)?;
@@ -259,6 +266,30 @@ pub fn directory_name(source: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_url_with_a_password_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut form = Form::new(temp.path().to_owned());
+        form.set_directory(&temp.path().join("clone"));
+        for url in [
+            "https://user@example.invalid/x.git",
+            "https://example.invalid:8443/team:x@host.git",
+        ] {
+            form.url = line(url);
+            assert!(form.request().is_ok());
+        }
+        for url in [
+            "https://user:pw@example.invalid/x.git",
+            "https://user:p%40ss@example.invalid/x.git",
+        ] {
+            form.url = line(url);
+            assert_eq!(
+                form.request().err().map(Invalid::message),
+                Some("Remove the password from the URL and use Git's credential helper.")
+            );
+        }
+    }
 
     #[test]
     fn directory_names_from_urls_scp_addresses_and_paths() {
