@@ -155,6 +155,7 @@ pub struct FindSession {
     pub tree: ResultTree,
     pub selected: Option<RowKey>,
     pub excluded: HashSet<OccurrenceKey>,
+    pub stale_usages: HashSet<OccurrenceKey>,
     excluded_counts: HashMap<Arc<Path>, usize>,
     pub dropped_exclusions: usize,
     pub replace_outcome: Option<ReplaceOutcome>,
@@ -174,6 +175,7 @@ impl FindSession {
             tree: ResultTree::default(),
             selected: None,
             excluded: HashSet::new(),
+            stale_usages: HashSet::new(),
             excluded_counts: HashMap::new(),
             dropped_exclusions: 0,
             replace_outcome: None,
@@ -223,6 +225,7 @@ impl FindSession {
             }
             self.tree.clear_files();
             self.excluded.clear();
+            self.stale_usages.clear();
             self.excluded_counts.clear();
             self.receiving = true;
         }
@@ -651,7 +654,7 @@ impl FileNode {
             .or_else(|| self.fingerprint.map(FileRevision::Disk))
     }
 
-    fn key(&self, occurrence: &Occurrence) -> OccurrenceKey {
+    pub(crate) fn key(&self, occurrence: &Occurrence) -> OccurrenceKey {
         OccurrenceKey {
             path: self.path.clone(),
             range: occurrence.range.clone(),

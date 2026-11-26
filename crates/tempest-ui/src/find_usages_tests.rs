@@ -419,6 +419,78 @@ fn an_answer_for_an_edited_origin_does_not_populate_the_tree(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn opening_a_changed_usage_does_not_jump_to_the_old_line(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, true);
+    let path = work.write("usage.ts", "// line above\ncount++;\n");
+    work.answer(json!([location(&path, 1, 0)]));
+    work.keys("alt-f7");
+    work.done();
+    work.select_group_hit(GroupKind::Write);
+    std::fs::write(&path, "// line above\nother++;\ncount++;\n").unwrap();
+    work.keys("enter");
+    work.until(|work| {
+        work.read(|view| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.path == path && doc.buffer.is_some())
+        })
+    });
+    work.read(|view| {
+        let active = view.documents.active().unwrap();
+        assert_eq!(active.selections.selections[0].head, 0);
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Usage is stale");
+        let session = view.find_window.window.active().unwrap();
+        let Some(RowKey::Occurrence(key)) = &session.selected else {
+            panic!("expected a usage row");
+        };
+        assert!(session.stale_usages.contains(key));
+    });
+}
+
+#[gpui::test]
+fn editing_an_open_target_while_references_are_in_flight_makes_the_row_stale(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, true);
+    let path = work.write("usage.ts", "// line above\ncount++;\n");
+    let origin = work.read(|view| view.documents.active.unwrap());
+    work.update(|view, _, cx| view.open_document(path.clone(), cx));
+    work.until(|work| work.read(|view| view.documents_ready()));
+    work.answer(json!({"hold":[location(&path, 1, 0)]}));
+    work.update(|view, window, cx| {
+        view.documents.switch(origin);
+        view.documents.get_mut(origin).unwrap().selections = SelectionSet::caret(4);
+        view.focus_editor(window, cx);
+        view.find_usages(window, cx);
+    });
+    work.until(|work| work.requests().len() == 1);
+    work.update(|view, _, cx| {
+        let doc = view
+            .documents
+            .tabs
+            .iter_mut()
+            .find(|doc| doc.path == path)
+            .unwrap();
+        let tx = Transaction::new(
+            vec![Change::new(14..19, "other")],
+            doc.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+        view.sync_language_server(cx);
+    });
+    work.done();
+    work.select_group_hit(GroupKind::Write);
+    work.keys("enter");
+    work.read(|view| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.path, path);
+        assert_eq!(doc.selections.selections[0].head, 0);
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Usage is stale");
+    });
+}
+
+#[gpui::test]
 fn alt_f7_commits_marked_text_before_identifying_the_symbol(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, true);
     work.update(|view, window, cx| {

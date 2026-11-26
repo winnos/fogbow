@@ -320,10 +320,11 @@ impl Foundation {
                 let usage = &file.usages[occurrence];
                 let path = file.path.to_path_buf();
                 let range = usage.range.clone();
-                let position = usage.unresolved_usage.map_or(
-                    OccurrencePosition::Bytes(usage.line, usage.column),
-                    |(encoding, position)| OccurrencePosition::Protocol(encoding, position),
-                );
+                let position = usage
+                    .unresolved_usage
+                    .map_or(OccurrencePosition::Usage(None), |(encoding, position)| {
+                        OccurrencePosition::Protocol(encoding, position)
+                    });
                 let matched = usage.matched.clone();
                 self.close_popup(window, cx);
                 self.open_occurrence(path, range, position, matched, window, cx);

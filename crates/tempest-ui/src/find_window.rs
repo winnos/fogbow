@@ -9,8 +9,8 @@ use crate::{
         documents::DocumentId,
         find_masks,
         find_results::{
-            Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence, Row, RowKey,
-            SessionId, Source, Status, Summary, TextQuery,
+            Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence,
+            OccurrenceKey, Row, RowKey, SessionId, Source, Status, Summary, TextQuery,
         },
         focus::FocusRegion,
         line_input::LineInput,
@@ -1190,7 +1190,15 @@ impl Foundation {
             root.join(file.path.as_ref()),
             occurrence.range.clone(),
             occurrence.unresolved_usage.map_or(
-                OccurrencePosition::Bytes(occurrence.line, occurrence.column),
+                if matches!(session.source, Source::Usages(_)) {
+                    OccurrencePosition::Usage(Some((
+                        session.id,
+                        session.run.epoch,
+                        file.key(occurrence),
+                    )))
+                } else {
+                    OccurrencePosition::Bytes(occurrence.line, occurrence.column)
+                },
                 |(encoding, position)| OccurrencePosition::Protocol(encoding, position),
             ),
             occurrence.matched.clone(),
@@ -1268,24 +1276,33 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
-        let (row, column) = match position {
-            OccurrencePosition::Bytes(row, column) => (row, column),
-            OccurrencePosition::Protocol(encoding, position) => {
-                let byte = encoding.byte(buffer, position);
-                self.place_navigation(id, byte, cx);
+        let valid = !matches!(position, OccurrencePosition::Protocol(..))
+            && buffer.slice(range.clone()).is_ok_and(|text| {
+                let text = text.to_string();
+                text == matched || (range.len() > matched.len() && text.starts_with(matched))
+            });
+        let byte = match position {
+            OccurrencePosition::Protocol(encoding, position) => encoding.byte(buffer, position),
+            _ if valid => range.start,
+            OccurrencePosition::Bytes(row, column) => {
+                let line = row.min(buffer.line_count() - 1);
+                let start = buffer.line_to_byte(line);
+                start + column.min(buffer.line(line).map_or(0, |text| text.len_bytes()))
+            }
+            OccurrencePosition::Usage(row) => {
+                if let Some((id, epoch, key)) = row
+                    && let Some(session) = self.find_window.window.session_mut(id)
+                    && session.run.epoch == epoch
+                {
+                    session.stale_usages.insert(key);
+                }
+                self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+                    "Usage is stale".into(),
+                    "The source changed. Rerun the usage search to locate it again.".into(),
+                )));
+                cx.notify();
                 return;
             }
-        };
-        let valid = buffer.slice(range.clone()).is_ok_and(|text| {
-            let text = text.to_string();
-            text == matched || (range.len() > matched.len() && text.starts_with(matched))
-        });
-        let byte = if valid {
-            range.start
-        } else {
-            let line = row.min(buffer.line_count() - 1);
-            let start = buffer.line_to_byte(line);
-            start + column.min(buffer.line(line).map_or(0, |text| text.len_bytes()))
         };
         self.place_navigation(id, byte, cx);
         if valid {
@@ -1302,6 +1319,7 @@ impl Foundation {
 
 pub(crate) enum OccurrencePosition {
     Bytes(usize, usize),
+    Usage(Option<(SessionId, u64, OccurrenceKey)>),
     Protocol(
         tempest_lsp::lifecycle::Encoding,
         tempest_lsp::sync::Position,
@@ -1999,6 +2017,7 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let selected = session.selected.as_ref() == Some(&key);
+        let stale = matches!(&key, RowKey::Occurrence(key) if session.stale_usages.contains(key));
         let excluded = match &row {
             Row::File(_, file) => session.file_excluded(file),
             Row::Occurrence(_, _) => match &key {
@@ -2094,6 +2113,14 @@ impl Foundation {
                         .text_color(color(c.text_muted))
                         .child(format!("{}", occurrence.line.saturating_add(1))),
                 )
+                .when(stale, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(color(c.text_muted))
+                            .child("Stale"),
+                    )
+                })
                 .when(
                     matches!(session.source, Source::Usages(_)) && occurrence.kind.is_none(),
                     |el| {
