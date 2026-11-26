@@ -343,7 +343,11 @@ impl Foundation {
         ) {
             return;
         }
-        let root = self.project_root.as_ref().unwrap();
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())
+            .unwrap();
         let key = tempest_project::DocumentKey::new(root.join("src/search.ts")).unwrap();
         let targets = [
             ("SearchIndex", 5),

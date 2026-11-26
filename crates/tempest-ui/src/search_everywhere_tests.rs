@@ -345,6 +345,33 @@ fn symbols_and_classes_come_from_one_workspace_symbol_request(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn visual_review_symbol_paths_are_relative_to_a_symlinked_project(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("projects");
+    std::os::unix::fs::symlink(work.root.parent().unwrap(), &alias).unwrap();
+    let opened = alias.join(work.root.file_name().unwrap());
+    work.update(|view, _, cx| view.open_project(opened, cx));
+    let peer = work.connect();
+    work.open();
+    work.keys("tab");
+    work.query("search");
+    let request = work.message(&peer, "workspace/symbol");
+    work.answer_symbols(&peer, &request["id"]);
+    work.until(|w| w.model(|m| m.symbols.ready().is_some()));
+
+    work.model(|m| {
+        assert_eq!(m.tab, Tab::Classes);
+        assert_eq!(m.symbols.ready().unwrap()[0].secondary, "a.ts:2");
+    });
+    work.keys("tab tab");
+    work.model(|m| {
+        assert_eq!(m.tab, Tab::Symbols);
+        assert_eq!(m.symbols.ready().unwrap()[1].secondary, "a.ts:2");
+    });
+}
+
+#[gpui::test]
 fn symbol_tabs_say_they_need_a_server_when_none_is_connected(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx);
     work.open();

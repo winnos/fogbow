@@ -279,7 +279,12 @@ impl Foundation {
                 .connection
                 .as_ref()
                 .is_some_and(|conn| conn.capabilities.workspace_symbol);
-        let root = self.project_root.clone().unwrap_or_default();
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())
+            .cloned()
+            .unwrap_or_default();
         let popup_generation = self.popup_generation;
         let popup = self.popup.as_mut().unwrap();
         let session = popup.everywhere.as_mut().unwrap();
