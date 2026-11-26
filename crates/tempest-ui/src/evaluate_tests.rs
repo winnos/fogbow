@@ -3,7 +3,7 @@ use gpui::{
     VisualTestContext, point, size,
 };
 use tempest_dap::{
-    EndReason, EvaluateContext, SessionEvent,
+    EndReason, EvaluateContext, SessionEvent, SessionId,
     protocol::{EvaluateResult, StackFrame, Variable},
 };
 
@@ -12,6 +12,7 @@ use crate::{
     foundation::Foundation,
     run_tests::Fixture,
     state::{
+        actions::ActionId,
         debug::{DebugCommand, DebugReply, EvaluatePurpose},
         evaluate::Evaluation,
         scenes::DebugScene,
@@ -519,14 +520,11 @@ fn the_evaluate_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
         for (kind, selector) in [
             (DebugScene::Evaluate, "evaluate-value-0"),
             (DebugScene::EvaluateTelex, "evaluate-field"),
+            (DebugScene::QuickEvaluate, "diagnostic-hover"),
         ] {
             let source = tempfile::TempDir::new().unwrap();
             let root = source.path().canonicalize().unwrap();
-            std::fs::write(
-                root.join("server.js"),
-                include_str!("../../../fixtures/node-debuggee/app.js"),
-            )
-            .unwrap();
+            std::fs::write(root.join("server.js"), "function start() {\n  const port = 3000;\n  const config = { host: 'localhost', retries: 3 };\n  return config.host;\n}\n\nstart();\n").unwrap();
             let fixture = node_fixture(cx, true);
             let owner = fixture.view(cx);
             cx.update(|app| app.set_global(ThemeAdapter::new(theme)));
@@ -551,4 +549,121 @@ fn the_evaluate_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
             );
         }
     }
+}
+
+fn select_expression(
+    owner: &gpui::Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    expression: &str,
+) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+            let start = buffer.serialize().find(expression).unwrap();
+            view.focus_editor(window, cx);
+            view.select_at(start, false, false, cx);
+            view.select_at(start + expression.len(), true, false, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn quick_evaluate_sends_the_selection_with_the_repl_context(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    select_expression(&owner, &mut visual, "a + b");
+    visual.simulate_keystrokes("alt-cmd-f8");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            matches!(view.debug_commands().last(), Some(DebugCommand::Evaluate {
+            purpose: EvaluatePurpose::Quick(_), context: EvaluateContext::Repl, expression, ..
+        }) if expression == "a + b")
+        );
+        assert!(view.diagnostic_hover.caret_anchored());
+        let key = view.diagnostic_hover.word().unwrap();
+        assert_eq!(
+            key.range,
+            view.documents.active().unwrap().selections.selections[0].range()
+        );
+    });
+    assert!(visual.debug_bounds("diagnostic-hover").is_some());
+}
+
+#[gpui::test]
+fn quick_evaluate_is_disabled_without_a_single_line_selection(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let enabled = |visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            ActionId::QuickEvaluate
+                .spec()
+                .enabled(&view.action_context(), true)
+        })
+    };
+    assert!(!enabled(&visual));
+    select_expression(&owner, &mut visual, "a + b;\n  return");
+    assert!(!enabled(&visual));
+    visual.simulate_keystrokes("alt-cmd-f8");
+    assert!(owner.read_with(&visual, |view, _| view.debug.value_hover.is_none()));
+    select_expression(&owner, &mut visual, "a + b");
+    assert!(enabled(&visual));
+    owner.update(&mut visual, continued);
+    assert!(!enabled(&visual));
+}
+
+#[gpui::test]
+fn the_quick_evaluate_card_expands_children(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    select_expression(&owner, &mut visual, "a + b");
+    visual.simulate_keystrokes("alt-cmd-f8");
+    let evaluation = owner.update(&mut visual, |view, cx| {
+        let evaluation = last_evaluation(view);
+        reply(view, evaluation, Ok(value("{host: 'localhost'}", 9)), cx);
+        evaluation
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("evaluate-value-0").is_some());
+    assert!(visual.debug_bounds("evaluate-value-1").is_none());
+    expand_result(&owner, &mut visual, evaluation);
+}
+
+fn continued(view: &mut Foundation, cx: &mut gpui::Context<Foundation>) {
+    view.debug_inject(
+        SessionEvent::Continued {
+            session: SessionId::ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        },
+        cx,
+    );
+}
+
+#[gpui::test]
+fn resume_dismisses_the_quick_evaluate_card(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    select_expression(&owner, &mut visual, "a + b");
+    visual.simulate_keystrokes("alt-cmd-f8");
+    let evaluation = owner.update(&mut visual, |view, cx| {
+        let evaluation = last_evaluation(view);
+        reply(view, evaluation, Ok(value("3", 0)), cx);
+        evaluation
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("evaluate-value-0").is_some());
+    owner.update(&mut visual, |view, cx| {
+        continued(view, cx);
+        reply(view, evaluation, Ok(value("old", 0)), cx);
+        assert!(view.debug.value_hover.is_none());
+        assert!(!view.diagnostic_hover.shown());
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("diagnostic-hover").is_none());
 }

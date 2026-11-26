@@ -1035,6 +1035,7 @@ Approve, Fix or pending-user.
 | `debug-watch-telex` | pending-manager | pending-manager | The inline watch field shows the marked text “tiếng” above the scope rows. |
 | `debug-evaluate` | pending-manager | pending-manager | The Evaluate panel is centered near the top of the editor and shows the expression, value and type. |
 | `debug-evaluate-telex` | pending-manager | pending-manager | The focused Evaluate field shows the Telex mark “tiếng”. |
+| `debug-quick-evaluate` | pending-manager | pending-manager | The value card is anchored to the selected expression and shows an expandable object. |
 
 ### M5 bar sheet
 

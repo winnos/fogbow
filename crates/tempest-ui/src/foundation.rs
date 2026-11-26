@@ -1643,6 +1643,7 @@ impl Foundation {
         context.breakpoint_at_caret = self.breakpoint_at_caret();
         context.can_debug_selected = self.can_debug_selected();
         self.debug_action_context(&mut context);
+        context.can_quick_evaluate = self.can_quick_evaluate();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2217,6 +2218,14 @@ impl Render for Foundation {
                             this.open_evaluate_panel(window, cx);
                         },
                     ))
+                },
+            )
+            .when(
+                ActionId::QuickEvaluate.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::QuickEvaluate, _, cx| {
+                        this.quick_evaluate(cx);
+                    }))
                 },
             )
             .when(measuring, |el| {

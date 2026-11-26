@@ -21,7 +21,8 @@ pub(crate) fn build(kind: DebugScene) -> io::Result<(tempfile::TempDir, PathBuf)
         | DebugScene::Watches
         | DebugScene::WatchTelex
         | DebugScene::Evaluate
-        | DebugScene::EvaluateTelex => (
+        | DebugScene::EvaluateTelex
+        | DebugScene::QuickEvaluate => (
             "server.js",
             "function start() {\n  const port = 3000;\n  const config = { host: 'localhost', retries: 3 };\n  console.log(`Listening on ${config.host}:${port}`);\n  return port;\n}\n\nstart();\n",
         ),

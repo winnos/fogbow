@@ -38,7 +38,8 @@ impl Foundation {
             | DebugScene::Watches
             | DebugScene::WatchTelex
             | DebugScene::Evaluate
-            | DebugScene::EvaluateTelex => {
+            | DebugScene::EvaluateTelex
+            | DebugScene::QuickEvaluate => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -334,6 +335,36 @@ impl Foundation {
                 );
             }
         }
+        if kind == DebugScene::QuickEvaluate && self.debug.value_hover.is_none() {
+            const EXPRESSION: &str = "config";
+            let start = self
+                .documents
+                .active()
+                .and_then(|doc| doc.buffer.as_ref())
+                .and_then(|buffer| buffer.serialize().find(EXPRESSION))
+                .expect("quick evaluate fixture selection");
+            self.focus_editor(window, cx);
+            self.select_at(start, false, false, cx);
+            self.select_at(start + EXPRESSION.len(), true, false, cx);
+            self.quick_evaluate(cx);
+            let evaluation = self.debug.value_hover.as_ref().unwrap().result.evaluation;
+            self.update_debug(
+                Update {
+                    launch: evaluation.ticket.launch,
+                    payload: Payload::Reply(DebugReply::Evaluate {
+                        ticket: evaluation.ticket,
+                        frame: evaluation.frame,
+                        purpose: evaluation.purpose,
+                        result: Ok(EvaluateResult {
+                            result: "{host: 'localhost', retries: 3}".into(),
+                            type_name: Some("Object".into()),
+                            variables_reference: 10,
+                        }),
+                    }),
+                },
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -470,6 +501,9 @@ impl Foundation {
                         .composition()
                         .is_some_and(|mark| mark.text == "tiếng")
             }
+            DebugScene::QuickEvaluate => self
+                .visible_value_hover()
+                .is_some_and(|result| !result.tree.is_empty()),
         }
     }
 

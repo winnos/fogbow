@@ -1078,6 +1078,7 @@ mod tests {
             ("debug-watch-telex", DebugScene::WatchTelex),
             ("debug-evaluate", DebugScene::Evaluate),
             ("debug-evaluate-telex", DebugScene::EvaluateTelex),
+            ("debug-quick-evaluate", DebugScene::QuickEvaluate),
         ] {
             let scene = find(name).unwrap();
             assert_eq!(scene.steps, &[Step::ShowShell, Step::Debug(kind)]);

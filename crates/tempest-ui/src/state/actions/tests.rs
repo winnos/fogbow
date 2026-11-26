@@ -829,6 +829,13 @@ fn enabled_rule_table() {
                 .chain([DebugPause, DebugRestart, DebugStop])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_quick_evaluate: true,
+                ..ready()
+            },
+            live.iter().copied().chain([QuickEvaluate]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -884,6 +891,7 @@ fn enabled_rule_table() {
             DebugRestart,
             DebugStop,
             EvaluateExpression,
+            QuickEvaluate,
         ]))
         .copied()
         .collect()
@@ -1145,6 +1153,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         DebugRestart,
         DebugStop,
         EvaluateExpression,
+        QuickEvaluate,
     ]
     .into_iter()
     .collect();

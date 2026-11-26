@@ -2,6 +2,7 @@
 use crate::{
     foundation::Foundation,
     state::{
+        evaluate::ValueResult,
         hover::{Documentation, WordKey},
         lsp::{Answer, Command, Query},
         markdown::{self, Block, Paragraph},
@@ -62,7 +63,64 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
+pub(crate) struct ValueHover {
+    pub(crate) key: WordKey,
+    pub(crate) result: ValueResult,
+}
+
 impl Foundation {
+    pub(crate) fn show_quick_value(
+        &mut self,
+        key: WordKey,
+        result: ValueResult,
+        cx: &mut Context<Self>,
+    ) {
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.hover_scroll.set_offset(point(length(0.), length(0.)));
+        self.diagnostic_hover.show_at_caret(
+            None,
+            Some(key.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        self.debug.value_hover = Some(ValueHover { key, result });
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    fn value_hover_key_current(&self, key: &WordKey) -> bool {
+        self.diagnostic_hover.shown()
+            && self.diagnostic_hover.word() == Some(key)
+            && self.composition().is_none()
+            && self.hover_current(key).is_some()
+    }
+
+    pub(crate) fn visible_value_hover(&self) -> Option<&ValueResult> {
+        let card = self.debug.value_hover.as_ref()?;
+        (self.value_hover_key_current(&card.key)
+            && card.result.evaluation.is_current(&self.debug.controller))
+        .then_some(&card.result)
+    }
+
+    pub(crate) fn value_hover_mut(&mut self) -> Option<&mut ValueResult> {
+        let card = self.debug.value_hover.as_ref()?;
+        if !self.value_hover_key_current(&card.key) {
+            return None;
+        }
+        self.debug.value_hover.as_mut().map(|card| &mut card.result)
+    }
+
+    pub(crate) fn sync_value_hover(&mut self) {
+        if let Some(card) = &self.debug.value_hover {
+            if !self.value_hover_key_current(&card.key) {
+                self.debug.value_hover = None;
+            } else if !card.result.evaluation.is_current(&self.debug.controller) {
+                self.debug.value_hover = None;
+                self.diagnostic_hover.hide();
+            }
+        }
+    }
+
     pub(crate) fn hide_caret_hover_for_completion(&mut self) {
         if self.diagnostic_hover.caret_anchored() {
             self.diagnostic_hover.hide();
@@ -345,6 +403,10 @@ impl Foundation {
             {
                 self.diagnostic_hover.hide();
             }
+        }
+        self.sync_value_hover();
+        if self.debug.value_hover.is_some() {
+            return;
         }
         let word = self.diagnostic_hover.word().cloned();
         if self.hover_documentation.requested != word {

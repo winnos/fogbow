@@ -122,6 +122,7 @@ pub enum DebugScene {
     WatchTelex,
     Evaluate,
     EvaluateTelex,
+    QuickEvaluate,
 }
 
 #[derive(Debug)]
@@ -1254,6 +1255,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::EvaluateTelex)],
+    },
+    Scene {
+        name: "debug-quick-evaluate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::QuickEvaluate)],
     },
 ];
 

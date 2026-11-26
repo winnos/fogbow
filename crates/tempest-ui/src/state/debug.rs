@@ -77,7 +77,7 @@ pub fn watch_id(key: &Key) -> Option<u64> {
 pub enum EvaluatePurpose {
     Watch(u64, u64),
     Panel(u64),
-    Quick,
+    Quick(u64),
     Hover(u64),
 }
 

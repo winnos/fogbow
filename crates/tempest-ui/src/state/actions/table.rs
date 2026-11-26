@@ -179,6 +179,7 @@ macro_rules! action_table {
             DebugRestart, "DebugRestart", "Restart Debug Session", None, None, 5, Some(debug_live), true;
             DebugStop, "DebugStop", "Stop Debugging", None, None, 5, Some(debug_live), true;
             EvaluateExpression, "EvaluateExpression", "Evaluate Expression…", None, key("f8", ALT), 5, Some(debug_stopped), true;
+            QuickEvaluate, "QuickEvaluate", "Quick Evaluate Expression", None, key("f8", ALT | CMD), 5, Some(quick_evaluate), true;
         }
     };
 }

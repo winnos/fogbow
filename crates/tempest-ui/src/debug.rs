@@ -31,6 +31,7 @@ use crate::{
         },
         dock::ToolWindowId,
         evaluate::Evaluation,
+        hover::WordKey,
     },
 };
 
@@ -58,6 +59,7 @@ pub(crate) struct Host {
     wake: Option<worker_channel::Receiver<()>>,
     pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
     evaluate_sequence: u64,
+    pub(crate) value_hover: Option<crate::hover::ValueHover>,
 }
 
 enum Work {
@@ -191,6 +193,49 @@ impl Foundation {
             self.send_debug_commands(commands, cx);
         }
         cx.notify();
+    }
+
+    fn quick_evaluate_range(&self) -> Option<std::ops::Range<usize>> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let range = doc.selections.selections.first()?.range();
+        (!range.is_empty() && buffer.byte_to_line(range.start) == buffer.byte_to_line(range.end))
+            .then_some(range)
+    }
+
+    pub(crate) fn can_quick_evaluate(&self) -> bool {
+        self.debug.controller.evaluation_frame().is_some() && self.quick_evaluate_range().is_some()
+    }
+
+    pub(crate) fn quick_evaluate(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        let Some(range) = self.quick_evaluate_range() else {
+            return;
+        };
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(expression) = doc
+            .buffer
+            .as_ref()
+            .and_then(|buffer| buffer.slice(range.clone()).ok())
+            .map(|text| text.to_string())
+        else {
+            return;
+        };
+        let key = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range,
+            selections: doc.selections.clone(),
+        };
+        let purpose = EvaluatePurpose::Quick(self.debug.next_evaluation());
+        if let Some(result) =
+            self.evaluate_value(expression, purpose, tempest_dap::EvaluateContext::Repl, cx)
+        {
+            self.show_quick_value(key, result, cx);
+        }
     }
 
     pub(crate) fn debug_act(&mut self, action: DebugAction) {
@@ -365,6 +410,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.sync_evaluate_panel(cx);
+        self.sync_value_hover();
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
@@ -468,6 +514,7 @@ impl Host {
             wake: None,
             evaluate_panel: Default::default(),
             evaluate_sequence: 0,
+            value_hover: None,
         }
     }
 
