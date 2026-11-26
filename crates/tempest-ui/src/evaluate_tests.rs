@@ -1037,3 +1037,105 @@ fn real_js_debug_hover_context_returns_a_value_without_resuming() {
     );
     assert!(remained_stopped);
 }
+
+#[gpui::test]
+fn the_panel_history_keeps_one_trimmed_copy_of_a_repeated_expression(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&mut visual);
+    for expression in ["a + b", "  a + b  ", "c", "a + b", "   "] {
+        visual.simulate_keystrokes("cmd-a");
+        visual.simulate_input(expression);
+        visual.simulate_keystrokes("enter");
+    }
+    owner.read_with(&visual, |view, _| {
+        let submitted = view
+            .debug_commands()
+            .iter()
+            .filter_map(|command| match command {
+                DebugCommand::Evaluate {
+                    purpose: EvaluatePurpose::Panel(_),
+                    expression,
+                    ..
+                } => Some(expression.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(submitted, ["a + b", "a + b", "c", "a + b"]);
+    });
+    let text = |visual: &mut VisualTestContext| {
+        owner.read_with(visual, |view, _| view.text_target().unwrap().text())
+    };
+    for expected in ["a + b", "c", "c"] {
+        visual.simulate_keystrokes("up");
+        assert_eq!(text(&mut visual), expected);
+    }
+    visual.simulate_keystrokes("down");
+    assert_eq!(text(&mut visual), "a + b");
+    visual.simulate_keystrokes("down");
+    assert_eq!(text(&mut visual), "   ");
+}
+
+#[gpui::test]
+fn an_evaluate_reply_from_before_a_restart_is_dropped(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&mut visual);
+    visual.simulate_input("total");
+    visual.simulate_keystrokes("enter");
+    let before = owner.update(&mut visual, |view, cx| {
+        let before = last_evaluation(view);
+        view.debug_act(crate::state::debug::DebugAction::Restart);
+        view.debug_inject(
+            SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            },
+            cx,
+        );
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::Launch(_))
+        ));
+        before
+    });
+    pause(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&mut visual);
+    visual.simulate_input("total");
+    visual.simulate_keystrokes("enter");
+    owner.update(&mut visual, |view, cx| {
+        let current = last_evaluation(view);
+        assert_ne!(before.ticket.launch, current.ticket.launch);
+        reply(view, before, Ok(value("previous launch", 0)), cx);
+        assert!(view.debug.evaluate_panel.result.as_ref().unwrap().pending);
+        reply(view, current, Ok(value("current launch", 0)), cx);
+        let result = view.debug.evaluate_panel.result.as_ref().unwrap();
+        assert!(!result.pending);
+        assert_eq!(
+            result.tree.get(&vec!["total".into()]).unwrap().value,
+            "current launch"
+        );
+    });
+}
+
+#[gpui::test]
+fn hover_while_starting_or_ending_never_evaluates(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    launch(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    assert_eq!(owner.read_with(&visual, |view, _| evaluate_count(view)), 0);
+    pause(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    owner.update(&mut visual, |view, _| {
+        view.debug_act(crate::state::debug::DebugAction::Stop)
+    });
+    point_hover_word(&owner, &mut visual, "sum", true);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(evaluate_count(view), 0);
+        assert!(view.debug.value_hover.is_none());
+    });
+}

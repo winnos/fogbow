@@ -181,4 +181,35 @@ mod tests {
         assert_eq!(history.newer(), Some("draft"));
         assert_eq!(history.newer(), None);
     }
+
+    #[test]
+    fn repeating_the_oldest_entry_at_the_cap_moves_it_first_and_drops_nothing() {
+        let mut history = History::default();
+        for n in 0..HISTORY_LIMIT {
+            history.push(n.to_string());
+        }
+        assert_eq!(history.entries.len(), HISTORY_LIMIT);
+        history.push("0".into());
+        assert_eq!(history.entries.len(), HISTORY_LIMIT);
+        assert_eq!(history.entries[0], "0");
+        assert_eq!(history.entries.back().unwrap(), "1");
+        history.push("new".into());
+        assert_eq!(history.entries.len(), HISTORY_LIMIT);
+        assert!(!history.entries.contains(&"1".to_owned()));
+    }
+
+    #[test]
+    fn a_push_while_browsing_restarts_navigation_from_the_newest_entry() {
+        let mut history = History::default();
+        history.push("a".into());
+        history.push("b".into());
+        assert_eq!(history.older("draft".into()), Some("b"));
+        assert_eq!(history.older("b".into()), Some("a"));
+        history.push("a".into());
+        assert_eq!(history.newer(), None);
+        assert_eq!(history.older("next".into()), Some("a"));
+        assert_eq!(history.older("a".into()), Some("b"));
+        assert_eq!(history.newer(), Some("a"));
+        assert_eq!(history.newer(), Some("next"));
+    }
 }
