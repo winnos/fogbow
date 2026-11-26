@@ -737,3 +737,53 @@ fn the_editor_lays_out_at_a_sub_width_inside_the_merge_view(cx: &mut TestAppCont
         });
     });
 }
+
+#[gpui::test]
+fn escape_while_composing_in_the_result_changes_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(16), true);
+    let before = h.result();
+    let disk = fs::read(h.path()).unwrap();
+    h.mark_telex();
+    h.visual.simulate_keystrokes("escape");
+    h.visual.run_until_parked();
+    assert_eq!(h.result(), before);
+    assert!(h.read(|view| view.dialog.is_none()));
+    assert!(h.doc(|doc| doc.merge().is_some()));
+    assert_eq!(h.doc(|doc| doc.merge().unwrap().unresolved()), 2);
+    assert_eq!(fs::read(h.path()).unwrap(), disk);
+    assert!(!h.fixture.git(&["ls-files", "-u", "--", NAME]).is_empty());
+}
+
+#[gpui::test]
+#[ignore = "bug: Tab while composing in the merge result drops the marked text and inserts a tab"]
+fn tab_while_composing_in_the_result_commits_the_mark_only(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(16), true);
+    let before = h.result();
+    let disk = fs::read(h.path()).unwrap();
+    h.mark_telex();
+    h.visual.simulate_keystrokes("tab");
+    h.visual.run_until_parked();
+    assert_eq!(h.result(), format!("tiếng{before}"));
+    assert!(h.read(|view| view.composition().is_none() && view.dialog.is_none()));
+    assert!(h.doc(|doc| doc.merge().is_some()));
+    assert_eq!(fs::read(h.path()).unwrap(), disk);
+    assert!(!h.fixture.git(&["ls-files", "-u", "--", NAME]).is_empty());
+}
+
+#[gpui::test]
+fn mark_resolved_with_a_held_index_lock_keeps_the_conflict_and_the_file(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(16), true);
+    h.resolve_all();
+    let resolved = h.result();
+    let disk = fs::read(h.path()).unwrap();
+    let lock = h.fixture.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    h.click("merge-resolve");
+    h.drain();
+    assert_eq!(fs::read(h.path()).unwrap(), disk);
+    assert!(!h.fixture.git(&["ls-files", "-u", "--", NAME]).is_empty());
+    assert!(lock.is_file());
+    assert!(h.read(|view| view.git.state.result_line.is_some()));
+    assert!(h.doc(|doc| doc.merge().is_some()));
+    assert_eq!(h.result(), resolved);
+}

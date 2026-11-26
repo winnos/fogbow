@@ -483,3 +483,64 @@ fn telex_marked_text_on_a_changed_row_keeps_its_marker_and_row(cx: &mut TestAppC
     );
     assert_eq!(paint(&mut visual).changes[0], before);
 }
+
+#[gpui::test]
+fn a_folded_header_paints_hidden_changes_and_diagnostics_beside_its_chevron(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, owner, mut visual) = setup(cx, &SOURCE.replace("body", "old"), SOURCE);
+    let body = SOURCE.find("body").unwrap();
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.diagnostics.entries = Arc::new(vec![Diagnostic {
+            server: tempest_lsp::lifecycle::ServerId(1),
+            range: body..body + 4,
+            severity: Severity::Warning,
+            unnecessary: false,
+            deprecated: false,
+            source: None,
+            code: None,
+            message: "Hidden problem".into(),
+        }]);
+        doc.diagnostics.revision += 1;
+        cx.notify();
+    });
+    enter_editor(&owner, &mut visual);
+    let open = paint(&mut visual);
+    assert_eq!(
+        (open.changes[0].0, open.diagnostics[0].0, open.arrows[0].0),
+        (1, 1, 0)
+    );
+    visual.simulate_keystrokes("alt-cmd-[");
+    visual.run_until_parked();
+    assert_eq!(folds(&owner, &visual), [(0, 2)]);
+    let folded = paint(&mut visual);
+    assert_eq!(
+        folded
+            .changes
+            .iter()
+            .map(|(row, marker, ..)| (*row, marker.rows.clone()))
+            .collect::<Vec<_>>(),
+        [(0, 1..2)]
+    );
+    assert_eq!(
+        folded
+            .diagnostics
+            .iter()
+            .map(|(row, _)| *row)
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    let (_, _, bar, lane) = folded.changes[0].clone();
+    let (_, fold, glyph) = folded.arrows[0];
+    let (_, dot) = folded.diagnostics[0];
+    assert!(dot.right() < bar.origin.x && bar.right() < glyph.origin.x);
+    assert!(lane.right() <= fold.origin.x);
+    assert_eq!(bar.center().y.round(), glyph.center().y.round());
+    click(&mut visual, fold.center());
+    assert!(folds(&owner, &visual).is_empty());
+    assert!(owner.read_with(&visual, |view, _| view.hunk_popup.is_none()));
+}

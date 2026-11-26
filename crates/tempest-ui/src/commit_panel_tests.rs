@@ -1145,3 +1145,85 @@ fn the_commit_scenes_arrange_in_both_squall_themes(cx: &mut TestAppContext) {
         }
     }
 }
+
+fn hold_index_lock(fixture: &Fixture) -> PathBuf {
+    let lock = fixture.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    lock
+}
+
+#[gpui::test]
+fn a_held_index_lock_fails_the_commit_and_keeps_the_message(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, staged());
+    let head = work.fixture.git(&["rev-parse", "HEAD"]);
+    work.message("Stays as a draft");
+    let lock = hold_index_lock(&work.fixture);
+    work.click("commit-submit");
+    work.drain();
+    assert!(lock.is_file());
+    assert_eq!(work.fixture.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(work.text(), "Stays as a draft");
+    work.read(|view, _| {
+        let error = view.commit.model.as_ref().unwrap().error.clone();
+        assert!(error.is_some(), "the panel names the failure");
+    });
+}
+
+#[gpui::test]
+fn commit_and_push_with_a_held_index_lock_pushes_nothing(cx: &mut TestAppContext) {
+    let fixture = staged();
+    let url = fixture.bare_remote();
+    let mut work = Workbench::open(cx, fixture);
+    let head = work.fixture.git(&["rev-parse", "HEAD"]);
+    work.message("Must stay local");
+    let lock = hold_index_lock(&work.fixture);
+    work.click("commit-and-push");
+    work.drain();
+    assert!(lock.is_file());
+    assert_eq!(work.fixture.git(&["rev-parse", "HEAD"]), head);
+    assert!(work.fixture.git(&["ls-remote", &url]).is_empty());
+    assert_eq!(work.text(), "Must stay local");
+}
+
+#[gpui::test]
+fn amend_with_a_held_index_lock_keeps_the_old_commit(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    let head = work.fixture.git(&["rev-parse", "HEAD"]);
+    work.click("commit-amend");
+    work.message("Reworded subject");
+    let lock = hold_index_lock(&work.fixture);
+    work.click("commit-submit");
+    work.drain();
+    assert!(lock.is_file());
+    assert_eq!(work.fixture.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        work.fixture.open().head_message().unwrap().unwrap().trim(),
+        FILE
+    );
+    assert_eq!(work.text(), "Reworded subject");
+}
+
+#[gpui::test]
+fn line_staging_with_a_held_index_lock_leaves_the_index(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fs::write(fixture.root.join(FILE), "base\nfirst\nsecond\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-line-0-2");
+    let lock = hold_index_lock(&work.fixture);
+    work.click("commit-lines-action-0");
+    work.drain();
+    assert!(lock.is_file());
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "base");
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        "base\nfirst\nsecond\n"
+    );
+    work.read(|view, _| {
+        assert_eq!(
+            view.git.state.result_line.as_deref(),
+            Some("Another Git command is using the repository — try again"),
+        );
+    });
+}

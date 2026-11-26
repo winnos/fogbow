@@ -469,3 +469,90 @@ fn escape_while_composing_discards_the_mark_before_closing_the_popup(cx: &mut Te
     visual.simulate_keystrokes("escape");
     assert!(owner.read_with(&visual, |view, _| view.hunk_popup.is_none()));
 }
+
+#[gpui::test]
+fn tab_while_composing_commits_the_mark_without_staging_or_rolling_back(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORK);
+    open(&owner, &mut visual, 1);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        })
+    });
+    assert!(owner.read_with(&visual, |view, _| view.composition().is_some()));
+    visual.simulate_keystrokes("tab");
+    drain(&owner, &mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.composition().is_none());
+        assert!(view.dialog.is_none());
+        let text = view
+            .documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .to_string();
+        assert!(text.starts_with("tiếng") && !text.contains('\t'));
+    });
+    visual.simulate_keystrokes("enter");
+    drain(&owner, &mut visual);
+    assert!(owner.read_with(&visual, |view, _| view.dialog.is_none()));
+    assert_eq!(index(&fixture), HEAD.as_bytes());
+    assert_eq!(
+        fs::read(fixture.root.join("a.ts")).unwrap(),
+        WORK.as_bytes()
+    );
+}
+
+#[gpui::test]
+fn stage_hunk_with_a_held_index_lock_leaves_the_index_and_says_why(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORK);
+    open(&owner, &mut visual, 1);
+    let lock = fixture.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let stage = visual.debug_bounds("hunk-stage").unwrap().center();
+    click(&mut visual, stage);
+    drain(&owner, &mut visual);
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(index(&fixture), HEAD.as_bytes());
+    assert_eq!(
+        fs::read(fixture.root.join("a.ts")).unwrap(),
+        WORK.as_bytes()
+    );
+    owner.read_with(&visual, |view, _| {
+        let dialog = view.dialog.as_ref().expect("a notice names the failure");
+        assert!(
+            dialog
+                .body
+                .contains("Another Git command is using the repository"),
+            "{dialog:?}"
+        );
+        assert!(
+            !view
+                .documents
+                .active()
+                .unwrap()
+                .changes
+                .at_row(1)
+                .unwrap()
+                .staged
+        );
+    });
+}
+
+#[gpui::test]
+fn rollback_with_a_held_index_lock_restores_only_the_worktree(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORK);
+    open(&owner, &mut visual, 1);
+    let lock = fixture.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    rollback(&owner, &mut visual);
+    assert!(lock.is_file());
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(index(&fixture), HEAD.as_bytes());
+    assert_eq!(
+        fs::read(fixture.root.join("a.ts")).unwrap(),
+        HEAD.as_bytes()
+    );
+}

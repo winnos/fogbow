@@ -549,3 +549,34 @@ fn clone_success_prompt_uses_the_focused_choice() {
     assert_eq!(dialog.key("tab", false, true), None);
     assert_eq!(dialog.key("enter", false, false), Some(Choice::Cancel));
 }
+
+#[gpui::test]
+fn escape_while_composing_in_the_directory_field_does_not_close_the_dialog(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, Appearance::Dark);
+    work.valid_url();
+    work.keys("tab");
+    let derived = work.read(|view, _| {
+        view.clone_dialog
+            .as_ref()
+            .unwrap()
+            .model
+            .directory
+            .buffer
+            .serialize()
+    });
+    assert!(!derived.is_empty());
+    work.mark("tiếng");
+    work.keys("escape");
+    work.assert_field(Focus::Directory, &derived);
+    work.read(|view, _| {
+        assert_eq!(
+            view.clone_dialog.as_ref().unwrap().model.focus,
+            Focus::Directory
+        )
+    });
+    assert!(!work.fixture.root.with_file_name("tiếng").exists());
+    work.keys("escape");
+    work.read(|view, _| assert!(view.clone_dialog.is_none()));
+}

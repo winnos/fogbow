@@ -931,3 +931,81 @@ fn sync_actions_are_disabled_while_busy(cx: &mut TestAppContext) {
     h.visual.simulate_keystrokes("enter");
     h.drain();
 }
+
+#[gpui::test]
+fn tab_while_composing_in_the_branch_search_keeps_the_text_and_checks_nothing_out(
+    cx: &mut TestAppContext,
+) {
+    let fixture = branches();
+    fixture.git(&["branch", "tiếng"]);
+    let mut h = Harness::new(fixture, cx);
+    h.popup();
+    h.mark("tiếng");
+    h.visual.simulate_keystrokes("tab");
+    h.drain();
+    assert_eq!(h.current(), "main");
+    assert!(h.read(|view| {
+        view.line_input
+            .as_ref()
+            .is_none_or(|input| input.text() == "tiếng")
+    }));
+}
+
+#[gpui::test]
+fn escape_while_composing_in_the_branch_search_checks_nothing_out(cx: &mut TestAppContext) {
+    let fixture = branches();
+    fixture.git(&["branch", "tiếng"]);
+    let mut h = Harness::new(fixture, cx);
+    h.popup();
+    h.mark("tiếng");
+    h.visual.simulate_keystrokes("escape");
+    h.drain();
+    assert_eq!(h.current(), "main");
+    assert!(h.read(|view| {
+        view.line_input
+            .as_ref()
+            .is_none_or(|input| input.composition().is_none())
+    }));
+}
+
+#[gpui::test]
+fn tab_while_composing_in_the_branch_name_keeps_the_text_and_creates_no_branch(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(branches(), cx);
+    h.action(ActionId::NewBranch);
+    h.mark("tiếng");
+    h.visual.simulate_keystrokes("tab");
+    h.drain();
+    assert!(h.fixture.git(&["branch", "--list", "tiếng"]).is_empty());
+    assert_eq!(h.current(), "main");
+    assert!(h.read(|view| {
+        view.line_input
+            .as_ref()
+            .is_none_or(|input| input.text() == "tiếng")
+    }));
+}
+
+#[gpui::test]
+fn a_held_index_lock_stops_the_checkout_with_a_clear_message(cx: &mut TestAppContext) {
+    let mut h = Harness::new(branches(), cx);
+    let path = h.open_file();
+    let lock = h.fixture.root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    h.popup();
+    h.select("local-topic");
+    h.visual.simulate_keystrokes("enter");
+    h.drain();
+    assert!(lock.is_file());
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(h.current(), "main");
+    assert_eq!(fs::read_to_string(path).unwrap(), "main\n");
+    assert!(h.read(|view| {
+        let shown = view.dialog.as_ref().map(|dialog| dialog.body.clone());
+        let line = view.git.state.result_line.clone();
+        shown
+            .into_iter()
+            .chain(line)
+            .any(|text| text.contains("Another Git command is using the repository"))
+    }));
+}
