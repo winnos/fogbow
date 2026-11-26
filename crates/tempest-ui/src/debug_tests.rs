@@ -10,12 +10,13 @@ use crate::{
 };
 use futures::FutureExt;
 use gpui::{TestAppContext, VisualTestContext};
-use std::{ffi::OsStr, fs, time::Duration};
+use std::{ffi::OsStr, fs, sync::Mutex, time::Duration};
 use tempest_dap::{EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
 use tempest_run::{RunConfiguration, Target};
 
 const DEBUGGEE: &str = include_str!("../../../fixtures/node-debuggee/app.js");
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
+static NODE_DEBUGGEE_SLOT: Mutex<()> = Mutex::new(());
 
 pub(crate) fn node_fixture(cx: &mut TestAppContext, trusted: bool) -> Fixture {
     let fixture = Fixture::new(cx, trusted);
@@ -264,6 +265,7 @@ fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
 
 #[gpui::test]
 fn real_js_debug_launch_stops_at_a_breakpoint_and_stop_ends_the_adapter(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
     let name = "real_js_debug_launch_stops_at_a_breakpoint_and_stop_ends_the_adapter";
     let Some(fixture) = start_real(cx, name) else {
         return;
@@ -280,6 +282,7 @@ fn real_js_debug_launch_stops_at_a_breakpoint_and_stop_ends_the_adapter(cx: &mut
 
 #[gpui::test]
 fn real_quitting_ends_a_live_debug_session(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
     let Some(fixture) = start_real(cx, "real_quitting_ends_a_live_debug_session") else {
         return;
     };
@@ -288,6 +291,81 @@ fn real_quitting_ends_a_live_debug_session(cx: &mut TestAppContext) {
         .read_with(cx, |view, _| view.debug_exit_for_test());
     cx.quit();
     assert!(exit.now_or_never().is_some(), "debug worker survived quit");
+}
+
+#[gpui::test]
+fn real_js_debug_expands_a_variable_and_evaluates_a_watch(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
+    let name = "real_js_debug_expands_a_variable_and_evaluates_a_watch";
+    let Some(fixture) = start_real(cx, name) else {
+        return;
+    };
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.selected_frame().is_some() && !debug.scopes_pending,
+        WORKER_TIMEOUT,
+    );
+    let local = view.read_with(cx, |view, _| {
+        let rows = view.debug.controller.variables.rows();
+        rows.first()
+            .expect("the paused frame has a local scope")
+            .key
+            .clone()
+    });
+    let watch_id = view.update(cx, |view, cx| {
+        let mut commands = view.debug.controller.toggle_variable(&local);
+        let (id, watch) = view.debug.controller.add_watch("a + b".into());
+        commands.extend(watch);
+        view.send_debug_commands(commands, cx);
+        id
+    });
+    let a = [local.as_slice(), &["a".into()]].concat();
+    let b = [local.as_slice(), &["b".into()]].concat();
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| {
+            debug
+                .variables
+                .rows()
+                .iter()
+                .find(|row| row.key == local)
+                .is_some_and(|row| !row.loading)
+                && debug
+                    .watch(watch_id)
+                    .is_some_and(|watch| watch.result.is_some())
+        },
+        WORKER_TIMEOUT,
+    );
+    let (a, b, sum) = view.read_with(cx, |view, _| {
+        let debug = &view.debug.controller;
+        (
+            debug.variables.get(&a).map(|row| row.value.clone()),
+            debug.variables.get(&b).map(|row| row.value.clone()),
+            debug
+                .watch(watch_id)
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .map(|row| row.value.clone())
+                .map_err(Clone::clone),
+        )
+    });
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        WORKER_TIMEOUT,
+    );
+    assert_eq!(
+        (a.as_deref(), b.as_deref(), sum.as_deref()),
+        (Some("0"), Some("0"), Ok("0"))
+    );
 }
 
 pub(crate) fn stopped(view: &mut Foundation, cx: &mut gpui::Context<Foundation>) {

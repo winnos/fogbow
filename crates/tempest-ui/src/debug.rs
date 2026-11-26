@@ -43,6 +43,7 @@ pub(crate) struct Host {
     pub(crate) tab: crate::debug_panel::DebugTab,
     pub(crate) variables_focus: FocusHandle,
     pub(crate) variables_scroll: UniformListScrollHandle,
+    pub(crate) watch_editor: Option<crate::debug_panel::WatchEditor>,
     canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     #[cfg(test)]
@@ -415,6 +416,7 @@ impl Host {
             tab: Default::default(),
             variables_focus: cx.focus_handle(),
             variables_scroll: UniformListScrollHandle::new(),
+            watch_editor: None,
             canonical_pause: None,
             worker: None,
             #[cfg(test)]
@@ -575,6 +577,7 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             frame,
             key,
             reference,
+            watch_revision,
         } => {
             updates.wait(
                 session.variables(ticket.session, reference),
@@ -582,6 +585,25 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     ticket,
                     frame,
                     key,
+                    result,
+                    watch_revision,
+                },
+            );
+            return;
+        }
+        Evaluate {
+            ticket,
+            purpose,
+            frame,
+            expression,
+            context,
+        } => {
+            updates.wait(
+                session.evaluate_in(ticket.session, Some(frame.id), &expression, context),
+                move |result| DebugReply::Evaluate {
+                    ticket,
+                    purpose,
+                    frame,
                     result,
                 },
             );

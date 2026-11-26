@@ -1,9 +1,9 @@
 use std::{path::Path, sync::Arc};
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use tempest_dap::{
     OutputCategory, SessionEvent, SessionId,
-    protocol::{Breakpoint, Scope, Source, StackFrame, Thread, Variable},
+    protocol::{Breakpoint, EvaluateResult, Scope, Source, StackFrame, Thread, Variable},
 };
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
-        debug::{DebugReply, LaunchKind, LaunchRequest, Phase, Ticket},
+        debug::{DebugCommand, DebugReply, LaunchKind, LaunchRequest, Phase, Ticket},
         diagnostics::{Diagnostic, Severity},
         dock::ToolWindowId,
         git_markers::{ChangeKind, Marker},
@@ -34,7 +34,9 @@ impl Foundation {
             | DebugScene::Console
             | DebugScene::WindowEmpty
             | DebugScene::PausedLine
-            | DebugScene::Variables => {
+            | DebugScene::Variables
+            | DebugScene::Watches
+            | DebugScene::WatchTelex => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -239,8 +241,61 @@ impl Foundation {
                 },
                 cx,
             );
-            if kind == DebugScene::Variables {
+            if matches!(
+                kind,
+                DebugScene::Variables | DebugScene::Watches | DebugScene::WatchTelex
+            ) {
                 self.arrange_debug_variables(ticket, cx);
+            }
+            if matches!(kind, DebugScene::Watches | DebugScene::WatchTelex) {
+                for (expression, result) in [
+                    (
+                        "config.host",
+                        Ok(EvaluateResult {
+                            result: "'localhost'".into(),
+                            type_name: Some("string".into()),
+                            variables_reference: 0,
+                        }),
+                    ),
+                    (
+                        "config.retries + 1",
+                        Ok(EvaluateResult {
+                            result: "4".into(),
+                            type_name: Some("number".into()),
+                            variables_reference: 0,
+                        }),
+                    ),
+                    ("request.url", Err("request is not defined".into())),
+                ] {
+                    let (_, commands) = self.debug.controller.add_watch(expression.into());
+                    let [
+                        DebugCommand::Evaluate {
+                            ticket,
+                            purpose,
+                            frame,
+                            ..
+                        },
+                    ] = commands.as_slice()
+                    else {
+                        unreachable!("a paused watch emits an evaluation");
+                    };
+                    self.update_debug(
+                        Update {
+                            launch,
+                            payload: Payload::Reply(DebugReply::Evaluate {
+                                ticket: *ticket,
+                                purpose: *purpose,
+                                frame: *frame,
+                                result,
+                            }),
+                        },
+                        cx,
+                    );
+                }
+                if kind == DebugScene::WatchTelex {
+                    self.open_watch_editor(None, window, cx);
+                    self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                }
             }
         }
         cx.notify();
@@ -303,6 +358,7 @@ impl Foundation {
                         ticket,
                         frame,
                         key,
+                        watch_revision: None,
                         result: Ok(variables),
                     }),
                 },
@@ -348,6 +404,20 @@ impl Foundation {
                     && self.debug_frames().len() == 2
                     && self.debug.controller.stopped_threads().len() == 2
                     && self.debug.controller.variables.len() == 6
+            }
+            DebugScene::Watches | DebugScene::WatchTelex => {
+                let watches = self.debug.controller.watches();
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && watches.len() == 3
+                    && watches.iter().all(|watch| watch.result.is_some())
+                    && (kind != DebugScene::WatchTelex
+                        || self.debug.watch_editor.as_ref().is_some_and(|editor| {
+                            self.watch_editor_focused()
+                                && editor
+                                    .input
+                                    .composition()
+                                    .is_some_and(|mark| mark.text == "tiếng")
+                        }))
             }
         }
     }

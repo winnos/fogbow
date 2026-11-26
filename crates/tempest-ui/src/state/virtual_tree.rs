@@ -59,6 +59,36 @@ impl<T> VirtualTree<T> {
         self.rows.take();
     }
 
+    pub(super) fn replace_roots_from(&mut self, start: usize, nodes: Vec<Node<T>>) {
+        let replaced = self.roots.split_off(start);
+        self.remove_level(replaced);
+        let roots = self.insert_level(&[], nodes);
+        self.roots.extend(roots);
+        self.rows.take();
+    }
+
+    pub(super) fn insert_root(&mut self, index: usize, node: Node<T>) {
+        let key = self.insert_level(&[], vec![node]).pop().unwrap();
+        self.roots.insert(index, key);
+        self.rows.take();
+    }
+
+    pub(super) fn remove_root(&mut self, index: usize, forget: bool) {
+        let key = self.roots.remove(index);
+        if forget {
+            self.expanded.retain(|path| !path.starts_with(&key));
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|path| path.starts_with(&key))
+            {
+                self.selected = None;
+            }
+        }
+        self.remove_level(vec![key]);
+        self.rows.take();
+    }
+
     pub fn set_children(&mut self, key: &Key, nodes: Vec<Node<T>>) {
         let Some(entry) = self.entries.get_mut(key).filter(|entry| entry.expandable) else {
             return;
@@ -92,12 +122,17 @@ impl<T> VirtualTree<T> {
 
     /// After replacing roots or loading children, request visible restored expansions.
     pub fn load_expanded(&mut self) -> Vec<Key> {
+        self.load_expanded_where(|_| true)
+    }
+
+    pub(super) fn load_expanded_where(&mut self, ready: impl Fn(&T) -> bool) -> Vec<Key> {
         let mut pending = Vec::new();
         self.visit(&self.roots, &mut |key, entry| {
             if entry.expandable
                 && self.expanded.contains(key)
                 && entry.children.is_none()
                 && !self.loading.contains(key)
+                && ready(&entry.value)
             {
                 pending.push(key.clone());
             }

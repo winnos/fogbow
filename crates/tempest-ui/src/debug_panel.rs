@@ -1,15 +1,21 @@
+use std::cell::Cell;
+
 use gpui::{prelude::*, *};
 use tempest_dap::protocol::StackFrame;
+use tempest_text::{Buffer, SelectionSet};
 
 use crate::{
     actions,
     dock_panels::{empty_panel, header_control},
     foundation::Foundation,
+    popup::{QueryPaint, paint_query},
     state::{
         actions::{ActionContext, ActionId},
-        debug::DebugAction,
+        debug::{DebugAction, watch_id},
         dock::ToolWindowId,
         focus::FocusRegion,
+        line_input::LineInput,
+        measurement::Target,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -20,6 +26,14 @@ pub(crate) enum DebugTab {
     #[default]
     Debugger,
     Console,
+}
+
+pub(crate) struct WatchEditor {
+    pub(crate) input: LineInput,
+    id: Option<u64>,
+    focused: bool,
+    scroll: Cell<f32>,
+    bounds: Cell<Option<Bounds<Pixels>>>,
 }
 
 const CONTROLS: &[(ActionId, &str, &str, &str)] = &[
@@ -172,25 +186,36 @@ impl Foundation {
                     .border_color(color(c.border_subtle))
                     .children(controls),
             )
-            .child(if !self.debug.controller.live() {
-                empty_panel(ToolWindowId::Debug, a)
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(length(s.space.step_0))
-                    .children(self.debug_thread_selector(a, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h(length(s.space.step_0))
-                            .child(self.debug_frames_view(a, cx))
-                            .child(self.debug_variables_view(a, cx)),
-                    )
-                    .into_any_element()
-            })
+            .child(
+                if !self.debug.controller.live()
+                    && self.debug.controller.watches().is_empty()
+                    && self.debug.watch_editor.is_none()
+                {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .child(empty_panel(ToolWindowId::Debug, a))
+                        .child(self.add_watch_row(a, cx))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(length(s.space.step_0))
+                        .children(self.debug_thread_selector(a, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h(length(s.space.step_0))
+                                .child(self.debug_frames_view(a, cx))
+                                .child(self.debug_variables_view(a, cx)),
+                        )
+                        .into_any_element()
+                },
+            )
             .into_any_element()
     }
 
@@ -339,6 +364,12 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let controller = &self.debug.controller;
+        let add_at = controller
+            .variables
+            .rows()
+            .iter()
+            .take_while(|row| watch_id(&row.key).is_some())
+            .count();
         div()
             .id("debug-variables")
             .debug_selector(|| "debug-variables".into())
@@ -365,10 +396,16 @@ impl Foundation {
             .child(
                 uniform_list(
                     "debug-variable-list",
-                    controller.variables.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    controller.variables.len() + 1,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .map(|index| this.debug_variable_row(index, cx))
+                            .map(|index| {
+                                if index == add_at {
+                                    this.add_watch_row(cx.global::<ThemeAdapter>(), cx)
+                                } else {
+                                    this.debug_variable_row(index - usize::from(index > add_at), cx)
+                                }
+                            })
                             .collect()
                     }),
                 )
@@ -377,11 +414,17 @@ impl Foundation {
                 .w_full()
                 .track_scroll(&self.debug.variables_scroll),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.watch_editor_focused() {
+                    if this.watch_editor_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if event.keystroke.modifiers.modified() {
                     return;
                 }
-                if this.debug_variables_key(&event.keystroke.key, cx) {
+                if this.debug_variables_key(&event.keystroke.key, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -394,6 +437,16 @@ impl Foundation {
         let tree = &self.debug.controller.variables;
         let row = &tree.rows()[index];
         let variable = tree.get(&row.key).unwrap();
+        let watch = (row.depth == 0).then(|| watch_id(&row.key)).flatten();
+        if let Some(id) = watch
+            && self
+                .debug
+                .watch_editor
+                .as_ref()
+                .is_some_and(|editor| editor.id == Some(id))
+        {
+            return self.watch_editor_row(a, cx);
+        }
         let selected = tree.selected() == Some(&row.key);
         let key = row.key.clone();
         let toggle_key = key.clone();
@@ -427,7 +480,7 @@ impl Foundation {
                     .justify_center()
                     .w(length(s.metric.tree_chevron_box))
                     .h_full()
-                    .when(row.expandable, |el| {
+                    .when(row.expandable && variable.reference > 0, |el| {
                         el.cursor_pointer()
                             .child(
                                 svg()
@@ -461,6 +514,57 @@ impl Foundation {
                     .text_color(color(c.debug_variable_type))
                     .child(name)
             }))
+            .children(watch.map(|id| {
+                let error = self
+                    .debug
+                    .controller
+                    .watch(id)
+                    .and_then(|watch| match &watch.result {
+                        Some(Err(message)) => Some(message),
+                        _ => None,
+                    });
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(length(s.space.step_0))
+                    .items_center()
+                    .justify_between()
+                    .gap(length(s.space.step_2))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(color(c.text_secondary))
+                            .children(error.map(|message| format!("Error: {message}"))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap(length(s.space.step_2))
+                            .children(
+                                [
+                                    ("Edit", "debug-watch-edit"),
+                                    ("Remove", "debug-watch-remove"),
+                                ]
+                                .map(|(title, selector)| {
+                                    div()
+                                        .id((selector, id))
+                                        .debug_selector(move || format!("{selector}-{id}"))
+                                        .cursor_pointer()
+                                        .text_color(color(c.text_secondary))
+                                        .child(title)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if title == "Edit" {
+                                                this.open_watch_editor(Some(id), window, cx);
+                                            } else {
+                                                this.remove_watch(id, window, cx);
+                                            }
+                                            cx.stop_propagation();
+                                        }))
+                                }),
+                            ),
+                    )
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus_debug_variable(key.clone(), window, cx);
             }))
@@ -478,7 +582,30 @@ impl Foundation {
         cx.notify();
     }
 
-    fn debug_variables_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    fn debug_variables_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let watch = self
+            .debug
+            .controller
+            .variables
+            .selected()
+            .filter(|path| path.len() == 1)
+            .and_then(watch_id);
+        match (key, watch) {
+            ("enter", Some(id)) => {
+                self.open_watch_editor(Some(id), window, cx);
+                return true;
+            }
+            ("delete" | "backspace", Some(id)) => {
+                self.remove_watch(id, window, cx);
+                return true;
+            }
+            _ => {}
+        }
         let tree = &mut self.debug.controller.variables;
         match key {
             "up" => tree.move_selection(-1),
@@ -517,12 +644,234 @@ impl Foundation {
             .iter()
             .position(|row| Some(&row.key) == tree.selected())
         {
-            self.debug
-                .variables_scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
+            self.debug.variables_scroll.scroll_to_item(
+                self.debug_variable_list_index(index),
+                ScrollStrategy::Nearest,
+            );
         }
         cx.notify();
         true
+    }
+
+    pub(crate) fn debug_variable_list_index(&self, index: usize) -> usize {
+        let row = &self.debug.controller.variables.rows()[index];
+        index + usize::from(watch_id(&row.key).is_none())
+    }
+
+    pub(crate) fn watch_editor_focused(&self) -> bool {
+        self.dock_focused()
+            && self.dock.active == ToolWindowId::Debug
+            && self.debug.tab == DebugTab::Debugger
+            && self.run_dialog.is_none()
+            && self.clone_dialog.is_none()
+            && !self.project_prompt_open
+            && self
+                .debug
+                .watch_editor
+                .as_ref()
+                .is_some_and(|editor| editor.focused)
+    }
+
+    pub(crate) fn blur_watch_editor(&mut self) {
+        if self.watch_editor_focused() {
+            self.commit_composition();
+        }
+        if let Some(editor) = &mut self.debug.watch_editor
+            && editor.focused
+        {
+            editor.focused = false;
+            editor.input.composition = None;
+            self.input.line_bounds = None;
+        }
+    }
+
+    pub(crate) fn open_watch_editor(
+        &mut self,
+        id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let expression = id
+            .and_then(|id| self.debug.controller.watch(id))
+            .map_or("", |watch| watch.expression.as_str());
+        let input = LineInput {
+            buffer: Buffer::new(expression),
+            selections: SelectionSet::caret(expression.len()),
+            ..Default::default()
+        };
+        self.commit_composition();
+        self.debug.watch_editor = Some(WatchEditor {
+            id,
+            input,
+            focused: false,
+            scroll: Cell::default(),
+            bounds: Cell::default(),
+        });
+        self.focus_watch_editor(window, cx);
+    }
+
+    fn focus_watch_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_region(FocusRegion::Dock, window, cx);
+        let editor = self.debug.watch_editor.as_mut().unwrap();
+        editor.focused = true;
+        self.input.line_bounds = editor.bounds.get();
+        window.focus(&self.debug.variables_focus, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.debug.variables_focus);
+    }
+
+    fn remove_watch(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug.controller.remove_watch(id);
+        self.focus_region(FocusRegion::Dock, window, cx);
+        window.focus(&self.debug.variables_focus, cx);
+    }
+
+    fn watch_editor_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let marked = self
+            .text_target()
+            .is_some_and(|input| input.composition().is_some());
+        match event.keystroke.key.as_str() {
+            "enter" if marked => self.commit_composition(),
+            "escape" if marked => self.clear_composition(),
+            "escape" => {
+                self.debug.watch_editor = None;
+                self.input.line_bounds = None;
+            }
+            "enter" => {
+                let editor = self.debug.watch_editor.as_ref().unwrap();
+                let expression = editor.input.text().trim().to_owned();
+                if !expression.is_empty() {
+                    let editor = self.debug.watch_editor.take().unwrap();
+                    let controller = &mut self.debug.controller;
+                    let (id, commands) = match editor.id {
+                        Some(id) => (id, controller.edit_watch(id, expression)),
+                        None => controller.add_watch(expression),
+                    };
+                    let key = controller.watch(id).unwrap().key();
+                    self.focus_debug_variable(key, window, cx);
+                    self.input.line_bounds = None;
+                    self.send_debug_commands(commands, cx);
+                }
+            }
+            _ if event.keystroke.modifiers.platform => return false,
+            _ => return self.line_input_key(event, cx),
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.debug.variables_focus);
+        true
+    }
+
+    fn add_watch_row(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        if self
+            .debug
+            .watch_editor
+            .as_ref()
+            .is_some_and(|editor| editor.id.is_none())
+        {
+            return self.watch_editor_row(a, cx);
+        }
+        let c = &a.theme.color;
+        let s = &a.scales;
+        div()
+            .id("debug-watch-add")
+            .debug_selector(|| "debug-watch-add".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(length(s.metric.tree_row_height))
+            .px(length(s.metric.dock_tab_padding_x))
+            .gap(length(s.space.step_2))
+            .text_color(color(c.text_secondary))
+            .hover(|el| el.bg(color(c.fill_hover)))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path("icons/plus.svg")
+                    .size(length(s.metric.icon_sm))
+                    .text_color(color(c.text_secondary)),
+            )
+            .child("Add watch")
+            .on_click(cx.listener(|this, _, window, cx| this.open_watch_editor(None, window, cx)))
+    }
+
+    fn watch_editor_row(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let owner = cx.entity();
+        div()
+            .id("debug-watch-editor")
+            .debug_selector(|| "debug-watch-editor".into())
+            .h(length(s.metric.tree_row_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(if self.watch_editor_focused() {
+                c.focus_ring
+            } else {
+                c.border_subtle
+            }))
+            .bg(color(c.surface_editor))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let painted = owner.update(cx, |view, cx| {
+                            let editor = view.debug.watch_editor.as_ref()?;
+                            let focused = view.watch_editor_focused();
+                            let bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &editor.input,
+                                    placeholder: "Watch expression",
+                                    scroll: &editor.scroll,
+                                    target: Target::LineInput {
+                                        session: editor.id.unwrap_or_default(),
+                                        revision: editor.input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            editor.bounds.set(Some(bounds));
+                            if focused {
+                                view.input.line_bounds = Some(bounds);
+                            }
+                            focused.then(|| (view.debug.variables_focus.clone(), bounds))
+                        });
+                        if let Some((focus, bounds)) = painted {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner.clone()),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !this.watch_editor_focused() {
+                        this.focus_watch_editor(window, cx);
+                    }
+                    this.commit_composition();
+                    if let Some(index) = this.character_index_for_point(event.position, window, cx)
+                        && let Some(input) = this.text_target_mut()
+                    {
+                        let byte = input.buffer.utf16_offset_to_byte(index);
+                        input.select_pointer(byte, event.modifiers.shift, event.click_count);
+                    }
+                    this.reset_caret(cx);
+                    window.notify_text_input_changed(&this.debug.variables_focus);
+                    cx.stop_propagation();
+                }),
+            )
     }
 
     fn debug_console_view(&self, a: &ThemeAdapter) -> AnyElement {

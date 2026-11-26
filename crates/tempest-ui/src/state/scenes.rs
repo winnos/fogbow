@@ -118,6 +118,8 @@ pub enum DebugScene {
     WindowEmpty,
     PausedLine,
     Variables,
+    Watches,
+    WatchTelex,
 }
 
 #[derive(Debug)]
@@ -1220,6 +1222,18 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::Variables)],
+    },
+    Scene {
+        name: "debug-watches",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Watches)],
+    },
+    Scene {
+        name: "debug-watch-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WatchTelex)],
     },
 ];
 

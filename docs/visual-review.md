@@ -1031,6 +1031,8 @@ Approve, Fix or pending-user.
 | `debug-window-empty` | pending-manager | pending-manager | The Debugger tab shows “No debug session” and disabled controls. |
 | `debug-paused-line` | pending-manager | pending-manager | The paused line spans the editor. The arrow sits over the verified disc, and the previous row shows an unverified ring. |
 | `debug-variables` | pending-manager | pending-manager | A selected frame and stopped thread sit beside a variable tree with expanded locals and an expanded object. Names, values and types remain legible on the selected row. |
+| `debug-watches` | pending-manager | pending-manager | Watch expressions, their values and an evaluation error appear above the scope rows. |
+| `debug-watch-telex` | pending-manager | pending-manager | The inline watch field shows the marked text “tiếng” above the scope rows. |
 
 ### M5 bar sheet
 
@@ -1048,3 +1050,4 @@ Approve, Fix or pending-user.
 | Compose “tiếng” with Telex and click a gutter row. Check the mark commits once and the breakpoint lands on the row under the pointer. | pending-user |
 | Press ⌘5 and check Debug dock focus. Try F7, F8, ⇧F8 and F9 while paused, with Terminal focused, and after Stop. | pending-user |
 | Switch frames, expand an object and use the arrow keys in Variables. Step and check that surviving expansions reopen. | pending-user |
+| Compose “tiếng” in Add watch. Check the candidate bounds, then press Enter to commit the mark and Enter again to save. Try Escape during composition, paste, edit and remove. | pending-user |

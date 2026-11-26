@@ -1,4 +1,7 @@
-use gpui::{Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, ClipboardItem, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy,
+    TestAppContext, VisualTestContext, point, size,
+};
 use tempest_dap::{
     SessionEvent, SessionId,
     protocol::{Scope, StackFrame, Thread, Variable},
@@ -15,7 +18,7 @@ use crate::{
         theme::Appearance,
         virtual_tree::Key,
     },
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 fn paused(cx: &mut TestAppContext) -> Fixture {
@@ -73,6 +76,7 @@ fn variables(view: &mut Foundation, root: Key, count: usize, cx: &mut gpui::Cont
             ticket,
             frame,
             key: root,
+            watch_revision: None,
             result: Ok((0..count)
                 .map(|i| Variable {
                     name: format!("[{i}]"),
@@ -134,9 +138,10 @@ fn the_variables_list_renders_only_the_visible_range(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("debug-variable-100").is_none());
     assert!(visual.debug_bounds("debug-variable-4999").is_none());
     view.update(&mut visual, |view, cx| {
-        view.debug
-            .variables_scroll
-            .scroll_to_item_strict(4_999, ScrollStrategy::Nearest);
+        view.debug.variables_scroll.scroll_to_item_strict(
+            view.debug_variable_list_index(4_999),
+            ScrollStrategy::Nearest,
+        );
         cx.notify();
     });
     visual.run_until_parked();
@@ -266,6 +271,293 @@ fn the_variables_scene_is_ready_and_paints_in_both_themes(cx: &mut TestAppContex
             assert!(
                 visual.debug_bounds(selector).is_some(),
                 "{theme:?} {selector}"
+            );
+        }
+    }
+}
+
+fn add_watch(visual: &mut VisualTestContext, expression: &str) {
+    click(visual, "debug-watch-add");
+    visual.simulate_input(expression);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+}
+
+fn mark_watch(fixture: &Fixture, visual: &mut VisualTestContext) {
+    let view = fixture.view(visual);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        });
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn the_add_row_opens_the_watch_editor(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    assert!(visual.debug_bounds("debug-watch-editor").is_some());
+    view.read_with(&visual, |view, _| {
+        assert!(view.watch_editor_focused());
+        assert!(view.text_target().unwrap().text().is_empty());
+    });
+}
+
+#[gpui::test]
+fn enter_adds_the_watch_and_evaluates_it(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    add_watch(&mut visual, "a + b");
+    view.read_with(&visual, |view, _| {
+        let watch = &view.debug.controller.watches()[0];
+        assert_eq!(watch.expression, "a + b");
+        assert_eq!(view.debug.controller.variables.rows()[0].key, watch.key());
+        assert!(view.debug.watch_editor.is_none());
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::Evaluate { expression, context: tempest_dap::EvaluateContext::Watch, .. })
+                if expression == "a + b"
+        ));
+    });
+}
+
+#[gpui::test]
+fn editing_a_watch_replaces_its_expression(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    add_watch(&mut visual, "a");
+    let id = view.read_with(&visual, |view, _| view.debug.controller.watches()[0].id);
+    click(&mut visual, "debug-watch-edit-0");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.text_target().unwrap().text(), "a")
+    });
+    visual.simulate_keystrokes("cmd-a");
+    visual.simulate_input("b");
+    visual.simulate_keystrokes("enter");
+    view.read_with(&visual, |view, _| {
+        let watches = view.debug.controller.watches();
+        assert_eq!(watches.len(), 1);
+        assert_eq!(watches[0].id, id);
+        assert_eq!(watches[0].expression, "b");
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::Evaluate { expression, .. }) if expression == "b"
+        ));
+    });
+}
+
+#[gpui::test]
+fn delete_removes_the_selected_watch(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    add_watch(&mut visual, "a");
+    add_watch(&mut visual, "b");
+    visual.simulate_keystrokes("backspace");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let watches = view.debug.controller.watches();
+        assert_eq!(watches.len(), 1);
+        assert_eq!(watches[0].expression, "a");
+    });
+    click(&mut visual, "debug-watch-remove-0");
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug.controller.watches().is_empty())
+    });
+}
+
+#[gpui::test]
+fn the_watch_editor_shows_telex_marked_text(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    mark_watch(&fixture, &mut visual);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            let input = view.text_target().unwrap();
+            assert_eq!(input.text(), "tiếng");
+            assert_eq!(input.buffer.serialize(), "");
+            assert_eq!(input.composition().unwrap().text, "tiếng");
+            let marked = view
+                .bounds_for_range(0..5, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            let a = cx.global::<ThemeAdapter>();
+            let hairline = length(a.scales.border.hairline);
+            let underline = Bounds::new(
+                point(marked.origin.x, marked.bottom() - hairline),
+                size(marked.size.width, hairline),
+            );
+            let expected = Bounds::from_corners(
+                window.pixel_snap_point(underline.origin),
+                window.pixel_snap_point(underline.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|quad| {
+                quad.background == color(a.theme.color.text_primary).into()
+                    && quad.bounds == expected
+            }));
+        });
+    });
+}
+
+#[gpui::test]
+fn enter_while_composing_in_the_watch_editor_commits_the_mark_and_does_not_submit(
+    cx: &mut TestAppContext,
+) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    mark_watch(&fixture, &mut visual);
+    visual.simulate_keystrokes("enter");
+    view.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert_eq!(input.buffer.serialize(), "tiếng");
+        assert!(input.composition().is_none());
+        assert!(view.debug.controller.watches().is_empty());
+    });
+    visual.simulate_keystrokes("enter");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug.controller.watches()[0].expression, "tiếng");
+    });
+}
+
+#[gpui::test]
+fn escape_while_composing_in_the_watch_editor_cancels_the_mark_only(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    visual.simulate_input("before");
+    mark_watch(&fixture, &mut visual);
+    visual.simulate_keystrokes("escape");
+    view.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert_eq!(input.text(), "before");
+        assert!(input.composition().is_none());
+    });
+    visual.simulate_keystrokes("escape");
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug.watch_editor.is_none())
+    });
+}
+
+#[gpui::test]
+fn paste_and_undo_edit_the_focused_watch_field(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    visual.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("a + b".into())));
+    visual.simulate_keystrokes("cmd-v");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.text_target().unwrap().text(), "a + b")
+    });
+    visual.simulate_keystrokes("cmd-z");
+    view.read_with(&visual, |view, _| {
+        assert!(view.text_target().unwrap().text().is_empty())
+    });
+}
+
+#[gpui::test]
+fn watch_editor_ime_bounds_follow_the_painted_field(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    mark_watch(&fixture, &mut visual);
+    let field = visual.debug_bounds("debug-watch-editor").unwrap();
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            let rect = view
+                .bounds_for_range(0..5, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            assert!(field.contains(&rect.origin) && field.contains(&rect.bottom_right()));
+            assert_eq!(
+                view.character_index_for_point(rect.bottom_right(), window, cx),
+                Some(5)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn typing_in_the_editor_leaves_the_unfocused_watch_field_alone(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click(&mut visual, "debug-watch-add");
+    visual.simulate_input("watch draft");
+    visual.update(|window, app| {
+        view.update(app, |view, cx| view.focus_editor(window, cx));
+    });
+    visual.run_until_parked();
+    let text = |view: &Foundation| {
+        view.documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize()
+    };
+    let before = view.read_with(&visual, |view, _| text(view));
+    visual.simulate_input("source edit");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.debug.watch_editor.as_ref().unwrap().input.text(),
+            "watch draft"
+        );
+        assert!(view.text_target().is_none());
+        assert_eq!(text(view).len(), before.len() + "source edit".len());
+        assert!(text(view).contains("source edit"));
+    });
+}
+
+#[gpui::test]
+fn the_watch_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
+    for theme in [Appearance::Dark, Appearance::Light] {
+        for kind in [DebugScene::Watches, DebugScene::WatchTelex] {
+            let source = TempDir::new().unwrap();
+            let root = source.path().canonicalize().unwrap();
+            std::fs::write(
+                root.join("server.js"),
+                include_str!("../../../fixtures/node-debuggee/app.js"),
+            )
+            .unwrap();
+            let fixture = node_fixture(cx, true);
+            let view = fixture.view(cx);
+            cx.update(|app| app.set_global(ThemeAdapter::new(theme)));
+            let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+            for _ in 0..3 {
+                visual.update(|window, app| {
+                    view.update(app, |view, cx| {
+                        if !view.debug_scene_ready(kind) {
+                            view.arrange_debug_scene(kind, &root, window, cx);
+                        }
+                    });
+                });
+                visual.run_until_parked();
+            }
+            assert!(
+                view.read_with(&visual, |view, _| view.debug_scene_ready(kind)),
+                "{theme:?} {kind:?}"
+            );
+            assert!(visual.debug_bounds("debug-variable-2").is_some());
+            let selector = if kind == DebugScene::WatchTelex {
+                "debug-watch-editor"
+            } else {
+                "debug-watch-add"
+            };
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{theme:?} {kind:?}"
             );
         }
     }

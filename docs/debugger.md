@@ -183,3 +183,17 @@ at the next stop and drops paths that have disappeared. Click a Variables row
 to focus the tree. Use Up and Down to move between visible rows, Right to
 expand or enter a branch, and Left to collapse or move to the parent.
 Enter or Space toggles the selected branch.
+
+### Watches
+
+Click **Add watch** at the top of Variables, type an expression and press Enter.
+Click **Edit** or press Enter on a selected watch to replace its expression.
+Click **Remove** or press Delete on a selected watch to remove it. Expand an
+object result with its chevron or Right to inspect its children.
+
+Tempest evaluates watches in the selected frame at every stop and when you
+switch frames. Evaluation errors appear beside their expressions. The watch
+list stays available between sessions while the workbench is open.
+
+With text composition active in the watch editor, Enter commits the marked
+text. Press Enter again to save the watch. Escape cancels the mark first.

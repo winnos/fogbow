@@ -3,8 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempest_dap::{
-    DebugState, EndReason, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent, SessionId, SessionState,
-    protocol::{Breakpoint, Scope, StackFrame, Thread, Variable},
+    DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
+    SessionId, SessionState,
+    protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable},
 };
 
 use super::virtual_tree::{Key, Node, VirtualTree};
@@ -32,11 +33,52 @@ pub struct FrameSelection {
     revision: u64,
 }
 
+#[derive(Clone)]
 pub struct VariableRow {
     pub name: String,
     pub value: String,
     pub type_name: Option<String>,
     pub reference: i64,
+}
+
+pub struct Watch {
+    pub id: u64,
+    pub expression: String,
+    pub result: Option<Result<VariableRow, String>>,
+    revision: u64,
+}
+
+impl Watch {
+    pub fn key(&self) -> Key {
+        vec![format!("watch:{}", self.id)]
+    }
+
+    fn node(&self, preserve_expansion: bool) -> Node<VariableRow> {
+        let value = match &self.result {
+            Some(Ok(row)) => row.clone(),
+            _ => VariableRow {
+                name: self.expression.clone(),
+                value: String::new(),
+                type_name: None,
+                reference: 0,
+            },
+        };
+        let mut node = value.node(format!("watch:{}", self.id));
+        node.expandable |= self.result.is_none() && preserve_expansion;
+        node
+    }
+}
+
+pub fn watch_id(key: &Key) -> Option<u64> {
+    key.first()?.strip_prefix("watch:")?.parse().ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvaluatePurpose {
+    Watch(u64, u64),
+    Panel,
+    Quick,
+    Hover(u64),
 }
 
 impl VariableRow {
@@ -109,6 +151,14 @@ pub enum DebugCommand {
         frame: FrameSelection,
         key: Key,
         reference: i64,
+        watch_revision: Option<u64>,
+    },
+    Evaluate {
+        ticket: Ticket,
+        purpose: EvaluatePurpose,
+        frame: FrameSelection,
+        expression: String,
+        context: EvaluateContext,
     },
 }
 
@@ -145,6 +195,13 @@ pub enum DebugReply {
         frame: FrameSelection,
         key: Key,
         result: Result<Vec<Variable>, String>,
+        watch_revision: Option<u64>,
+    },
+    Evaluate {
+        ticket: Ticket,
+        purpose: EvaluatePurpose,
+        frame: FrameSelection,
+        result: Result<EvaluateResult, String>,
     },
 }
 
@@ -178,6 +235,8 @@ pub struct DebugController {
     frame_revision: u64,
     pub scopes_pending: bool,
     pub variables: VirtualTree<VariableRow>,
+    watches: Vec<Watch>,
+    next_watch: u64,
 }
 
 impl DebugController {
@@ -335,7 +394,8 @@ impl DebugController {
                 self.scopes_pending = false;
                 match result {
                     Ok(scopes) => {
-                        self.variables.set_roots(
+                        self.variables.replace_roots_from(
+                            self.watches.len(),
                             scopes
                                 .into_iter()
                                 .map(|scope| {
@@ -352,7 +412,10 @@ impl DebugController {
                         );
                         return self.restore_expansions();
                     }
-                    Err(message) => self.failure = Some(format!("Scopes: {message}")),
+                    Err(message) => {
+                        self.failure = Some(format!("Scopes: {message}"));
+                        return self.restore_expansions();
+                    }
                 }
             }
             DebugReply::Variables {
@@ -360,31 +423,59 @@ impl DebugController {
                 frame,
                 key,
                 result,
-            } if self.accepts_frame(ticket, frame) => match result {
-                Ok(variables) => {
-                    self.variables.set_children(
-                        &key,
-                        variables
-                            .into_iter()
-                            .map(|variable| {
-                                let part = variable.name.clone();
-                                VariableRow {
-                                    name: variable.name,
-                                    value: variable.value,
-                                    type_name: variable.type_name,
-                                    reference: variable.variables_reference,
-                                }
-                                .node(part)
-                            })
-                            .collect(),
-                    );
+                watch_revision,
+            } if self.accepts_frame(ticket, frame)
+                && self.watch_revision(&key) == watch_revision =>
+            {
+                match result {
+                    Ok(variables) => {
+                        self.variables.set_children(
+                            &key,
+                            variables
+                                .into_iter()
+                                .map(|variable| {
+                                    let part = variable.name.clone();
+                                    VariableRow {
+                                        name: variable.name,
+                                        value: variable.value,
+                                        type_name: variable.type_name,
+                                        reference: variable.variables_reference,
+                                    }
+                                    .node(part)
+                                })
+                                .collect(),
+                        );
+                        return self.restore_expansions();
+                    }
+                    Err(message) => {
+                        self.variables.load_failed(&key);
+                        self.failure = Some(format!("Variables: {message}"));
+                    }
+                }
+            }
+            DebugReply::Evaluate {
+                ticket,
+                purpose: EvaluatePurpose::Watch(id, revision),
+                frame,
+                result,
+            } if self.accepts_frame(ticket, frame) => {
+                if let Some((index, watch)) = self
+                    .watches
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, watch)| watch.id == id && watch.revision == revision)
+                {
+                    watch.result = Some(result.map(|result| VariableRow {
+                        name: watch.expression.clone(),
+                        value: result.result,
+                        type_name: result.type_name,
+                        reference: result.variables_reference,
+                    }));
+                    self.variables.remove_root(index, false);
+                    self.variables.insert_root(index, watch.node(false));
                     return self.restore_expansions();
                 }
-                Err(message) => {
-                    self.variables.load_failed(&key);
-                    self.failure = Some(format!("Variables: {message}"));
-                }
-            },
+            }
             DebugReply::BreakpointsFailed { path, message } if self.live() => {
                 self.failure = Some(format!("{}: {message}", path.display()));
             }
@@ -602,7 +693,13 @@ impl DebugController {
         };
         self.frame = Some(frame);
         self.scopes_pending = true;
-        vec![DebugCommand::Scopes { ticket, frame }]
+        let mut commands = vec![DebugCommand::Scopes { ticket, frame }];
+        commands.extend(
+            self.watches
+                .iter()
+                .filter_map(|watch| self.evaluate_watch(watch)),
+        );
+        commands
     }
 
     pub fn accepts_frame(&self, ticket: Ticket, frame: FrameSelection) -> bool {
@@ -610,7 +707,7 @@ impl DebugController {
     }
 
     pub fn toggle_variable(&mut self, key: &Key) -> Vec<DebugCommand> {
-        if self.frame.is_none() || self.variables.get(key).is_none() {
+        if self.frame.is_none() || !self.variables.get(key).is_some_and(|row| row.reference > 0) {
             return Vec::new();
         }
         let fetch = self.variables.toggle(key);
@@ -625,7 +722,15 @@ impl DebugController {
     fn reset_frame(&mut self) {
         self.frame = None;
         self.scopes_pending = false;
-        self.variables.set_roots(Vec::new());
+        let nodes = self
+            .watches
+            .iter_mut()
+            .map(|watch| {
+                watch.result = None;
+                watch.node(self.variables.expanded().contains(&watch.key()))
+            })
+            .collect();
+        self.variables.replace_roots_from(0, nodes);
         self.variables.select(None);
     }
 
@@ -637,9 +742,11 @@ impl DebugController {
     }
 
     fn restore_expansions(&mut self) -> Vec<DebugCommand> {
-        self.variables.prune();
+        if !self.scopes_pending {
+            self.variables.prune();
+        }
         self.variables
-            .load_expanded()
+            .load_expanded_where(|row| row.reference > 0)
             .into_iter()
             .filter_map(|key| self.variable_request(key))
             .collect()
@@ -650,9 +757,80 @@ impl DebugController {
         Some(DebugCommand::Variables {
             ticket: self.ticket(self.selected_session()?),
             frame: self.frame?,
+            watch_revision: self.watch_revision(&key),
             key,
             reference,
         })
+    }
+
+    pub fn watches(&self) -> &[Watch] {
+        &self.watches
+    }
+
+    pub fn watch(&self, id: u64) -> Option<&Watch> {
+        self.watches.iter().find(|watch| watch.id == id)
+    }
+
+    pub fn add_watch(&mut self, expression: String) -> (u64, Vec<DebugCommand>) {
+        let id = self.next_watch;
+        self.next_watch += 1;
+        let watch = Watch {
+            id,
+            expression,
+            result: None,
+            revision: 0,
+        };
+        let commands = self.evaluate_watch(&watch).into_iter().collect();
+        self.variables
+            .insert_root(self.watches.len(), watch.node(false));
+        self.watches.push(watch);
+        (id, commands)
+    }
+
+    pub fn edit_watch(&mut self, id: u64, expression: String) -> Vec<DebugCommand> {
+        let Some((index, watch)) = self
+            .watches
+            .iter_mut()
+            .enumerate()
+            .find(|(_, watch)| watch.id == id)
+        else {
+            return Vec::new();
+        };
+        if watch.expression == expression {
+            return Vec::new();
+        }
+        watch.expression = expression;
+        watch.revision += 1;
+        watch.result = None;
+        self.variables.remove_root(index, true);
+        self.variables.insert_root(index, watch.node(false));
+        self.evaluate_watch(&self.watches[index])
+            .into_iter()
+            .collect()
+    }
+
+    pub fn remove_watch(&mut self, id: u64) {
+        if let Some(index) = self.watches.iter().position(|watch| watch.id == id) {
+            self.watches.remove(index);
+            self.variables.remove_root(index, true);
+        }
+    }
+
+    fn watch_revision(&self, key: &Key) -> Option<u64> {
+        self.watch(watch_id(key)?).map(|watch| watch.revision)
+    }
+
+    fn evaluate_watch(&self, watch: &Watch) -> Option<DebugCommand> {
+        let ticket = self.ticket(self.selected_session()?);
+        let frame = self.frame?;
+        self.accepts_frame(ticket, frame)
+            .then(|| DebugCommand::Evaluate {
+                ticket,
+                frame,
+                purpose: EvaluatePurpose::Watch(watch.id, watch.revision),
+                expression: watch.expression.clone(),
+                context: EvaluateContext::Watch,
+            })
     }
 
     pub fn verified(&self, path: &Path, enabled_index: usize) -> Option<bool> {
@@ -1236,6 +1414,7 @@ mod tests {
             ticket,
             frame,
             key: key.clone(),
+            watch_revision: None,
             result: Ok(children
                 .iter()
                 .map(|&(name, reference)| Variable {
@@ -1282,7 +1461,8 @@ mod tests {
                 ticket,
                 frame,
                 key: key.clone(),
-                reference: 10
+                reference: 10,
+                watch_revision: None,
             }]
         );
         assert!(controller.toggle_variable(&key).is_empty());
@@ -1332,7 +1512,8 @@ mod tests {
                 ticket,
                 frame,
                 key: root.clone(),
-                reference: 20
+                reference: 20,
+                watch_revision: None,
             }]
         );
         assert!(controller.variables.expanded().contains(&removed));
@@ -1343,7 +1524,8 @@ mod tests {
                 ticket,
                 frame,
                 key: keep.clone(),
-                reference: 21
+                reference: 21,
+                watch_revision: None,
             }]
         );
         assert_eq!(
@@ -1439,5 +1621,151 @@ mod tests {
                 frame: top
             }]
         );
+    }
+
+    fn watch_reply(command: &DebugCommand, result: Result<(&str, i64), &str>) -> DebugReply {
+        let DebugCommand::Evaluate {
+            ticket,
+            purpose,
+            frame,
+            ..
+        } = command
+        else {
+            panic!("expected a watch evaluation, got {command:?}");
+        };
+        DebugReply::Evaluate {
+            ticket: *ticket,
+            purpose: *purpose,
+            frame: *frame,
+            result: result
+                .map(|(value, reference)| EvaluateResult {
+                    result: value.into(),
+                    type_name: None,
+                    variables_reference: reference,
+                })
+                .map_err(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn watches_reevaluate_after_each_stop_with_the_watch_context() {
+        let mut controller = running();
+        let (id, commands) = controller.add_watch("a + b".into());
+        assert!(commands.is_empty());
+        let ticket = stop(&mut controller, ROOT);
+        for (ticket, frame_id) in [(ticket, 13), (ticket, 14)] {
+            let commands = if frame_id == 13 {
+                controller.reply(two_frames(ticket))
+            } else {
+                controller.select_frame(frame_id)
+            };
+            let frame = controller.selected_frame().unwrap();
+            assert_eq!(frame.id, frame_id);
+            assert_eq!(
+                commands[1],
+                DebugCommand::Evaluate {
+                    ticket,
+                    purpose: EvaluatePurpose::Watch(id, 0),
+                    frame,
+                    expression: "a + b".into(),
+                    context: EvaluateContext::Watch,
+                }
+            );
+            controller.reply(watch_reply(&commands[1], Ok(("5", 0))));
+        }
+        let next = stop(&mut controller, ROOT);
+        assert!(controller.watch(id).unwrap().result.is_none());
+        assert!(matches!(
+            controller.reply(two_frames(next)).last(),
+            Some(DebugCommand::Evaluate { ticket, frame, context: EvaluateContext::Watch, .. })
+                if *ticket == next && frame.id == 13
+        ));
+    }
+
+    #[test]
+    fn a_stale_watch_reply_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("a".into());
+        let old_reply = watch_reply(&commands[0], Ok(("old", 0)));
+        controller.select_frame(14);
+        controller.select_frame(13);
+        controller.reply(old_reply.clone());
+        assert!(controller.watch(id).unwrap().result.is_none());
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        controller.reply(old_reply);
+        assert!(controller.watch(id).unwrap().result.is_none());
+    }
+
+    #[test]
+    fn a_watch_reply_for_an_edited_expression_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("before".into());
+        let old = watch_reply(&commands[0], Ok(("old value", 0)));
+        let updated = controller.edit_watch(id, "after".into());
+        controller.reply(old);
+        assert!(controller.watch(id).unwrap().result.is_none());
+        controller.reply(watch_reply(&updated[0], Ok(("new value", 0))));
+        let row = controller
+            .watch(id)
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!((&*row.name, &*row.value), ("after", "new value"));
+    }
+
+    #[test]
+    fn a_watch_error_keeps_its_message() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("missing".into());
+        controller.reply(watch_reply(&commands[0], Err("missing is not defined")));
+        let watch = controller.watch(id).unwrap();
+        assert!(matches!(&watch.result, Some(Err(error)) if error == "missing is not defined"));
+        assert!(controller.failure.is_none());
+    }
+
+    #[test]
+    fn removing_a_watch_drops_its_rows_and_expansion() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let (id, commands) = controller.add_watch("config".into());
+        controller.reply(watch_reply(&commands[0], Ok(("{…}", 10))));
+        let key = controller.watch(id).unwrap().key();
+        assert!(matches!(
+            controller.toggle_variable(&key).as_slice(),
+            [DebugCommand::Variables {
+                reference: 10,
+                watch_revision: Some(0),
+                ..
+            }]
+        ));
+        let DebugReply::Variables { result, .. } = variables(ticket, frame, &key, &[("child", 11)])
+        else {
+            unreachable!();
+        };
+        controller.reply(DebugReply::Variables {
+            ticket,
+            frame,
+            key: key.clone(),
+            watch_revision: Some(0),
+            result,
+        });
+        assert_eq!(controller.variables.len(), 2);
+        controller.variables.select(Some(key.clone()));
+        controller.remove_watch(id);
+        assert!(controller.variables.is_empty());
+        assert!(controller.variables.expanded().is_empty());
+        assert!(controller.variables.selected().is_none());
     }
 }

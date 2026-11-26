@@ -675,6 +675,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.blur_watch_editor();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -1200,6 +1201,9 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.watch_editor_focused() {
+            return self.debug.watch_editor.as_ref().map(|editor| &editor.input);
+        }
         if self.commit_message_focused() {
             return self.commit.model.as_ref().map(|model| &model.message);
         }
@@ -1209,6 +1213,13 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.watch_editor_focused() {
+            return self
+                .debug
+                .watch_editor
+                .as_mut()
+                .map(|editor| &mut editor.input);
+        }
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
         }
@@ -1778,6 +1789,8 @@ impl Render for Foundation {
             "Tempest Dock Terminal"
         } else if self.commit_message_focused() {
             "Tempest Dock CommitMessage"
+        } else if self.watch_editor_focused() {
+            "Tempest Dock DockText"
         } else if context.dock_focused {
             "Tempest Dock"
         } else {
