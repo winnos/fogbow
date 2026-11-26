@@ -24,7 +24,15 @@ fn open(
     });
     cx.run_until_parked();
     let visual = VisualTestContext::from_window(fixture.window.into(), cx);
-    assert_active(&owner, &visual, name);
+    assert_active(
+        &owner,
+        &visual,
+        std::path::Path::new(name)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    );
     (owner, visual)
 }
 
@@ -123,6 +131,66 @@ fn no_counterpart_shows_a_status_message(cx: &mut TestAppContext) {
             Some("No matching test or subject found")
         );
     });
+}
+
+#[gpui::test]
+fn a_subject_does_not_open_a_test_outside_the_project(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let outside = fixture
+        .project
+        .parent()
+        .unwrap()
+        .join("__tests__/project/src");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("math.spec.ts"), "test('outside', () => {});").unwrap();
+    fs::create_dir(fixture.project.join("src")).unwrap();
+    fs::write(
+        fixture.project.join("src/math.ts"),
+        "export const zero = 0;",
+    )
+    .unwrap();
+    let (owner, mut visual) = open(&fixture, "src/math.ts", cx);
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    assert_active(&owner, &visual, "math.ts");
+    assert!(visual.debug_bounds("test-subject-status").is_some());
+
+    let tests = fixture.project.join("__tests__/src");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(tests.join("math.spec.ts"), "test('inside', () => {});").unwrap();
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().path,
+            tests.join("math.spec.ts")
+        );
+    });
+}
+
+#[gpui::test]
+fn a_test_does_not_open_a_symlinked_subject_outside_the_project(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let outside = fixture.project.parent().unwrap().join("math.ts");
+    let subject = fixture.project.join("math.ts");
+    fs::write(&outside, "export const zero = 0;").unwrap();
+    std::os::unix::fs::symlink(&outside, &subject).unwrap();
+    fs::write(
+        fixture.project.join("math.test.ts"),
+        "test('inside', () => {});",
+    )
+    .unwrap();
+    let (owner, mut visual) = open(&fixture, "math.test.ts", cx);
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    assert_active(&owner, &visual, "math.test.ts");
+    assert!(visual.debug_bounds("test-subject-status").is_some());
+
+    fs::remove_file(&subject).unwrap();
+    fs::write(&subject, "export const zero = 0;").unwrap();
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    assert_active(&owner, &visual, "math.ts");
 }
 
 #[gpui::test]

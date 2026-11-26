@@ -29,8 +29,12 @@ fn tests_directory(path: &Path) -> Option<&Path> {
         .find(|parent| parent.file_name().is_some_and(|name| name == "__tests__"))
 }
 
-pub fn counterparts(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    if !is_script_path(path) {
+pub fn counterparts(
+    root: &Path,
+    path: &Path,
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if !path.starts_with(root) || !is_script_path(path) {
         return Vec::new();
     }
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -48,7 +52,7 @@ pub fn counterparts(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf>
         .filter(|language| is_script_language(language))
         .flat_map(|language| language.extensions.iter().copied())
         .filter(|sibling| *sibling != extension);
-    let test_directory = tests_directory(path);
+    let test_directory = tests_directory(path).filter(|dir| dir.starts_with(root) && *dir != root);
     let subject_stem = subject_stem(stem);
     let subject_dir = test_directory
         .map(|directory| {
@@ -59,34 +63,33 @@ pub fn counterparts(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf>
         })
         .unwrap_or_else(|| parent.to_owned());
     let mut found = Vec::new();
+    let mut add_candidate = |candidate: PathBuf| {
+        if candidate.starts_with(root)
+            && let Some(resolved) = resolve(&candidate)
+            && resolved.starts_with(root)
+        {
+            found.push(resolved);
+        }
+    };
     for extension in std::iter::once(extension).chain(siblings) {
         if test_directory.is_some() || subject_stem.is_some() {
             let name = subject_stem.unwrap_or(stem);
-            let candidate = subject_dir.join(format!("{name}.{extension}"));
-            if exists(&candidate) {
-                found.push(candidate);
-            }
+            add_candidate(subject_dir.join(format!("{name}.{extension}")));
         } else {
             let sibling_names = [
                 format!("{stem}.test.{extension}"),
                 format!("{stem}.spec.{extension}"),
             ];
-            found.extend(
-                sibling_names
-                    .iter()
-                    .map(|name| parent.join(name))
-                    .filter(|candidate| exists(candidate)),
-            );
+            for name in &sibling_names {
+                add_candidate(parent.join(name));
+            }
             let plain_name = format!("{stem}.{extension}");
-            for ancestor in parent.ancestors() {
+            for ancestor in parent.ancestors().take_while(|dir| dir.starts_with(root)) {
                 let relative = parent.strip_prefix(ancestor).expect("ancestor of parent");
                 let directory = ancestor.join("__tests__").join(relative);
-                found.extend(
-                    std::iter::once(&plain_name)
-                        .chain(&sibling_names)
-                        .map(|name| directory.join(name))
-                        .filter(|candidate| exists(candidate)),
-                );
+                for name in std::iter::once(&plain_name).chain(&sibling_names) {
+                    add_candidate(directory.join(name));
+                }
             }
         }
     }
@@ -123,8 +126,11 @@ mod tests {
     }
 
     fn matches(path: &str, files: &[&str]) -> Vec<PathBuf> {
-        counterparts(Path::new(path), |candidate| {
-            files.iter().any(|file| candidate == Path::new(file))
+        counterparts(Path::new(""), Path::new(path), |candidate| {
+            files
+                .iter()
+                .any(|file| candidate == Path::new(file))
+                .then(|| candidate.to_owned())
         })
     }
 

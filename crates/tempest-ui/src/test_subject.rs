@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use gpui::{Context, Window};
 
@@ -19,27 +19,35 @@ impl Foundation {
     }
 
     pub(crate) fn can_go_to_test_or_subject(&self) -> bool {
-        self.test_subject_document().is_some()
+        self.canonical_file_operation_root.is_some() && self.test_subject_document().is_some()
     }
 
     pub(crate) fn go_to_test_or_subject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.test_subject_document() else {
+        let (Some(root), Some(doc)) = (
+            self.canonical_file_operation_root.clone(),
+            self.test_subject_document(),
+        ) else {
             return;
         };
         let (id, activation, path) = (doc.id, doc.last_activation, doc.path.clone());
         let lookup = path.clone();
-        let matches = cx
-            .background_executor()
-            .spawn(async move { counterparts(&lookup, Path::is_file) });
+        let search_root = root.clone();
+        let matches = cx.background_executor().spawn(async move {
+            counterparts(&search_root, &lookup, |candidate| {
+                candidate.canonicalize().ok().filter(|path| path.is_file())
+            })
+        });
         self.test_subject_notice = None;
         cx.spawn_in(window, async move |this, cx| {
             let mut matches = matches.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.test_subject_document().is_none_or(|doc| {
-                    doc.id != id || doc.last_activation != activation || doc.path != path
-                }) || !ActionId::GoToTestOrSubject
-                    .spec()
-                    .enabled(&this.action_context(), true)
+                if this.canonical_file_operation_root.as_ref() != Some(&root)
+                    || this.test_subject_document().is_none_or(|doc| {
+                        doc.id != id || doc.last_activation != activation || doc.path != path
+                    })
+                    || !ActionId::GoToTestOrSubject
+                        .spec()
+                        .enabled(&this.action_context(), true)
                 {
                     return;
                 }
