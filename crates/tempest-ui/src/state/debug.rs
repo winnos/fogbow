@@ -1837,4 +1837,54 @@ mod tests {
             assert_eq!(&line[member_chain(line, start..line.len())], "server.port");
         }
     }
+
+    #[test]
+    fn inspection_replies_from_the_previous_launch_are_dropped_and_watches_survive_restart() {
+        let mut controller = running();
+        let (id, _) = controller.add_watch("a".into());
+        let old = stop(&mut controller, ROOT);
+        let commands = controller.reply(frames(old));
+        let old_watch = watch_reply(&commands[1], Ok(("old", 0)));
+        controller.act(DebugAction::Restart);
+        controller.event(&end());
+        controller.reply(DebugReply::Started);
+        let new = stop(&mut controller, ROOT);
+        assert_eq!((old.session, old.generation), (new.session, new.generation));
+        let commands = controller.reply(frames(new));
+        let frame = controller.selected_frame().unwrap();
+        assert!(matches!(
+            commands.as_slice(),
+            [
+                DebugCommand::Scopes { ticket, .. },
+                DebugCommand::Evaluate { ticket: watch_ticket, purpose: EvaluatePurpose::Watch(watch, 0), .. },
+            ] if *ticket == new && *watch_ticket == new && *watch == id
+        ));
+        let key = vec!["scope:Local".into()];
+        // Only the launch id tells these apart from replies to the current stop.
+        for reply in [
+            scopes(old, frame, &[("Local", 10)]),
+            variables(old, frame, &key, &[("stale", 0)]),
+            DebugReply::Evaluate {
+                ticket: old,
+                purpose: EvaluatePurpose::Watch(id, 0),
+                frame,
+                result: Ok(EvaluateResult {
+                    result: "old frame".into(),
+                    type_name: None,
+                    variables_reference: 0,
+                }),
+            },
+            old_watch,
+        ] {
+            assert!(controller.reply(reply).is_empty());
+        }
+        assert!(controller.scopes_pending);
+        assert!(controller.variables.get(&key).is_none());
+        assert!(controller.watch(id).unwrap().result.is_none());
+        controller.reply(watch_reply(&commands[1], Ok(("new", 0))));
+        let Some(Ok(row)) = &controller.watch(id).unwrap().result else {
+            panic!("the current watch reply applies");
+        };
+        assert_eq!(row.value, "new");
+    }
 }

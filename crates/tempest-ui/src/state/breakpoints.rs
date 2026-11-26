@@ -301,4 +301,59 @@ mod tests {
             assert_eq!(breakpoint_look(false, verified), BreakpointLook::Muted);
         }
     }
+
+    fn undo_rows(
+        text: &str,
+        range: std::ops::Range<usize>,
+        rows: &[usize],
+    ) -> (Vec<u32>, Vec<u32>) {
+        let mut docs = Documents::default();
+        let id = docs.request_open("main.js".into(), None).unwrap().id;
+        let doc = docs.get_mut(id).unwrap();
+        doc.buffer = Some(Buffer::new(text));
+        for &row in rows {
+            doc.breakpoints.toggle(row);
+        }
+        let tx = Transaction::new(
+            vec![Change::new(range, "")],
+            doc.selections.clone(),
+            doc.selections.clone(),
+        );
+        doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+        let edited = doc.breakpoints.enabled_lines();
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), text);
+        (edited, doc.breakpoints.enabled_lines())
+    }
+
+    #[test]
+    fn a_multi_caret_transaction_shifts_each_row_by_the_lines_inserted_above_it() {
+        let mut buffer = Buffer::new("alpha\nbeta\ngamma\ndelta\n");
+        let mut selections = SelectionSet::caret(0);
+        let tx = Transaction::new(
+            vec![Change::new(0..0, "x\n"), Change::new(11..11, "y\n")],
+            selections.clone(),
+            selections.clone(),
+        );
+        let record = tx.apply(&mut buffer, &mut selections).unwrap();
+        let mut lines = lines(&[1, 2, 3]);
+        lines.edited(&[record]);
+        assert_eq!(lines.enabled_lines(), [3, 5, 6]);
+    }
+
+    #[test]
+    fn undoing_a_whole_line_delete_restores_the_rows_below_but_not_the_deleted_breakpoint() {
+        let (edited, undone) = undo_rows("alpha\nbeta\ngamma\n", 6..11, &[0, 1, 2]);
+        assert_eq!(edited, [1, 2]);
+        assert_eq!(undone, [1, 3]);
+    }
+
+    #[test]
+    #[ignore = "defect: undoing a line join leaves the joined line's breakpoint on the line above, a line the user never marked"]
+    fn undoing_a_line_join_returns_the_breakpoint_to_its_own_line() {
+        let (edited, undone) = undo_rows("alpha\nbeta\n", 5..6, &[1]);
+        assert_eq!(edited, [1]);
+        assert_eq!(undone, [2]);
+    }
 }

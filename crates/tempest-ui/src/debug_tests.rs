@@ -1434,3 +1434,34 @@ fn real_vitest_debug_stops_inside_a_test() {
         "real_vitest_debug_stops_inside_a_test",
     );
 }
+
+#[gpui::test]
+fn undo_and_redo_while_live_resend_the_breakpoint_at_its_current_line(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    launch(&fixture, cx);
+    view.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.toggle_breakpoint_at(2, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let sent = |visual: &mut VisualTestContext, keys: &str| {
+        if !keys.is_empty() {
+            visual.simulate_keystrokes(keys);
+        }
+        visual.run_until_parked();
+        band(visual);
+        view.read_with(visual, |view, _| match view.debug_commands().last() {
+            Some(DebugCommand::SetBreakpoints { path: sent, lines }) if *sent == path => {
+                lines.clone()
+            }
+            other => panic!("expected breakpoints for app.js, got {other:?}"),
+        })
+    };
+    assert_eq!(sent(&mut visual, ""), [3]);
+    assert_eq!(sent(&mut visual, "escape cmd-up enter"), [4]);
+    assert_eq!(sent(&mut visual, "cmd-z"), [3]);
+    assert_eq!(sent(&mut visual, "cmd-shift-z"), [4]);
+}

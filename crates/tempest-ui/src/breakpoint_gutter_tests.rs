@@ -682,3 +682,64 @@ fn the_paused_line_scene_shows_a_ring_and_a_verified_disc_in_both_themes(cx: &mu
         assert!(painted.arrows[&2].1.is_some());
     }
 }
+
+#[gpui::test]
+fn presses_around_a_fold_toggle_buffer_rows_and_a_hidden_breakpoint_returns_on_unfold(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(1, cx));
+    visual.simulate_keystrokes("alt-cmd-[");
+    visual.run_until_parked();
+    let folded = paint(&mut visual);
+    assert!(folded.rows[&0].chevron);
+    assert!(!folded.rows.contains_key(&1));
+    click(
+        &mut visual,
+        folded.rows[&3].numbers.center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    click(
+        &mut visual,
+        folded.rows[&0].numbers.center(),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(
+        rows(&owner, &visual)
+            .iter()
+            .map(|line| line.row)
+            .collect::<Vec<_>>(),
+        [0, 1, 3]
+    );
+    assert!(paint(&mut visual).rows[&0].chevron);
+    visual.simulate_keystrokes("alt-cmd-]");
+    visual.run_until_parked();
+    assert_eq!(
+        paint(&mut visual)
+            .breakpoints
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            (0, BreakpointLook::Solid),
+            (1, BreakpointLook::Solid),
+            (3, BreakpointLook::Solid)
+        ]
+    );
+}
+
+#[gpui::test]
+fn undo_and_redo_in_the_editor_move_the_disc_back_and_forth(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(1, cx));
+    let painted_rows =
+        |visual: &mut VisualTestContext| paint(visual).breakpoints.into_keys().collect::<Vec<_>>();
+    visual.simulate_keystrokes("enter");
+    assert_eq!(painted_rows(&mut visual), [2]);
+    visual.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &visual).0, SOURCE);
+    assert_eq!(painted_rows(&mut visual), [1]);
+    visual.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(painted_rows(&mut visual), [2]);
+}
