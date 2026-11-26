@@ -276,6 +276,9 @@ impl Foundation {
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
             (_, Choice::MarkResolved) => self.confirm_mark_resolved(cx),
+            (_, Choice::UpdateProject | Choice::ResolveConflicts) => {
+                self.respond_vcs_sync(choice, cx)
+            }
             (Some(id), Choice::DontSave) => {
                 self.sync_language_server(cx);
                 self.documents.close(id);

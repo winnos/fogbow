@@ -161,6 +161,10 @@ macro_rules! action_table {
             MarkResolved, "MarkResolved", "Mark Resolved", None, None, 4, Some(git_merge_view), true;
             Branches, "Branches", "Branches…", None, None, 4, Some(git_repo), true;
             NewBranch, "NewBranch", "New Branch…", None, None, 4, Some(git_repo), true;
+            UpdateProject, "UpdateProject", "Update Project", None, None, 4, Some(git_idle), true;
+            Push, "Push", "Push", None, None, 4, Some(git_idle), true;
+            Fetch, "Fetch", "Fetch", None, None, 4, Some(git_idle), true;
+            CancelGitOperation, "CancelGitOperation", "Cancel Git Operation", None, None, 4, Some(git_busy), true;
         }
     };
 }

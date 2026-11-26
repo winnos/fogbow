@@ -17,7 +17,11 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&worktree, &["commit", "-m", "Add demo app"])?;
             Ok(project)
         }
-        GitScene::BranchesPopup | GitScene::BranchActions | GitScene::BranchNew => {
+        GitScene::BranchesPopup
+        | GitScene::BranchActions
+        | GitScene::BranchNew
+        | GitScene::SyncProgress
+        | GitScene::SyncError => {
             let worktree = directory.join("branch-repository");
             let remote = directory.join("branch-remote.git");
             fs::create_dir_all(&worktree)?;
@@ -42,6 +46,14 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
                 &worktree,
                 &["push", "origin", "main", "main:refs/heads/release"],
             )?;
+            if kind == GitScene::SyncError {
+                git(&worktree, &["branch", "--set-upstream-to=origin/main"])?;
+                git(&worktree, &["switch", "-c", "incoming"])?;
+                fs::write(worktree.join("README.md"), "# Incoming change\n")?;
+                git(&worktree, &["commit", "-am", "Advance the remote branch"])?;
+                git(&worktree, &["push", "origin", "incoming:refs/heads/main"])?;
+                git(&worktree, &["switch", "main"])?;
+            }
             worktree.canonicalize()
         }
         GitScene::GutterMarkers | GitScene::DiffSideBySide | GitScene::DiffUnified => {

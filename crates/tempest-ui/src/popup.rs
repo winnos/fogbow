@@ -578,11 +578,13 @@ impl Foundation {
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
+        let sync = self.vcs_sync_operation();
         let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) else {
             return;
         };
         let query = input.text();
         if let Some(branches) = &mut popup.branches {
+            branches.set_sync(&mut popup.state, sync);
             branches.filter(&mut popup.state, &query);
         } else if let Some(files) = &mut popup.files {
             if files.requested_query.as_ref() != Some(&query)

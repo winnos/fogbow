@@ -63,6 +63,8 @@ pub fn start(
                 | tempest_ui::state::scenes::GitScene::BranchActions
                 | tempest_ui::state::scenes::GitScene::BranchNew
                 | tempest_ui::state::scenes::GitScene::WidgetOff
+                | tempest_ui::state::scenes::GitScene::SyncProgress
+                | tempest_ui::state::scenes::GitScene::SyncError
         ));
         let git_fixture = if let Some(kind) = git_scene {
             let directory = trust_directory.clone();

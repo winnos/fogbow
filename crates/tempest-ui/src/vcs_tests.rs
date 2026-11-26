@@ -14,7 +14,7 @@ use crate::{
         dialog::Choice,
         git::{Off, Repo},
         theme::Appearance,
-        vcs::{self, Page},
+        vcs::{self, Page, SyncOperation},
     },
     theme_adapter::{ThemeAdapter, length},
 };
@@ -305,6 +305,9 @@ fn the_popup_lists_actions_then_local_then_remote(cx: &mut TestAppContext) {
         h.labels(),
         [
             "New Branch…",
+            "Update Project",
+            "Push",
+            "Fetch",
             "Local",
             "local-topic",
             "main",
@@ -320,12 +323,12 @@ fn group_headers_are_skipped_and_hidden_while_searching(cx: &mut TestAppContext)
     let mut h = Harness::new(branches(), cx);
     h.popup();
     let items = h.items();
-    assert_eq!(items[1], ("Local".into(), false));
-    assert_eq!(items[4], ("Remote".into(), false));
-    h.visual.simulate_keystrokes("down");
+    assert_eq!(items[4], ("Local".into(), false));
+    assert_eq!(items[7], ("Remote".into(), false));
+    h.visual.simulate_keystrokes("down down down down");
     assert_eq!(
         h.read(|view| view.popup.as_ref().unwrap().state.selected),
-        Some(2)
+        Some(5)
     );
     h.visual.simulate_input("local");
     assert_eq!(h.labels(), ["local-topic"]);
@@ -607,4 +610,324 @@ fn escape_cancels_the_input(cx: &mut TestAppContext) {
     h.visual.simulate_keystrokes("escape");
     assert!(h.read(|view| view.popup.is_none() && view.line_input.is_none()));
     assert!(h.fixture.git(&["branch", "--list", "tiếng"]).is_empty());
+}
+
+fn tracked() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fixture.bare_remote();
+    fixture.git(&["push", "--set-upstream", "origin", "main"]);
+    fixture
+}
+
+fn advance_remote(fixture: &Fixture) {
+    // Work in a separate clone so the attached repository must actually fetch.
+    let remote = fixture.root.with_file_name("remote.git");
+    let second = fixture.root.with_file_name("second");
+    fixture.git(&["clone", remote.to_str().unwrap(), second.to_str().unwrap()]);
+    let git = |args: &[&str]| tempest_git::fixture::git(&second, args).unwrap();
+    fs::write(second.join(FILE), "upstream\n").unwrap();
+    git(&["commit", "-am", "Advance upstream"]);
+    git(&["push", "origin", "main"]);
+    git(&["push", "origin", "main:refs/heads/remote-topic"]);
+}
+
+#[gpui::test]
+fn fetch_brings_a_new_remote_branch_into_the_popup(cx: &mut TestAppContext) {
+    let mut h = Harness::new(tracked(), cx);
+    advance_remote(&h.fixture);
+    h.popup();
+    assert!(!h.labels().contains(&"origin/remote-topic".into()));
+    h.select("Fetch");
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Fetch complete")
+    );
+    h.popup();
+    assert!(h.labels().contains(&"origin/remote-topic".into()));
+}
+
+#[gpui::test]
+fn update_fast_forwards_and_reloads_open_files(cx: &mut TestAppContext) {
+    let mut h = Harness::new(tracked(), cx);
+    h.open_file();
+    advance_remote(&h.fixture);
+    h.popup();
+    h.select("Update Project");
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Project updated")
+    );
+    assert_eq!(
+        h.fixture.git(&["rev-parse", "HEAD"]),
+        h.fixture.git(&["rev-parse", "origin/main"])
+    );
+    assert_eq!(
+        h.read(|view| view
+            .documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize()),
+        "upstream\n"
+    );
+}
+
+#[gpui::test]
+fn update_stopped_by_a_conflict_offers_resolve_and_opens_the_merge_view(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fixture.commit_file(FILE, "local\n");
+    let mut h = Harness::new(fixture, cx);
+    advance_remote(&h.fixture);
+    h.action(ActionId::UpdateProject);
+    h.drain();
+    h.read(|view| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.title, "Update stopped");
+        assert!(
+            dialog
+                .buttons
+                .iter()
+                .any(|button| button.choice == Choice::ResolveConflicts)
+        );
+    });
+    h.visual.simulate_keystrokes("enter");
+    h.visual.run_until_parked();
+    h.read(|view| {
+        assert!(view.dialog.is_none());
+        assert!(view.documents.active().unwrap().merge().is_some());
+    });
+}
+
+#[gpui::test]
+fn update_blocked_by_local_changes_lists_the_paths(cx: &mut TestAppContext) {
+    let mut h = Harness::new(tracked(), cx);
+    let path = h.open_file();
+    advance_remote(&h.fixture);
+    h.edit("dirty\n");
+    let before = h.fixture.git(&["rev-parse", "HEAD"]);
+    h.action(ActionId::UpdateProject);
+    h.drain();
+    assert_eq!(fs::read_to_string(path).unwrap(), "dirty\n");
+    assert_eq!(h.fixture.git(&["rev-parse", "HEAD"]), before);
+    h.read(|view| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.title, "Update blocked");
+        assert!(dialog.body.lines().any(|line| line == FILE));
+    });
+}
+
+#[gpui::test]
+fn push_publishes_the_branch(cx: &mut TestAppContext) {
+    let mut h = Harness::new(tracked(), cx);
+    let tip = h.fixture.commit_file(FILE, "local\n");
+    h.popup();
+    h.select("Push");
+    h.drain();
+    let remote = h.fixture.root.with_file_name("remote.git");
+    assert_eq!(
+        tempest_git::fixture::git(&remote, &["rev-parse", "refs/heads/main"]).unwrap(),
+        tip
+    );
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Pushed to origin")
+    );
+}
+
+#[gpui::test]
+fn a_first_push_sets_the_upstream(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fixture.bare_remote();
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    h.drain();
+    assert_eq!(
+        h.fixture.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/main"
+    );
+}
+
+#[gpui::test]
+fn a_rejected_push_offers_update_project(cx: &mut TestAppContext) {
+    let mut h = Harness::new(tracked(), cx);
+    advance_remote(&h.fixture);
+    h.action(ActionId::Push);
+    h.drain();
+    h.read(|view| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.title, "Push rejected");
+        assert!(
+            dialog
+                .buttons
+                .iter()
+                .any(|button| button.choice == Choice::UpdateProject)
+        );
+    });
+    h.visual.simulate_keystrokes("enter");
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Project updated")
+    );
+}
+
+#[gpui::test]
+fn a_missing_remote_shows_gits_message(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fs::rename(
+        fixture.root.with_file_name("remote.git"),
+        fixture.root.with_file_name("offline.git"),
+    )
+    .unwrap();
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Fetch);
+    h.drain();
+    h.read(|view| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.title, "Fetch failed");
+        assert!(dialog.body.contains("origin"));
+        assert!(
+            dialog
+                .body
+                .contains("does not appear to be a git repository")
+        );
+    });
+}
+
+#[gpui::test]
+fn a_detached_head_names_the_reason(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fixture.git(&["switch", "--detach"]);
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    h.drain();
+    assert!(h.read(|view| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .body
+            .contains("HEAD is detached")
+    }));
+}
+
+#[gpui::test]
+fn cancel_stops_a_held_push_and_reports_cancelled(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    let before = fixture.git(&["rev-parse", "origin/main"]);
+    fixture.commit_file(FILE, "local\n");
+    let hook = fixture.sleeping_hook("pre-push");
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    let _socket = hook.wait_until_running();
+    h.popup();
+    assert_eq!(h.labels().first().unwrap(), "Cancel Push");
+    h.visual.simulate_keystrokes("enter");
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Push cancelled")
+    );
+    assert_eq!(h.fixture.git(&["rev-parse", "origin/main"]), before);
+}
+
+#[gpui::test]
+fn progress_shows_the_latest_phase_in_the_status_bar(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fixture.commit_file(FILE, "local\n");
+    let hook = fixture.sleeping_hook("pre-push");
+    let script = fixture.root.join(".git/hooks/pre-push");
+    let existing = fs::read_to_string(&script).unwrap();
+    fs::write(&script, existing.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nprintf 'Enumerating objects: 12%% (12/100)\\nReceiving objects: 42%% (42/100)\\n' >&2\n",
+        1,
+    )).unwrap();
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    let _socket = hook.wait_until_running();
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        h.visual.run_until_parked();
+        if h.read(Foundation::vcs_status_text)
+            .is_some_and(|text| text.contains("Receiving objects · 42%"))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            h.read(Foundation::vcs_status_text)
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Push · origin · Receiving objects · 42%")
+    );
+    assert!(h.visual.debug_bounds("vcs-sync-status").is_some());
+    h.action(ActionId::CancelGitOperation);
+    h.drain();
+}
+
+#[gpui::test]
+fn a_second_operation_waits_for_the_first(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fixture.commit_file(FILE, "local\n");
+    let hook = fixture.sleeping_hook("pre-push");
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    let _socket = hook.wait_until_running();
+    h.update(|view, cx| view.start_vcs_sync(SyncOperation::Fetch, cx));
+    assert_eq!(
+        h.read(Foundation::vcs_sync_operation),
+        Some(SyncOperation::Push)
+    );
+    h.action(ActionId::CancelGitOperation);
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Push cancelled")
+    );
+    h.action(ActionId::Fetch);
+    h.drain();
+    assert_eq!(
+        h.read(Foundation::vcs_status_text).as_deref(),
+        Some("Fetch complete")
+    );
+}
+
+#[gpui::test]
+fn sync_actions_are_disabled_while_busy(cx: &mut TestAppContext) {
+    let fixture = tracked();
+    fixture.commit_file(FILE, "local\n");
+    let hook = fixture.sleeping_hook("pre-push");
+    let mut h = Harness::new(fixture, cx);
+    h.action(ActionId::Push);
+    let _socket = hook.wait_until_running();
+    h.read(|view| {
+        let context = view.action_context();
+        for id in [ActionId::UpdateProject, ActionId::Fetch, ActionId::Push] {
+            assert!(!id.spec().enabled(&context, true));
+        }
+        assert!(ActionId::CancelGitOperation.spec().enabled(&context, true));
+    });
+    h.popup();
+    assert_eq!(
+        &h.items()[..5],
+        [
+            ("Cancel Push".into(), true),
+            ("New Branch…".into(), true),
+            ("Update Project".into(), false),
+            ("Push".into(), false),
+            ("Fetch".into(), false),
+        ]
+    );
+    h.visual.simulate_keystrokes("enter");
+    h.drain();
 }

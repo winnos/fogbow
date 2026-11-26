@@ -40,6 +40,7 @@ pub(crate) struct Widget {
     deleting: Option<Branch>,
     after_save: Option<AfterSave>,
     reload: Option<Task<()>>,
+    pub(crate) sync: Option<crate::vcs_sync::Pending>,
 }
 
 pub(crate) fn register(
@@ -111,6 +112,29 @@ impl Foundation {
             self.git.state.repo,
             Repo::Ready(_) | Repo::Off(Off::Untrusted | Off::UntrustedWorktree(_))
         );
+        let busy = self.vcs_sync_operation().is_some();
+        let icon = svg()
+            .path(if busy {
+                "icons/loader-circle.svg"
+            } else {
+                "icons/git-branch.svg"
+            })
+            .size(length(s.metric.icon_sm))
+            .flex_shrink_0()
+            .text_color(color(if busy { c.status_busy } else { c.text_muted }));
+        let icon = if busy {
+            icon.with_animation(
+                "vcs-sync-spinner",
+                Animation::new(std::time::Duration::from_secs_f32(
+                    s.motion.spinner_period_ms / 1000.,
+                ))
+                .repeat(),
+                |icon, delta| icon.with_transformation(crate::theme_adapter::rotation(delta)),
+            )
+            .into_any_element()
+        } else {
+            icon.into_any_element()
+        };
         div()
             .id("toolbar-vcs")
             .debug_selector(|| "toolbar-vcs".into())
@@ -130,13 +154,7 @@ impl Foundation {
                         window.dispatch_action(Box::new(OpenBranchWidget), cx)
                     })
             })
-            .child(
-                svg()
-                    .path("icons/git-branch.svg")
-                    .size(length(s.metric.icon_sm))
-                    .flex_shrink_0()
-                    .text_color(color(c.text_muted)),
-            )
+            .child(icon)
             .child(
                 div()
                     .min_w(length(s.space.step_0))
@@ -292,6 +310,15 @@ impl Foundation {
                 self.confirm_branch_delete(branch, false, cx);
             }
             Row::Heading(_) => {}
+            Row::Sync(operation, true) => {
+                self.close_popup(window, cx);
+                self.start_vcs_sync(operation, cx);
+            }
+            Row::Cancel(_) => {
+                self.close_popup(window, cx);
+                self.request_cancel_vcs_sync(cx);
+            }
+            Row::Sync(_, false) => {}
         }
     }
 

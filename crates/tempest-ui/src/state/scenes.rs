@@ -99,6 +99,8 @@ pub enum GitScene {
     BranchActions,
     BranchNew,
     WidgetOff,
+    SyncProgress,
+    SyncError,
 }
 
 #[derive(Debug)]
@@ -1118,6 +1120,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::WidgetOff)],
     },
+    Scene {
+        name: "git-sync-progress",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::SyncProgress)],
+    },
+    Scene {
+        name: "git-sync-error",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::SyncError)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1290,6 +1304,8 @@ mod tests {
             ("git-branch-actions", GitScene::BranchActions),
             ("git-branch-new", GitScene::BranchNew),
             ("git-widget-off", GitScene::WidgetOff),
+            ("git-sync-progress", GitScene::SyncProgress),
+            ("git-sync-error", GitScene::SyncError),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

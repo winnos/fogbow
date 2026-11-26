@@ -1585,6 +1585,7 @@ impl Foundation {
         self.hunk_action_context(&mut context);
         self.diff_action_context(&mut context);
         self.merge_action_context(&mut context);
+        context.git_busy = self.vcs_sync_operation().is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1670,6 +1671,7 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
         if self.dialog.is_some() {
@@ -1741,6 +1743,7 @@ impl Render for Foundation {
             .map(|el| crate::diff_view::register(el, &context, cx))
             .map(|el| crate::merge_view::register(el, &context, cx))
             .map(|el| crate::vcs_widget::register(el, &context, cx))
+            .map(|el| crate::vcs_sync::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
@@ -2486,7 +2489,8 @@ impl Render for Foundation {
                                     .flex_shrink_0()
                                     .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
-                            })),
+                            }))
+                            .children(self.vcs_sync_status(a)),
                     ),
             )
             .when(

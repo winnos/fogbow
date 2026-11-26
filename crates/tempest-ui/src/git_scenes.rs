@@ -12,7 +12,7 @@ use crate::{
         git_view::{DiffBase, DiffMode},
         merge::{Choice, PaneSide},
         scenes::GitScene,
-        vcs::{Page, Row, Target},
+        vcs::{Page, Row, SyncOperation, Target},
     },
 };
 
@@ -36,7 +36,9 @@ impl Foundation {
             | GitScene::BranchesPopup
             | GitScene::BranchActions
             | GitScene::BranchNew
-            | GitScene::WidgetOff => {
+            | GitScene::WidgetOff
+            | GitScene::SyncProgress
+            | GitScene::SyncError => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
@@ -55,6 +57,30 @@ impl Foundation {
             return;
         }
         if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        if kind == GitScene::SyncProgress {
+            if self.vcs_sync_operation().is_none()
+                && let Some(session) = &self.git.session
+            {
+                self.vcs.sync = Some(crate::vcs_sync::Pending::new(
+                    &session.repo,
+                    SyncOperation::Fetch,
+                ));
+                self.git.state.start_write("Fetch".into(), true);
+                self.git.state.progress(tempest_git::Progress::Phase {
+                    remote: "origin".into(),
+                    phase: "Receiving objects".into(),
+                    current: 42,
+                    total: Some(100),
+                    done: false,
+                });
+                cx.notify();
+            }
+            return;
+        }
+        if kind == GitScene::SyncError {
+            self.start_vcs_sync(SyncOperation::Push, cx);
             return;
         }
         if matches!(
@@ -261,6 +287,20 @@ impl Foundation {
                     && self.dialog.is_none()
                     && self.vcs.bounds.get().width > 0.
             }
+            GitScene::SyncProgress => {
+                self.git
+                    .state
+                    .activity
+                    .as_ref()
+                    .is_some_and(|activity| activity.percent == Some(42))
+                    && self.vcs.bounds.get().width > 0.
+            }
+            GitScene::SyncError => self.dialog.as_ref().is_some_and(|dialog| {
+                dialog
+                    .buttons
+                    .iter()
+                    .any(|button| button.choice == crate::state::dialog::Choice::UpdateProject)
+            }),
         }
     }
 }

@@ -125,6 +125,7 @@ pub struct ActionContext {
     pub git_merge_view: bool,
     pub git_merge_chunk: bool,
     pub git_merge_whole_file: bool,
+    pub git_busy: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -406,4 +407,12 @@ fn git_merge_both(c: &ActionContext) -> bool {
 
 fn git_repo(c: &ActionContext) -> bool {
     c.git_repo
+}
+
+fn git_idle(c: &ActionContext) -> bool {
+    git_repo(c) && !c.git_busy
+}
+
+fn git_busy(c: &ActionContext) -> bool {
+    git_repo(c) && c.git_busy
 }

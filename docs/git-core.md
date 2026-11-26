@@ -123,6 +123,11 @@ writes and refreshes status after each write, on save and when a watcher reports
 3. For park, update and unpark, open a `ParkStore` and save the selected tracked changes with `ParkStore::save`. Keep its entry ID while running `update_project`. Resolve and continue any stopped sequence or abort it before calling `ParkStore::restore`. Set `remove_when_clean` if the entry should be removed on clean restoration. Use the existing conflict model if unpark returns `RestoreOutcome::Conflicted`. Keep the saved entry available when update is blocked or fetching fails.
 4. For destructive rollback, confirm the selected files or displayed hunks. Treat deletion of added or untracked files as separate opt-in actions. Reload affected buffers and status after the call and make the reported revision IDs available for undo.
 
+The [branch widget](../crates/tempest-ui/src/state/vcs.rs) maps typed sync outcomes to status
+text or a dialog. It offers Update Project for push rejections and Resolve Conflicts when
+update stops in a merge. It displays the paths that block an update and the sync core’s redacted
+error text. A first push with one configured remote selects that remote and Git sets the upstream.
+
 ## Conflict views
 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.

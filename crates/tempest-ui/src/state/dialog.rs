@@ -16,6 +16,8 @@ pub enum Choice {
     MarkResolved,
     DeleteBranch,
     ForceDeleteBranch,
+    UpdateProject,
+    ResolveConflicts,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -102,6 +104,14 @@ impl Dialog {
             matches!(
                 button.choice,
                 Choice::DeleteBranch | Choice::ForceDeleteBranch
+            )
+        })
+    }
+    fn has_sync_action(&self) -> bool {
+        self.buttons.iter().any(|button| {
+            matches!(
+                button.choice,
+                Choice::UpdateProject | Choice::ResolveConflicts
             )
         })
     }
@@ -244,7 +254,11 @@ impl Dialog {
                 Choice::SaveAll
             } else if self.is_conflict() {
                 Choice::Overwrite
-            } else if self.is_trust() || self.is_repository_trust() || self.is_branch_delete() {
+            } else if self.is_trust()
+                || self.is_repository_trust()
+                || self.is_branch_delete()
+                || self.has_sync_action()
+            {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
                 Choice::Save

@@ -696,6 +696,9 @@ fn enabled_rule_table() {
                     StageHunk,
                     Branches,
                     NewBranch,
+                    UpdateProject,
+                    Push,
+                    Fetch,
                 ])
                 .collect(),
         ),
@@ -707,7 +710,7 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([ShowDiff, Branches, NewBranch])
+                .chain([ShowDiff, Branches, NewBranch, UpdateProject, Push, Fetch])
                 .collect(),
         ),
         (
@@ -738,6 +741,17 @@ fn enabled_rule_table() {
                     AcceptBoth,
                     MarkResolved,
                 ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_busy: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([Branches, NewBranch, CancelGitOperation])
                 .collect(),
         ),
     ];
@@ -778,6 +792,10 @@ fn enabled_rule_table() {
             MarkResolved,
             Branches,
             NewBranch,
+            UpdateProject,
+            Push,
+            Fetch,
+            CancelGitOperation,
         ]))
         .copied()
         .collect()
@@ -1020,6 +1038,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         MarkResolved,
         Branches,
         NewBranch,
+        UpdateProject,
+        Push,
+        Fetch,
+        CancelGitOperation,
     ]
     .into_iter()
     .collect();

@@ -158,3 +158,5 @@ mod merge_view_tests;
 #[cfg(test)]
 mod vcs_tests;
 mod vcs_widget;
+
+mod vcs_sync;

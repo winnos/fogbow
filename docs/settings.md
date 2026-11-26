@@ -350,6 +350,10 @@ expanded when recent projects are available.
 | `MarkResolved` | Mark Resolved | `Unbound` | Built |
 | `Branches` | Branches… | `Unbound` | Built |
 | `NewBranch` | New Branch… | `Unbound` | Built |
+| `UpdateProject` | Update Project | `Unbound` | Built |
+| `Push` | Push | `Unbound` | Built |
+| `Fetch` | Fetch | `Unbound` | Built |
+| `CancelGitOperation` | Cancel Git Operation | `Unbound` | Built |
 
 <!-- /actions -->
 
