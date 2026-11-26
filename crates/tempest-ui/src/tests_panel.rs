@@ -19,7 +19,7 @@ use crate::{
 
 pub(crate) struct Panel {
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     pub(crate) open_on_render: bool,
     pub(crate) search: LineInput,
     search_focus: FocusHandle,
@@ -75,6 +75,9 @@ impl Foundation {
         }
         let c = &a.theme.color;
         let s = &a.scales;
+        let tree = self.tests.state.visible_rows();
+        let rows = tree.len();
+        let measuring = crate::measurement::record(|m| m.test_tree.is_some()).unwrap_or(false);
         div()
             .debug_selector(|| "tests-results".into())
             .flex()
@@ -91,7 +94,7 @@ impl Foundation {
                     .w(length(s.metric.tests_tree_width))
                     .border_r(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
-                    .when(self.tests.state.visible_rows().is_empty(), |el| {
+                    .when(rows == 0, |el| {
                         el.child(
                             div()
                                 .debug_selector(|| "tests-no-matches".into())
@@ -101,11 +104,11 @@ impl Foundation {
                                 .child("No matching tests"),
                         )
                     })
-                    .when(!self.tests.state.visible_rows().is_empty(), |el| {
+                    .when(rows != 0, |el| {
                         el.child(
                             uniform_list(
                                 "tests-list",
-                                self.tests.state.visible_rows().len(),
+                                rows,
                                 cx.processor(|view, range: Range<usize>, _, cx| {
                                     range.map(|index| view.test_row(index, cx)).collect()
                                 }),
@@ -113,6 +116,26 @@ impl Foundation {
                             .flex_1()
                             .min_h(length(s.space.step_0))
                             .track_scroll(&self.tests_panel.scroll),
+                        )
+                    })
+                    .when(measuring, |el| {
+                        let scroll = self.tests_panel.scroll.clone();
+                        let revision = tree.rebuilds();
+                        el.relative().child(
+                            canvas(
+                                |_, _, _| (),
+                                move |_, _, _, _| {
+                                    let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                                    let at = crate::measurement::now();
+                                    crate::measurement::record(|m| {
+                                        if let Some(readings) = &mut m.test_tree {
+                                            readings.painted(y, rows, revision, at);
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
                         )
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

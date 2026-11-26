@@ -1409,6 +1409,108 @@ class DebugVarsTests(unittest.TestCase):
             self.assertIn('debug_vars_expand_p95 | informational | 19.000 ms', table)
 
 
+class TestTreeTests(unittest.TestCase):
+    def record(self):
+        return {'scroll_samples': [9999] * 300, 'test_tree': {
+            'complete': True, 'file_count': 200, 'test_count': 5000,
+            'scroll_ms': list(range(300, 0, -1)),
+            'apply_ms': list(range(50, 0, -1)),
+        }}
+
+    def test_test_tree_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'test-tree', 'perf-test-tree']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-test-tree'])
+        self.assertNotIn('perf-test-tree', perf.SCENARIOS)
+
+    def test_p95_uses_each_submitted_workload_sample_set(self):
+        self.assertEqual(perf.test_tree_readings(self.record()), {
+            'test_tree_scroll_frame_p95': 285, 'test_tree_apply_p95': 48,
+        })
+
+    def test_incomplete_workloads_and_undersized_sample_sets_are_invalid(self):
+        for field, value, message in [
+                ('test_count', 4999, 'at least 5000 tests'),
+                ('test_count', 5000.0, 'at least 5000 tests'),
+                ('file_count', 199, 'at least 200 files'),
+                ('file_count', 200.0, 'at least 200 files'),
+                ('scroll_ms', [1] * 299, 'at least 300 valid samples'),
+                ('apply_ms', [1] * 49, 'at least 50 valid samples'),
+                ('complete', False, 'completed workload record')]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['test_tree'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.test_tree_readings(record)
+
+    def test_non_finite_samples_are_invalid(self):
+        for field in ('scroll_ms', 'apply_ms'):
+            for value in (float('nan'), float('inf'), -1, True, '1'):
+                with self.subTest(field=field, value=value):
+                    record = self.record()
+                    record['test_tree'][field][-1] = value
+                    with self.assertRaisesRegex(RuntimeError, 'invalid timings'):
+                        perf.test_tree_readings(record)
+
+    def test_readings_are_informational_and_never_gate(self):
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        rows, missed = perf.compare(limits, perf.test_tree_readings(self.record()))
+        self.assertFalse(missed, rows)
+        self.assertEqual([row for row in rows if row.startswith('test_tree_')], [
+            'test_tree_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'test_tree_apply_p95 | informational | 48.000 ms | informational',
+        ])
+
+    def test_missing_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, perf.test_tree_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            'test_tree_scroll_frame_p95 | informational | n/a | NOT MEASURED',
+            'test_tree_apply_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+    def test_run_set_preserves_project_tree_readings(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').write_text('scroll_frame_p95 10 ms\n')
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+            tree = {'listings': [{'path': '/tests/baselines/reference', 'entries': 10000,
+                                  'visible': 2, 'requested': 1}],
+                    'scroll_samples': [3] * 300, 'scroll_ticks': 300, 'scroll_ticks_missed': 0,
+                    'input_samples': [1]}
+            records = {'perf-tree': tree, 'perf-test-tree': self.record()}
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run(scenario, *args, **kwargs):
+                return records[scenario]
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run), \
+                    perf.Window('test-tree', 1) as window:
+                table, missed = perf.run_set(
+                    base, ['perf-tree', 'perf-test-tree'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
+            self.assertFalse(missed)
+            self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
+            self.assertIn('test_tree_scroll_frame_p95 | informational | 285.000 ms', table)
+            self.assertIn('test_tree_apply_p95 | informational | 48.000 ms', table)
+
+
 class SnippetTests(unittest.TestCase):
     def test_snippet_readings_are_informational(self):
         record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,

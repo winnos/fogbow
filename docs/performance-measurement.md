@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-debug-vars]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-debug-vars perf-test-tree]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1355,3 +1355,19 @@ rows. The harness requires a complete record with at least 5,000 rows,
 | `debug_vars_expand_p95` | Cached expansion request to submission with the expanded rows | Report above 16 ms |
 
 Both readings are informational.
+
+## Test results tree
+
+Run `scripts/perf.sh <label> perf-test-tree` on the frozen release. The
+scenario builds 5,000 tests in 200 files in memory and scrolls the Tests
+tool window. It records 300 submitted frames with a changed scroll position
+and 50 batches of 25 streamed status events. Each apply sample ends when
+the updated result tree is painted and submitted.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `test_tree_scroll_frame_p95` | Draw start to submission during Tests scrolling | Report above 10 ms |
+| `test_tree_apply_p95` | Status batch start to submission with the updated rows | Informational |
+
+The harness requires a complete record with at least 5,000 tests, 200 files,
+300 scroll samples and 50 apply samples. Both readings are informational.
