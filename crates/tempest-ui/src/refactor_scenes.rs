@@ -4,6 +4,7 @@ use crate::{
     state::{
         dialog::{Choice, Dialog},
         dock::ToolWindowId,
+        intention_bulb::Bulb,
         refactor::{Conflict, EditPlan, Row, Sources, resolve_bytes},
         refactor_scenes::RefactorScene,
     },
@@ -13,7 +14,7 @@ use gpui::{Context, Window};
 use std::{path::Path, rc::Rc, sync::Arc, time::Duration};
 use tempest_lsp::code_action::{Action, EditSource};
 use tempest_project::DocumentKey;
-use tempest_text::Change;
+use tempest_text::{Change, EditKind, Transaction};
 
 impl Foundation {
     pub fn arrange_refactor_scene(
@@ -42,7 +43,10 @@ impl Foundation {
             RefactorScene::Intentions
             | RefactorScene::IntentionsTelex
             | RefactorScene::IntentionsMultiFile
-            | RefactorScene::IntentionsUnavailable => {
+            | RefactorScene::IntentionsUnavailable
+            | RefactorScene::IntentionBulb
+            | RefactorScene::IntentionBulbError
+            | RefactorScene::IntentionBulbClamped => {
                 self.arrange_intentions_scene(scene, window, cx);
                 return;
             }
@@ -70,6 +74,12 @@ impl Foundation {
                     .intentions
                     .as_ref()
                     .is_some_and(|popup| popup.scene_ready());
+            }
+            RefactorScene::IntentionBulb | RefactorScene::IntentionBulbClamped => {
+                return self.intention_bulb_scene_ready(Bulb::Available);
+            }
+            RefactorScene::IntentionBulbError => {
+                return self.intention_bulb_scene_ready(Bulb::Error);
             }
         };
         self.dialog.as_ref().is_some_and(|dialog| {
@@ -164,6 +174,15 @@ impl Foundation {
         let Some(buffer) = &doc.buffer else {
             return false;
         };
+        if matches!(
+            scene,
+            RefactorScene::IntentionBulb
+                | RefactorScene::IntentionBulbError
+                | RefactorScene::IntentionBulbClamped
+        ) {
+            self.arrange_bulb_line(scene, cx);
+            return true;
+        }
         let anchor = buffer.line_to_byte(2);
         let mut popup = IntentionsPopup::new(
             doc.id,
@@ -237,6 +256,57 @@ impl Foundation {
         self.intentions = Some(popup);
         self.reset_caret(cx);
         true
+    }
+
+    fn arrange_bulb_line(&mut self, scene: RefactorScene, cx: &mut Context<Self>) {
+        use crate::state::diagnostics::{Diagnostic, Severity};
+        let doc = self.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let start = buffer.line_to_byte(3);
+        let end = buffer.line_to_byte(4) - 1;
+        let error = scene == RefactorScene::IntentionBulbError;
+        let text = match scene {
+            RefactorScene::IntentionBulbError => Some("  return missingName;".into()),
+            RefactorScene::IntentionBulbClamped => {
+                Some(format!("  return \"{}\";", "Tempest ".repeat(48)))
+            }
+            _ => None,
+        };
+        if let Some(text) = text {
+            let selections = doc.selections.clone();
+            self.apply_editor_transaction(
+                Transaction::new(
+                    vec![Change::new(start..end, text)],
+                    selections.clone(),
+                    selections,
+                ),
+                EditKind::Isolated,
+                cx,
+            );
+        }
+        self.select_at(start + "  return ".len(), false, false, cx);
+        let doc = self
+            .documents
+            .get_mut(self.documents.active.unwrap())
+            .unwrap();
+        if error {
+            Arc::make_mut(&mut doc.diagnostics.entries).push(Diagnostic {
+                server: tempest_lsp::lifecycle::ServerId(0),
+                range: start + "  return ".len()..start + "  return missingName".len(),
+                severity: Severity::Error,
+                unnecessary: false,
+                deprecated: false,
+                source: Some("typescript".into()),
+                code: Some("2304".into()),
+                message: "Cannot find name 'missingName'.".into(),
+            });
+        }
+        let (document, version) = (doc.id, doc.version);
+        self.seed_intention_bulb_scene(
+            document,
+            version,
+            if error { Bulb::Error } else { Bulb::Available },
+        );
     }
 }
 

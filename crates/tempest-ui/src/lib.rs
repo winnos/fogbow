@@ -227,3 +227,5 @@ mod refactor_test_support;
 mod intentions;
 #[cfg(test)]
 mod intentions_tests;
+
+mod intention_bulb;

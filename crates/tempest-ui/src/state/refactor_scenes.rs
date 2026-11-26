@@ -9,4 +9,7 @@ pub enum RefactorScene {
     IntentionsTelex,
     IntentionsMultiFile,
     IntentionsUnavailable,
+    IntentionBulb,
+    IntentionBulbError,
+    IntentionBulbClamped,
 }

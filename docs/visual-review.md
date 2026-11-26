@@ -1153,3 +1153,15 @@ Approve, Fix or pending-user.
 | `intentions-popup-no-preview` | The side pane explains that a preview is unavailable. | pending-manager |
 
 With Gõ Nhanh enabled, type tiếng and check the candidate window against the filter caret. Enter commits the mark, Escape clears it and Tab keeps the field focused. Click a row, then check that the selected diff changes. With Find open, press ⌥Enter inside Find and again with the editor focused, then use ⌃⌘G from the editor to select all matches.
+
+### Inline context actions
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `intention-bulb` | An amber lightbulb follows the caret line's text. | pending-manager |
+| `intention-bulb-error` | A red lightbulb follows the line with the diagnostic underline. | pending-manager |
+| `intention-bulb-clamped` | The lightbulb stays on a raised pill just inside the editor's right edge. | pending-manager |
+
+Hover over the lightbulb to see the Show Context Actions shortcut. Click it to open the popup at the lightbulb. Type steadily and confirm the bulb appears after a pause without flickering. With Gõ Nhanh active, keep tiếng marked and confirm the bulb stays hidden. Scroll the anchor out of view, then back into view.
+
+Use `TEMPEST_LSP_LOG` with a disposable TypeScript file to count `textDocument/codeAction` requests with `triggerKind: 2` during one minute of steady typing. Compare completion latency with the existing performance rows. Investigate a rate above 60 per minute or a completion latency regression.

@@ -220,6 +220,7 @@ pub struct Foundation {
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
     pub(crate) refactor: crate::refactor::RefactorState,
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
+    pub(crate) intention_bulb: crate::intention_bulb::IntentionBulb,
 }
 
 impl Foundation {
@@ -398,6 +399,7 @@ impl Foundation {
             workspace_history: Default::default(),
             refactor: Default::default(),
             intentions: None,
+            intention_bulb: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1810,6 +1812,7 @@ impl Render for Foundation {
         self.sync_find_preview(window.viewport_size().width, cx);
         self.sync_refactor_preview_dock(window, cx);
         self.sync_intentions(cx);
+        self.sync_intention_bulb(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
                 && self.dock.visible
@@ -2742,6 +2745,7 @@ impl Render for Foundation {
                                                 .children(self.git_view(a, cx))
                                         }
                                     })
+                                    .children(self.render_intention_bulb(a, window, cx))
                                     .children(self.problem_widget(a, cx)),
                             ),
                     ),

@@ -1584,6 +1584,33 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsUnavailable),
         ],
     },
+    Scene {
+        name: "intention-bulb",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulb),
+        ],
+    },
+    Scene {
+        name: "intention-bulb-error",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulbError),
+        ],
+    },
+    Scene {
+        name: "intention-bulb-clamped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulbClamped),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

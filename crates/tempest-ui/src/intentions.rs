@@ -12,6 +12,7 @@ use crate::{
         dialog::Dialog,
         documents::DocumentId,
         focus::FocusRegion,
+        intention_bulb::Target,
         intentions::{ActionList, Row},
         line_input::LineInput,
         lsp::{Answer, Command, Query},
@@ -38,26 +39,15 @@ use tempest_lsp::{
     lifecycle::Encoding,
     rpc::Error,
 };
-use tempest_project::DocumentKey;
-use tempest_text::Selection;
 use tokio::sync::oneshot;
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(120);
 const UNAVAILABLE: &str = "Preview is not available for this action";
 
-#[derive(Clone, PartialEq, Eq)]
-struct Target {
-    epoch: u64,
-    generation: u64,
-    document: DocumentId,
-    version: u64,
-    key: DocumentKey,
-    selection: Selection,
-}
-
 pub(crate) struct IntentionsPopup {
     document: DocumentId,
     anchor: usize,
+    at_bulb: bool,
     target: Option<Target>,
     pub(crate) input: LineInput,
     pub(crate) list: ActionList,
@@ -144,6 +134,7 @@ impl IntentionsPopup {
         Self {
             document,
             anchor,
+            at_bulb: false,
             target: None,
             input: LineInput::default(),
             list: ActionList::new(max_rows, false),
@@ -189,7 +180,7 @@ pub(crate) fn register(
 }
 
 impl Foundation {
-    fn intentions_target(&self) -> Option<Target> {
+    pub(crate) fn intentions_target(&self) -> Option<Target> {
         let doc = self.documents.active()?;
         let connection = self.lsp_status.connection.as_ref()?;
         connection.capabilities.code_action.as_ref()?;
@@ -211,6 +202,15 @@ impl Foundation {
     }
 
     pub(crate) fn open_intentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_intentions_at(false, window, cx);
+    }
+
+    pub(crate) fn open_intentions_at(
+        &mut self,
+        at_bulb: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.flush_pending_command(cx);
         self.break_edit_run();
         self.sync_language_server(cx);
@@ -219,18 +219,25 @@ impl Foundation {
         };
         self.close_completion();
         self.close_signature();
-        self.intentions = Some(IntentionsPopup::new(
+        let mut popup = IntentionsPopup::new(
             target.document,
             target.selection.head,
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
-        ));
+        );
+        popup.at_bulb = at_bulb;
+        if let Some(actions) = self.cached_intentions(&target)
+            && actions.iter().any(Action::is_supported)
+        {
+            popup.list.replace(actions.to_vec(), "");
+        }
+        self.intentions = Some(popup);
         self.input.line_bounds = None;
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.focus_handle);
         self.request_intentions(target, cx);
     }
 
-    fn intentions_request(
+    pub(crate) fn intentions_request(
         &self,
         target: &Target,
         query: Query,
@@ -282,7 +289,10 @@ impl Foundation {
                     return;
                 }
                 match response {
-                    Ok(Ok(Answer::CodeActions(actions))) => this.adopt_intentions(actions, cx),
+                    Ok(Ok(Answer::CodeActions(actions))) => {
+                        this.refresh_intention_bulb(&target, &actions);
+                        this.adopt_intentions(actions, cx);
+                    }
                     _ => this.adopt_intentions(Vec::new(), cx),
                 }
             });
@@ -314,11 +324,12 @@ impl Foundation {
             return false;
         }
         if current != *previous {
+            self.intentions.as_mut().unwrap().at_bulb = false;
             self.sync_language_server(cx);
             self.request_intentions(current, cx);
             return false;
         }
-        self.intentions.as_ref().unwrap().fetch.is_none()
+        true
     }
 
     fn preview_intention(&mut self, cx: &mut Context<Self>) {
@@ -338,6 +349,9 @@ impl Foundation {
         let Some(target) = popup.target.clone() else {
             return;
         };
+        if popup.fetch.is_some() {
+            return;
+        }
         let action = entry.choices[0].clone();
         popup.preview = PreviewState::Loading;
         popup.delivery = Some(cx.spawn(async move |this, cx| {
@@ -441,7 +455,7 @@ impl Foundation {
             return;
         }
         let popup = self.intentions.as_mut().unwrap();
-        if popup.input.composition().is_some() {
+        if popup.fetch.is_some() || popup.input.composition().is_some() {
             return;
         }
         let Some(entry) = popup.list.selected() else {
@@ -671,7 +685,11 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<CaretOverlays> {
         let popup = self.intentions.as_ref()?;
-        let (anchor, area) = self.caret_anchor_rect(popup.anchor, window, cx)?;
+        let (anchor, area) = if popup.at_bulb {
+            self.intention_bulb_bounds(a, window, cx)?
+        } else {
+            self.caret_anchor_rect(popup.anchor, window, cx)?
+        };
         let s = &a.scales;
         let c = &a.theme.color;
         let count = popup.list.rows.len();
