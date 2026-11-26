@@ -675,6 +675,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.blur_evaluate_panel();
         self.blur_watch_editor();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
@@ -1201,6 +1202,9 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.evaluate_focused() {
+            return Some(&self.debug.evaluate_panel.input);
+        }
         if self.watch_editor_focused() {
             return self.debug.watch_editor.as_ref().map(|editor| &editor.input);
         }
@@ -1213,6 +1217,9 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.evaluate_focused() {
+            return Some(&mut self.debug.evaluate_panel.input);
+        }
         if self.watch_editor_focused() {
             return self
                 .debug
@@ -1791,6 +1798,8 @@ impl Render for Foundation {
             "Tempest Dock CommitMessage"
         } else if self.watch_editor_focused() {
             "Tempest Dock DockText"
+        } else if self.evaluate_focused() {
+            "Tempest Evaluate"
         } else if context.dock_focused {
             "Tempest Dock"
         } else {
@@ -2200,6 +2209,16 @@ impl Render for Foundation {
                 },
             )
             .map(|el| crate::debug_panel::register(el, &context, self.debug.controller.live(), cx))
+            .when(
+                ActionId::EvaluateExpression.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::EvaluateExpression, window, cx| {
+                            this.open_evaluate_panel(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2384,6 +2403,12 @@ impl Render for Foundation {
                 }
                 if this.run_dialog.is_some() {
                     if this.run_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.evaluate_focused() {
+                    if this.evaluate_panel_key(event, window, cx) {
                         cx.stop_propagation();
                     }
                     return;
@@ -2646,6 +2671,7 @@ impl Render for Foundation {
             .children(caret_panels)
             .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
+            .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
             .children(self.render_menu(a, window, cx))

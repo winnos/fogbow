@@ -26,9 +26,11 @@ use crate::{
     state::{
         actions::ActionId,
         debug::{
-            DebugAction, DebugCommand, DebugController, DebugReply, LaunchKind, LaunchRequest,
+            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose, LaunchKind,
+            LaunchRequest,
         },
         dock::ToolWindowId,
+        evaluate::Evaluation,
     },
 };
 
@@ -54,6 +56,8 @@ pub(crate) struct Host {
     pub(crate) adapter_env: Option<OsString>,
     #[cfg(test)]
     wake: Option<worker_channel::Receiver<()>>,
+    pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
+    evaluate_sequence: u64,
 }
 
 enum Work {
@@ -218,7 +222,41 @@ impl Foundation {
                 if matches!(reply, DebugReply::StartFailed(_)) {
                     self.debug.worker = None;
                 }
-                self.debug.controller.reply(reply)
+                match reply {
+                    DebugReply::Evaluate {
+                        ticket,
+                        frame,
+                        purpose,
+                        result,
+                    } if !matches!(purpose, EvaluatePurpose::Watch(..)) => {
+                        if let Some(value) = self.value_result_mut(Evaluation {
+                            ticket,
+                            frame,
+                            purpose,
+                        }) && value.pending
+                        {
+                            value.complete(result);
+                        }
+                        Vec::new()
+                    }
+                    DebugReply::EvaluateChildren {
+                        ticket,
+                        frame,
+                        purpose,
+                        key,
+                        result,
+                    } => {
+                        if let Some(value) = self.value_result_mut(Evaluation {
+                            ticket,
+                            frame,
+                            purpose,
+                        }) {
+                            value.children(&key, result);
+                        }
+                        Vec::new()
+                    }
+                    reply => self.debug.controller.reply(reply),
+                }
             }
         };
         self.send_debug_commands(commands, cx);
@@ -326,6 +364,7 @@ impl Foundation {
         commands: Vec<DebugCommand>,
         cx: &mut Context<Self>,
     ) {
+        self.sync_evaluate_panel(cx);
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
@@ -427,7 +466,14 @@ impl Host {
             adapter_env: None,
             #[cfg(test)]
             wake: None,
+            evaluate_panel: Default::default(),
+            evaluate_sequence: 0,
         }
+    }
+
+    pub(crate) fn next_evaluation(&mut self) -> u64 {
+        self.evaluate_sequence += 1;
+        self.evaluate_sequence
     }
 
     fn adapter_env(&self) -> Option<OsString> {
@@ -604,6 +650,25 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     ticket,
                     purpose,
                     frame,
+                    result,
+                },
+            );
+            return;
+        }
+        EvaluateChildren {
+            ticket,
+            frame,
+            purpose,
+            key,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::EvaluateChildren {
+                    ticket,
+                    frame,
+                    purpose,
+                    key,
                     result,
                 },
             );

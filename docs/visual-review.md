@@ -1033,6 +1033,8 @@ Approve, Fix or pending-user.
 | `debug-variables` | pending-manager | pending-manager | A selected frame and stopped thread sit beside a variable tree with expanded locals and an expanded object. Names, values and types remain legible on the selected row. |
 | `debug-watches` | pending-manager | pending-manager | Watch expressions, their values and an evaluation error appear above the scope rows. |
 | `debug-watch-telex` | pending-manager | pending-manager | The inline watch field shows the marked text “tiếng” above the scope rows. |
+| `debug-evaluate` | pending-manager | pending-manager | The Evaluate panel is centered near the top of the editor and shows the expression, value and type. |
+| `debug-evaluate-telex` | pending-manager | pending-manager | The focused Evaluate field shows the Telex mark “tiếng”. |
 
 ### M5 bar sheet
 
@@ -1051,3 +1053,4 @@ Approve, Fix or pending-user.
 | Press ⌘5 and check Debug dock focus. Try F7, F8, ⇧F8 and F9 while paused, with Terminal focused, and after Stop. | pending-user |
 | Switch frames, expand an object and use the arrow keys in Variables. Step and check that surviving expansions reopen. | pending-user |
 | Compose “tiếng” in Add watch. Check the candidate bounds, then press Enter to commit the mark and Enter again to save. Try Escape during composition, paste, edit and remove. | pending-user |
+| Open Evaluate with ⌥F8. Compose “tiếng” and check the candidate position. Press Enter to commit, then Enter to evaluate. Try Escape during composition and click back into the source editor. | pending-user |

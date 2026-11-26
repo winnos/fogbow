@@ -36,7 +36,9 @@ impl Foundation {
             | DebugScene::PausedLine
             | DebugScene::Variables
             | DebugScene::Watches
-            | DebugScene::WatchTelex => {
+            | DebugScene::WatchTelex
+            | DebugScene::Evaluate
+            | DebugScene::EvaluateTelex => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -298,6 +300,40 @@ impl Foundation {
                 }
             }
         }
+        if matches!(kind, DebugScene::Evaluate | DebugScene::EvaluateTelex)
+            && self.debug.evaluate_panel.launch.is_none()
+        {
+            self.open_evaluate_panel(window, cx);
+            if kind == DebugScene::EvaluateTelex {
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            } else {
+                self.replace_text_in_range(None, "config.retries + 1", window, cx);
+                self.submit_evaluate(cx);
+                let evaluation = self
+                    .debug
+                    .evaluate_panel
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .evaluation;
+                self.update_debug(
+                    Update {
+                        launch: evaluation.ticket.launch,
+                        payload: Payload::Reply(DebugReply::Evaluate {
+                            ticket: evaluation.ticket,
+                            frame: evaluation.frame,
+                            purpose: evaluation.purpose,
+                            result: Ok(EvaluateResult {
+                                result: "4".into(),
+                                type_name: Some("number".into()),
+                                variables_reference: 0,
+                            }),
+                        }),
+                    },
+                    cx,
+                );
+            }
+        }
         cx.notify();
     }
 
@@ -418,6 +454,21 @@ impl Foundation {
                                     .composition()
                                     .is_some_and(|mark| mark.text == "tiếng")
                         }))
+            }
+            DebugScene::Evaluate => self
+                .debug
+                .evaluate_panel
+                .result
+                .as_ref()
+                .is_some_and(|result| !result.pending && !result.tree.is_empty()),
+            DebugScene::EvaluateTelex => {
+                self.evaluate_focused()
+                    && self
+                        .debug
+                        .evaluate_panel
+                        .input
+                        .composition()
+                        .is_some_and(|mark| mark.text == "tiếng")
             }
         }
     }

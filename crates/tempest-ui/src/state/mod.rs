@@ -98,3 +98,5 @@ pub mod breakpoints;
 pub mod commit;
 pub mod debug;
 pub mod virtual_tree;
+
+pub(crate) mod evaluate;

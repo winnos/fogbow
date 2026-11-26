@@ -197,3 +197,15 @@ list stays available between sessions while the workbench is open.
 
 With text composition active in the watch editor, Enter commits the marked
 text. Press Enter again to save the watch. Escape cancels the mark first.
+
+### Evaluate
+
+While paused, press ⌥F8 to open Evaluate Expression. Enter runs the expression
+in the selected stack frame. Expand an object result by clicking its chevron.
+The panel shows adapter errors beside the expression. You can keep the panel
+open while clicking in the editor, setting breakpoints and stepping.
+
+Use Up and Down to browse the last 50 distinct expressions and return to your
+draft. The history lasts for the workbench run. Escape closes the panel, and
+ending the debug session closes it automatically. During text composition,
+Enter commits the mark and Escape cancels it.

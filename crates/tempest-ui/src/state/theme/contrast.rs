@@ -663,6 +663,13 @@ impl Theme {
                 add(name, ink, background, color(background), 4.5);
             }
         }
+        for (name, ink) in [
+            ("debug.variable-name", self.color.debug_variable_name),
+            ("debug.variable-value", self.color.debug_variable_value),
+            ("debug.variable-type", self.color.debug_variable_type),
+        ] {
+            add(name, ink, "surface.raised", self.color.surface_raised, 4.5);
+        }
         pairs
     }
 }

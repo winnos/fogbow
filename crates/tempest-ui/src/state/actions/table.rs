@@ -178,6 +178,7 @@ macro_rules! action_table {
             DebugStepOut, "DebugStepOut", "Step Out", None, None, 5, Some(debug_stopped), true;
             DebugRestart, "DebugRestart", "Restart Debug Session", None, None, 5, Some(debug_live), true;
             DebugStop, "DebugStop", "Stop Debugging", None, None, 5, Some(debug_live), true;
+            EvaluateExpression, "EvaluateExpression", "Evaluate Expression…", None, key("f8", ALT), 5, Some(debug_stopped), true;
         }
     };
 }

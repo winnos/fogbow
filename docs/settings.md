@@ -367,6 +367,7 @@ expanded when recent projects are available.
 | `DebugStepOut` | Step Out | Unbound | Built |
 | `DebugRestart` | Restart Debug Session | Unbound | Built |
 | `DebugStop` | Stop Debugging | Unbound | Built |
+| `EvaluateExpression` | Evaluate Expression… | `alt-f8` | Built |
 
 <!-- /actions -->
 

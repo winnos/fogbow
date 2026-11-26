@@ -342,6 +342,8 @@ tokens!(Metric {
     debug_toolbar_height: f32 => "debug.toolbar.height",
     debug_frames_width: f32 => "debug.frames.width",
     debug_tree_indent: f32 => "debug.tree.indent",
+    evaluate_panel_width: f32 => "evaluate.panel.width",
+    evaluate_result_max_rows: f32 => "evaluate.result.max-rows",
 
 });
 

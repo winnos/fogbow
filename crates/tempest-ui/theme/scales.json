@@ -243,6 +243,8 @@
     "gutter.breakpoint-size": 10,
     "debug.toolbar.height": 28,
     "debug.frames.width": 280,
-    "debug.tree.indent": 16
+    "debug.tree.indent": 16,
+    "evaluate.panel.width": 520,
+    "evaluate.result.max-rows": 8
   }
 }

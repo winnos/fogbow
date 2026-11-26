@@ -76,7 +76,7 @@ pub fn watch_id(key: &Key) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvaluatePurpose {
     Watch(u64, u64),
-    Panel,
+    Panel(u64),
     Quick,
     Hover(u64),
 }
@@ -160,6 +160,13 @@ pub enum DebugCommand {
         expression: String,
         context: EvaluateContext,
     },
+    EvaluateChildren {
+        ticket: Ticket,
+        frame: FrameSelection,
+        purpose: EvaluatePurpose,
+        key: Key,
+        reference: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +209,13 @@ pub enum DebugReply {
         purpose: EvaluatePurpose,
         frame: FrameSelection,
         result: Result<EvaluateResult, String>,
+    },
+    EvaluateChildren {
+        ticket: Ticket,
+        frame: FrameSelection,
+        purpose: EvaluatePurpose,
+        key: Key,
+        result: Result<Vec<Variable>, String>,
     },
 }
 
@@ -700,6 +714,12 @@ impl DebugController {
                 .filter_map(|watch| self.evaluate_watch(watch)),
         );
         commands
+    }
+
+    pub(crate) fn evaluation_frame(&self) -> Option<(Ticket, FrameSelection)> {
+        let ticket = self.ticket(self.selected_session()?);
+        let frame = self.frame?;
+        self.accepts_frame(ticket, frame).then_some((ticket, frame))
     }
 
     pub fn accepts_frame(&self, ticket: Ticket, frame: FrameSelection) -> bool {
