@@ -4,6 +4,8 @@ mod blame;
 mod blob;
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/branch_manage.rs"]
+mod branch_manage;
 #[path = "git/cherry_pick.rs"]
 mod cherry_pick;
 #[path = "git/commit.rs"]

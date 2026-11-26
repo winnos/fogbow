@@ -218,3 +218,16 @@ An empty blob returns `Some(Vec::new())`.
 `conflict_sides(entry)` reads the three optional stage blobs. `conflict_worktree_preview(entry)` returns a three-way model and the exact bytes it read. When those bytes differ from Git’s staged preview, complete markers and common text are taken from disk.
 
 `resolve_conflict(entry, history, expected, result)` requires the same stage IDs and working bytes. It records the pre-write bytes in Local History, atomically replaces the regular file and stages the path. If external Git changes the index or file before the final comparison, reopen the file. An external writer can still race the separate file replacement and Git staging commands. If staging fails after replacement, the old working bytes remain in Local History.
+
+## Branch management
+
+`remote_branches()` lists remote-tracking names and tip IDs, excluding symbolic aliases such as
+`origin/HEAD`. `check_branch_name(name)` validates a literal name for local use. It rejects Git
+syntax that expands to a different name. `create_branch(name, start)` switches to a new branch at
+HEAD or at the specified commit. `checkout_remote(remote, branch)` creates a local branch of the
+same name and configures its upstream.
+
+`delete_branch(name, false)` uses Git’s merged-branch check and returns `DeleteOutcome::NotMerged`
+if the check refuses deletion. After confirmation, `delete_branch(name, true)` can remove that
+reference. Git protects branches checked out in another worktree, and the core also refuses to
+delete the current branch. [Branch API](../crates/tempest-git/src/branch.rs)

@@ -50,7 +50,7 @@ use std::{fmt, path::PathBuf};
 
 pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
 pub use blob::Revision;
-pub use branch::Branch;
+pub use branch::{Branch, DeleteOutcome, RemoteBranch};
 pub use conflict::{ConflictSides, Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
