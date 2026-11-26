@@ -391,6 +391,18 @@ pub fn start(
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
                 }
+                let mut project_fixtures = [debug_fixture, test_fixture]
+                    .map(|fixture| fixture.map(|(temporary, _)| temporary));
+                if project_fixtures.iter().any(Option::is_some)
+                    && cx.update(|_, cx| {
+                        // The open projects still need their roots after the driver returns.
+                        cx.on_app_quit(move |_| {
+                            let fixtures = std::mem::take(&mut project_fixtures);
+                            async move { drop(fixtures) }
+                        }).detach();
+                    }).is_err() {
+                    break;
+                }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;
             }

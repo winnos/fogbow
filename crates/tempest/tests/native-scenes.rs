@@ -7,9 +7,12 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
+    sync::{Mutex, MutexGuard},
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+static SCENE_WINDOW: Mutex<()> = Mutex::new(());
 
 struct Scene {
     child: Child,
@@ -17,6 +20,7 @@ struct Scene {
     log: PathBuf,
     runtime: PathBuf,
     _temp: tempfile::TempDir,
+    _window: MutexGuard<'static, ()>,
 }
 
 impl Scene {
@@ -31,6 +35,10 @@ impl Scene {
             eprintln!("skipped: the prepared TypeScript fixture is missing");
             return None;
         }
+        // The scene driver waits for the native window to be active.
+        let window = SCENE_WINDOW
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let fixture = temp.path().join("ts-sample");
         assert!(
@@ -67,6 +75,7 @@ impl Scene {
             log,
             runtime,
             _temp: temp,
+            _window: window,
         })
     }
 
@@ -178,6 +187,57 @@ fn files(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
         }
     }
     result
+}
+
+#[test]
+fn scene_project_root_outlives_the_ready_line() {
+    for name in ["tests-gutter-icons", "debug-console"] {
+        let Some(mut scene) = Scene::start(name) else {
+            return;
+        };
+        scene.wait_ready();
+        let root = fs::read_dir(&scene.runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| {
+                if name == "debug-console" {
+                    path.join("debugger-sample")
+                } else {
+                    path
+                }
+            })
+            .find(|path| {
+                path.is_dir()
+                    && (name == "debug-console"
+                        || path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("tempest-test-scene-"))
+            })
+            .unwrap_or_else(|| panic!("{name}: project root missing at ready\n{}", scene.log()));
+        assert!(
+            fs::read_dir(&root).unwrap().next().is_some(),
+            "{name}: empty project root"
+        );
+
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            root.is_dir(),
+            "{name}: project root disappeared after ready"
+        );
+        let log = scene.log();
+        assert!(!log.contains("tempest-project-tree:"), "{name}\n{log}");
+
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+        assert!(!root.exists(), "{name}: project root survived quit");
+        fs::remove_dir_all(&scene.runtime).unwrap();
+    }
 }
 
 #[test]
