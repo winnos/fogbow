@@ -113,6 +113,9 @@ pub enum GitScene {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebugScene {
     GutterBreakpoints,
+    WindowPaused,
+    Console,
+    WindowEmpty,
 }
 
 #[derive(Debug)]
@@ -1185,6 +1188,24 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)],
+    },
+    Scene {
+        name: "debug-window-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WindowPaused)],
+    },
+    Scene {
+        name: "debug-console",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Console)],
+    },
+    Scene {
+        name: "debug-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::WindowEmpty)],
     },
 ];
 

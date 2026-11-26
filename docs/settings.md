@@ -278,7 +278,7 @@ expanded when recent projects are available.
 | `Problems` | Problems | `cmd-6` | Not built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |
-| `Debug` | Debug | `cmd-5` | Not built |
+| `Debug` | Debug | `cmd-5` | Built |
 | `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
 | `ZoomIn` | Zoom In | `cmd-=` | Built |
 | `ZoomOut` | Zoom Out | `cmd--` | Built |
@@ -360,6 +360,13 @@ expanded when recent projects are available.
 | `ToggleLineBreakpoint` | Toggle Line Breakpoint | `cmd-f8` | Built |
 | `ToggleBreakpointEnabled` | Toggle Breakpoint Enabled | `Unbound` | Built |
 | `DebugSelected` | Debug Configuration | `shift-f9` | Built |
+| `DebugResume` | Resume Program | Unbound | Built |
+| `DebugPause` | Pause Program | Unbound | Built |
+| `DebugStepOver` | Step Over | Unbound | Built |
+| `DebugStepInto` | Step Into | Unbound | Built |
+| `DebugStepOut` | Step Out | Unbound | Built |
+| `DebugRestart` | Restart Debug Session | Unbound | Built |
+| `DebugStop` | Stop Debugging | Unbound | Built |
 
 <!-- /actions -->
 
@@ -407,3 +414,8 @@ run Toggle Breakpoint Enabled from the command palette.
 
 Press ⇧F9 or click Debug in the title bar to launch the selected Node command
 configuration in a trusted project.
+
+Press ⌘5 to toggle the Debug tool window. While a debug session is live, F8
+steps over, F7 steps into, ⇧F8 steps out, and F9 resumes the program. The
+terminal continues to receive these keys when it has focus. Outside a debug
+session, F8 and ⇧F8 navigate problems, and F7 navigates changes in Git views.

@@ -12,7 +12,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{BoxFuture, Either, Shared, select},
 };
-use gpui::Context;
+use gpui::{Context, Window};
 use tempest_dap::{
     EndReason, JS_DEBUG_ENV, LaunchConfig, Pending, Session, SessionEvent, locate,
     protocol::SourceBreakpoint,
@@ -28,6 +28,7 @@ use crate::{
         debug::{
             DebugAction, DebugCommand, DebugController, DebugReply, LaunchKind, LaunchRequest,
         },
+        dock::ToolWindowId,
     },
 };
 
@@ -40,6 +41,7 @@ type Exit = Shared<BoxFuture<'static, ()>>;
 #[derive(Default)]
 pub(crate) struct Host {
     pub(crate) controller: DebugController,
+    pub(crate) tab: crate::debug_panel::DebugTab,
     worker: Option<Worker>,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -160,7 +162,7 @@ impl Foundation {
         })
     }
 
-    pub(crate) fn debug_selected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn debug_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::DebugSelected
             .spec()
             .enabled(&self.action_context(), true)
@@ -176,6 +178,9 @@ impl Foundation {
         if let Some(request) = request {
             self.clear_menu(cx);
             let commands = self.debug.controller.launch(request);
+            if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+                self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+            }
             self.send_debug_commands(commands, cx);
         }
         cx.notify();

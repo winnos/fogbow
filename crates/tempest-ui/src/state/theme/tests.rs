@@ -649,7 +649,10 @@ fn git_tokens_match_the_approved_delta() {
 
 #[test]
 fn debug_and_test_tokens_match_the_approved_delta() {
-    assert_eq!(Scales::load().unwrap().metric.gutter_breakpoint_size, 10.);
+    let metrics = Scales::load().unwrap().metric;
+    assert_eq!(metrics.gutter_breakpoint_size, 10.);
+    assert_eq!(metrics.debug_toolbar_height, 28.);
+    assert_eq!(metrics.debug_frames_width, 280.);
     for (appearance, enabled, unverified, disabled) in [
         (Appearance::Dark, "#FA6378", "#FF8C98", "#8790A3"),
         (Appearance::Light, "#B82538", "#BD2F43", "#5D6578"),

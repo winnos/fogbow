@@ -1624,6 +1624,7 @@ impl Foundation {
         context.can_toggle_breakpoint = self.can_toggle_breakpoint();
         context.breakpoint_at_caret = self.breakpoint_at_caret();
         context.can_debug_selected = self.can_debug_selected();
+        self.debug_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1772,19 +1773,25 @@ impl Render for Foundation {
                 .is_some_and(|d| d.usages.version == d.version && !d.usages.ranges.is_empty()),
             hover: hover_panel.is_some(),
         };
+        let key_context = if self.terminal_focused() {
+            "Tempest Dock Terminal"
+        } else if self.commit_message_focused() {
+            "Tempest Dock CommitMessage"
+        } else if context.dock_focused {
+            "Tempest Dock"
+        } else {
+            "Tempest"
+        };
+        let key_context = if self.debug.controller.live() {
+            std::borrow::Cow::Owned(format!("{key_context} Debugging"))
+        } else {
+            std::borrow::Cow::Borrowed(key_context)
+        };
         let element = div()
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
-            .key_context(if self.terminal_focused() {
-                "Tempest Dock Terminal"
-            } else if self.commit_message_focused() {
-                "Tempest Dock CommitMessage"
-            } else if context.dock_focused {
-                "Tempest Dock"
-            } else {
-                "Tempest"
-            })
+            .key_context(key_context.as_ref())
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::git::register(el, &context, cx))
@@ -2173,11 +2180,12 @@ impl Render for Foundation {
             .when(
                 ActionId::DebugSelected.spec().enabled(&context, true),
                 |el| {
-                    el.on_action(cx.listener(|this, _: &actions::DebugSelected, _, cx| {
-                        this.debug_selected(cx);
+                    el.on_action(cx.listener(|this, _: &actions::DebugSelected, window, cx| {
+                        this.debug_selected(window, cx);
                     }))
                 },
             )
+            .map(|el| crate::debug_panel::register(el, &context, self.debug.controller.live(), cx))
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2728,12 +2736,13 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let debug = visual.debug_bounds("stripe-debug").unwrap();
-        visual.simulate_mouse_down(debug.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(debug.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-5");
+        let problems = visual.debug_bounds("stripe-problems").unwrap();
+        visual.simulate_mouse_down(problems.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(problems.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-6");
         visual.run_until_parked();
-        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible));
+        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible
+            && !shell.dock.visible));
         visual.update(|window, app| {
             for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));

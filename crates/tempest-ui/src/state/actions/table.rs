@@ -89,7 +89,7 @@ macro_rules! action_table {
             Problems, "Problems", "Problems", None, key("6", CMD), 3, None, true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
             Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
-            Debug, "Debug", "Debug", None, key("5", CMD), 5, None, true;
+            Debug, "Debug", "Debug", None, key("5", CMD), 5, Some(always), true;
             CommandPalette, "CommandPalette", "Command Palette…", None, key("p", SHIFT | CMD), 2, Some(always), true;
             ZoomIn, "ZoomIn", "Zoom In", None, key("=", CMD), 2, Some(active), true;
             ZoomOut, "ZoomOut", "Zoom Out", None, key("-", CMD), 2, Some(active), true;
@@ -171,6 +171,13 @@ macro_rules! action_table {
             ToggleLineBreakpoint, "ToggleLineBreakpoint", "Toggle Line Breakpoint", None, key("f8", CMD), 5, Some(breakpoint_toggle), true;
             ToggleBreakpointEnabled, "ToggleBreakpointEnabled", "Toggle Breakpoint Enabled", None, None, 5, Some(breakpoint_enabled), true;
             DebugSelected, "DebugSelected", "Debug Configuration", None, key("f9", SHIFT), 5, Some(debug_selected), true;
+            DebugResume, "DebugResume", "Resume Program", None, None, 5, Some(debug_stopped), true;
+            DebugPause, "DebugPause", "Pause Program", None, None, 5, Some(debug_running), true;
+            DebugStepOver, "DebugStepOver", "Step Over", None, None, 5, Some(debug_stopped), true;
+            DebugStepInto, "DebugStepInto", "Step Into", None, None, 5, Some(debug_stopped), true;
+            DebugStepOut, "DebugStepOut", "Step Out", None, None, 5, Some(debug_stopped), true;
+            DebugRestart, "DebugRestart", "Restart Debug Session", None, None, 5, Some(debug_live), true;
+            DebugStop, "DebugStop", "Stop Debugging", None, None, 5, Some(debug_live), true;
         }
     };
 }

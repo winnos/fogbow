@@ -176,3 +176,5 @@ mod debug_scenes;
 mod debug;
 #[cfg(test)]
 mod debug_tests;
+
+mod debug_panel;

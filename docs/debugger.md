@@ -141,3 +141,16 @@ Use the left side of the gutter or ⌘F8 to toggle a breakpoint there.
 Breakpoints on folded lines reappear when you unfold the code. They stay in
 memory when you close and reopen a file within the project. Reloading a file
 keeps its existing breakpoint row numbers within the new file length.
+
+### Session and toolbar
+
+Starting a debug session opens the Debug tool window in the bottom dock.
+Use the Debug stripe button or ⌘5 to toggle it. The Debugger tab shows the
+stopped thread's frames and has controls for Resume, Pause, Step Over, Step
+Into, Step Out, Restart and Stop. Restart relaunches the same configuration.
+The Console tab displays session output and accepts no program input.
+
+With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and
+F9 to resume. These keys still reach a focused terminal. When the session
+ends, F8 and ⇧F8 return to problem navigation and F7 returns to Git change
+navigation.

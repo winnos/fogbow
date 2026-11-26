@@ -334,6 +334,8 @@ tokens!(Metric {
     commit_checkbox_size: f32 => "commit.checkbox.size",
     commit_preview_min_width: f32 => "commit.preview.min-width",
     gutter_breakpoint_size: f32 => "gutter.breakpoint-size",
+    debug_toolbar_height: f32 => "debug.toolbar.height",
+    debug_frames_width: f32 => "debug.frames.width",
 
 });
 

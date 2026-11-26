@@ -131,6 +131,9 @@ pub struct ActionContext {
     pub can_toggle_breakpoint: bool,
     pub breakpoint_at_caret: bool,
     pub can_debug_selected: bool,
+    pub debug_live: bool,
+    pub debug_stopped: bool,
+    pub debug_running: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -437,4 +440,16 @@ fn breakpoint_enabled(c: &ActionContext) -> bool {
 
 fn debug_selected(c: &ActionContext) -> bool {
     c.can_debug_selected
+}
+
+fn debug_live(c: &ActionContext) -> bool {
+    c.debug_live
+}
+
+fn debug_stopped(c: &ActionContext) -> bool {
+    c.debug_stopped
+}
+
+fn debug_running(c: &ActionContext) -> bool {
+    c.debug_running
 }

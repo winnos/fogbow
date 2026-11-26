@@ -1,12 +1,20 @@
 use std::{path::Path, sync::Arc};
 
 use gpui::{Context, Window};
+use tempest_dap::{
+    OutputCategory, SessionEvent, SessionId,
+    protocol::{Source, StackFrame},
+};
 
 use crate::{
+    debug::{Payload, Update},
+    debug_panel::DebugTab,
     foundation::Foundation,
     state::{
         actions::ActionId,
+        debug::{DebugReply, LaunchKind, LaunchRequest, Phase},
         diagnostics::{Diagnostic, Severity},
+        dock::ToolWindowId,
         git_markers::{ChangeKind, Marker},
         scenes::DebugScene,
     },
@@ -22,6 +30,9 @@ impl Foundation {
     ) {
         match kind {
             DebugScene::GutterBreakpoints => self.arrange_gutter_breakpoints(root, window, cx),
+            DebugScene::WindowPaused | DebugScene::Console | DebugScene::WindowEmpty => {
+                self.arrange_debug_window(kind, root, window, cx);
+            }
         }
     }
 
@@ -81,6 +92,95 @@ impl Foundation {
         cx.notify();
     }
 
+    fn arrange_debug_window(
+        &mut self,
+        kind: DebugScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_root.as_deref() != Some(root) {
+            self.open_project(root.to_owned(), cx);
+            window.set_window_title(&crate::project_switch::window_title(root));
+        }
+        let path = root.join("server.js");
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        if doc.buffer.is_none() || !self.active_syntax_ready() {
+            return;
+        }
+        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+            self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        }
+        self.debug.tab = if kind == DebugScene::Console {
+            DebugTab::Console
+        } else {
+            DebugTab::Debugger
+        };
+        if kind != DebugScene::WindowEmpty && !self.debug.controller.live() {
+            self.debug.controller.launch(LaunchRequest {
+                name: "Development server".into(),
+                root: root.to_owned(),
+                target: LaunchKind::Program(path.clone()),
+                args: Vec::new(),
+                cwd: root.to_owned(),
+                breakpoints: Vec::new(),
+            });
+            let launch = self.debug.controller.launch_id();
+            for payload in [
+                Payload::Reply(DebugReply::Started),
+                Payload::Event(SessionEvent::Output {
+                    session: SessionId::ROOT,
+                    category: OutputCategory::Stdout,
+                    text: "Listening on :3000\nGET /health 200\n".into(),
+                    source: None,
+                    line: None,
+                }),
+                Payload::Event(SessionEvent::Stopped {
+                    session: SessionId::ROOT,
+                    thread_id: Some(1),
+                    reason: "breakpoint".into(),
+                    description: None,
+                    hit_breakpoint_ids: Vec::new(),
+                    all_threads_stopped: true,
+                }),
+            ] {
+                self.update_debug(Update { launch, payload }, cx);
+            }
+            let controller = &self.debug.controller;
+            let ticket = controller.ticket(controller.selected_session().expect("scene stop"));
+            let source = Source {
+                name: Some("server.js".into()),
+                path: Some(path.display().to_string()),
+            };
+            let frames = [("start", 3), ("<module>", 7)]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, line))| StackFrame {
+                    id: index as i64,
+                    name: name.into(),
+                    source: Some(source.clone()),
+                    line,
+                    column: 1,
+                })
+                .collect();
+            self.update_debug(
+                Update {
+                    launch,
+                    payload: Payload::Reply(DebugReply::Frames {
+                        ticket,
+                        thread: 1,
+                        result: Ok(frames),
+                    }),
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     pub fn debug_scene_ready(&self, kind: DebugScene) -> bool {
         match kind {
             DebugScene::GutterBreakpoints => self.documents.active().is_some_and(|doc| {
@@ -96,6 +196,21 @@ impl Foundation {
                         .is_some_and(|root| doc.path.starts_with(root))
                     && !doc.diagnostics.entries.is_empty()
             }),
+            DebugScene::WindowPaused => {
+                self.debug_dock_ready(DebugTab::Debugger) && self.debug_frames().len() == 2
+            }
+            DebugScene::Console => {
+                self.debug_dock_ready(DebugTab::Console)
+                    && self.debug.controller.console().next().is_some()
+            }
+            DebugScene::WindowEmpty => {
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && self.debug.controller.phase == Phase::Idle
+            }
         }
+    }
+
+    fn debug_dock_ready(&self, tab: DebugTab) -> bool {
+        self.dock.visible && self.dock.active == ToolWindowId::Debug && self.debug.tab == tab
     }
 }

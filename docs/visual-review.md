@@ -1026,6 +1026,9 @@ Approve, Fix or pending-user.
 | Scene | Dark original | Light original | Findings in both themes |
 |---|---|---|---|
 | `gutter-breakpoints` | pending-manager | pending-manager | An enabled disc shares the folded function header with a warning dot, a Git change bar and a chevron. The lower line shows a muted disc. |
+| `debug-window-paused` | pending-manager | pending-manager | The Debugger tab shows two frames and the stepping controls are enabled. |
+| `debug-console` | pending-manager | pending-manager | The Console tab shows two lines of session output in a monospace font. |
+| `debug-window-empty` | pending-manager | pending-manager | The Debugger tab shows “No debug session” and disabled controls. |
 
 ### M5 bar sheet
 
@@ -1039,3 +1042,4 @@ Approve, Fix or pending-user.
 |---|---|
 | Click a number, Option-click the disc, and press ⌘F8 at the primary caret. On a Git-changed row, check the left side toggles the breakpoint and the right side opens the hunk. | pending-user |
 | Compose “tiếng” with Telex and click a gutter row. Check the mark commits once and the breakpoint lands on the row under the pointer. | pending-user |
+| Press ⌘5 and check Debug dock focus. Try F7, F8, ⇧F8 and F9 while paused, with Terminal focused, and after Stop. | pending-user |

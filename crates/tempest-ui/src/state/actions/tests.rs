@@ -374,6 +374,7 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        Debug,
     ]
     .into_iter()
     .collect();
@@ -410,6 +411,7 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        Debug,
     ]
     .into_iter()
     .collect();
@@ -797,6 +799,35 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([DebugSelected]).collect(),
         ),
+        (
+            ActionContext {
+                debug_live: true,
+                debug_stopped: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    DebugResume,
+                    DebugStepOver,
+                    DebugStepInto,
+                    DebugStepOut,
+                    DebugRestart,
+                    DebugStop,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                debug_live: true,
+                debug_running: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([DebugPause, DebugRestart, DebugStop])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -844,6 +875,13 @@ fn enabled_rule_table() {
             ToggleLineBreakpoint,
             ToggleBreakpointEnabled,
             DebugSelected,
+            DebugResume,
+            DebugPause,
+            DebugStepOver,
+            DebugStepInto,
+            DebugStepOut,
+            DebugRestart,
+            DebugStop,
         ]))
         .copied()
         .collect()
@@ -900,9 +938,10 @@ fn shortcut_text_uses_glyphs_in_modifier_order() {
 #[test]
 fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
+    assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
     assert_eq!(
-        ActionId::Debug.spec().tooltip_lines(),
-        ["Debug (⌘5)", "Coming in milestone 5"]
+        ActionId::Problems.spec().tooltip_lines(),
+        ["Problems (⌘6)", "Coming in milestone 3"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -1096,6 +1135,13 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleLineBreakpoint,
         ToggleBreakpointEnabled,
         DebugSelected,
+        DebugResume,
+        DebugPause,
+        DebugStepOver,
+        DebugStepInto,
+        DebugStepOut,
+        DebugRestart,
+        DebugStop,
     ]
     .into_iter()
     .collect();
