@@ -214,6 +214,43 @@ fn a_locked_index_is_refused_before_the_worktree_write() {
 }
 
 #[test]
+fn a_stage_failure_after_the_write_restores_the_conflicted_file() {
+    let fixture = merge(false);
+    let repo = fixture.open(&fixture.root);
+    let conflict = entry(&repo);
+    let file = fixture.root.join(PATH);
+    let before = fs::read(&file).unwrap();
+    let git_dir = fixture.root.join(".git");
+    let arm = git_dir.join("test-late-lock");
+    let lock = git_dir.join("index.lock");
+    fs::File::create(&arm).unwrap();
+    let launcher = fixture.root.with_file_name("bin").join("git.body");
+    let original = fs::read_to_string(launcher).unwrap();
+    fixture.script(
+        "git",
+        &format!(
+            "for arg do\n    if [ \"$arg\" = add ] && [ -f .git/test-late-lock ]; then\n        rm .git/test-late-lock\n        : > .git/index.lock\n    fi\ndone\n{original}"
+        ),
+    );
+
+    let history = history(&fixture);
+    let resolution = b"resolution\n";
+    assert!(
+        repo.resolve_conflict(&conflict, &history, &before, resolution)
+            .is_err()
+    );
+    assert!(lock.is_file());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(entry(&repo), conflict);
+
+    fs::remove_file(lock).unwrap();
+    repo.resolve_conflict(&conflict, &history, &before, resolution)
+        .unwrap();
+    assert_eq!(fs::read(file).unwrap(), resolution);
+    assert!(fixture.git(&["ls-files", "-u", "--", PATH]).is_empty());
+}
+
+#[test]
 fn resolve_is_refused_if_the_old_bytes_cannot_be_snapshotted() {
     let fixture = merge(false);
     let repo = fixture.open(&fixture.root);

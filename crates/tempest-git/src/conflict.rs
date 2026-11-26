@@ -278,7 +278,11 @@ impl Repository {
         }
         self.check_conflict(entry, &file, expected)?;
         atomic::write(&file, result).map_err(io_error)?;
-        self.stage(&[path])
+        if let Err(error) = self.stage(&[path]) {
+            atomic::write(&file, expected).map_err(io_error)?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn check_conflict(&self, entry: &Entry, file: &Path, expected: &[u8]) -> Result<(), GitError> {
