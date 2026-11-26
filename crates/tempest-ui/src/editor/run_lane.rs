@@ -38,11 +38,16 @@ pub(super) fn paint_run_icon(
         .iter()
         .find_map(|(name, bytes)| (*name == path).then_some(*bytes))
         .expect("shipped test icon");
+    let padding = length(a.scales.metric.gutter_run_padding_left);
+    let glyph_lane = Bounds::new(
+        point(lane.origin.x + padding, lane.origin.y),
+        size(lane.size.width - padding, lane.size.height),
+    );
     let glyph = length(a.scales.metric.gutter_run_icon_size)
-        .min(lane.size.width)
+        .min(glyph_lane.size.width)
         .min(lane.size.height);
     let bounds = Bounds::new(
-        lane.center() - point(glyph / 2., glyph / 2.),
+        glyph_lane.center() - point(glyph / 2., glyph / 2.),
         size(glyph, glyph),
     );
     if let Err(error) = window.paint_svg(
@@ -68,7 +73,7 @@ impl Foundation {
             && doc.merge().is_none()
             && crate::state::test_subject::is_test_path(&doc.path)
         {
-            a.scales.metric.gutter_run_lane
+            a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left
         } else {
             0.
         }

@@ -236,6 +236,32 @@ fn line_numbers_end_at_the_run_lane_in_a_test_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_run_glyph_has_a_gap_after_a_two_digit_line_number(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx);
+    let path = fixture.root.join("long.test.js");
+    let source = format!("{}test('last row', () => {{}});\n", "\n".repeat(10));
+    fs::write(&path, &source).unwrap();
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        let version = view.documents.active().unwrap().version;
+        view.tests.state.expect_listing(&path, version);
+        assert!(view.tests.state.set_listed(
+            &path,
+            version,
+            list_tests_for(RunnerKind::Vitest, &path, &source),
+        ));
+        cx.notify();
+    });
+    let observed = paint(&mut visual);
+    let gap = observed.icons[&10].2.origin.x - observed.rows[&10].number_right;
+    assert!(
+        gap >= length(4.),
+        "line number to run glyph gap was {gap:?}"
+    );
+}
+
+#[gpui::test]
 fn ime_bounds_and_click_x_match_the_text_origin_with_the_run_lane(cx: &mut TestAppContext) {
     let (_fixture, owner, mut visual) = setup(cx);
     for text in ["tiế", "tiếng"] {
@@ -293,7 +319,7 @@ fn the_run_lane_is_reserved_before_discovery_returns(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
     let before = paint(&mut visual);
     assert!(before.icons.is_empty());
-    assert_eq!(before.rows[&0].run.size.width, length(14.));
+    assert_eq!(before.rows[&0].run.size.width, length(18.));
     owner.update(&mut visual, |view, cx| {
         let version = view.documents.active().unwrap().version;
         view.tests.state.expect_listing(&path, version);
