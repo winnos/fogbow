@@ -214,6 +214,7 @@ pub struct Foundation {
     pub(crate) debug: crate::debug::Host,
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
+    pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
 }
 
 impl Foundation {
@@ -387,6 +388,7 @@ impl Foundation {
             debug: crate::debug::Host::new(cx),
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
+            test_subject_notice: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1658,6 +1660,7 @@ impl Foundation {
         context.can_run_tests_in_file = self.test_run_disabled_reason().is_none();
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
+        context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2272,6 +2275,16 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(
+                ActionId::GoToTestOrSubject.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::GoToTestOrSubject, window, cx| {
+                            this.go_to_test_or_subject(window, cx);
+                        }),
+                    )
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2679,6 +2692,13 @@ impl Render for Foundation {
                                     .child("Stopped at 1000 selections")
                             }))
                             .children(self.configuration_error(a))
+                            .children(self.test_subject_status().map(|text| {
+                                div()
+                                    .debug_selector(|| "test-subject-status".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(text)
+                            }))
                             .children(self.debug.controller.failure.as_ref().map(|failure| {
                                 self.tooltips.anchor(
                                     "debug-status",

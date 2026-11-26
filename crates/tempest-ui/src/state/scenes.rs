@@ -135,6 +135,7 @@ pub enum TestScene {
     WindowFailedOutput,
     WindowEmpty,
     WindowSearchTelex,
+    SubjectChooser,
 }
 
 #[derive(Debug)]
@@ -1321,6 +1322,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "tests-subject-chooser",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::SubjectChooser)],
     },
 ];
 

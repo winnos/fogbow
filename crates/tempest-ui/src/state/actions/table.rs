@@ -184,6 +184,7 @@ macro_rules! action_table {
             Tests, "Tests", "Tests", None, None, 5, Some(always), true;
             RerunTests, "RerunTests", "Rerun Tests", None, None, 5, Some(tests_rerun), true;
             RerunFailedTests, "RerunFailedTests", "Rerun Failed Tests", None, None, 5, Some(tests_rerun_failed), true;
+            GoToTestOrSubject, "GoToTestOrSubject", "Go to Test or Subject", None, key("t", SHIFT | CMD), 5, Some(test_or_subject), true;
         }
     };
 }

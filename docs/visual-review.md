@@ -1043,6 +1043,7 @@ Approve, Fix or pending-user.
 | `tests-window-failed-output` | pending-manager | pending-manager | The selected failure shows its message, source link and console lines. |
 | `tests-window-empty` | pending-manager | pending-manager | The Tests tab shows “No test results”. |
 | `tests-window-search-telex` | pending-manager | pending-manager | The search field shows the Telex mark “tiếng” and the matching test path. |
+| `tests-subject-chooser` | pending-manager | pending-manager | The chooser shows the matched test and spec paths with the first row selected. |
 
 ### M5 bar sheet
 

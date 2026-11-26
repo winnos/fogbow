@@ -373,6 +373,7 @@ expanded when recent projects are available.
 | `Tests` | Tests | Unbound | Built |
 | `RerunTests` | Rerun Tests | Unbound | Built |
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
+| `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
 
 <!-- /actions -->
 
@@ -429,3 +430,6 @@ session, F8 and ⇧F8 navigate problems, and F7 navigates changes in Git views.
 Click a test's gutter icon and choose Run, or use Run Tests in File from the
 command palette. Running tests requires a trusted project and an installed
 runner for the active test file.
+
+Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
+jump between an open JavaScript or TypeScript file and its counterpart.

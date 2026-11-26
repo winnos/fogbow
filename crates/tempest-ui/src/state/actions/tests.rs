@@ -863,6 +863,13 @@ fn enabled_rule_table() {
                 .chain([RerunTests, RerunFailedTests])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_go_to_test_or_subject: true,
+                ..ready()
+            },
+            live.iter().copied().chain([GoToTestOrSubject]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -922,6 +929,7 @@ fn enabled_rule_table() {
             RunTestsInFile,
             RerunTests,
             RerunFailedTests,
+            GoToTestOrSubject,
         ]))
         .copied()
         .collect()
@@ -1188,6 +1196,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Tests,
         RerunTests,
         RerunFailedTests,
+        GoToTestOrSubject,
     ]
     .into_iter()
     .collect();

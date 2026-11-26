@@ -355,3 +355,12 @@ invocation, each selected test shows that run's output.
 The search field filters names as you type and keeps the ancestors of every
 match. Enter commits marked text while a composition is active. Escape
 cancels the mark and keeps the previous query.
+
+### Test and subject
+
+Press ⇧⌘T in a JavaScript or TypeScript file to open its test or subject.
+Tempest looks for sibling `.test` and `.spec` files and matching names in
+`__tests__`. It checks the current extension before the other JavaScript
+and TypeScript extensions. One match opens directly. With several matches,
+use the arrow keys and Enter or click a row. When no file matches, the status
+bar shows a message.

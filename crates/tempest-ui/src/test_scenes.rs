@@ -38,6 +38,12 @@ pub const RESULTS_SOURCE: &str = "describe('pricing', () => {
 });
 ";
 
+pub const SUBJECT_FILE: &str = "pricing.js";
+pub const SUBJECT_SOURCE: &str =
+    "export function total(price, tax) {\n  return Math.round(price * (1 + tax) * 100) / 100;\n}\n";
+pub const SUBJECT_SPEC_FILE: &str = "pricing.spec.js";
+pub const SUBJECT_SPEC_SOURCE: &str = "test('keeps zero prices at zero', () => {});\n";
+
 impl Foundation {
     pub fn arrange_test_scene(
         &mut self,
@@ -49,6 +55,15 @@ impl Foundation {
         if self.project_root.as_deref() != Some(root) {
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
+        }
+        if kind == TestScene::SubjectChooser {
+            let path = root.join(SUBJECT_FILE);
+            if !self.documents.active().is_some_and(|doc| doc.path == path) {
+                self.open_document(path, cx);
+            } else if self.popup.is_none() {
+                self.go_to_test_or_subject(window, cx);
+            }
+            return;
         }
         if !matches!(kind, TestScene::GutterIcons | TestScene::GutterMenu) {
             self.arrange_tests_window(kind, root, window, cx);
@@ -141,6 +156,12 @@ impl Foundation {
     }
 
     pub fn test_scene_ready(&self, kind: TestScene) -> bool {
+        if kind == TestScene::SubjectChooser {
+            return self.popup.as_ref().is_some_and(|popup| {
+                popup.state.mode == crate::state::popup::Mode::ListOnly
+                    && popup.test_subject_paths.len() >= 2
+            });
+        }
         if !matches!(kind, TestScene::GutterIcons | TestScene::GutterMenu) {
             return self.dock.visible
                 && self.dock.active == ToolWindowId::Tests

@@ -80,6 +80,15 @@ pub fn start(
             None
         };
         let mut test_ready_frame = None;
+        if test_scene == Some(tempest_ui::state::scenes::TestScene::SubjectChooser)
+            && let Some((_, root)) = &test_fixture
+        {
+            let root = root.clone();
+            if let Err(error) = executor.spawn(async move { test_subject_fixture(&root) }).await {
+                eprintln!("tempest-scene-failed: test subject fixture: {error}");
+                std::process::exit(1);
+            }
+        }
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -500,6 +509,15 @@ fn test_gutter_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathB
     std::fs::write(root.join(GUTTER_FILE), GUTTER_SOURCE)?;
     std::fs::write(root.join(RESULTS_FILE), RESULTS_SOURCE)?;
     Ok((temporary, root))
+}
+
+fn test_subject_fixture(root: &std::path::Path) -> std::io::Result<()> {
+    use tempest_ui::test_scenes::{
+        SUBJECT_FILE, SUBJECT_SOURCE, SUBJECT_SPEC_FILE, SUBJECT_SPEC_SOURCE,
+    };
+
+    std::fs::write(root.join(SUBJECT_FILE), SUBJECT_SOURCE)?;
+    std::fs::write(root.join(SUBJECT_SPEC_FILE), SUBJECT_SPEC_SOURCE)
 }
 
 fn fold_fixture(kind: FoldScene) -> (Option<tempfile::TempDir>, std::path::PathBuf) {
@@ -1186,5 +1204,27 @@ mod tests {
                 &[Step::ShowShell, Step::Tests(kind)]
             );
         }
+    }
+
+    #[test]
+    fn test_subject_chooser_uses_the_driver_fixture() {
+        use tempest_ui::{
+            state::{
+                scenes::{TestScene, find},
+                test_subject::counterparts,
+            },
+            test_scenes::{RESULTS_FILE, SUBJECT_FILE, SUBJECT_SPEC_FILE},
+        };
+
+        assert_eq!(
+            find("tests-subject-chooser").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::SubjectChooser)]
+        );
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        test_subject_fixture(&root).unwrap();
+        assert_eq!(
+            counterparts(&root.join(SUBJECT_FILE), std::path::Path::is_file),
+            [root.join(RESULTS_FILE), root.join(SUBJECT_SPEC_FILE)]
+        );
     }
 }
