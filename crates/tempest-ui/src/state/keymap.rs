@@ -127,6 +127,8 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
         },
         "FindResults",
     ),
+    contextual(ActionId::RerunFind, "r", "FindResults"),
+    contextual(ActionId::CloseFindTab, "w", "FindResults"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -732,6 +734,8 @@ fn find_results_defaults_carry_their_own_modifiers() {
         (ActionId::CollapseAllResults, "-", CMD),
         (ActionId::NextOccurrence, "down", ALT | CMD),
         (ActionId::PreviousOccurrence, "up", ALT | CMD),
+        (ActionId::RerunFind, "r", CMD),
+        (ActionId::CloseFindTab, "w", CMD),
     ] {
         assert_eq!(
             CONTEXT_DEFAULTS.iter().find(|(action, _, _)| *action == id),

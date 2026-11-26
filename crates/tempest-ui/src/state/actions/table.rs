@@ -174,6 +174,9 @@ macro_rules! action_table {
             PreviousOccurrence, "PreviousOccurrence", "Previous Occurrence", None, None, 3, Some(find_tab), true;
             ExpandAllResults, "ExpandAllResults", "Expand All Results", None, None, 3, Some(find_results), true;
             CollapseAllResults, "CollapseAllResults", "Collapse All Results", None, None, 3, Some(find_results), true;
+            RerunFind, "RerunFind", "Rerun Search", None, None, 3, Some(find_tab), true;
+            CloseFindTab, "CloseFindTab", "Close Search Tab", Some("Close"), None, 3, Some(find_tab), true;
+            PinFindTab, "PinFindTab", "Pin Search Tab", Some("Pin"), None, 3, Some(find_session), true;
         }
     };
 }

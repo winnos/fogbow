@@ -87,10 +87,13 @@ pub(crate) struct Host {
     pub window: FindWindow,
     pub focus: Focus,
     root: Option<PathBuf>,
-    wanted: Option<(SessionId, TextQuery)>,
+    wanted: HashMap<SessionId, TextQuery>,
     pending: Option<Task<()>>,
     live: HashMap<SessionId, Live>,
     pub scroll: UniformListScrollHandle,
+    tab_scroll: ScrollHandle,
+    saved_scroll: HashMap<SessionId, UniformListScrollHandle>,
+    pub(crate) menu_target: Option<SessionId>,
     fields: [FieldLayout; 4],
     #[cfg(test)]
     pub built_rows: Cell<usize>,
@@ -101,9 +104,23 @@ impl Host {
         &self.fields[focus as usize]
     }
 
-    fn reset_scroll(&mut self) {
-        self.scroll = UniformListScrollHandle::new();
+    fn restore_scroll(&mut self) {
+        self.scroll = self
+            .window
+            .active()
+            .and_then(|session| self.saved_scroll.remove(&session.id))
+            .unwrap_or_default();
         self.fields = Default::default();
+    }
+
+    fn save_scroll(&mut self) {
+        if let Some(session) = self.window.active() {
+            self.saved_scroll.insert(session.id, self.scroll.clone());
+        }
+    }
+
+    fn reveal_active_tab(&self) {
+        self.tab_scroll.scroll_to_item(self.window.active);
     }
 
     fn text_query(&self) -> Option<(SessionId, TextQuery)> {
@@ -201,6 +218,19 @@ pub(crate) fn register(
         cx,
         view.step_find_occurrence(false, window, cx)
     );
+    result_action!(RerunFind, view, window, cx, view.rerun_find(window, cx));
+    result_action!(CloseFindTab, view, window, cx, {
+        let id = view.find_tab_action_target(cx);
+        if let Some(id) = id {
+            view.close_find_tab(id, window, cx);
+        }
+    });
+    result_action!(PinFindTab, view, window, cx, {
+        let id = view.find_tab_action_target(cx);
+        if let Some(id) = id {
+            view.toggle_find_pin(id, window, cx);
+        }
+    });
     element
 }
 
@@ -325,12 +355,17 @@ impl Foundation {
     ) {
         let host = &mut self.find_window;
         host.pending.take();
-        host.wanted = None;
         host.root.clone_from(&self.canonical_file_operation_root);
+        host.save_scroll();
         host.window.begin(Source::Text(query));
         host.live
             .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
-        host.reset_scroll();
+        host.wanted
+            .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
+        host.saved_scroll
+            .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
+        host.restore_scroll();
+        host.reveal_active_tab();
         if self.dock.active != ToolWindowId::Find {
             self.deactivate_dock_panel(window, cx);
         }
@@ -343,6 +378,101 @@ impl Foundation {
             window,
         );
         self.focus_find_window(Focus::Query, window, cx);
+    }
+
+    pub(crate) fn select_find_tab(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .find_window
+            .window
+            .sessions
+            .iter()
+            .position(|tab| tab.id == id)
+        else {
+            return;
+        };
+        self.commit_composition();
+        if index != self.find_window.window.active {
+            if self.find_window.pending.is_some()
+                || self
+                    .find_window
+                    .text_query()
+                    .is_some_and(|(id, query)| self.find_window.wanted.get(&id) != Some(&query))
+            {
+                self.start_text_find(cx);
+            }
+            self.find_window.save_scroll();
+            self.find_window.window.active = index;
+            self.find_window.restore_scroll();
+        }
+        self.find_window.reveal_active_tab();
+        self.focus_find_window(Focus::Tree, window, cx);
+    }
+
+    fn find_tab_action_target(&mut self, cx: &mut Context<Self>) -> Option<SessionId> {
+        if let Some(id) = self.find_window.menu_target.take() {
+            self.clear_menu(cx);
+            return Some(id);
+        }
+        self.find_window.window.active().map(|tab| tab.id)
+    }
+
+    fn rerun_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_window.window.active().is_some() {
+            self.commit_composition();
+            self.start_text_find(cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+    }
+
+    pub(crate) fn toggle_find_pin(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self
+            .find_window
+            .window
+            .active()
+            .is_some_and(|tab| tab.id == id);
+        if active {
+            self.commit_composition();
+        }
+        let Some(session) = self.find_window.window.session_mut(id) else {
+            return;
+        };
+        session.pinned = !session.pinned;
+        if active && session.pinned && self.find_window_focused() {
+            self.focus_find_window(Focus::Tree, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_find_tab(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self
+            .find_window
+            .window
+            .active()
+            .is_some_and(|tab| tab.id == id);
+        let host = &mut self.find_window;
+        host.live.remove(&id);
+        host.wanted.remove(&id);
+        host.saved_scroll.remove(&id);
+        host.window.close(id);
+        if active {
+            host.pending.take();
+            host.restore_scroll();
+            host.focus = Focus::Tree;
+            self.input.line_bounds = None;
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+        self.find_window.reveal_active_tab();
+        cx.notify();
     }
 
     pub(crate) fn focus_find_window(
@@ -373,12 +503,11 @@ impl Foundation {
         let Some(wanted) = self.find_window.text_query() else {
             return;
         };
-        if self.find_window.wanted.as_ref() == Some(&wanted) {
+        let (id, query) = wanted;
+        if self.find_window.wanted.get(&id) == Some(&query) {
             return;
         }
-        let (id, _) = &wanted;
-        let id = *id;
-        self.find_window.wanted = Some(wanted);
+        self.find_window.wanted.insert(id, query);
         self.find_window.live.remove(&id);
         if let Some(session) = self.find_window.window.session_mut(id) {
             session.cancel();
@@ -405,7 +534,7 @@ impl Foundation {
         let host = &mut self.find_window;
         host.pending.take();
         host.live.remove(&id);
-        host.wanted = Some((id, query.clone()));
+        host.wanted.insert(id, query.clone());
         let session = host.window.active_mut().unwrap();
         session.source = Source::Text(query.clone());
         let epoch = session.restart();
@@ -514,7 +643,9 @@ impl Foundation {
     pub(crate) fn hold_find_scene(&mut self, file: FileNode, cx: &mut Context<Self>) {
         let host = &mut self.find_window;
         host.pending.take();
-        host.wanted = host.text_query();
+        if let Some((id, query)) = host.text_query() {
+            host.wanted.insert(id, query);
+        }
         let session = host.window.active_mut().unwrap();
         session.restart();
         session.receive(vec![(GroupKind::All, file)]);
@@ -987,35 +1118,9 @@ impl Foundation {
             .min_h(length(s.space.step_0))
             .overflow_hidden()
             .bg(color(c.surface_chrome));
+        panel = panel.child(self.find_session_row(session, show_status, a, cx));
         if let Source::Text(query) = &session.source {
             panel = panel.child(self.find_window_header(session, query, a, cx));
-        }
-        if show_status {
-            let status = status_text(session, self.find_window.pending.is_some());
-            panel = panel.child(
-                div()
-                    .id("find-status")
-                    .debug_selector(|| "find-status".into())
-                    .px(length(s.space.step_2))
-                    .h(length(s.metric.find_window_session_height))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .border_b(length(s.border.hairline))
-                    .border_color(color(c.border_subtle))
-                    .text_size(length(s.typography.ui_sm.size))
-                    .text_color(color(if session.header.error.is_some() {
-                        c.diag_error
-                    } else {
-                        c.text_muted
-                    }))
-                    .child(
-                        div()
-                            .min_w(length(s.space.step_0))
-                            .text_ellipsis()
-                            .child(status),
-                    ),
-            );
         }
         let count = session.tree.len();
         let mut list = div()
@@ -1098,6 +1203,163 @@ impl Foundation {
             );
         }
         panel.child(list).into_any_element()
+    }
+
+    fn find_session_row(
+        &self,
+        session: &FindSession,
+        show_status: bool,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let active = session.id;
+        let tabs = self
+            .find_window
+            .window
+            .sessions
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let id = tab.id;
+                let title = match &tab.source {
+                    Source::Text(_) => {
+                        let query = crate::state::label::single_line(&tab.header.query.text());
+                        if query.is_empty() {
+                            "Find in Files".into()
+                        } else {
+                            format!("“{query}”")
+                        }
+                    }
+                    Source::Usages(_) => "Usages".into(),
+                };
+                let selected = id == active;
+                div()
+                    .id(("find-session-tab", i))
+                    .debug_selector(move || format!("find-session-tab-{i}"))
+                    .h_full()
+                    .max_w(length(s.metric.find_window_tab_max_width))
+                    .px(length(s.space.step_2))
+                    .gap(length(s.space.step_1))
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .border_r(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .text_color(color(if selected {
+                        c.text_primary
+                    } else {
+                        c.text_secondary
+                    }))
+                    .bg(color(if selected {
+                        c.fill_selected
+                    } else {
+                        c.surface_chrome
+                    }))
+                    .when(!selected, |el| el.hover(|el| el.bg(color(c.fill_hover))))
+                    .cursor_pointer()
+                    .when(tab.pinned, |el| {
+                        el.child(
+                            svg()
+                                .path("icons/lock.svg")
+                                .size(length(s.metric.icon_sm))
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .min_w(length(s.space.step_0))
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if !event.modifiers().control {
+                            this.select_find_tab(id, window, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.request_find_tab_menu(id, event.position, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.modifiers.control {
+                                this.request_find_tab_menu(id, event.position, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+            });
+        let control = |id, title, icon| {
+            crate::dock_panels::header_control(id, title, icon, true, a)
+                .when(!show_status, |el| el.h_full())
+        };
+        div()
+            .id("find-sessions")
+            .h(length(if show_status {
+                s.metric.find_window_session_height
+            } else {
+                s.typography.ui_sm.line + s.space.step_1
+            }))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_b(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .text_size(length(s.typography.ui_sm.size))
+            .child(
+                div()
+                    .id("find-session-tabs")
+                    .flex_1()
+                    .min_w(length(s.space.step_0))
+                    .h_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.find_window.tab_scroll)
+                    .children(tabs),
+            )
+            .child(
+                control("find-rerun", "Rerun", "icons/refresh-cw.svg")
+                    .on_click(cx.listener(|this, _, window, cx| this.rerun_find(window, cx))),
+            )
+            .child(
+                control(
+                    "find-pin",
+                    if session.pinned { "Pinned" } else { "Pin" },
+                    "icons/lock.svg",
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.toggle_find_pin(active, window, cx)
+                    }),
+                ),
+            )
+            .child(control("find-close", "Close", "icons/x.svg").on_click(
+                cx.listener(move |this, _, window, cx| this.close_find_tab(active, window, cx)),
+            ))
+            .when(show_status, |el| {
+                el.child(
+                    div()
+                        .id("find-status")
+                        .debug_selector(|| "find-status".into())
+                        .px(length(s.space.step_2))
+                        .min_w(length(s.space.step_0))
+                        .text_ellipsis()
+                        .text_color(color(if session.header.error.is_some() {
+                            c.diag_error
+                        } else {
+                            c.text_muted
+                        }))
+                        .child(status_text(session, self.find_window.pending.is_some())),
+                )
+            })
     }
 
     fn find_window_header(

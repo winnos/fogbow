@@ -1029,15 +1029,18 @@ Approve, Fix or pending-user.
 | `find-in-files-empty` | pending-manager | pending-manager | Query stays visible with the No matches status. |
 | `find-in-files-searching` | pending-manager | pending-manager | Searching… above partial results. |
 | `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |
+| `find-window-pinned-tabs` | pending-manager | pending-manager | Two pinned tabs show locks, the active tab has a read-only header, and an unpinned tab stays visible. |
 
 ### Search bar sheet
 
 | Surface | Pass bar | State |
 |---|---|---|
 | Find dock header and tree | The query, toggles, mask and directory scope share one row. At the normal dock minimum, two full result rows fit. The compact layout hides the status before clipping results. | pending-manager |
+| Find tabs | The active tab is distinct, long queries truncate, and the lock and three controls stay legible. | pending-manager |
 
 ### Search live input checklist
 
 | Input | Action | State |
 |---|---|---|
 | Find query, mask, and directory | Compose tiếng using Gõ Nhanh / Telex. Confirm the candidate window sits below the active field. Enter and Tab commit the mark with focus unchanged. Escape cancels the mark and leaves Find open. | pending-user |
+| Find tabs | Pin a search, run a second query, and rerun after editing a matching file. With Find focused, ⌘W closes the search tab and keeps the editor tab open. | pending-user |

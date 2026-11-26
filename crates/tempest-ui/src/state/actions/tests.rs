@@ -788,7 +788,13 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([NextOccurrence, PreviousOccurrence])
+                .chain([
+                    NextOccurrence,
+                    PreviousOccurrence,
+                    RerunFind,
+                    CloseFindTab,
+                    PinFindTab,
+                ])
                 .collect(),
         ),
         (
@@ -803,6 +809,8 @@ fn enabled_rule_table() {
                     PreviousOccurrence,
                     ExpandAllResults,
                     CollapseAllResults,
+                    RerunFind,
+                    CloseFindTab,
                 ])
                 .collect(),
         ),
@@ -855,6 +863,9 @@ fn enabled_rule_table() {
             PreviousOccurrence,
             ExpandAllResults,
             CollapseAllResults,
+            RerunFind,
+            CloseFindTab,
+            PinFindTab,
         ]))
         .copied()
         .collect()
@@ -1110,6 +1121,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         PreviousOccurrence,
         ExpandAllResults,
         CollapseAllResults,
+        RerunFind,
+        CloseFindTab,
+        PinFindTab,
     ]
     .into_iter()
     .collect();

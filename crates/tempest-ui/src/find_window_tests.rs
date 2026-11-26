@@ -1,6 +1,11 @@
 use crate::{
     foundation::Foundation,
-    state::{dock::ToolWindowId, find_results::Status, theme::Appearance},
+    state::{
+        actions::ActionId,
+        dock::ToolWindowId,
+        find_results::{SessionId, Status, TextQuery},
+        theme::Appearance,
+    },
     theme_adapter::ThemeAdapter,
 };
 use gpui::{
@@ -168,6 +173,22 @@ impl Workbench {
         self.finished();
     }
 
+    fn new_search(&mut self, pattern: &str) -> SessionId {
+        self.update(|view, window, cx| {
+            view.begin_text_find(
+                TextQuery {
+                    pattern: pattern.into(),
+                    ..TextQuery::default()
+                },
+                window,
+                cx,
+            );
+            view.start_text_find(cx);
+        });
+        self.finished();
+        self.read(|view, _| view.find_window.window.active().unwrap().id)
+    }
+
     fn finished(&mut self) {
         self.until(|view| {
             view.find_window.pending.is_none()
@@ -216,6 +237,311 @@ impl Workbench {
             .simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
         self.visual.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn each_search_into_a_pinned_window_adds_a_tab(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle other third")]);
+    let first = work.new_search("needle");
+    work.click("find-pin");
+    let second = work.new_search("other");
+    work.click("find-pin");
+    let third = work.new_search("third");
+    assert_eq!(
+        work.read(|view, _| view
+            .find_window
+            .window
+            .sessions
+            .iter()
+            .map(|tab| (tab.id, tab.pinned))
+            .collect::<Vec<_>>()),
+        [(first, true), (second, true), (third, false)]
+    );
+    assert!(work.visual.debug_bounds("find-session-tab-2").is_some());
+}
+
+#[gpui::test]
+fn a_new_search_replaces_the_unpinned_tab_and_leaves_the_pinned_one_untouched(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle other third")]);
+    let pinned = work.new_search("needle");
+    work.click("find-pin");
+    let unpinned = work.new_search("other");
+    work.click("find-session-tab-0");
+    let new = work.new_search("third");
+    assert_ne!(unpinned, new);
+    work.read(|view, _| {
+        let sessions = &view.find_window.window.sessions;
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].id, pinned);
+        assert_eq!(sessions[0].header.query.text(), "needle");
+        assert!(sessions[0].pinned);
+        assert_eq!(sessions[1].id, new);
+    });
+}
+
+#[gpui::test]
+fn pin_toggles_from_the_button_the_palette_and_the_tab_menu(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle other")]);
+    let first = work.new_search("needle");
+    work.click("find-pin");
+    let second = work.new_search("other");
+    work.keys("cmd-shift-p");
+    work.input("Pin Search Tab");
+    work.read(|view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let row = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(popup.actions[row], ActionId::PinFindTab);
+    });
+    work.keys("enter");
+    work.visual
+        .update(|window, app| window.simulate_next_frame(app));
+    work.visual.run_until_parked();
+    let at = work
+        .visual
+        .debug_bounds("find-session-tab-0")
+        .unwrap()
+        .center();
+    work.visual
+        .simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    work.visual.run_until_parked();
+    work.read(|view, _| {
+        assert_eq!(view.find_window.menu_target, Some(first));
+        assert_eq!(
+            view.menu.as_ref().unwrap().state.levels[0].rows[0].title(),
+            "Unpin"
+        );
+    });
+    work.keys("down enter");
+    work.read(|view, _| {
+        let tabs = &view.find_window.window;
+        assert!(!tabs.sessions[0].pinned);
+        assert!(tabs.active().unwrap().pinned);
+        assert_eq!(tabs.active().unwrap().id, second);
+    });
+    work.visual
+        .simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    work.visual.run_until_parked();
+    work.keys("down down enter");
+    work.read(|view, _| {
+        assert_eq!(view.find_window.window.sessions.len(), 1);
+        assert_eq!(view.find_window.window.active().unwrap().id, second);
+    });
+}
+
+#[gpui::test]
+fn cmd_r_reruns_into_the_same_tab_and_keeps_surviving_exclusions(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "let needle = 1;\nlet needle = 2;\n")]);
+    let id = work.new_search("needle");
+    work.keys("down down backspace");
+    work.click("find-pin");
+    fs::write(
+        work.root.path().join("a.ts"),
+        "// inserted\nlet needle = 1;\n",
+    )
+    .unwrap();
+    work.keys("cmd-r");
+    work.finished();
+    work.read(|view, _| {
+        let tab = view.find_window.window.active().unwrap();
+        assert_eq!(tab.id, id);
+        assert_eq!(tab.run.epoch, 2);
+        assert!(tab.pinned);
+        let file = tab.tree.files().next().unwrap();
+        assert_eq!(file.occurrences[0].line, 1);
+        assert_eq!(tab.excluded.len(), 1);
+        let excluded = tab.excluded.iter().next().unwrap();
+        assert_eq!(excluded.path, file.path);
+        assert_eq!(excluded.range, file.occurrences[0].range);
+    });
+    fs::write(work.root.path().join("a.ts"), "let needle = 3;\n").unwrap();
+    work.keys("cmd-r");
+    work.finished();
+    work.read(|view, _| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(tab.excluded.is_empty());
+        assert!(status_text(tab, false).contains("1 exclusion dropped because files changed"));
+    });
+}
+
+#[gpui::test]
+fn rerun_sees_a_file_changed_on_disk_since_the_first_run(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.new_search("needle");
+    fs::write(work.root.path().join("b.ts"), "needle needle").unwrap();
+    work.click("find-rerun");
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts", "b.ts"]);
+    assert_eq!(work.matches(), 3);
+}
+
+#[gpui::test]
+fn cmd_r_outside_the_find_window_still_reruns_the_run_configuration(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    let trust_dir = tempfile::tempdir().unwrap();
+    work.update(|view, _, cx| view.begin_folder_trust(trust_dir.path().to_owned(), cx));
+    work.until(Foundation::trust_dialog_visible);
+    work.update(|view, _, cx| view.answer_folder_trust(true, cx));
+    work.until(|view| view.server_trust() == Some(true));
+    let cwd = work.root.path().to_owned();
+    let run = work.update(|view, _, _| {
+        let target = tempest_run::Target::Command {
+            line: "exit 0".into(),
+            cwd,
+        };
+        let run = view
+            .runs
+            .model
+            .start((&target).into(), "Local run", target, Instant::now());
+        let model = view.runs.model.get_mut(run).unwrap();
+        model.state = crate::state::runs::State::Stopped;
+        model.url = Some("http://localhost:8000/".into());
+        run
+    });
+    work.keys("cmd-3 cmd-r");
+    work.read(|view, _| assert!(view.runs.model.get(run).unwrap().url.is_some()));
+    work.keys("escape cmd-r");
+    work.read(|view, _| assert!(view.runs.model.get(run).unwrap().url.is_none()));
+    work.until(|view| {
+        matches!(
+            view.runs.model.get(run).unwrap().state,
+            crate::state::runs::State::Exited(_)
+        )
+    });
+}
+
+#[gpui::test]
+fn cmd_w_closes_the_search_tab_and_keeps_the_editor_tab(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle other")]);
+    work.open_file("a.ts");
+    let first = work.new_search("needle");
+    work.click("find-pin");
+    work.new_search("other");
+    work.keys("cmd-w");
+    work.read(|view, _| {
+        assert_eq!(view.find_window.window.sessions.len(), 1);
+        assert_eq!(view.find_window.window.active().unwrap().id, first);
+        assert_eq!(view.documents.tabs.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn closing_a_running_tab_cancels_its_search(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    let id = work.new_search("needle");
+    let cancel = Arc::new(AtomicBool::new(false));
+    work.update(|view, _, cx| {
+        let epoch = view.find_window.window.active_mut().unwrap().restart();
+        view.attach_find_drain(
+            id,
+            epoch,
+            Arc::default(),
+            cancel.clone(),
+            Default::default(),
+            cx,
+        );
+    });
+    work.keys("cmd-w");
+    assert!(cancel.load(Ordering::Relaxed));
+    work.read(|view, _| assert!(view.find_window.window.active().is_none()));
+}
+
+#[gpui::test]
+fn closing_the_last_tab_shows_the_empty_text_and_keeps_cmd_3_available(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.open_file("a.ts");
+    work.new_search("needle");
+    work.click("find-close");
+    assert!(work.visual.debug_bounds("dock-empty").is_some());
+    work.keys("cmd-w");
+    work.read(|view, _| {
+        assert!(view.find_window_focused());
+        assert_eq!(view.documents.tabs.len(), 1);
+        assert!(
+            ActionId::FindToolWindow
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+    });
+    work.keys("cmd-3");
+    work.read(|view, _| assert!(!view.dock.visible));
+}
+
+#[gpui::test]
+fn a_pinned_tab_header_is_read_only_and_cmd_shift_f_searches_in_another_tab(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    let pinned = work.new_search("needle");
+    work.click("find-pin");
+    work.click("find-query");
+    work.keys("tab");
+    work.input("extra");
+    work.read(|view, _| {
+        assert!(view.find_window_text().is_none());
+        assert_eq!(
+            view.find_window
+                .window
+                .active()
+                .unwrap()
+                .header
+                .query
+                .text(),
+            "needle"
+        );
+    });
+    work.keys("cmd-shift-f");
+    work.finished();
+    work.read(|view, _| {
+        let tabs = &view.find_window.window;
+        assert_eq!(tabs.sessions[0].id, pinned);
+        assert_eq!(tabs.sessions.len(), 2);
+        assert_eq!(tabs.active().unwrap().header.query.text(), "needle");
+        assert!(view.find_window_text().is_some());
+    });
+}
+
+#[gpui::test]
+fn switching_tabs_keeps_each_tree_selection_and_scroll(cx: &mut TestAppContext) {
+    let text = "needle other\n".repeat(120);
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    work.new_search("needle");
+    work.keys("down end");
+    let first = work.read(|view, _| {
+        (
+            selected_row(view),
+            view.find_window.scroll.0.borrow().base_handle.offset(),
+        )
+    });
+    assert_eq!(first.0, Some(120));
+    assert!(first.1.y < gpui::Pixels::ZERO);
+    work.click("find-pin");
+    work.new_search("other");
+    work.keys("down pagedown");
+    let second = work.read(|view, _| {
+        (
+            selected_row(view),
+            view.find_window.scroll.0.borrow().base_handle.offset(),
+        )
+    });
+    assert_ne!(first, second);
+    work.click("find-session-tab-0");
+    assert_eq!(
+        work.read(|view, _| (
+            selected_row(view),
+            view.find_window.scroll.0.borrow().base_handle.offset()
+        )),
+        first
+    );
+    work.click("find-session-tab-1");
+    assert_eq!(
+        work.read(|view, _| (
+            selected_row(view),
+            view.find_window.scroll.0.borrow().base_handle.offset()
+        )),
+        second
+    );
 }
 
 #[gpui::test]

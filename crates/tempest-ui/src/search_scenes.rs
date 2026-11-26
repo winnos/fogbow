@@ -45,6 +45,7 @@ impl Foundation {
                 SearchScene::Results | SearchScene::Searching => "session",
                 SearchScene::Empty => "absent",
                 SearchScene::Telex => "",
+                SearchScene::PinnedTabs => "session",
             };
             self.begin_text_find(
                 TextQuery {
@@ -60,6 +61,26 @@ impl Foundation {
                 self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
             } else {
                 self.start_text_find(cx);
+            }
+        }
+        if kind == SearchScene::PinnedTabs
+            && let Some(session) = self.find_window.window.active()
+            && matches!(session.run.status, Status::Done(_))
+        {
+            let sessions = &self.find_window.window.sessions;
+            if let Some(pattern) = ["cache", "export"].get(sessions.len() - 1) {
+                self.toggle_find_pin(session.id, window, cx);
+                self.begin_text_find(
+                    TextQuery {
+                        pattern: (*pattern).into(),
+                        ..TextQuery::default()
+                    },
+                    window,
+                    cx,
+                );
+                self.start_text_find(cx);
+            } else if !session.pinned {
+                self.select_find_tab(sessions[1].id, window, cx);
             }
         }
         if kind == SearchScene::Results
@@ -95,6 +116,9 @@ impl Foundation {
                 matches!(session.run.status, Status::Searching) && !session.tree.is_empty()
             }
             SearchScene::Telex => session.header.query.composition().is_some(),
+            SearchScene::PinnedTabs => {
+                self.find_window.window.sessions.len() == 3 && session.pinned
+            }
         }
     }
 

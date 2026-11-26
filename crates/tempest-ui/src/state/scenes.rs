@@ -116,6 +116,7 @@ pub enum SearchScene {
     Empty,
     Searching,
     Telex,
+    PinnedTabs,
 }
 
 #[derive(Debug)]
@@ -1213,6 +1214,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "find-window-pinned-tabs",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::PinnedTabs)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1421,6 +1428,7 @@ fn search_scenes_are_registered_with_steps() {
         ("find-in-files-empty", SearchScene::Empty),
         ("find-in-files-searching", SearchScene::Searching),
         ("find-in-files-telex", SearchScene::Telex),
+        ("find-window-pinned-tabs", SearchScene::PinnedTabs),
     ] {
         let scene = find(name).unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);

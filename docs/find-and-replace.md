@@ -155,3 +155,7 @@ Find in Files raises a short dock toward its default height within the available
 | Backspace / Delete | Exclude or restore the selected match or file. Excluded rows are struck through. |
 
 Next Occurrence and Previous Occurrence are also available in the command palette. From the editor they open the selected match directly.
+
+Each search has a tab. A new search replaces the active unpinned tab or the most recent unpinned tab. If all tabs are pinned, it opens another tab. Use **Pin** in the toolbar or the tab’s context menu to keep a search. A pinned tab’s search fields are read-only. Each tab keeps its result selection and scroll position.
+
+Use **Rerun** or ⌘R in the Find dock to refresh the active tab. Exclusions follow matching lines when files change. The status reports exclusions that could no longer be matched. Use **Close** or ⌘W to close a search tab. Closing the last tab leaves the Find dock open on **No searches yet**.

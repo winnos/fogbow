@@ -334,6 +334,7 @@ tokens!(Metric {
     commit_preview_min_width: f32 => "commit.preview.min-width",
     find_window_session_height: f32 => "find-window.session.height",
     find_window_mask_width: f32 => "find-window.mask.width",
+    find_window_tab_max_width: f32 => "find-window.tab.max-width",
 
 });
 

@@ -652,6 +652,7 @@ fn search_tokens_match_the_approved_delta() {
     let scales = Scales::load().unwrap();
     assert_eq!(scales.metric.find_window_session_height, 28.);
     assert_eq!(scales.metric.find_window_mask_width, 200.);
+    assert_eq!(scales.metric.find_window_tab_max_width, 220.);
     assert_eq!(scales.motion.find_window_search_delay_ms, 250.);
     assert_eq!(scales.motion.find_window_drain_ms, 32.);
     for (appearance, ink) in [

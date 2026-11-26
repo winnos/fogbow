@@ -243,6 +243,7 @@
     "commit.checkbox.size": 14,
     "commit.preview.min-width": 360,
     "find-window.session.height": 28,
-    "find-window.mask.width": 200
+    "find-window.mask.width": 200,
+    "find-window.tab.max-width": 220
   }
 }
