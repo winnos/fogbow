@@ -144,3 +144,14 @@ Enter comma-separated file masks such as `*.ts,!*.spec.ts`. A leading `!` exclud
 Press ⌘3 to show or hide the Find tool window. Results stream into a tree grouped by file. Use ↑ and ↓ to move between rows. Enter, F4, and a double-click on a match select it in the editor. Escape returns keyboard focus to the editor.
 
 Find in Files raises a short dock toward its default height within the available window space. The status row disappears first as the dock gets shorter, leaving the query, file masks, directory scope, and room for results. At the 120 px clamped height, the header and at least one results row fit. The rest of the panel clips when the window is too small to display it.
+
+| Key in the results tree | Action |
+|---|---|
+| → / ← | Expand, collapse, or move between a file and its matches. |
+| ⌘= / ⌘- | Expand or collapse all files. |
+| ⌘⌥↓ / ⌘⌥↑ | Move to the next or previous match and expand its file. |
+| Page Down / Page Up | Move by a visible page. |
+| Home / End | Move to the first or last row. |
+| Backspace / Delete | Exclude or restore the selected match or file. Excluded rows are struck through. |
+
+Next Occurrence and Previous Occurrence are also available in the command palette. From the editor they open the selected match directly.

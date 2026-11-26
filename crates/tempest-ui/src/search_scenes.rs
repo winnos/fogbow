@@ -73,6 +73,10 @@ impl Foundation {
             }
             self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
             self.select_find_row(2, cx);
+            let session = self.find_window.window.active_mut().unwrap();
+            if let Some(key) = session.selected.clone() {
+                session.toggle_excluded(&key);
+            }
         }
     }
 

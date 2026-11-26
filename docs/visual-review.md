@@ -1025,7 +1025,7 @@ Approve, Fix or pending-user.
 
 | Scene | Dark original | Light original | Findings in both themes |
 |---|---|---|---|
-| `find-in-files-results` | pending-manager | pending-manager | File groups with one collapsed and an occurrence selected. |
+| `find-in-files-results` | pending-manager | pending-manager | File groups with one collapsed and a selected occurrence struck through after exclusion. |
 | `find-in-files-empty` | pending-manager | pending-manager | Query stays visible with the No matches status. |
 | `find-in-files-searching` | pending-manager | pending-manager | Searching… above partial results. |
 | `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |

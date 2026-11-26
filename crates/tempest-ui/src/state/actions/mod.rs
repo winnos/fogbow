@@ -430,3 +430,15 @@ fn commit_focus(c: &ActionContext) -> bool {
 fn find_in_files(c: &ActionContext) -> bool {
     c.has_project
 }
+
+fn find_session(c: &ActionContext) -> bool {
+    c.find_sessions
+}
+
+fn find_tab(c: &ActionContext) -> bool {
+    find_session(c) || find_results(c)
+}
+
+fn find_results(c: &ActionContext) -> bool {
+    c.find_results_focus
+}

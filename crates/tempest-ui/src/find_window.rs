@@ -8,7 +8,7 @@ use crate::{
         documents::DocumentId,
         find_masks,
         find_results::{
-            Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence, Row,
+            Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence, Row, RowKey,
             SessionId, Source, Status, Summary, TextQuery,
         },
         focus::FocusRegion,
@@ -165,6 +165,42 @@ pub(crate) fn register(
             this.open_find_in_files(window, cx);
         }));
     }
+    macro_rules! result_action {
+        ($action:ident, $view:ident, $window:ident, $cx:ident, $body:expr) => {
+            if ActionId::$action.spec().enabled(context, true) {
+                element = element
+                    .on_action(cx.listener(|$view, _: &actions::$action, $window, $cx| $body));
+            }
+        };
+    }
+    result_action!(
+        ExpandAllResults,
+        view,
+        _window,
+        cx,
+        view.expand_find_results(true, cx)
+    );
+    result_action!(
+        CollapseAllResults,
+        view,
+        _window,
+        cx,
+        view.expand_find_results(false, cx)
+    );
+    result_action!(
+        NextOccurrence,
+        view,
+        window,
+        cx,
+        view.step_find_occurrence(true, window, cx)
+    );
+    result_action!(
+        PreviousOccurrence,
+        view,
+        window,
+        cx,
+        view.step_find_occurrence(false, window, cx)
+    );
     element
 }
 
@@ -602,18 +638,16 @@ impl Foundation {
             }
         } else if key.modifiers == Modifiers::default() {
             match key.key.as_str() {
-                "up" | "down" => {
-                    let session = self.find_window.window.active().unwrap();
-                    let index = session
-                        .selected
-                        .as_ref()
-                        .and_then(|key| session.tree.index_of(key));
-                    let index = match (key.key.as_str(), index) {
-                        ("up", Some(index)) => index.saturating_sub(1),
-                        ("down", Some(index)) => index.saturating_add(1),
-                        _ => 0,
-                    };
-                    self.select_find_row(index, cx);
+                "up" | "down" | "pageup" | "pagedown" | "home" | "end" => {
+                    self.move_find_row(key.key.as_str(), cx);
+                }
+                "left" | "right" => self.expand_find_row(key.key == "right", cx),
+                "backspace" | "delete" => {
+                    let session = self.find_window.window.active_mut().unwrap();
+                    if let Some(key) = session.selected.clone() {
+                        session.toggle_excluded(&key);
+                        cx.notify();
+                    }
                 }
                 "enter" | "f4" => self.open_selected_occurrence(window, cx),
                 _ => return false,
@@ -623,6 +657,118 @@ impl Foundation {
         }
         window.notify_text_input_changed(&self.focus_handle);
         true
+    }
+
+    fn find_page_rows(&self, cx: &App) -> usize {
+        let height = self
+            .find_window
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .size
+            .height;
+        let row_height = cx.global::<ThemeAdapter>().scales.metric.tree_row_height;
+        ((f32::from(height) / row_height).floor() as usize).max(1)
+    }
+
+    fn move_find_row(&mut self, key: &str, cx: &mut Context<Self>) {
+        let session = self.find_window.window.active().unwrap();
+        let index = session
+            .selected
+            .as_ref()
+            .and_then(|key| session.tree.index_of(key));
+        let page = self.find_page_rows(cx);
+        let index = match (key, index) {
+            ("up", Some(index)) => index.saturating_sub(1),
+            ("down", Some(index)) => index.saturating_add(1),
+            ("pageup", Some(index)) => index.saturating_sub(page),
+            ("pagedown", Some(index)) => index.saturating_add(page),
+            ("pagedown", None) => page,
+            ("end", _) => session.tree.len().saturating_sub(1),
+            _ => 0,
+        };
+        self.select_find_row(index, cx);
+    }
+
+    fn expand_find_row(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.find_window.window.active_mut() else {
+            return;
+        };
+        let Some(key) = session.selected.clone() else {
+            return;
+        };
+        match (expand, session.tree.expanded(&key)) {
+            (true, Some(false)) => session.tree.set_expanded(&key, true),
+            (true, Some(true)) => {
+                if let Some(index) = session.tree.index_of(&key) {
+                    session.selected = session
+                        .tree
+                        .row(index + 1)
+                        .and_then(|row| {
+                            let child = row.key();
+                            (session.tree.parent(&child).as_ref() == Some(&key)).then_some(child)
+                        })
+                        .or(Some(key));
+                }
+            }
+            (false, Some(true)) => session.tree.set_expanded(&key, false),
+            (false, _) => {
+                if let Some(parent) = session.tree.parent(&key) {
+                    session.selected = Some(parent);
+                }
+            }
+            _ => return,
+        }
+        self.reveal_find_selection(cx);
+    }
+
+    fn expand_find_results(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.find_window.window.active_mut() else {
+            return;
+        };
+        if expand {
+            session.tree.expand_all();
+        } else {
+            session.tree.collapse_all();
+        }
+        session.reconcile_selection();
+        self.reveal_find_selection(cx);
+    }
+
+    fn step_find_occurrence(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let in_find = self.find_window_focused();
+        let Some(session) = self.find_window.window.active_mut() else {
+            return;
+        };
+        let Some(key) = session
+            .tree
+            .step_occurrence(session.selected.as_ref(), forward)
+        else {
+            return;
+        };
+        session.selected = Some(key);
+        self.reveal_find_selection(cx);
+        if in_find {
+            self.focus_find_window(Focus::Tree, window, cx);
+        } else {
+            self.open_selected_occurrence(window, cx);
+        }
+    }
+
+    fn reveal_find_selection(&self, cx: &mut Context<Self>) {
+        if let Some(session) = self.find_window.window.active()
+            && let Some(index) = session
+                .selected
+                .as_ref()
+                .and_then(|key| session.tree.index_of(key))
+        {
+            self.find_window
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Top);
+        }
+        cx.notify();
     }
 
     pub(crate) fn select_find_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -654,8 +800,15 @@ impl Foundation {
         else {
             return;
         };
-        let Row::Occurrence(file, occurrence) = row else {
-            return;
+        let (file, occurrence) = match row {
+            Row::Occurrence(file, occurrence) => (file, occurrence),
+            Row::File(_, file) => {
+                let Some(occurrence) = file.occurrences.first() else {
+                    return;
+                };
+                (file, occurrence)
+            }
+            Row::Group(_, _) => return,
         };
         let Some(root) = &self.find_window.root else {
             return;
@@ -1137,6 +1290,14 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let selected = session.selected.as_ref() == Some(&key);
+        let excluded = match &row {
+            Row::File(_, file) => session.file_excluded(file),
+            Row::Occurrence(_, _) => match &key {
+                RowKey::Occurrence(key) => session.excluded.contains(key),
+                _ => false,
+            },
+            Row::Group(_, _) => false,
+        };
         let tree_focused = self.find_window_focused() && self.find_window.focus == Focus::Tree;
         let id = ("find-result", index);
         let el = div()
@@ -1196,7 +1357,7 @@ impl Foundation {
                             .flex_1()
                             .min_w(length(s.space.step_0))
                             .text_ellipsis()
-                            .child(SharedString::from(&file.label)),
+                            .child(result_label(&file.label, None, excluded, a)),
                     )
                     .child(
                         div()
@@ -1214,16 +1375,50 @@ impl Foundation {
                         .text_color(color(c.text_muted))
                         .child(format!("{}", occurrence.line + 1)),
                 )
-                .child(div().min_w(length(s.space.step_0)).overflow_hidden().child(
-                    StyledText::new(SharedString::from(&occurrence.preview)).with_highlights([(
-                        occurrence.preview_match.clone(),
-                        HighlightStyle {
-                            color: Some(color(c.picker_match)),
-                            ..Default::default()
-                        },
-                    )]),
-                )),
+                .child(
+                    div()
+                        .min_w(length(s.space.step_0))
+                        .overflow_hidden()
+                        .child(result_label(
+                            &occurrence.preview,
+                            Some(occurrence.preview_match.clone()),
+                            excluded,
+                            a,
+                        )),
+                ),
         })
+    }
+}
+
+fn result_label(
+    text: &Arc<str>,
+    matched: Option<Range<usize>>,
+    excluded: bool,
+    a: &ThemeAdapter,
+) -> StyledText {
+    let span = if excluded {
+        Some(0..text.len())
+    } else {
+        matched
+    };
+    StyledText::new(SharedString::from(text))
+        .with_highlights(span.map(|range| (range, result_highlight(excluded, a))))
+}
+
+fn result_highlight(excluded: bool, a: &ThemeAdapter) -> HighlightStyle {
+    let c = &a.theme.color;
+    let color = color(if excluded {
+        c.text_muted
+    } else {
+        c.picker_match
+    });
+    HighlightStyle {
+        color: Some(color),
+        strikethrough: excluded.then_some(StrikethroughStyle {
+            thickness: length(a.scales.border.hairline),
+            color: Some(color),
+        }),
+        ..Default::default()
     }
 }
 

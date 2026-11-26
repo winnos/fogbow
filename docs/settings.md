@@ -359,6 +359,10 @@ expanded when recent projects are available.
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
 | `FindInFiles` | Find in Files… | `shift-cmd-f` | Built |
 | `FindToolWindow` | Find Tool Window | `cmd-3` | Built |
+| `NextOccurrence` | Next Occurrence | Unbound | Built |
+| `PreviousOccurrence` | Previous Occurrence | Unbound | Built |
+| `ExpandAllResults` | Expand All Results | Unbound | Built |
+| `CollapseAllResults` | Collapse All Results | Unbound | Built |
 
 <!-- /actions -->
 
@@ -403,3 +407,4 @@ and return focus to the editor.
 - ⌘⇧F opens Find in Files with the query focused.
 - ⌘3 shows or hides the Find tool window, including before the first search.
 - The query, file mask, and directory fields take ⌘A, ⌘C, ⌘V, and ⌘Z while they have dock focus.
+- In the Find results context, ⌘= and ⌘- expand and collapse all results. ⌘⌥↓ and ⌘⌥↑ select the next and previous match. Outside Find, these shortcuts keep their editor behavior.

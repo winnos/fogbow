@@ -781,6 +781,31 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([FindInFiles]).collect(),
         ),
+        (
+            ActionContext {
+                find_sessions: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([NextOccurrence, PreviousOccurrence])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                find_results_focus: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    NextOccurrence,
+                    PreviousOccurrence,
+                    ExpandAllResults,
+                    CollapseAllResults,
+                ])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -826,6 +851,10 @@ fn enabled_rule_table() {
             Commit,
             StageSelection,
             FindInFiles,
+            NextOccurrence,
+            PreviousOccurrence,
+            ExpandAllResults,
+            CollapseAllResults,
         ]))
         .copied()
         .collect()
@@ -1077,6 +1106,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         StageSelection,
         FindInFiles,
         FindToolWindow,
+        NextOccurrence,
+        PreviousOccurrence,
+        ExpandAllResults,
+        CollapseAllResults,
     ]
     .into_iter()
     .collect();

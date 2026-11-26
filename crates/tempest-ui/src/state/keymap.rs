@@ -109,6 +109,24 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual(ActionId::ClearTerminal, "k", "Terminal"),
     contextual(ActionId::NewTerminalSession, "t", "Terminal"),
     contextual(ActionId::CloseTerminalSession, "w", "Terminal"),
+    contextual(ActionId::ExpandAllResults, "=", "FindResults"),
+    contextual(ActionId::CollapseAllResults, "-", "FindResults"),
+    (
+        ActionId::NextOccurrence,
+        Shortcut {
+            key: "down",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
+    (
+        ActionId::PreviousOccurrence,
+        Shortcut {
+            key: "up",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -702,6 +720,22 @@ fn effective_shortcut_of_an_action_with_an_extra_is_its_table_default() {
         assert_eq!(
             keymap.effective_shortcut(*id).unwrap().keystroke(),
             id.spec().shortcut.unwrap().keystroke()
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn find_results_defaults_carry_their_own_modifiers() {
+    for (id, key, modifiers) in [
+        (ActionId::ExpandAllResults, "=", CMD),
+        (ActionId::CollapseAllResults, "-", CMD),
+        (ActionId::NextOccurrence, "down", ALT | CMD),
+        (ActionId::PreviousOccurrence, "up", ALT | CMD),
+    ] {
+        assert_eq!(
+            CONTEXT_DEFAULTS.iter().find(|(action, _, _)| *action == id),
+            Some(&(id, Shortcut { key, modifiers }, "FindResults"))
         );
     }
 }

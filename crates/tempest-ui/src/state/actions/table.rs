@@ -170,6 +170,10 @@ macro_rules! action_table {
             StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
             FindInFiles, "FindInFiles", "Find in Files…", None, key("f", SHIFT | CMD), 3, Some(find_in_files), true;
             FindToolWindow, "FindToolWindow", "Find Tool Window", None, key("3", CMD), 3, Some(always), true;
+            NextOccurrence, "NextOccurrence", "Next Occurrence", None, None, 3, Some(find_tab), true;
+            PreviousOccurrence, "PreviousOccurrence", "Previous Occurrence", None, None, 3, Some(find_tab), true;
+            ExpandAllResults, "ExpandAllResults", "Expand All Results", None, None, 3, Some(find_results), true;
+            CollapseAllResults, "CollapseAllResults", "Collapse All Results", None, None, 3, Some(find_results), true;
         }
     };
 }

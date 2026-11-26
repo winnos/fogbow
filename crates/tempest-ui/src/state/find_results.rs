@@ -147,6 +147,7 @@ pub struct FindSession {
     pub tree: ResultTree,
     pub selected: Option<RowKey>,
     pub excluded: HashSet<OccurrenceKey>,
+    excluded_counts: HashMap<Arc<Path>, usize>,
     pub dropped_exclusions: usize,
     receiving: bool,
     pending_exclusions: HashMap<Arc<Path>, Vec<Exclusion>>,
@@ -164,6 +165,7 @@ impl FindSession {
             tree: ResultTree::default(),
             selected: None,
             excluded: HashSet::new(),
+            excluded_counts: HashMap::new(),
             dropped_exclusions: 0,
             receiving: false,
             pending_exclusions: HashMap::new(),
@@ -210,6 +212,7 @@ impl FindSession {
             }
             self.tree.clear_files();
             self.excluded.clear();
+            self.excluded_counts.clear();
             self.receiving = true;
         }
         for (kind, file) in &mut files {
@@ -219,6 +222,7 @@ impl FindSession {
             self.restore_exclusions(file);
         }
         self.tree.insert_files(files);
+        self.count_exclusions();
     }
 
     fn restore_exclusions(&mut self, file: &FileNode) {
@@ -240,10 +244,7 @@ impl FindSession {
             } else {
                 anchors.get(&excluded.anchor).copied().flatten()
             };
-            if let Some(occurrence) = matched {
-                self.excluded.insert(file.key(occurrence));
-            }
-            matched.is_none()
+            !matched.is_some_and(|occurrence| self.excluded.insert(file.key(occurrence)))
         });
     }
 
@@ -271,6 +272,7 @@ impl FindSession {
         self.dropped_exclusions = self.pending_exclusions.values().map(Vec::len).sum();
         self.pending_exclusions.clear();
         self.excluded.retain(|key| self.tree.contains(key));
+        self.count_exclusions();
     }
 
     pub fn toggle_excluded(&mut self, row: &RowKey) {
@@ -283,6 +285,19 @@ impl FindSession {
                 self.excluded.remove(&key);
             }
         }
+        self.count_exclusions();
+    }
+
+    fn count_exclusions(&mut self) {
+        self.excluded_counts.clear();
+        for key in &self.excluded {
+            *self.excluded_counts.entry(key.path.clone()).or_default() += 1;
+        }
+    }
+
+    pub fn file_excluded(&self, file: &FileNode) -> bool {
+        !file.occurrences.is_empty()
+            && self.excluded_counts.get(&file.path).copied() == Some(file.occurrences.len())
     }
 }
 

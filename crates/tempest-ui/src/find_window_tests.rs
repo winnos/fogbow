@@ -773,3 +773,183 @@ fn cmd_shift_f_while_composing_in_the_editor_commits_the_mark_first(cx: &mut Tes
         assert_eq!(view.text_target().unwrap().text(), "tiếng");
     });
 }
+
+fn selected_row(view: &Foundation) -> Option<usize> {
+    let session = view.find_window.window.active()?;
+    session.tree.index_of(session.selected.as_ref()?)
+}
+
+#[gpui::test]
+fn right_expands_and_left_collapses_or_moves_to_the_file(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle needle")]);
+    work.search("needle");
+    work.keys("down down left");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(0));
+    work.keys("left");
+    work.read(|view, _| assert_eq!(view.find_window.window.active().unwrap().tree.len(), 1));
+    work.keys("right");
+    work.read(|view, _| assert_eq!(view.find_window.window.active().unwrap().tree.len(), 3));
+    work.keys("right");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(1));
+}
+
+#[gpui::test]
+fn cmd_equals_and_cmd_minus_expand_and_collapse_all_inside_the_window(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle"), ("b.ts", "needle")]);
+    work.search("needle");
+    let inspect = |work: &Workbench| {
+        work.read(|view, cx| {
+            (
+                view.find_window.window.active().unwrap().tree.len(),
+                cx.global::<ThemeAdapter>().scales.typography.code_md.size,
+            )
+        })
+    };
+    let (_, font) = inspect(&work);
+    work.keys("down down cmd--");
+    assert_eq!(inspect(&work), (2, font));
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(0));
+    work.keys("cmd-=");
+    assert_eq!(inspect(&work), (4, font));
+}
+
+#[gpui::test]
+fn cmd_equals_still_zooms_the_editor_when_the_window_is_not_focused(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.open_file("a.ts");
+    work.keys("cmd-shift-f");
+    work.finished();
+    let size = |work: &Workbench| {
+        work.read(|_, cx| cx.global::<ThemeAdapter>().scales.typography.code_md.size)
+    };
+    let before = size(&work);
+    work.keys("escape");
+    work.keys("cmd-=");
+    assert_eq!(size(&work), before + 1.);
+    work.read(|view, _| assert_eq!(view.find_window.window.active().unwrap().tree.len(), 2));
+}
+
+#[gpui::test]
+fn cmd_alt_down_steps_to_the_next_occurrence_and_expands_its_file(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle"), ("b.ts", "needle")]);
+    work.search("needle");
+    work.keys("down cmd-- alt-cmd-down");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(1));
+    work.keys("alt-cmd-down");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(3));
+    work.keys("alt-cmd-up");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(1));
+}
+
+#[gpui::test]
+fn cmd_alt_down_in_the_editor_still_adds_a_caret(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle\nneedle\n")]);
+    work.open_file("a.ts");
+    work.keys("cmd-shift-f");
+    work.finished();
+    work.keys("escape alt-cmd-down");
+    work.read(|view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections.len(),
+            2
+        );
+        assert!(selected_row(view).is_none());
+    });
+}
+
+#[gpui::test]
+fn next_occurrence_from_the_palette_opens_it_in_the_editor(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("b.ts", "x needle")]);
+    work.search("needle");
+    work.keys("escape");
+    work.keys("cmd-shift-p");
+    work.input("Next Occurrence");
+    work.read(|view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let row = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(
+            popup.actions[row],
+            crate::state::actions::ActionId::NextOccurrence
+        );
+    });
+    work.keys("enter");
+    work.visual
+        .update(|window, app| window.simulate_next_frame(app));
+    work.visual.run_until_parked();
+    work.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.selections.selections[0].range() == (2..8))
+    });
+}
+
+#[gpui::test]
+fn backspace_and_delete_toggle_exclusion_on_an_occurrence_a_file_and_back(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle needle")]);
+    work.search("needle");
+    let excluded = |work: &Workbench| {
+        work.read(|view, _| view.find_window.window.active().unwrap().excluded.len())
+    };
+    work.keys("down down backspace");
+    assert_eq!(excluded(&work), 1);
+    work.keys("delete");
+    assert_eq!(excluded(&work), 0);
+    work.keys("left delete");
+    assert_eq!(excluded(&work), 2);
+    work.keys("backspace");
+    assert_eq!(excluded(&work), 0);
+}
+
+#[gpui::test]
+fn backspace_in_the_query_field_deletes_a_character_and_excludes_nothing(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.keys("down down tab backspace");
+    work.read(|view, _| {
+        assert_eq!(view.text_target().unwrap().text(), "needl");
+        assert!(
+            view.find_window
+                .window
+                .active()
+                .unwrap()
+                .excluded
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn an_excluded_row_is_painted_struck_through() {
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let excluded = super::result_highlight(true, &a);
+    let included = super::result_highlight(false, &a);
+    assert_eq!(
+        excluded.color,
+        Some(crate::theme_adapter::color(a.theme.color.text_muted))
+    );
+    assert_eq!(
+        excluded.strikethrough.unwrap().thickness,
+        length(a.scales.border.hairline)
+    );
+    assert!(included.strikethrough.is_none());
+}
+
+#[gpui::test]
+fn page_keys_move_the_selection_by_a_visible_page(cx: &mut TestAppContext) {
+    let text = "needle\n".repeat(80);
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    work.search("needle");
+    work.keys("down");
+    let page = work.read(|view, app| view.find_page_rows(app));
+    assert!(page > 1);
+    work.keys("pagedown");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(page));
+    work.keys("pagedown");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(2 * page));
+    work.keys("pageup");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(page));
+    work.keys("end");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(80));
+    work.keys("home");
+    assert_eq!(work.read(|view, _| selected_row(view)), Some(0));
+}
