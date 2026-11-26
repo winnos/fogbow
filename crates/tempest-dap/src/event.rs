@@ -62,6 +62,13 @@ pub enum SessionEvent {
         source: PathBuf,
         breakpoints: Vec<Breakpoint>,
     },
+    /// Reply to a source list sent with `Session::set_breakpoints_revisioned`.
+    BreakpointsRevision {
+        session: SessionId,
+        source: PathBuf,
+        revision: u64,
+        breakpoints: Vec<Breakpoint>,
+    },
     BreakpointChanged {
         session: SessionId,
         reason: String,

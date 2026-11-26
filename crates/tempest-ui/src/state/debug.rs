@@ -140,6 +140,7 @@ pub enum DebugCommand {
     SetBreakpoints {
         path: PathBuf,
         lines: Vec<u32>,
+        revision: u64,
     },
     Resume {
         ticket: Ticket,
@@ -211,6 +212,7 @@ pub enum DebugReply {
     },
     BreakpointsFailed {
         path: PathBuf,
+        revision: u64,
         message: String,
     },
     Control {
@@ -268,6 +270,8 @@ pub struct DebugController {
     restart_pending: bool,
     dirty_paths: BTreeSet<PathBuf>,
     sources: BTreeMap<PathBuf, Vec<u32>>,
+    source_revisions: BTreeMap<PathBuf, u64>,
+    confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
     console: VecDeque<OutputEntry>,
     selected_thread: Option<i64>,
     // Entries represent all-threads stops, with any subsequently resumed threads excluded.
@@ -300,6 +304,8 @@ impl DebugController {
         self.selected = Some(SessionId::ROOT);
         self.failure = None;
         self.dirty_paths.clear();
+        self.source_revisions.clear();
+        self.confirmed_lines.clear();
         self.sources = request.breakpoints.iter().cloned().collect();
         self.launch = Some(request.clone());
         vec![DebugCommand::Launch(request)]
@@ -308,6 +314,35 @@ impl DebugController {
     pub fn event(&mut self, event: &SessionEvent) -> Vec<DebugCommand> {
         if !self.live() {
             return Vec::new();
+        }
+        let reply = match event {
+            SessionEvent::Breakpoints {
+                session, source, ..
+            } => Some((*session, source, 0)),
+            SessionEvent::BreakpointsRevision {
+                session,
+                source,
+                revision,
+                ..
+            } => Some((*session, source, *revision)),
+            _ => None,
+        };
+        if let Some((session, source, revision)) = reply {
+            if revision != self.source_revision(source) {
+                return Vec::new();
+            }
+            let lines = self
+                .sources
+                .get(source)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(index, line)| (*line, index))
+                .collect();
+            self.confirmed_lines
+                .entry(source.clone())
+                .or_default()
+                .insert(session, lines);
         }
         let previous_thread = self.active_thread();
         self.state.apply(event);
@@ -517,7 +552,11 @@ impl DebugController {
                     return self.restore_expansions();
                 }
             }
-            DebugReply::BreakpointsFailed { path, message } if self.live() => {
+            DebugReply::BreakpointsFailed {
+                path,
+                revision,
+                message,
+            } if self.live() && revision == self.source_revision(&path) => {
                 self.failure = Some(format!("{}: {message}", path.display()));
             }
             DebugReply::Control {
@@ -591,8 +630,11 @@ impl DebugController {
                 != lines
         {
             self.dirty_paths.insert(path.clone());
-            for session in &mut self.state.sessions {
-                session.breakpoints.remove(&path);
+            *self.source_revisions.entry(path.clone()).or_default() += 1;
+            if let Some(confirmed) = self.confirmed_lines.get_mut(&path) {
+                for request in confirmed.values_mut() {
+                    request.retain(|line, _| lines.contains(line));
+                }
             }
             if lines.is_empty() {
                 self.sources.remove(&path);
@@ -631,7 +673,12 @@ impl DebugController {
             .into_iter()
             .map(|path| {
                 let lines = self.sources.get(&path).cloned().unwrap_or_default();
-                DebugCommand::SetBreakpoints { path, lines }
+                let revision = self.source_revision(&path);
+                DebugCommand::SetBreakpoints {
+                    path,
+                    lines,
+                    revision,
+                }
             })
             .collect()
     }
@@ -1003,15 +1050,24 @@ impl DebugController {
         }
     }
 
+    fn source_revision(&self, path: &Path) -> u64 {
+        self.source_revisions.get(path).copied().unwrap_or_default()
+    }
+
     fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
-        if !self.live() || self.dirty_paths.contains(path) {
+        if !self.live() {
             return None;
         }
+        let line = *self.sources.get(path)?.get(index)?;
+        let confirmed = self.confirmed_lines.get(path)?;
         self.state
             .sessions
             .iter()
             .filter(|session| !session.ended)
-            .filter_map(|session| session.breakpoints.get(path)?.get(index))
+            .filter_map(|session| {
+                let position = confirmed.get(&session.id)?.get(&line)?;
+                session.breakpoints.get(path)?.get(*position)
+            })
             .min_by_key(|row| !row.verified)
     }
 }
@@ -1289,6 +1345,51 @@ mod tests {
     }
 
     #[test]
+    fn a_late_breakpoint_list_cannot_verify_a_different_line() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.breakpoints_changed(source.clone(), vec![4]);
+        controller.flush();
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: source.clone(),
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, false)],
+        });
+        assert_eq!(controller.verified(&source, 0), None);
+        controller.breakpoints_changed(source.clone(), vec![8]);
+        controller.flush();
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: source.clone(),
+            revision: 1,
+            breakpoints: vec![breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&source, 0), None);
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: source.clone(),
+            revision: 2,
+            breakpoints: vec![breakpoint(8, true)],
+        });
+        assert_eq!(controller.resolved_line(&source, 0), Some(8));
+    }
+
+    #[test]
+    fn a_breakpoint_list_edit_keeps_the_look_of_unchanged_lines() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: source.clone(),
+            breakpoints: vec![breakpoint(2, false), breakpoint(5, true)],
+        });
+        controller.breakpoints_changed(source.clone(), vec![4, 8]);
+        assert_eq!(controller.verified(&source, 0), Some(true));
+        assert_eq!(controller.resolved_line(&source, 0), Some(5));
+        assert_eq!(controller.verified(&source, 1), None);
+    }
+
+    #[test]
     fn a_breakpoint_verified_only_in_a_child_session_shows_a_disc() {
         let mut controller = running();
         let source = PathBuf::from("/project/app.js");
@@ -1326,11 +1427,13 @@ mod tests {
             vec![
                 DebugCommand::SetBreakpoints {
                     path,
-                    lines: vec![]
+                    lines: vec![],
+                    revision: 2,
                 },
                 DebugCommand::SetBreakpoints {
                     path: "/project/lib.js".into(),
-                    lines: vec![8]
+                    lines: vec![8],
+                    revision: 1,
                 },
             ]
         );

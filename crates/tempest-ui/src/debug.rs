@@ -699,10 +699,17 @@ fn run_session(
 fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
     use DebugCommand::*;
     let (ticket, thread, action, pending) = match command {
-        SetBreakpoints { path, lines } => {
-            if let Err(error) = session.set_breakpoints(&path, source_breakpoints(lines)) {
+        SetBreakpoints {
+            path,
+            lines,
+            revision,
+        } => {
+            if let Err(error) =
+                session.set_breakpoints_revisioned(&path, source_breakpoints(lines), revision)
+            {
                 updates.reply(DebugReply::BreakpointsFailed {
                     path,
+                    revision,
                     message: error.to_string(),
                 });
             }

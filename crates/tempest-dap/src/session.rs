@@ -17,7 +17,12 @@ use tempest_project::TrustStore;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const CANCELLATION_POLL: Duration = Duration::from_millis(20);
-type Breakpoints = BTreeMap<PathBuf, Vec<SourceBreakpoint>>;
+type Breakpoints = BTreeMap<PathBuf, BreakpointList>;
+
+struct BreakpointList {
+    rows: Vec<SourceBreakpoint>,
+    revision: Option<u64>,
+}
 
 /// The UI surface making a DAP `evaluate` request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +196,21 @@ impl Session {
                     started: true,
                 },
             )])),
-            breakpoints: Mutex::new(start.breakpoints.into_iter().collect()),
+            breakpoints: Mutex::new(
+                start
+                    .breakpoints
+                    .into_iter()
+                    .map(|(source, rows)| {
+                        (
+                            source,
+                            BreakpointList {
+                                rows,
+                                revision: None,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
             project_root: start.project_root,
             trust_directory: start.trust_directory,
             emitter: Emitter {
@@ -257,11 +276,36 @@ impl Session {
         source: &Path,
         breakpoints: Vec<SourceBreakpoint>,
     ) -> Result<(), RequestError> {
+        self.set_breakpoint_list(source, breakpoints, None)
+    }
+
+    /// Set a source list and echo its revision in replies, including child sessions.
+    pub fn set_breakpoints_revisioned(
+        &self,
+        source: &Path,
+        breakpoints: Vec<SourceBreakpoint>,
+        revision: u64,
+    ) -> Result<(), RequestError> {
+        self.set_breakpoint_list(source, breakpoints, Some(revision))
+    }
+
+    fn set_breakpoint_list(
+        &self,
+        source: &Path,
+        rows: Vec<SourceBreakpoint>,
+        revision: Option<u64>,
+    ) -> Result<(), RequestError> {
         let mut stored = self.shared.breakpoints.lock().unwrap();
-        if breakpoints.is_empty() {
+        if rows.is_empty() {
             stored.remove(source);
         } else {
-            stored.insert(source.to_owned(), breakpoints.clone());
+            stored.insert(
+                source.to_owned(),
+                BreakpointList {
+                    rows: rows.clone(),
+                    revision,
+                },
+            );
         }
 
         let connections: Vec<_> = self
@@ -275,8 +319,11 @@ impl Session {
             .collect();
         let mut result = Ok(());
         for (id, connection) in connections {
-            let sent =
-                send_breakpoints(&connection, id, source, &breakpoints, &self.shared.emitter);
+            let sent = breakpoint_request(&connection, source, &rows)
+                .wait(REQUEST_TIMEOUT)
+                .map(|breakpoints| {
+                    emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
+                });
             result = result.and(sent);
         }
         result
@@ -641,13 +688,11 @@ fn handshake(
     ))?;
     for (source, list) in breakpoints {
         check()?;
-        let breakpoints =
-            wait_for_startup(breakpoint_request(connection, source, list), cancelled)?;
-        shared.emitter.emit(SessionEvent::Breakpoints {
-            session: id,
-            source: source.clone(),
-            breakpoints,
-        });
+        let breakpoints = wait_for_startup(
+            breakpoint_request(connection, source, &list.rows),
+            cancelled,
+        )?;
+        emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
     }
     check()?;
     wait(connection.request("setExceptionBreakpoints", json!({"filters": []}), Ok))?;
@@ -683,20 +728,27 @@ fn breakpoint_request(
     })
 }
 
-fn send_breakpoints(
-    connection: &Connection,
+fn emit_breakpoints(
+    emitter: &Emitter,
     session: SessionId,
     source: &Path,
-    breakpoints: &[SourceBreakpoint],
-    emitter: &Emitter,
-) -> Result<(), RequestError> {
-    let breakpoints = breakpoint_request(connection, source, breakpoints).wait(REQUEST_TIMEOUT)?;
-    emitter.emit(SessionEvent::Breakpoints {
-        session,
-        source: source.to_owned(),
-        breakpoints,
+    revision: Option<u64>,
+    breakpoints: Vec<crate::protocol::Breakpoint>,
+) {
+    let source = source.to_owned();
+    emitter.emit(match revision {
+        Some(revision) => SessionEvent::BreakpointsRevision {
+            session,
+            source,
+            revision,
+            breakpoints,
+        },
+        None => SessionEvent::Breakpoints {
+            session,
+            source,
+            breakpoints,
+        },
     });
-    Ok(())
 }
 
 fn decode_field<T: DeserializeOwned>(mut body: Value, field: &str) -> Result<T, String> {
