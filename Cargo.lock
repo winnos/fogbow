@@ -7359,6 +7359,7 @@ dependencies = [
  "tempest-run",
  "tempest-runany",
  "tempest-syntax",
+ "tempest-test",
  "tempest-text",
  "tempfile",
  "tokio",

@@ -185,3 +185,7 @@ mod debug_panel_tests;
 mod evaluate_panel;
 #[cfg(test)]
 mod evaluate_tests;
+
+mod test_runs;
+#[cfg(test)]
+mod test_runs_tests;

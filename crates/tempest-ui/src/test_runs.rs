@@ -1,0 +1,347 @@
+//! Discover tests from editor snapshots and forward runner events to the workbench.
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::{BoxFuture, Either, Shared, select},
+};
+use gpui::{Context, Task};
+use tempest_project::TrustStore;
+use tempest_test::{
+    Runner, Scope, TestEvent, TestKiller, TestRequest, detect, list_tests_for, run,
+};
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        documents::{Document, DocumentId},
+        test_runs::{LastRun, TestRuns, package_dir_for},
+        test_subject::is_test_path,
+    },
+};
+
+pub(crate) const DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(150);
+type Exit = Shared<BoxFuture<'static, ()>>;
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub(crate) state: TestRuns,
+    documents: HashMap<DocumentId, Discovery>,
+    worker: Option<Worker>,
+    stopping: Vec<Exit>,
+    #[cfg(test)]
+    pub(crate) spawn_worker: bool,
+    #[cfg(test)]
+    pub(crate) requests: Vec<LastRun>,
+    #[cfg(test)]
+    pub(crate) wake: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+struct Discovery {
+    path: PathBuf,
+    version: u64,
+    runner: Option<Runner>,
+    _task: Task<()>,
+}
+
+struct Worker {
+    control: Arc<Mutex<Control>>,
+    cancel_launch: oneshot::Sender<()>,
+    exit: Exit,
+}
+
+enum Control {
+    Starting,
+    Running(TestKiller),
+    Cancelled,
+}
+
+impl Worker {
+    fn stop(self) -> Exit {
+        let mut control = self.control.lock().unwrap();
+        if let Control::Running(killer) = std::mem::replace(&mut *control, Control::Cancelled) {
+            killer.kill();
+        }
+        let _ = self.cancel_launch.send(());
+        self.exit
+    }
+}
+
+impl Foundation {
+    pub(crate) fn sync_test_discovery(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .project_root
+            .as_deref()
+            .filter(|_| self.server_trust() == Some(true))
+        else {
+            self.tests.documents.clear();
+            return;
+        };
+        self.tests.documents.retain(|id, _| {
+            self.documents
+                .get(*id)
+                .and_then(|doc| test_path(doc, root))
+                .is_some()
+        });
+        for doc in &self.documents.tabs {
+            let Some(path) = test_path(doc, root) else {
+                continue;
+            };
+            let previous = self
+                .tests
+                .documents
+                .get(&doc.id)
+                .filter(|entry| entry.path == path);
+            if previous.is_some_and(|entry| entry.version == doc.version) {
+                continue;
+            }
+            let (id, version) = (doc.id, doc.version);
+            let snapshot = doc.buffer.as_ref().expect("open test buffer").snapshot();
+            let runner = previous.and_then(|entry| entry.runner.clone());
+            let debounce = previous.is_some();
+            self.tests.state.expect_listing(path, version);
+            let work_root = root.to_owned();
+            let work_path = path.to_owned();
+            let task = cx.spawn(async move |this, cx| {
+                if debounce {
+                    cx.background_executor().timer(DISCOVERY_DEBOUNCE).await;
+                }
+                let lookup_path = work_path.clone();
+                let (runner, nodes) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let runner = package_dir_for(&lookup_path, &work_root)
+                            .and_then(|package| detect(&work_root, &package).ok().flatten());
+                        let nodes = runner.as_ref().map_or_else(Vec::new, |runner| {
+                            list_tests_for(runner.kind, &lookup_path, &snapshot.to_string())
+                        });
+                        (runner, nodes)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let current = this.project_root.as_deref().is_some_and(|root| {
+                        this.server_trust() == Some(true)
+                            && this.documents.get(id).is_some_and(|doc| {
+                                doc.version == version && test_path(doc, root) == Some(&work_path)
+                            })
+                    });
+                    if current
+                        && let Some(entry) = this.tests.documents.get_mut(&id)
+                        && entry.version == version
+                        && entry.path == work_path
+                        && this.tests.state.set_listed(&work_path, version, nodes)
+                    {
+                        entry.runner = runner;
+                        cx.notify();
+                    }
+                });
+            });
+            self.tests.documents.insert(
+                id,
+                Discovery {
+                    path: path.to_owned(),
+                    version,
+                    runner,
+                    _task: task,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn test_runner(&self, doc: &Document) -> Option<&Runner> {
+        self.tests
+            .documents
+            .get(&doc.id)
+            .filter(|entry| entry.path == doc.path)
+            .and_then(|entry| entry.runner.as_ref())
+    }
+
+    /// Start a scope in the active test file's package.
+    pub fn run_tests(&mut self, scope: Scope, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let trust = self
+            .folder_trust
+            .as_ref()
+            .filter(|trust| trust.answer() == Some(true))
+            .ok_or("Running tests requires a trusted folder")?;
+        let root = self
+            .project_root
+            .clone()
+            .ok_or("Open a project to run tests")?;
+        let runner = self
+            .documents
+            .active()
+            .and_then(|doc| self.test_runner(doc))
+            .filter(|runner| runner.bin.is_some())
+            .ok_or("No installed test runner for the active file")?;
+        let kind = runner.kind;
+        let trust_dir = trust.store().directory().to_owned();
+        let request = LastRun {
+            package_dir: runner.package_dir.clone(),
+            scope,
+        };
+        self.stop_tests(cx);
+        let epoch = self.tests.state.begin(request.clone());
+        cx.notify();
+        #[cfg(test)]
+        if !self.tests.spawn_worker {
+            self.tests.requests.push(request);
+            return Ok(());
+        }
+
+        let path = crate::run_environment::path(
+            self.run_environment.as_ref(),
+            &mut self.runs.path_probe,
+            cx,
+        );
+        let control = Arc::new(Mutex::new(Control::Starting));
+        let (cancel_launch, cancellation) = oneshot::channel();
+        let (exited, exit) = oneshot::channel();
+        let (updates, mut receiver) = mpsc::unbounded();
+        self.tests.worker = Some(Worker {
+            control: control.clone(),
+            cancel_launch,
+            exit: async move {
+                let _ = exit.await;
+            }
+            .boxed()
+            .shared(),
+        });
+        #[cfg(test)]
+        let (wake, wakes) = std::sync::mpsc::channel();
+        #[cfg(test)]
+        {
+            self.tests.wake = Some(wakes);
+        }
+        thread::spawn(move || {
+            let forward = |result| {
+                let sent = updates.unbounded_send(result).is_ok();
+                #[cfg(test)]
+                let _ = wake.send(());
+                sent
+            };
+            let resolution = futures::executor::block_on(select(cancellation, path));
+            let starting = matches!(*control.lock().unwrap(), Control::Starting);
+            if let Either::Right((resolution, _)) = resolution
+                && starting
+            {
+                let trust = TrustStore::load(trust_dir);
+                let request = TestRequest {
+                    project_root: &root,
+                    package_dir: &request.package_dir,
+                    runner: Some(kind),
+                    scope: request.scope,
+                    coverage: false,
+                    path_env: &resolution.path,
+                };
+                match run(&request, &trust) {
+                    Ok(run) => {
+                        {
+                            let mut control = control.lock().unwrap();
+                            if matches!(*control, Control::Cancelled) {
+                                run.killer().kill();
+                            } else {
+                                *control = Control::Running(run.killer());
+                            }
+                        }
+                        loop {
+                            match run.events().recv() {
+                                Ok(event) => {
+                                    let completed = matches!(event, TestEvent::Completed { .. });
+                                    if !forward(Ok(event)) || completed {
+                                        break;
+                                    }
+                                }
+                                Err(error) => {
+                                    forward(Err(format!(
+                                        "Test runner ended before completion: {error}"
+                                    )));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        forward(Err(error.to_string()));
+                    }
+                }
+            }
+            let _ = exited.send(());
+            #[cfg(test)]
+            let _ = wake.send(());
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                if this
+                    .update(cx, |this, cx| this.update_test_run(epoch, event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
+    pub fn stop_tests(&mut self, cx: &mut Context<Self>) {
+        self.tests.stopping.retain(|exit| exit.peek().is_none());
+        if let Some(worker) = self.tests.worker.take() {
+            let exit = worker.stop();
+            cx.background_executor().spawn(exit.clone()).detach();
+            self.tests.stopping.push(exit);
+        }
+        if self.tests.state.running {
+            self.tests.state.stop();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn shutdown_test_runs(&mut self) -> Vec<BoxFuture<'static, ()>> {
+        self.tests.state.stop();
+        let mut exits = std::mem::take(&mut self.tests.stopping);
+        exits.extend(self.tests.worker.take().map(Worker::stop));
+        exits.into_iter().map(FutureExt::boxed).collect()
+    }
+
+    pub(crate) fn update_test_run(
+        &mut self,
+        epoch: u64,
+        event: Result<TestEvent, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tests.state.accepts(epoch) {
+            return;
+        }
+        match event {
+            Ok(event) => {
+                self.tests.state.apply(epoch, &event);
+            }
+            Err(error) => {
+                self.tests.state.stop();
+                self.tests.state.error = Some(error);
+            }
+        }
+        if !self.tests.state.running {
+            self.tests.worker.take();
+        }
+        cx.notify();
+    }
+}
+
+fn test_path<'a>(doc: &'a Document, root: &Path) -> Option<&'a Path> {
+    let path = doc.key()?.path();
+    (doc.merge().is_none()
+        && doc.buffer.is_some()
+        && doc.valid_utf8
+        && doc.mode.language_features_enabled()
+        && path.starts_with(root)
+        && is_test_path(path))
+    .then_some(path)
+}

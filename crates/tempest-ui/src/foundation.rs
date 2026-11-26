@@ -212,6 +212,7 @@ pub struct Foundation {
     pub(crate) commit: crate::commit_panel::Host,
     pub(crate) cloned_project: Option<PathBuf>,
     pub(crate) debug: crate::debug::Host,
+    pub(crate) tests: crate::test_runs::Host,
 }
 
 impl Foundation {
@@ -383,6 +384,7 @@ impl Foundation {
             commit: Default::default(),
             cloned_project: None,
             debug: crate::debug::Host::new(cx),
+            tests: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1701,6 +1703,7 @@ impl Render for Foundation {
         self.sync_hunk_popup(cx);
         self.sync_diff_tab(cx);
         self.sync_debug_breakpoints(cx);
+        self.sync_test_discovery(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
