@@ -99,6 +99,9 @@ tokens!(Colors {
     diff_filler_background: Color => "diff.filler-background",
     merge_conflict_background: Color => "merge.conflict-background",
     merge_resolved_background: Color => "merge.resolved-background",
+    usage_read: Color => "usage.read",
+    usage_write: Color => "usage.write",
+    usage_import: Color => "usage.import",
 });
 
 tokens!(Syntax {

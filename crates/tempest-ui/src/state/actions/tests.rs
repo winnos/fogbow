@@ -786,6 +786,13 @@ fn enabled_rule_table() {
         ),
         (
             ActionContext {
+                can_references: true,
+                ..ready()
+            },
+            live.iter().copied().chain([FindUsages]).collect(),
+        ),
+        (
+            ActionContext {
                 find_sessions: true,
                 ..ready()
             },
@@ -883,6 +890,7 @@ fn enabled_rule_table() {
             ReplaceInFiles,
             ReplaceSelectedInFiles,
             ReplaceAllInFiles,
+            FindUsages,
         ]))
         .copied()
         .collect()
@@ -1144,6 +1152,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ReplaceInFiles,
         ReplaceSelectedInFiles,
         ReplaceAllInFiles,
+        FindUsages,
     ]
     .into_iter()
     .collect();

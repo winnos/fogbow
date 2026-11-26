@@ -37,5 +37,24 @@ pub fn build(directory: &Path, kind: SearchScene) -> io::Result<PathBuf> {
         text.push_str("    return url;\n}\n");
         fs::write(root.join("src/preview.ts"), text)?;
     }
+    if matches!(kind, SearchScene::UsagesResults | SearchScene::UsagesEmpty) {
+        for (name, text) in [
+            ("router.ts", "import { sessionCount } from './session';\n"),
+            (
+                "session.ts",
+                "export let sessionCount = 0;\nfunction unusedHelper() {}\n",
+            ),
+            (
+                "reader.ts",
+                "export function count() { return sessionCount; }\n",
+            ),
+            (
+                "writer.ts",
+                "// Keep a count of active sessions.\nexport function updateCount() {\n    sessionCount += 1;\n}\n",
+            ),
+        ] {
+            fs::write(root.join("src").join(name), text)?;
+        }
+    }
     Ok(root)
 }

@@ -180,6 +180,7 @@ macro_rules! action_table {
             ReplaceInFiles, "ReplaceInFiles", "Replace in Files…", None, key("r", SHIFT | CMD), 3, Some(find_in_files), true;
             ReplaceSelectedInFiles, "ReplaceSelectedInFiles", "Replace Selected in Files", None, None, 3, Some(replace_in_files_selected), true;
             ReplaceAllInFiles, "ReplaceAllInFiles", "Replace All in Files", None, None, 3, Some(replace_in_files_apply), true;
+            FindUsages, "FindUsages", "Find Usages", None, key("f7", ALT), 3, Some(find_usages), true;
         }
     };
 }

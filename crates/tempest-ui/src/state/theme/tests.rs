@@ -681,5 +681,36 @@ fn search_tokens_match_the_approved_delta() {
                 "{appearance:?}: picker.match on {fill}"
             );
         }
+        let expected = match appearance {
+            Appearance::Dark => ["#6DB6F5", "#F0A35E", "#B49BF2"],
+            Appearance::Light => ["#1F64B8", "#A85A00", "#6A45C9"],
+        };
+        for ((name, ink), hex) in [
+            ("usage.read", theme.color.usage_read),
+            ("usage.write", theme.color.usage_write),
+            ("usage.import", theme.color.usage_import),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for fill in [
+                "surface.chrome",
+                "fill.selected",
+                "fill.selected-inactive",
+                "fill.hover",
+                "surface.overlay",
+            ] {
+                assert!(
+                    pairs.iter().any(|pair| {
+                        pair.foreground == name
+                            && pair.background == fill
+                            && pair.minimum == 3.
+                            && pair.ratio >= pair.minimum
+                    }),
+                    "{appearance:?}: {name} on {fill}"
+                );
+            }
+        }
     }
 }

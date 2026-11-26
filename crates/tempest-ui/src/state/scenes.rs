@@ -120,6 +120,8 @@ pub enum SearchScene {
     Preview,
     ReplacePreview,
     ReplaceOutcome,
+    UsagesResults,
+    UsagesEmpty,
 }
 
 #[derive(Debug)]
@@ -1247,6 +1249,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "find-usages-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesResults)],
+    },
+    Scene {
+        name: "find-usages-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesEmpty)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1459,6 +1473,8 @@ fn search_scenes_are_registered_with_steps() {
         ("find-window-preview", SearchScene::Preview),
         ("replace-in-files-preview", SearchScene::ReplacePreview),
         ("replace-in-files-outcome", SearchScene::ReplaceOutcome),
+        ("find-usages-results", SearchScene::UsagesResults),
+        ("find-usages-empty", SearchScene::UsagesEmpty),
     ] {
         let scene = find(name).unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);

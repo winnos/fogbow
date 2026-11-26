@@ -33,6 +33,8 @@ pub(crate) struct Target {
     open: Option<(DocumentId, u64)>,
     overlay: Option<(DocumentId, u64)>,
     fingerprint: Option<FileFingerprint>,
+    usage: bool,
+    unresolved: bool,
 }
 
 impl Target {
@@ -145,7 +147,7 @@ impl Foundation {
     }
 
     fn find_preview_target(&self) -> Option<Target> {
-        let (session, hit, file, _) = self.find_preview_selection()?;
+        let (session, hit, file, occurrence) = self.find_preview_selection()?;
         let root = self.find_window.root.as_ref()?;
         let path = root.join(&file.path);
         let open =
@@ -165,6 +167,11 @@ impl Foundation {
             open: open.map(|doc| (doc.id, doc.version)),
             overlay: file.overlay_version,
             fingerprint: file.fingerprint,
+            usage: matches!(
+                session.source,
+                crate::state::find_results::Source::Usages(_)
+            ),
+            unresolved: occurrence.unresolved_usage.is_some(),
         })
     }
 
@@ -190,6 +197,10 @@ impl Foundation {
         let Some(target) = target else {
             return;
         };
+        if target.unresolved {
+            preview.source = Some(Err(Unavailable::Unreadable));
+            return;
+        }
         if let Some((id, _)) = target.open {
             let buffer = self
                 .documents
@@ -210,10 +221,11 @@ impl Foundation {
         let root = target.root.clone();
         let path = key.path;
         let fingerprint = target.fingerprint;
+        let usage = target.usage;
         preview.pending = Some(cx.spawn(async move |view, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { read_source(&root, &path, fingerprint) })
+                .spawn(async move { read_source(&root, &path, fingerprint, usage) })
                 .await;
             let _ = view.update(cx, |view, cx| view.finish_find_preview(target, loaded, cx));
         }));
@@ -415,24 +427,30 @@ fn read_source(
     root: &Path,
     path: &Path,
     fingerprint: Option<FileFingerprint>,
+    usage: bool,
 ) -> Result<Buffer, Unavailable> {
-    let path = path.canonicalize().map_err(|err| {
+    let resolved = path.canonicalize().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             Unavailable::Changed
         } else {
             Unavailable::Unreadable
         }
     })?;
-    if !path.starts_with(root) {
+    if if usage {
+        resolved != path
+    } else {
+        !resolved.starts_with(root)
+    } {
         return Err(Unavailable::Changed);
     }
-    let bytes = tempest_project::read_bounded(&path, MAX_FILE_BYTES as u64).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::InvalidData {
-            Unavailable::Changed
-        } else {
-            Unavailable::Unreadable
-        }
-    })?;
+    let bytes =
+        tempest_project::read_bounded(&resolved, MAX_FILE_BYTES as u64).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                Unavailable::Changed
+            } else {
+                Unavailable::Unreadable
+            }
+        })?;
     if fingerprint.is_some_and(|expected| !expected.matches(&bytes)) {
         return Err(Unavailable::Changed);
     }
@@ -454,7 +472,7 @@ fn same_occurrence(buffer: &Buffer, occurrence: &Occurrence, target: &Target) ->
     {
         return false;
     }
-    if target.overlay.is_some() || target.fingerprint.is_some() {
+    if target.usage || target.overlay.is_some() || target.fingerprint.is_some() {
         let Some(line) = buffer.line(occurrence.line) else {
             return false;
         };

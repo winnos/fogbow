@@ -2,7 +2,9 @@ use crate::{
     find_window::result_file,
     foundation::Foundation,
     state::{
-        find_results::{Row, Status, TextQuery},
+        find_results::{GroupKind, Row, RowKey, Status, TextQuery},
+        find_usages::{Scope, UsageQuery},
+        lsp::UsageTarget,
         scenes::SearchScene,
     },
 };
@@ -43,6 +45,10 @@ impl Foundation {
         if self.trust_dialog_visible() || !self.documents_ready() {
             return;
         }
+        if matches!(kind, SearchScene::UsagesResults | SearchScene::UsagesEmpty) {
+            self.advance_find_usages_scene(kind, window, cx);
+            return;
+        }
         if !self.find_window_scene_started {
             self.find_window_scene_started = true;
             let pattern = match kind {
@@ -52,6 +58,7 @@ impl Foundation {
                 SearchScene::PinnedTabs => "session",
                 SearchScene::Preview => "sessionKey",
                 SearchScene::ReplacePreview | SearchScene::ReplaceOutcome => "session(Cache|Key)",
+                SearchScene::UsagesResults | SearchScene::UsagesEmpty => unreachable!(),
             };
             let replacing = matches!(
                 kind,
@@ -212,6 +219,88 @@ impl Foundation {
                 session.replace_outcome.as_ref().is_some_and(|outcome| {
                     outcome.files == 2 && outcome.stale == 1 && outcome.save_all
                 })
+            }
+            SearchScene::UsagesResults => self
+                .find_window
+                .preview
+                .source
+                .as_ref()
+                .is_some_and(Result::is_ok),
+            SearchScene::UsagesEmpty => {
+                matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
+            }
+        }
+    }
+
+    fn advance_find_usages_scene(
+        &mut self,
+        kind: SearchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tempest_lsp::{
+            lifecycle::Encoding,
+            sync::{Position, Range},
+        };
+        use tempest_project::DocumentKey;
+        if !self.find_window_scene_started {
+            let Some(root) = self.canonical_file_operation_root.clone() else {
+                return;
+            };
+            self.find_window_scene_started = true;
+            let results = kind == SearchScene::UsagesResults;
+            let symbol = if results {
+                "sessionCount"
+            } else {
+                "unusedHelper"
+            };
+            let origin = DocumentKey::new(root.join("src/session.ts")).unwrap();
+            let targets = if results {
+                [
+                    ("src/router.ts", 0, 9),
+                    ("src/reader.ts", 0, 33),
+                    ("src/writer.ts", 2, 4),
+                ]
+                .into_iter()
+                .map(|(path, line, character)| UsageTarget {
+                    key: DocumentKey::new(root.join(path)).unwrap(),
+                    encoding: Encoding::Utf16,
+                    range: Range {
+                        start: Position { line, character },
+                        end: Position {
+                            line,
+                            character: character + symbol.len(),
+                        },
+                    },
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            self.arrange_usages_answer(
+                UsageQuery {
+                    symbol: symbol.into(),
+                    origin,
+                    byte: if results { 11 } else { 38 },
+                    scope: Scope::AllPlaces,
+                },
+                &root,
+                targets,
+                window,
+                cx,
+            );
+        }
+        if kind == SearchScene::UsagesResults
+            && let Some(session) = self.find_window.window.active_mut()
+            && matches!(session.run.status, Status::Done(_))
+            && session.selected.is_none()
+        {
+            session
+                .tree
+                .set_expanded(&RowKey::Group(GroupKind::Read), false);
+            let write = RowKey::Group(GroupKind::Write);
+            if let Some(index) = session.tree.index_of(&write) {
+                self.select_find_row(index + 2, cx);
             }
         }
     }

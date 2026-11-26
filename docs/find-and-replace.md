@@ -187,3 +187,21 @@ Tempest records its previous bytes in [local history](local-history.md). Files
 above the history store's 8 MiB limit, or whose revision could not be recorded,
 are skipped. The outcome also reports read-only files and files that changed
 since the preview. Rerun the search to refresh stale matches.
+
+## Find Usages
+
+Press ⌥F7 on a symbol, or choose **Find Usages** in Edit › Find or the editor's
+context menu. The language server must support references. The tab searches
+**All Places**, including dependency and external references returned by the
+server. The request excludes the declaration.
+
+Results are grouped by **Read**, **Write**, and **Import**, then by file. The
+kinds come from syntax. An assignment through an alias can appear as a read
+of the original symbol. Files without a supported grammar appear under Read
+with a plain **usage** label. Select a usage to preview it, then press Enter
+or F4 to open it in the editor.
+
+Press ⌘R in Find to rerun from the original symbol. The tab follows edits
+above the symbol. If the symbol changed or its file closed, press ⌥F7 again
+at its current location. Requests time out after 10 seconds. Find reports
+when the server returns more than the 20,000 usage limit.

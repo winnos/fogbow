@@ -1,4 +1,5 @@
 //! Find sessions and indexed result rows, independent of the dock renderer.
+use super::find_usages::UsageQuery;
 use super::{documents::DocumentId, line_input::LineInput};
 use std::{
     collections::{HashMap, HashSet},
@@ -66,9 +67,6 @@ pub enum Source {
     Text(TextQuery),
     Usages(UsageQuery),
 }
-
-// The references query adds its origin when it is wired to this window.
-pub struct UsageQuery;
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TextQuery {
@@ -321,7 +319,15 @@ impl FindSession {
         self.prune_exclusions();
         self.expansion.clear();
         self.reconcile_selection();
-        summary.files = self.tree.counts().0;
+        summary.files = if matches!(self.source, Source::Usages(_)) {
+            self.tree
+                .files()
+                .map(|file| &file.path)
+                .collect::<HashSet<_>>()
+                .len()
+        } else {
+            self.tree.counts().0
+        };
         self.run.status = Status::Done(summary);
     }
 
@@ -716,6 +722,7 @@ struct Group {
     expanded: bool,
     files: Vec<FileNode>,
     ends: Vec<usize>,
+    occurrences: usize,
 }
 
 impl Group {
@@ -725,8 +732,10 @@ impl Group {
 
     fn reindex(&mut self) {
         self.ends.clear();
+        self.occurrences = 0;
         let mut end = 0;
         for file in &self.files {
+            self.occurrences += file.occurrences.len();
             end += 1 + if file.expanded {
                 file.occurrences.len()
             } else {
@@ -757,6 +766,13 @@ fn start(ends: &[usize], index: usize) -> usize {
 }
 
 impl ResultTree {
+    pub fn group_count(&self, kind: GroupKind) -> usize {
+        self.groups
+            .iter()
+            .find(|group| group.kind == kind)
+            .map_or(0, |group| group.occurrences)
+    }
+
     pub fn len(&self) -> usize {
         self.ends.last().copied().unwrap_or(0)
     }
@@ -782,6 +798,7 @@ impl ResultTree {
         for group in &mut self.groups {
             group.files.clear();
             group.ends.clear();
+            group.occurrences = 0;
         }
         self.ends.clear();
     }
@@ -876,6 +893,7 @@ impl ResultTree {
                         expanded: true,
                         files: Vec::new(),
                         ends: Vec::new(),
+                        occurrences: 0,
                     },
                 );
             }

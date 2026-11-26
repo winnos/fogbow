@@ -1605,6 +1605,7 @@ impl Foundation {
             context.can_signature = capabilities.signature_help.is_some();
             context.can_type_definition = capabilities.type_definition;
             context.can_implementation = capabilities.implementation;
+            context.can_references = capabilities.references;
             context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
         }
@@ -1806,6 +1807,7 @@ impl Render for Foundation {
             .map(|el| crate::vcs_widget::register(el, &context, cx))
             .map(|el| crate::vcs_sync::register(el, &context, cx))
             .map(|el| crate::find_window::register(el, &context, cx))
+            .map(|el| crate::find_usages::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))

@@ -1,6 +1,7 @@
 //! The dock's Find panel and its background text-search bridge.
 use crate::{
     actions,
+    find_usages::UsageDelivery,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
@@ -174,6 +175,7 @@ type OverlayVersions = HashMap<PathBuf, (DocumentId, u64)>;
 pub(crate) struct Inbox {
     pub files: Vec<FileMatches>,
     pub finished: Option<Result<SearchSummary, String>>,
+    pub usages: Option<UsageDelivery>,
 }
 
 struct Live {
@@ -183,7 +185,14 @@ struct Live {
     overlay_versions: OverlayVersions,
     unavailable: HashMap<PathBuf, DocumentId>,
     replace_only: bool,
+    request: Option<Task<()>>,
     _drain: Task<()>,
+}
+
+impl Host {
+    pub(crate) fn set_usage_task(&mut self, id: SessionId, task: Task<()>) {
+        self.live.get_mut(&id).unwrap().request = Some(task);
+    }
 }
 
 impl Drop for Live {
@@ -418,12 +427,22 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_find_session(Source::Text(query), Focus::Query, window, cx);
+    }
+
+    pub(crate) fn begin_find_session(
+        &mut self,
+        source: Source,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let host = &mut self.find_window;
         host.pending.take();
         host.replace.confirmation = None;
         host.root.clone_from(&self.canonical_file_operation_root);
         host.save_scroll();
-        host.window.begin(Source::Text(query));
+        host.window.begin(source);
         host.live
             .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
         host.wanted
@@ -443,7 +462,7 @@ impl Foundation {
             a,
             window,
         );
-        self.focus_find_window(Focus::Query, window, cx);
+        self.focus_find_window(focus, window, cx);
     }
 
     pub(crate) fn select_find_tab(
@@ -489,11 +508,17 @@ impl Foundation {
     }
 
     fn rerun_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find_window.window.active().is_some() {
-            self.commit_composition();
+        let Some(session) = self.find_window.window.active() else {
+            return;
+        };
+        let usages = matches!(session.source, Source::Usages(_));
+        self.commit_composition();
+        if usages {
+            self.start_find_usages(cx);
+        } else {
             self.start_text_find(cx);
-            window.notify_text_input_changed(&self.focus_handle);
         }
+        window.notify_text_input_changed(&self.focus_handle);
     }
 
     pub(crate) fn toggle_find_pin(
@@ -727,9 +752,23 @@ impl Foundation {
                 overlay_versions,
                 unavailable: HashMap::new(),
                 replace_only: false,
+                request: None,
                 _drain: drain,
             },
         );
+    }
+
+    pub(crate) fn attach_usage_drain(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (SessionId, Arc<Mutex<Inbox>>, Arc<AtomicBool>) {
+        let session = self.find_window.window.active_mut().unwrap();
+        let id = session.id;
+        let epoch = session.restart();
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.attach_find_drain(id, epoch, inbox.clone(), cancel.clone(), HashMap::new(), cx);
+        (id, inbox, cancel)
     }
 
     pub(crate) fn hold_find_scene(&mut self, file: FileNode, cx: &mut Context<Self>) {
@@ -757,13 +796,37 @@ impl Foundation {
             host.live.remove(&id);
             return true;
         };
-        let Inbox { files, finished } = {
+        let Inbox {
+            files,
+            finished,
+            usages,
+        } = {
             let mut inbox = live.inbox.lock().unwrap();
             if live.replace_only && inbox.finished.is_none() {
                 return false;
             }
             std::mem::take(&mut *inbox)
         };
+        if let Some(delivery) = usages {
+            let generation = self
+                .lsp_status
+                .connection
+                .as_ref()
+                .map(|connection| connection.generation);
+            match delivery.into_result(&self.documents, generation, self.lsp_epoch) {
+                Ok((files, summary)) => {
+                    session.receive(files);
+                    session.finish(summary);
+                }
+                Err(error) => {
+                    session.header.error = Some(error.clone());
+                    session.run.status = Status::Failed(error);
+                }
+            }
+            host.live.remove(&id);
+            cx.notify();
+            return true;
+        }
         if files.is_empty() && finished.is_none() {
             return false;
         }
@@ -862,6 +925,7 @@ impl Foundation {
                 }
                 _ => {
                     !session.pinned
+                        && matches!(session.source, Source::Text(_))
                         && !self.find_window.replacing(session.id)
                         && focus.field(&session.header).is_some()
                 }
@@ -934,6 +998,7 @@ impl Foundation {
                 "backspace" | "delete" => {
                     let session = self.find_window.window.active_mut().unwrap();
                     if self.find_window.replace.running.is_none()
+                        && matches!(session.source, Source::Text(_))
                         && let Some(key) = session.selected.clone()
                     {
                         session.toggle_excluded(&key);
@@ -1112,7 +1177,10 @@ impl Foundation {
         self.open_occurrence(
             root.join(file.path.as_ref()),
             occurrence.range.clone(),
-            (occurrence.line, occurrence.column),
+            occurrence.unresolved_usage.map_or(
+                OccurrencePosition::Bytes(occurrence.line, occurrence.column),
+                |(encoding, position)| OccurrencePosition::Protocol(encoding, position),
+            ),
             occurrence.matched.clone(),
             window,
             cx,
@@ -1123,7 +1191,7 @@ impl Foundation {
         &mut self,
         path: PathBuf,
         range: Range<usize>,
-        position: (usize, usize),
+        position: OccurrencePosition,
         matched: Arc<str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1183,11 +1251,19 @@ impl Foundation {
         &mut self,
         id: DocumentId,
         range: Range<usize>,
-        position: (usize, usize),
+        position: OccurrencePosition,
         matched: &str,
         cx: &mut Context<Self>,
     ) {
         let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
+        let (row, column) = match position {
+            OccurrencePosition::Bytes(row, column) => (row, column),
+            OccurrencePosition::Protocol(encoding, position) => {
+                let byte = encoding.byte(buffer, position);
+                self.place_navigation(id, byte, cx);
+                return;
+            }
+        };
         let valid = buffer.slice(range.clone()).is_ok_and(|text| {
             let text = text.to_string();
             text == matched || (range.len() > matched.len() && text.starts_with(matched))
@@ -1195,12 +1271,9 @@ impl Foundation {
         let byte = if valid {
             range.start
         } else {
-            let line = position.0.min(buffer.line_count() - 1);
+            let line = row.min(buffer.line_count() - 1);
             let start = buffer.line_to_byte(line);
-            start
-                + position
-                    .1
-                    .min(buffer.line(line).map_or(0, |text| text.len_bytes()))
+            start + column.min(buffer.line(line).map_or(0, |text| text.len_bytes()))
         };
         self.place_navigation(id, byte, cx);
         if valid {
@@ -1213,6 +1286,14 @@ impl Foundation {
             };
         }
     }
+}
+
+pub(crate) enum OccurrencePosition {
+    Bytes(usize, usize),
+    Protocol(
+        tempest_lsp::lifecycle::Encoding,
+        tempest_lsp::sync::Position,
+    ),
 }
 
 fn milliseconds(value: f32) -> Duration {
@@ -1296,8 +1377,33 @@ impl Foundation {
             .overflow_hidden()
             .bg(color(c.surface_chrome));
         panel = panel.child(self.find_session_row(session, show_status, a, cx));
-        if let Source::Text(query) = &session.source {
-            panel = panel.child(self.find_window_header(session, query, a, cx));
+        match &session.source {
+            Source::Text(query) => {
+                panel = panel.child(self.find_window_header(session, query, a, cx));
+            }
+            Source::Usages(query) => {
+                let scope = match query.scope {
+                    crate::state::find_usages::Scope::Project => "Project",
+                    crate::state::find_usages::Scope::AllPlaces => "All Places",
+                };
+                panel = panel.child(
+                    div()
+                        .id("find-usages-header")
+                        .debug_selector(|| "find-usages-header".into())
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h(length(s.metric.find_row_height))
+                        .px(length(s.space.step_2))
+                        .gap(length(s.space.step_2))
+                        .border_b(length(s.border.hairline))
+                        .border_color(color(c.border_subtle))
+                        .text_size(length(s.typography.ui_sm.size))
+                        .text_color(color(c.text_secondary))
+                        .child(scope)
+                        .when(!show_status, |el| el.child(status_text(session, false))),
+                );
+            }
         }
         if session.header.replace_shown {
             panel = panel.child(self.find_replace_row(session, a, cx));
@@ -1311,24 +1417,16 @@ impl Foundation {
             .min_h(length(s.space.step_0))
             .overflow_hidden();
         list = if count == 0 {
-            let empty = if show_status {
-                ""
-            } else if session.header.error.is_some() {
-                session.header.error.as_deref().unwrap()
-            } else if self.find_window.pending.is_some()
-                || matches!(session.run.status, Status::Searching)
-            {
-                "Searching…"
-            } else if matches!(session.run.status, Status::Done(_)) {
-                "No matches"
+            let empty = if show_status || matches!(session.source, Source::Usages(_)) {
+                String::new()
             } else {
-                "Type to search the project"
+                status_text(session, self.find_window.pending.is_some())
             };
             list.child(
                 div()
                     .px(length(s.space.step_2))
                     .text_color(color(c.text_muted))
-                    .child(empty.to_owned()),
+                    .child(empty),
             )
         } else {
             list.child(
@@ -1427,7 +1525,7 @@ impl Foundation {
                             format!("“{query}”")
                         }
                     }
-                    Source::Usages(_) => "Usages".into(),
+                    Source::Usages(query) => format!("Usages of {}", query.symbol),
                 };
                 let selected = id == active;
                 div()
@@ -1920,13 +2018,22 @@ impl Foundation {
             }));
         Some(match row {
             Row::Group(kind, expanded) => {
-                let label = match kind {
-                    GroupKind::All => "All",
-                    GroupKind::Read => "Read",
-                    GroupKind::Write => "Write",
-                    GroupKind::Import => "Import",
+                let (label, badge) = match kind {
+                    GroupKind::All => ("All", None),
+                    GroupKind::Read => ("Read", Some(("R", c.usage_read))),
+                    GroupKind::Write => ("Write", Some(("W", c.usage_write))),
+                    GroupKind::Import => ("Import", Some(("I", c.usage_import))),
                 };
-                el.child(chevron(index, expanded, a, cx)).child(label)
+                el.child(chevron(index, expanded, a, cx))
+                    .when_some(badge, |el, (letter, ink)| {
+                        el.child(div().text_color(color(ink)).child(letter))
+                    })
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .text_color(color(c.text_muted))
+                            .child(session.tree.group_count(kind).to_string()),
+                    )
             }
             Row::File(_, file) => {
                 let (icon, tint) = file_glyph(&file.path);
@@ -1965,7 +2072,11 @@ impl Foundation {
                     div()
                         .flex_shrink_0()
                         .text_color(color(c.text_muted))
-                        .child(format!("{}", occurrence.line + 1)),
+                        .child(format!("{}", occurrence.line.saturating_add(1))),
+                )
+                .when(
+                    matches!(session.source, Source::Usages(_)) && occurrence.kind.is_none(),
+                    |el| el.child(div().text_color(color(c.text_muted)).child("usage")),
                 )
                 .child(
                     div()
@@ -2082,6 +2193,21 @@ pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
     let Status::Done(summary) = &session.run.status else {
         return "Type to search the project".into();
     };
+    if let Source::Usages(query) = &session.source {
+        return if summary.capped {
+            "Showing the first 20,000 usages".into()
+        } else if summary.matches == 0 {
+            format!("No usages of ‘{}’ found", query.symbol)
+        } else {
+            let usages = if summary.matches == 1 {
+                "usage"
+            } else {
+                "usages"
+            };
+            let files = if summary.files == 1 { "file" } else { "files" };
+            format!("{} {usages} in {} {files}", summary.matches, summary.files)
+        };
+    }
     let mut status = if let Some(outcome) = &session.replace_outcome {
         crate::find_replace::outcome_text(outcome)
     } else if summary.capped {

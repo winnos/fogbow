@@ -171,5 +171,8 @@ mod commit_panel_tests;
 
 mod find_preview;
 mod find_replace;
+mod find_usages;
+#[cfg(test)]
+mod find_usages_tests;
 mod find_window;
 mod search_scenes;

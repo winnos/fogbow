@@ -1033,6 +1033,8 @@ Approve, Fix or pending-user.
 | `find-window-preview` | pending-manager | pending-manager | The selected match has an outline, and a nearby match shares the source context. |
 | `replace-in-files-preview` | pending-manager | pending-manager | Included rows show old → new. The excluded row alone is muted and struck through. The source pane shows the selected change in context. |
 | `replace-in-files-outcome` | pending-manager | pending-manager | The outcome counts two changed files and one stale file. The stale results stay in the tree and Save All is available. |
+| `find-usages-results` | pending-manager | pending-manager | Read, Write and Import badges and counts, one collapsed group, and a selected write with its source preview. |
+| `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
 
 ### Search bar sheet
 
@@ -1041,6 +1043,7 @@ Approve, Fix or pending-user.
 | Find dock header and tree | The query, toggles, mask and directory scope share one row. At the normal dock minimum, two full result rows fit. The compact layout hides the status before clipping results. | pending-manager |
 | Find tabs | The active tab is distinct, long queries truncate, and the lock and three controls stay legible. | pending-manager |
 | Find preview | Code and line numbers line up, the current match outline is distinct, and the pane fills the height beside the tree. | pending-manager |
+| Find Usages | Kind letters remain distinct on selected rows, and each folder or package path stays legible beside the occurrence count. | pending-manager |
 
 ### Search live input checklist
 
@@ -1051,3 +1054,4 @@ Approve, Fix or pending-user.
 | Find preview | Select a match and move with ⌘⌥↓ or ⌘⌥↑. Use Tab and the page keys to scroll, then Enter to open the source. Narrow the window until the tree fills the dock. | pending-user |
 | Replacement field | Compose tiếng using Gõ Nhanh / Telex. Check the candidate position. Enter and Tab commit in place. Escape cancels the mark and keeps the Find window open. | pending-user |
 | Project replace | Test the inline warning and cancel. Confirm a replace across an open unsaved file and a closed file, undo the open file, and check the outcome for an externally edited file. | pending-user |
+| Find Usages | Press ⌥F7 on a symbol in a TypeScript project and compare Read, Write and Import with the source. Use Enter or F4 to open the previewed usage, then rerun after inserting a line above the origin. | pending-user |

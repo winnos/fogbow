@@ -133,6 +133,7 @@ pub struct ActionContext {
     pub find_results_focus: bool,
     pub find_replace_ready: bool,
     pub find_replace_selected: bool,
+    pub can_references: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -451,4 +452,8 @@ fn replace_in_files_apply(c: &ActionContext) -> bool {
 
 fn replace_in_files_selected(c: &ActionContext) -> bool {
     c.find_replace_selected
+}
+
+fn find_usages(c: &ActionContext) -> bool {
+    definition(c) && c.can_references
 }

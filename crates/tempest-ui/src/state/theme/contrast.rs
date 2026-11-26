@@ -625,6 +625,21 @@ impl Theme {
             );
             add(name, ink, "fill.hover", self.color.fill_hover, 3.);
         }
+        for (name, ink) in [
+            ("usage.read", self.color.usage_read),
+            ("usage.write", self.color.usage_write),
+            ("usage.import", self.color.usage_import),
+        ] {
+            for (background, fill) in [
+                ("surface.chrome", self.color.surface_chrome),
+                ("fill.selected", self.color.fill_selected),
+                ("fill.selected-inactive", self.color.fill_selected_inactive),
+                ("fill.hover", self.color.fill_hover),
+                ("surface.overlay", self.color.surface_overlay),
+            ] {
+                add(name, ink, background, fill, 3.);
+            }
+        }
         pairs
     }
 }

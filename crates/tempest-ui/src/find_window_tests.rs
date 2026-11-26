@@ -1190,7 +1190,7 @@ fn a_batch_from_a_cancelled_run_never_reaches_the_tree(cx: &mut TestAppContext) 
             old,
             Arc::new(Mutex::new(Inbox {
                 files: vec![file_event("late.txt")],
-                finished: None,
+                ..Inbox::default()
             })),
             Arc::new(AtomicBool::new(false)),
             Default::default(),
