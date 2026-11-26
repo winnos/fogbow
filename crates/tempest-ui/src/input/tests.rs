@@ -190,16 +190,17 @@ fn real_mouse_drag_double_click_and_modal_focus_paint(cx: &mut TestAppContext) {
                 )
                 .width(),
         );
-        let gutter = crate::state::editor::gutter_width(
+        let lanes = crate::state::editor::GutterLanes::new(
             1,
             cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+            crate::editor::gutter_metrics(a),
+            0.,
+            0.,
         );
         (
             column.origin
                 + point(
-                    length(gutter),
+                    length(lanes.width),
                     length(
                         s.metric.tabstrip_height + s.space.step_1 + s.typography.code_md.line / 2.,
                     ),

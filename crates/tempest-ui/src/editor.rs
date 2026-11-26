@@ -9,8 +9,8 @@ use crate::{
     foundation::Foundation,
     state::{
         diagnostics::{Diagnostics, Severity, hidden_severity},
-        documents::DocumentId,
-        editor::{Viewport, gutter_width, visible_lines},
+        documents::{Document, DocumentId},
+        editor::{GutterLanes, GutterMetrics, Viewport, visible_lines},
         folds::{DisplayMap, Fold, FoldReveal, Folds},
         snippet::VisibleSnippet,
     },
@@ -37,7 +37,6 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
-    change_lane: f32,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -261,7 +260,7 @@ pub(crate) struct Layout {
     marks: Vec<crate::state::problems::Mark>,
     caret_display: usize,
     hitbox: Hitbox,
-    gutter: f32,
+    lanes: GutterLanes,
     line_height: f32,
     top: f32,
     coloured: bool,
@@ -524,7 +523,6 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
-            change_lane: self.change_lane_width(doc, cx.global::<ThemeAdapter>()),
             usages: UsagePaint {
                 marks: if doc.usages.version == doc.version {
                     doc.usages.clone()
@@ -1106,12 +1104,33 @@ fn find_reveal_byte(primary: Selection, range: Range<usize>) -> usize {
     }
 }
 
+pub(crate) fn gutter_metrics(a: &ThemeAdapter) -> GutterMetrics {
+    let m = &a.scales.metric;
+    GutterMetrics {
+        pad_left: m.gutter_pad_left,
+        marker_lane: m.gutter_marker_lane,
+        pad_right: m.gutter_pad_right,
+        min_digits: m.gutter_number_min_digits as usize,
+    }
+}
+
 enum FoldPress {
     Unfold(usize),
     Collapse(Fold),
 }
 
 impl Foundation {
+    fn gutter_lanes(
+        &self,
+        doc: Option<&Document>,
+        line_count: usize,
+        cell: f32,
+        a: &ThemeAdapter,
+    ) -> GutterLanes {
+        let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
+        GutterLanes::new(line_count, cell, gutter_metrics(a), 0., change)
+    }
+
     fn fold_press_at(
         &mut self,
         press: Point<Pixels>,
@@ -1127,15 +1146,9 @@ impl Foundation {
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-            let gutter = gutter_width(
-                buffer.line_count(),
-                cell,
-                scales.metric.gutter_number_min_digits as usize,
-                scales.metric.gutter_pad_left
-                    + scales.metric.gutter_marker_lane
-                    + scales.metric.gutter_pad_right
-                    + self.change_lane_width(doc, a),
-            );
+            let gutter = self
+                .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+                .width;
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
                 (doc.version, self.input.composition_generation),
@@ -1260,15 +1273,9 @@ impl Foundation {
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-        let gutter = gutter_width(
-            buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane_width(doc, a),
-        );
+        let gutter = self
+            .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+            .width;
         let start = buffer.utf16_offset_to_byte(range.start);
         let buffer_row = buffer.byte_to_line(start);
         let display = map.to_display(buffer_row);
@@ -1349,15 +1356,9 @@ impl Foundation {
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-        let gutter = gutter_width(
-            buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane_width(doc, a),
-        );
+        let gutter = self
+            .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
+            .width;
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
@@ -1495,16 +1496,10 @@ impl Element for EditorElement {
         let cell: f32 = shape("0".into(), color(a.theme.color.text_primary), a, window)
             .width()
             .into();
-        let gutter = gutter_width(
-            self.buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + self.change_lane,
-        );
         let owner = self.owner.read(cx);
+        let doc = owner.documents.get(self.document);
+        let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
+        let gutter = lanes.width;
         let map = owner.documents.get(self.document).map(|doc| {
             owner.display_map_for(
                 doc,
@@ -1515,7 +1510,6 @@ impl Element for EditorElement {
         });
         let identity = DisplayMap::default();
         let display_map = map.as_deref().unwrap_or(&identity);
-        let doc = owner.documents.get(self.document);
         let marker_preview = doc
             .zip(self.usages.preview.as_ref())
             .and_then(|(doc, record)| doc.changes.preview(record));
@@ -1829,7 +1823,7 @@ impl Element for EditorElement {
             marks,
             caret_display,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            gutter,
+            lanes,
             line_height,
             top,
             coloured,
@@ -1857,7 +1851,7 @@ impl Element for EditorElement {
             let multi_line =
                 self.buffer.byte_to_line(range.start) != self.buffer.byte_to_line(range.end);
             let origin = bounds.origin;
-            let text_left = origin.x + length(layout.gutter);
+            let text_left = origin.x + length(layout.lanes.width);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if !multi_line && v.visible.contains(&layout.caret_display) {
                     let row = layout.caret_display;
@@ -1878,7 +1872,8 @@ impl Element for EditorElement {
                 let text_bounds = Bounds::new(
                     point(text_left, origin.y),
                     size(
-                        (bounds.size.width - length(layout.gutter)).max(length(s.space.step_0)),
+                        (bounds.size.width - length(layout.lanes.width))
+                            .max(length(s.space.step_0)),
                         bounds.size.height,
                     ),
                 );
@@ -2159,18 +2154,22 @@ impl Element for EditorElement {
                         row.index,
                     );
                     let strip = chevron_strip(text_left, y, a);
-                    if let Some(change) = row.change.as_ref().filter(|_| self.change_lane > 0.) {
+                    if let Some(change) = row
+                        .change
+                        .as_ref()
+                        .filter(|_| !layout.lanes.change.is_empty())
+                    {
                         changes::paint_change(
                             change,
                             strip,
-                            self.change_lane,
+                            layout.lanes.change.end - layout.lanes.change.start,
                             row.index,
                             a,
                             window,
                         );
                     }
                     let number_right =
-                        text_left - length(s.metric.gutter_pad_right + self.change_lane);
+                        text_left - length(layout.lanes.width - layout.lanes.numbers.end);
                     #[cfg(test)]
                     crate::git_gutter_tests::observe_number(row.index, number_right);
                     row.number
@@ -2257,7 +2256,7 @@ impl Element for EditorElement {
                             )
                         } else {
                             (
-                                layout.gutter + inset + position,
+                                layout.lanes.width + inset + position,
                                 f32::from(bounds.size.height) - inset - thickness,
                                 thumb,
                                 thickness,
@@ -2342,8 +2341,8 @@ impl Element for EditorElement {
         let rows = layout.rows.clone();
         let viewport = self.viewport.clone();
         let document = self.document;
-        let gutter = layout.gutter;
-        let change_lane = self.change_lane;
+        let gutter = layout.lanes.width;
+        let lanes = layout.lanes.clone();
         let top = layout.top;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
@@ -2358,7 +2357,8 @@ impl Element for EditorElement {
             let Some(row) = rows.iter().min_by_key(|r| r.display.abs_diff(row)) else {
                 return;
             };
-            let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
+            let gutter_x = f32::from(event.position.x - bounds.origin.x);
+            let x = gutter_x - gutter + v.x;
             let row_top = bounds.origin.y + length(top + row.display as f32 * line_height - v.y);
             let within_row =
                 y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
@@ -2370,9 +2370,7 @@ impl Element for EditorElement {
             let change_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
-                && change_lane > 0.
-                && row.change.is_some()
-                && changes::change_hit_rect(strip, change_lane).contains(&event.position);
+                && lanes.hits(row.change.is_some()).change.contains(&gutter_x);
             let fold_target = event.button == MouseButton::Left
                 && !event.modifiers.control
                 && within_row
