@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,6 +12,97 @@ use tempest_test::{
 use super::virtual_tree::{Key, Node, VirtualTree};
 
 const MAX_DEBUG_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+
+const NODE_OUTPUT_LIMIT: usize = 32 * 1024;
+const FILE_OUTPUT_LIMIT: usize = 64 * 1024;
+const RUN_OUTPUT_LIMIT: usize = 256 * 1024;
+const TOTAL_OUTPUT_LIMIT: usize = 512 * 1024;
+const TRUNCATED: &str = "[Output truncated]";
+
+#[derive(Default)]
+struct Console {
+    text: String,
+    pending: Vec<u8>,
+    truncated: bool,
+}
+
+impl Console {
+    fn append_bytes(&mut self, bytes: &[u8], limit: usize, remaining: &mut usize) -> bool {
+        if bytes.is_empty() || self.truncated {
+            return false;
+        }
+        let before = self.text.len();
+        let capacity = limit.saturating_sub(before).min(*remaining);
+        let take = bytes.len().min(capacity + 3);
+        let input = if self.pending.is_empty() {
+            Cow::Borrowed(&bytes[..take])
+        } else {
+            let mut input = std::mem::take(&mut self.pending);
+            input.extend_from_slice(&bytes[..take]);
+            Cow::Owned(input)
+        };
+        let mut chunks = input.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            if !append_text(&mut self.text, chunk.valid(), limit, remaining) {
+                self.truncated = true;
+                break;
+            }
+            let invalid = chunk.invalid();
+            if invalid.is_empty() {
+                continue;
+            }
+            if chunks.peek().is_none()
+                && std::str::from_utf8(invalid)
+                    .unwrap_err()
+                    .error_len()
+                    .is_none()
+            {
+                self.pending.extend_from_slice(invalid);
+            } else if !append_text(&mut self.text, "�", limit, remaining) {
+                self.truncated = true;
+                break;
+            }
+        }
+        self.truncated |= take < bytes.len();
+        if self.truncated {
+            self.pending.clear();
+        }
+        self.truncated || self.text.len() != before
+    }
+
+    fn finish(&mut self, limit: usize, remaining: &mut usize) {
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            self.truncated |= !append_text(&mut self.text, "�", limit, remaining);
+        }
+    }
+
+    fn display(&self, run_truncated: bool) -> String {
+        display_console(self.text.clone(), self.truncated || run_truncated)
+    }
+}
+
+// Charge the decoded bytes. Invalid UTF-8 can expand to three bytes per replacement.
+fn append_text(text: &mut String, chunk: &str, limit: usize, remaining: &mut usize) -> bool {
+    let available = limit.saturating_sub(text.len()).min(*remaining);
+    let mut end = available.min(chunk.len());
+    while !chunk.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.push_str(&chunk[..end]);
+    *remaining -= end;
+    end == chunk.len()
+}
+
+fn display_console(mut text: String, truncated: bool) -> String {
+    if truncated {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(TRUNCATED);
+    }
+    text
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -82,8 +174,11 @@ pub struct TestRuns {
     pub rows: VirtualTree<ResultRow>,
     rows_dirty: bool,
     known_branches: BTreeSet<Key>,
-    run_output: Vec<u8>,
-    file_output: HashMap<PathBuf, Vec<u8>>,
+    run_output: Console,
+    file_output: HashMap<PathBuf, Console>,
+    remaining_output: usize,
+    run_truncated: bool,
+    output_revision: u64,
     invocation_files: Vec<PathBuf>,
     failure_owners: BTreeMap<PathBuf, BTreeMap<Vec<String>, FailureOwner>>,
     jest_all: bool,
@@ -117,6 +212,7 @@ impl TestRuns {
                 }
             }
             self.rows_dirty = true;
+            self.output_revision += 1;
         }
         listing.rows.clear();
         gutter_rows(&nodes, &mut Vec::new(), &mut listing.rows);
@@ -256,8 +352,17 @@ impl TestRuns {
         self.error = None;
         self.tree.complete = false;
         self.rows_dirty = true;
-        self.run_output.clear();
+        self.run_output = Console::default();
         self.file_output.clear();
+        self.remaining_output = TOTAL_OUTPUT_LIMIT.saturating_sub(
+            self.tree
+                .files
+                .iter()
+                .map(|file| node_output_bytes(&file.children))
+                .sum(),
+        );
+        self.run_truncated = false;
+        self.output_revision += 1;
         self.invocation_files.clear();
         self.jest_all = false;
         self.epoch
@@ -357,12 +462,68 @@ impl TestRuns {
         }
     }
 
+    pub(crate) fn output_revision(&self) -> u64 {
+        self.output_revision
+    }
+
+    fn finish_invocation_output(&mut self) {
+        self.run_output
+            .finish(RUN_OUTPUT_LIMIT, &mut self.remaining_output);
+        for file in self.invocation_files.drain(..) {
+            if let Some(console) = self.file_output.get_mut(&file) {
+                console.finish(FILE_OUTPUT_LIMIT, &mut self.remaining_output);
+            }
+        }
+    }
+
+    fn append_node_output(&mut self, file: &Path, names: &[String], text: &str) -> bool {
+        if text.is_empty() || names.is_empty() {
+            return false;
+        }
+        let node = if let Some(node) = output_node_mut(&mut self.tree, file, names) {
+            node
+        } else {
+            // The tree also accepts console records before a test has been listed or started.
+            self.tree.apply(&TestEvent::TestOutput {
+                file: file.to_owned(),
+                names: names.to_vec(),
+                stderr: false,
+                text: String::new(),
+            });
+            self.rows_dirty = true;
+            output_node_mut(&mut self.tree, file, names).expect("test output creates its node")
+        };
+        if node.output.len() > 1 {
+            return false;
+        }
+        if node.output.is_empty() {
+            node.output.push(String::new());
+        }
+        let before = node.output[0].len();
+        let available = self.remaining_output;
+        let truncated = !append_text(
+            &mut node.output[0],
+            text,
+            NODE_OUTPUT_LIMIT,
+            &mut self.remaining_output,
+        );
+        if truncated {
+            if text.len() > available && available < NODE_OUTPUT_LIMIT.saturating_sub(before) {
+                self.run_truncated = true;
+            }
+            // The second slot marks truncation without storing a copy of the notice.
+            node.output.push(String::new());
+        }
+        truncated || before != node.output[0].len()
+    }
+
     pub fn apply(&mut self, epoch: u64, event: &TestEvent) -> bool {
         if !self.accepts(epoch) {
             return false;
         }
-        match event {
+        let output_changed = match event {
             TestEvent::InvocationStarted { files } => {
+                self.finish_invocation_output();
                 self.invocation_files.clone_from(files);
                 self.jest_all |= files.is_empty()
                     && self
@@ -370,29 +531,53 @@ impl TestRuns {
                         .as_ref()
                         .is_some_and(|run| run.scope == Scope::All);
                 for file in files {
-                    self.file_output.insert(file.clone(), Vec::new());
+                    if let Some(previous) =
+                        self.file_output.insert(file.clone(), Console::default())
+                    {
+                        self.remaining_output += previous.text.len();
+                    }
                 }
+                true
             }
-            TestEvent::InvocationEnded => self.invocation_files.clear(),
+            TestEvent::InvocationEnded => {
+                self.finish_invocation_output();
+                true
+            }
             TestEvent::Output { bytes, .. } => {
-                self.run_output.extend_from_slice(bytes);
+                let mut changed = self.run_output.append_bytes(
+                    bytes,
+                    RUN_OUTPUT_LIMIT,
+                    &mut self.remaining_output,
+                );
                 for file in &self.invocation_files {
-                    self.file_output
+                    changed |= self
+                        .file_output
                         .get_mut(file)
                         .expect("started invocation")
-                        .extend_from_slice(bytes);
+                        .append_bytes(bytes, FILE_OUTPUT_LIMIT, &mut self.remaining_output);
                 }
+                changed
             }
-            TestEvent::Coverage(_) => {}
+            TestEvent::TestOutput {
+                file, names, text, ..
+            } => self.append_node_output(file, names, text),
+            TestEvent::Coverage(_) => false,
             _ => {
+                if let TestEvent::Started { file, names } = event
+                    && let Some(node) = output_node_mut(&mut self.tree, file, names)
+                {
+                    self.remaining_output += node.output.first().map_or(0, String::len);
+                }
                 self.tree.apply(event);
                 self.rows_dirty = true;
+                true
             }
-        }
+        };
         if matches!(event, TestEvent::Completed { .. }) {
             self.running = false;
-            self.invocation_files.clear();
+            self.finish_invocation_output();
         }
+        self.output_revision += u64::from(output_changed);
         true
     }
 
@@ -541,7 +726,7 @@ impl TestRuns {
         if row.kind == RowKind::Root {
             return OutputView {
                 failures: Vec::new(),
-                console: String::from_utf8_lossy(&self.run_output).into_owned(),
+                console: self.run_output.display(self.run_truncated),
             };
         }
         let Some((&index, chain)) = row.indices.split_first() else {
@@ -558,7 +743,7 @@ impl TestRuns {
                         location: None,
                     })
                     .collect(),
-                console: String::from_utf8_lossy(&self.run_output).into_owned(),
+                console: self.run_output.display(self.run_truncated),
             };
         }
         let mut children = &file.children;
@@ -571,18 +756,50 @@ impl TestRuns {
         let Some(node) = node else {
             return OutputView::default();
         };
-        let console = if let Some(bytes) = self.file_output.get(&file.path) {
-            String::from_utf8_lossy(bytes).into_owned()
+        let console = if let Some(console) = self.file_output.get(&file.path) {
+            console.display(false)
         } else if self.jest_all {
-            String::from_utf8_lossy(&self.run_output).into_owned()
+            self.run_output.display(self.run_truncated)
         } else {
-            node.output.concat()
+            display_console(
+                node.output.first().cloned().unwrap_or_default(),
+                node.output.len() > 1,
+            )
         };
         OutputView {
             failures: node.failures.clone(),
             console,
         }
     }
+}
+
+fn node_output_bytes(nodes: &[TreeNode]) -> usize {
+    nodes
+        .iter()
+        .map(|node| node.output.first().map_or(0, String::len) + node_output_bytes(&node.children))
+        .sum()
+}
+
+fn output_node_mut<'a>(
+    tree: &'a mut TestTree,
+    file: &Path,
+    names: &[String],
+) -> Option<&'a mut TreeNode> {
+    let mut children = &mut tree
+        .files
+        .iter_mut()
+        .find(|entry| entry.path == file)?
+        .children;
+    let (leaf, parents) = names.split_last()?;
+    for name in parents {
+        children = &mut children
+            .iter_mut()
+            .find(|node| node.kind == NodeKind::Suite && node.name == *name)?
+            .children;
+    }
+    children
+        .iter_mut()
+        .find(|node| node.kind == NodeKind::Test && node.name == *leaf)
 }
 
 fn result_children(
@@ -1085,6 +1302,143 @@ mod tests {
         ] {
             assert_eq!(state.output_for(&key).console, "é");
         }
+    }
+
+    #[test]
+    fn node_output_is_bounded_and_marks_truncation() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let key = result_key(&["math", "adds"]);
+        for _ in 0..4 {
+            state.apply(
+                epoch,
+                &TestEvent::TestOutput {
+                    file: FILE.into(),
+                    names: names(&["math", "adds"]),
+                    stderr: false,
+                    text: "é".repeat(8192),
+                },
+            );
+        }
+        state.flush_rows();
+        let output = state.output_for(&key);
+        assert!(
+            output.console.len() < 65536,
+            "retained {} bytes",
+            output.console.len()
+        );
+        assert!(output.console.ends_with("\n[Output truncated]"));
+    }
+
+    #[test]
+    fn file_and_run_output_are_bounded_and_mark_truncation() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        state.apply(
+            epoch,
+            &TestEvent::InvocationStarted {
+                files: vec![FILE.into()],
+            },
+        );
+        for _ in 0..12 {
+            state.apply(
+                epoch,
+                &TestEvent::Output {
+                    stderr: false,
+                    bytes: vec![b'x'; 65536],
+                },
+            );
+        }
+        state.apply(epoch, &TestEvent::InvocationEnded);
+        state.flush_rows();
+        for (key, bound) in [
+            (result_key(&["math", "adds"]), 131072),
+            (names(&["results"]), 524288),
+        ] {
+            let output = state.output_for(&key);
+            assert!(
+                output.console.len() < bound,
+                "retained {} bytes",
+                output.console.len()
+            );
+            assert!(output.console.ends_with("\n[Output truncated]"));
+        }
+    }
+
+    #[test]
+    fn streamed_output_decodes_split_and_invalid_utf8() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let key = names(&["results"]);
+        state.flush_rows();
+        let append = |state: &mut TestRuns, bytes: &[u8]| {
+            state.apply(
+                epoch,
+                &TestEvent::Output {
+                    stderr: false,
+                    bytes: bytes.to_vec(),
+                },
+            );
+        };
+        append(&mut state, &[0xc3]);
+        assert_eq!(state.output_for(&key).console, "");
+        append(&mut state, &[0xa9, 0xe2, 0x82, b'!']);
+        assert_eq!(state.output_for(&key).console, "é�!");
+        append(&mut state, &[0xe2, 0x82]);
+        state.apply(epoch, &TestEvent::InvocationEnded);
+        assert_eq!(state.output_for(&key).console, "é�!�");
+    }
+
+    #[test]
+    fn output_shares_a_retention_budget_across_files() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let files = (0..16)
+            .map(|i| PathBuf::from(format!("/project/{i}.test.js")))
+            .collect();
+        state.apply(epoch, &TestEvent::InvocationStarted { files });
+        state.apply(
+            epoch,
+            &TestEvent::Output {
+                stderr: false,
+                bytes: vec![b'x'; FILE_OUTPUT_LIMIT],
+            },
+        );
+        let retained = state.run_output.text.len()
+            + state
+                .file_output
+                .values()
+                .map(|console| console.text.len())
+                .sum::<usize>();
+        assert_eq!(retained, TOTAL_OUTPUT_LIMIT);
+        assert!(state.file_output.values().any(|console| console.truncated));
+    }
+
+    #[test]
+    fn rerun_reclaims_the_budget_of_the_previous_node_output() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let file = PathBuf::from(FILE);
+        let names = names(&["math", "adds"]);
+        let event = TestEvent::TestOutput {
+            file: file.clone(),
+            names: names.clone(),
+            stderr: false,
+            text: "x".repeat(NODE_OUTPUT_LIMIT),
+        };
+        state.apply(epoch, &event);
+        let rerun = begin(&mut state);
+        assert_eq!(
+            state.remaining_output,
+            TOTAL_OUTPUT_LIMIT - NODE_OUTPUT_LIMIT
+        );
+        state.apply(rerun, &TestEvent::Started { file, names });
+        assert_eq!(state.remaining_output, TOTAL_OUTPUT_LIMIT);
+        state.apply(rerun, &event);
+        assert_eq!(
+            state.remaining_output,
+            TOTAL_OUTPUT_LIMIT - NODE_OUTPUT_LIMIT
+        );
     }
 
     #[test]

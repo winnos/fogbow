@@ -1,12 +1,13 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
-use tempest_test::{Location, Status};
+use tempest_test::{Failure, Location, Status};
 
 use crate::{
     actions,
@@ -22,6 +23,107 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 
+#[derive(Default)]
+struct OutputCache {
+    revision: Option<u64>,
+    selection: Option<Key>,
+    failures: Vec<Failure>,
+    console: Option<ConsoleText>,
+}
+
+#[derive(Clone)]
+struct ConsoleText(Rc<RefCell<ConsoleLayout>>);
+
+struct ConsoleLayout {
+    text: SharedString,
+    layout: StyledText,
+    style: Option<(TextStyle, Pixels, f32)>,
+}
+
+impl ConsoleText {
+    fn new(text: String) -> Self {
+        let text: SharedString = text.into();
+        Self(Rc::new(RefCell::new(ConsoleLayout {
+            layout: StyledText::new(text.clone()),
+            text,
+            style: None,
+        })))
+    }
+}
+
+impl IntoElement for ConsoleText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+// StyledText retains its wrapped lines while the width is unchanged.
+impl Element for ConsoleText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut cached = self.0.borrow_mut();
+        let style = (
+            window.text_style(),
+            window.rem_size(),
+            window.scale_factor(),
+        );
+        if cached.style.as_ref() != Some(&style) {
+            cached.layout = StyledText::new(cached.text.clone());
+            cached.style = Some(style);
+        }
+        cached.layout.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .borrow_mut()
+            .layout
+            .prepaint(id, inspector, bounds, state, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut (),
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .borrow_mut()
+            .layout
+            .paint(id, inspector, bounds, state, prepaint, window, cx);
+    }
+}
+
 pub(crate) struct Panel {
     focus: FocusHandle,
     pub(crate) scroll: UniformListScrollHandle,
@@ -31,6 +133,7 @@ pub(crate) struct Panel {
     search_focused: bool,
     search_bounds: Cell<Option<Bounds<Pixels>>>,
     search_scroll: Cell<f32>,
+    output: RefCell<OutputCache>,
 }
 
 impl Panel {
@@ -44,6 +147,7 @@ impl Panel {
             search_focused: false,
             search_bounds: Cell::default(),
             search_scroll: Cell::default(),
+            output: RefCell::default(),
         }
     }
 }
@@ -297,10 +401,26 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let state = &self.tests.state;
-        let root = vec!["results".to_owned()];
-        let output = state.output_for(state.visible_rows().selected().unwrap_or(&root));
-        let empty =
-            output.console.is_empty() && output.failures.is_empty() && state.error.is_none();
+        let selected = state.visible_rows().selected();
+        let revision = state.output_revision();
+        let mut cached = self.tests_panel.output.borrow_mut();
+        if cached.revision != Some(revision) || cached.selection.as_ref() != selected {
+            let root = vec!["results".to_owned()];
+            let output = state.output_for(selected.unwrap_or(&root));
+            cached.revision = Some(revision);
+            cached.selection = selected.cloned();
+            cached.failures = output.failures;
+            if output.console.is_empty() {
+                cached.console = None;
+            } else if !cached
+                .console
+                .as_ref()
+                .is_some_and(|text| text.0.borrow().text.as_ref() == output.console)
+            {
+                cached.console = Some(ConsoleText::new(output.console));
+            }
+        }
+        let empty = cached.console.is_none() && cached.failures.is_empty() && state.error.is_none();
         div()
             .id("tests-output")
             .debug_selector(|| "tests-output".into())
@@ -323,9 +443,10 @@ impl Foundation {
                     .child(error.clone())
             }))
             .children(
-                output
+                cached
                     .failures
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .enumerate()
                     .map(|(index, failure)| {
                         div()
@@ -359,11 +480,11 @@ impl Foundation {
                             }))
                     }),
             )
-            .children((!output.console.is_empty()).then(|| {
+            .children(cached.console.clone().map(|console| {
                 div()
                     .debug_selector(|| "tests-console".into())
                     .font_family(a.code_family())
-                    .child(output.console)
+                    .child(console)
             }))
     }
 
