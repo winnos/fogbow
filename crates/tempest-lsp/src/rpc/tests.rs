@@ -369,3 +369,93 @@ fn null_id_error_does_not_close_the_connection_or_consume_a_request() {
         assert!(events.try_recv().is_err());
     });
 }
+
+fn deferred() -> (Router, mpsc::UnboundedReceiver<Responder>, FakeServer) {
+    let (router, _, server) = connection(None);
+    let (sender, receiver) = mpsc::unbounded_channel();
+    router.register_deferred_request_handler(
+        "workspace/hold",
+        Ok(json!({"applied":false})),
+        move |params, responder| {
+            assert_eq!(params, json!({"edit":"deferred"}));
+            sender.send(responder).unwrap();
+        },
+    );
+    (router, receiver, server)
+}
+
+async fn defer(
+    server: &mut FakeServer,
+    held: &mut mpsc::UnboundedReceiver<Responder>,
+) -> Responder {
+    server
+        .send(json!({
+            "jsonrpc":"2.0", "id":"held", "method":"workspace/hold", "params":{"edit":"deferred"}
+        }))
+        .await
+        .unwrap();
+    held.recv().await.unwrap()
+}
+
+async fn barrier(router: &Router, server: &mut FakeServer) {
+    router.notify("client/barrier", Value::Null).await.unwrap();
+    assert_eq!(
+        server.receive().await.unwrap().unwrap(),
+        json!({
+            "jsonrpc":"2.0","method":"client/barrier"
+        })
+    );
+}
+
+#[test]
+fn deferred_response_waits_for_explicit_reply() {
+    run(async {
+        let (router, mut held, mut server) = deferred();
+        let responder = defer(&mut server, &mut held).await;
+        barrier(&router, &mut server).await;
+        responder.respond(Ok(json!({"applied":true})));
+        assert_eq!(
+            server.receive().await.unwrap().unwrap(),
+            json!({"jsonrpc":"2.0","id":"held","result":{"applied":true}})
+        );
+        barrier(&router, &mut server).await;
+    });
+}
+
+#[test]
+fn dropping_deferred_response_replies_once() {
+    run(async {
+        let (router, mut held, mut server) = deferred();
+        let responder = defer(&mut server, &mut held).await;
+        drop(responder);
+        assert_eq!(
+            server.receive().await.unwrap().unwrap(),
+            json!({"jsonrpc":"2.0","id":"held","result":{"applied":false}})
+        );
+        barrier(&router, &mut server).await;
+    });
+}
+
+#[test]
+fn deferred_responder_after_close_sends_nothing() {
+    run(async {
+        let (router, mut held, mut server) = deferred();
+        let responder = defer(&mut server, &mut held).await;
+        let dropped = defer(&mut server, &mut held).await;
+        router.close();
+        responder.respond(Ok(json!({"applied":true})));
+        drop(dropped);
+        assert_eq!(server.receive().await.unwrap(), None);
+    });
+}
+
+#[test]
+fn deferred_registration_leaves_unknown_requests_unhandled() {
+    run(async {
+        let (_router, _held, server) = deferred();
+        server.run(vec![
+            Step::Send(json!({"jsonrpc":"2.0","id":9,"method":"workspace/unregistered"})),
+            Step::Expect(json!({"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"Method not found"}})),
+        ]).await.unwrap();
+    });
+}

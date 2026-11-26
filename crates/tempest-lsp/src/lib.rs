@@ -13,5 +13,12 @@ pub mod rpc;
 pub mod signature;
 pub mod symbols;
 pub mod sync;
+
+pub mod code_action;
+pub mod command;
+pub mod file_ops;
+pub mod rename;
+pub mod workspace_edit;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

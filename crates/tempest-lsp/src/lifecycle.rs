@@ -45,7 +45,7 @@ pub enum State {
     NotFound(String),
     Stopped(String),
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Event {
     Diagnostics(crate::diagnostics::Batch),
     Progress(crate::progress::Progress),
@@ -61,6 +61,18 @@ pub enum Event {
         server: ServerId,
         method: String,
         params: Value,
+    },
+    ApplyEdit {
+        server: ServerId,
+        label: Option<String>,
+        edit: crate::workspace_edit::WorkspaceEdit,
+        responder: rpc::Responder,
+    },
+    RenameRequest {
+        server: ServerId,
+        uri: String,
+        position: crate::sync::Position,
+        responder: rpc::Responder,
     },
 }
 pub struct Options {
@@ -409,6 +421,7 @@ async fn supervise(
         let (router, mut incoming) = Router::start(stdout, stdin, options.trace.clone());
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
+        register_refactor_requests(&router, id, &events);
         let trace = options.trace.clone();
         let transport = Transport {
             router: router.clone(),
@@ -563,3 +576,76 @@ pub(crate) fn notification_event(server: ServerId, method: String, params: Value
 
 #[cfg(test)]
 mod tests;
+
+fn register_refactor_requests(
+    router: &Router,
+    server: ServerId,
+    events: &mpsc::UnboundedSender<Event>,
+) {
+    #[derive(serde::Deserialize)]
+    struct ApplyEditParams {
+        label: Option<String>,
+        edit: Value,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RenameParams {
+        text_document: TextDocument,
+        position: crate::sync::Position,
+    }
+    #[derive(serde::Deserialize)]
+    struct TextDocument {
+        uri: String,
+    }
+    let invalid = |message| {
+        Err(rpc::ResponseError {
+            code: -32602,
+            message,
+            data: None,
+        })
+    };
+
+    let apply_events = events.clone();
+    router.register_deferred_request_handler(
+        "workspace/applyEdit",
+        Ok(json!({"applied":false,"failureReason":"cancelled"})),
+        move |params, responder| {
+            let params: ApplyEditParams = match serde_json::from_value(params) {
+                Ok(params) => params,
+                Err(error) => return responder.respond(invalid(error.to_string())),
+            };
+            match crate::workspace_edit::parse(&params.edit) {
+                Ok(edit) => {
+                    let _ = apply_events.send(Event::ApplyEdit {
+                        server,
+                        label: params.label,
+                        edit,
+                        responder,
+                    });
+                }
+                Err(error) => responder.respond(invalid(error.to_string())),
+            }
+        },
+    );
+
+    let rename_events = events.clone();
+    router.register_deferred_request_handler(
+        "_typescript.rename",
+        Err(rpc::ResponseError {
+            code: -32800,
+            message: "cancelled".into(),
+            data: None,
+        }),
+        move |params, responder| match serde_json::from_value::<RenameParams>(params) {
+            Ok(params) => {
+                let _ = rename_events.send(Event::RenameRequest {
+                    server,
+                    uri: params.text_document.uri,
+                    position: params.position,
+                    responder,
+                });
+            }
+            Err(error) => responder.respond(invalid(error.to_string())),
+        },
+    );
+}
