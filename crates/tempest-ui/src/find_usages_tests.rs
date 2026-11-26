@@ -221,6 +221,69 @@ fn location(path: &Path, line: usize, character: usize) -> Value {
 }
 
 #[gpui::test]
+fn visual_review_usage_groups_show_disclosure_glyphs_in_both_states(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, true);
+    let origin = work.fixture.root.join("origin.ts");
+    let read = work.write("read.ts", "void count;\n");
+    let import = work.write("import.ts", "import { count } from './origin';\n");
+    let other = work.write("other.ts", "count");
+    std::fs::write(&other, [0xff]).unwrap();
+    work.answer(json!([
+        location(&read, 0, 5),
+        location(&origin, 1, 0),
+        location(&import, 0, 9),
+        location(&other, 0, 0),
+    ]));
+    work.keys("alt-f7");
+    work.done();
+    work.keys("cmd--");
+
+    for (kind, collapsed, expanded) in [
+        (
+            GroupKind::Read,
+            "find-chevron-collapsed-0",
+            "find-chevron-expanded-0",
+        ),
+        (
+            GroupKind::Write,
+            "find-chevron-collapsed-1",
+            "find-chevron-expanded-1",
+        ),
+        (
+            GroupKind::Import,
+            "find-chevron-collapsed-2",
+            "find-chevron-expanded-2",
+        ),
+        (
+            GroupKind::Other,
+            "find-chevron-collapsed-3",
+            "find-chevron-expanded-3",
+        ),
+    ] {
+        work.read(|view| {
+            assert_eq!(
+                view.find_window
+                    .window
+                    .active()
+                    .unwrap()
+                    .tree
+                    .group_count(kind),
+                1
+            );
+        });
+        let icon = work
+            .visual
+            .debug_bounds(collapsed)
+            .unwrap_or_else(|| panic!("missing collapsed {kind:?} chevron"));
+        work.visual
+            .simulate_click(icon.center(), gpui::Modifiers::default());
+        work.visual.run_until_parked();
+        assert_eq!(work.visual.debug_bounds(expanded), Some(icon));
+        work.keys("cmd--");
+    }
+}
+
+#[gpui::test]
 fn alt_f7_groups_all_places_and_jumps_with_enter_and_f4(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, true);
     let origin = work.fixture.root.join("origin.ts");

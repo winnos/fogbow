@@ -2273,22 +2273,14 @@ fn chevron(
     let s = &a.scales;
     div()
         .id(("find-chevron", index))
-        .size(length(s.metric.tree_chevron_box))
+        .w(length(s.metric.tree_chevron_box))
+        .h(length(s.metric.tree_row_height))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_color(color(a.theme.color.text_muted))
-        .child(
-            svg()
-                .path(if expanded {
-                    "icons/chevron-down.svg"
-                } else {
-                    "icons/chevron-right.svg"
-                })
-                .size(length(s.metric.icon_sm)),
-        )
+        .child(chevron_glyph(index, expanded, a))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.focus_find_window(Focus::Tree, window, cx);
             this.select_find_row(index, cx);
@@ -2299,6 +2291,19 @@ fn chevron(
             cx.stop_propagation();
             cx.notify();
         }))
+}
+
+fn chevron_glyph(index: usize, expanded: bool, a: &ThemeAdapter) -> Svg {
+    let (path, state) = if expanded {
+        ("icons/chevron-down.svg", "expanded")
+    } else {
+        ("icons/chevron-right.svg", "collapsed")
+    };
+    svg()
+        .path(path)
+        .size(length(a.scales.metric.icon_sm))
+        .text_color(color(a.theme.color.text_muted))
+        .debug_selector(move || format!("find-chevron-{state}-{index}"))
 }
 
 pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {

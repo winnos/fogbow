@@ -19,6 +19,48 @@ use std::{
 #[path = "find_replace_tests.rs"]
 mod find_replace;
 
+#[test]
+fn visual_review_disclosure_glyph_uses_the_tree_ink_in_both_themes() {
+    use gpui::Styled as _;
+
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let a = ThemeAdapter::new(appearance);
+        for expanded in [true, false] {
+            assert_eq!(
+                super::chevron_glyph(0, expanded, &a).style().text.color,
+                Some(crate::theme_adapter::color(a.theme.color.text_muted))
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn visual_review_find_files_show_disclosure_glyphs_but_occurrences_do_not(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    let expanded = work.visual.debug_bounds("find-chevron-expanded-0").unwrap();
+    let icon_size = ThemeAdapter::new(Appearance::Dark).scales.metric.icon_sm;
+    assert_eq!(expanded.size, size(length(icon_size), length(icon_size)));
+    assert!(work.visual.debug_bounds("find-result-1").is_some());
+    assert!(
+        work.visual
+            .debug_bounds("find-chevron-expanded-1")
+            .is_none()
+    );
+    assert!(
+        work.visual
+            .debug_bounds("find-chevron-collapsed-1")
+            .is_none()
+    );
+
+    work.click("find-chevron-expanded-0");
+    assert_eq!(
+        work.visual.debug_bounds("find-chevron-collapsed-0"),
+        Some(expanded)
+    );
+    assert!(work.visual.debug_bounds("find-result-1").is_none());
+}
+
 #[gpui::test]
 fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle\nneedle\nneedle\n")]);
