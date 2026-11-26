@@ -239,6 +239,7 @@
     "commit.list.width": 320,
     "commit.message.min-height": 72,
     "commit.checkbox.size": 14,
-    "commit.preview.min-width": 360
+    "commit.preview.min-width": 360,
+    "gutter.breakpoint-size": 10
   }
 }

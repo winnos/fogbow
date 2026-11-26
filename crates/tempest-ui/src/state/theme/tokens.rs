@@ -99,6 +99,9 @@ tokens!(Colors {
     diff_filler_background: Color => "diff.filler-background",
     merge_conflict_background: Color => "merge.conflict-background",
     merge_resolved_background: Color => "merge.resolved-background",
+    breakpoint_enabled: Color => "breakpoint.enabled",
+    breakpoint_unverified: Color => "breakpoint.unverified",
+    breakpoint_disabled: Color => "breakpoint.disabled",
 });
 
 tokens!(Syntax {
@@ -330,6 +333,7 @@ tokens!(Metric {
     commit_message_min_height: f32 => "commit.message.min-height",
     commit_checkbox_size: f32 => "commit.checkbox.size",
     commit_preview_min_width: f32 => "commit.preview.min-width",
+    gutter_breakpoint_size: f32 => "gutter.breakpoint-size",
 
 });
 

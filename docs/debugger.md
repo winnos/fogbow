@@ -131,3 +131,13 @@ cargo test -p tempest-dap --test dap real
 Browser debugging, inline values, exception-breakpoint UI, terminal auto-attach
 and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
+
+Click in the line-number gutter to add or remove a line breakpoint, or press
+⌘F8 to toggle it at the primary caret. Option-click a breakpoint to disable
+or re-enable it. A disabled breakpoint appears muted and stays on its line.
+On changed lines, the right side of the number column opens the Git hunk.
+Use the left side of the gutter or ⌘F8 to toggle a breakpoint there.
+
+Breakpoints on folded lines reappear when you unfold the code. They stay in
+memory when you close and reopen a file within the project. Reloading a file
+keeps its existing breakpoint row numbers within the new file length.

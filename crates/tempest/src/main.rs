@@ -3,6 +3,8 @@ mod menus;
 mod perf_driver;
 mod scene_driver;
 
+mod debug_fixture;
+
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
 use tempest_ui::{assets::Assets, project_switch, theme_adapter};

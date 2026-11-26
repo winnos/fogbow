@@ -1,0 +1,16 @@
+use std::{fs, io, path::PathBuf};
+use tempest_ui::state::scenes::DebugScene;
+
+pub(crate) fn build(kind: DebugScene) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("debugger-sample");
+    fs::create_dir(&root)?;
+    let (name, source) = match kind {
+        DebugScene::GutterBreakpoints => (
+            "server.js",
+            "function configure() {\n  const retries = 3;\n  return { retries };\n}\n\nconst configuration = configure();\nconsole.log(configuration);\n",
+        ),
+    };
+    fs::write(root.join(name), source)?;
+    Ok((temporary, root.canonicalize()?))
+}

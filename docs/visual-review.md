@@ -1018,3 +1018,24 @@ Approve, Fix or pending-user.
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
 | Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |
+
+## M5 Debug and Test UI review — 2026-11-26
+
+### M5 scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `gutter-breakpoints` | pending-manager | pending-manager | An enabled disc shares the folded function header with a warning dot, a Git change bar and a chevron. The lower line shows a muted disc. |
+
+### M5 bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Breakpoint gutter | Check contrast on the editor and current line. The discs sit within the number column and leave the warning dot, change bar and fold strip visible. | pending-manager |
+
+### M5 live input checklist
+
+| Live input or observation | User result |
+|---|---|
+| Click a number, Option-click the disc, and press ⌘F8 at the primary caret. On a Git-changed row, check the left side toggles the breakpoint and the right side opens the hunk. | pending-user |
+| Compose “tiếng” with Telex and click a gutter row. Check the mark commits once and the breakpoint lands on the row under the pointer. | pending-user |

@@ -128,6 +128,8 @@ pub struct ActionContext {
     pub git_busy: bool,
     pub clone_dialog_text: bool,
     pub commit_focus: bool,
+    pub can_toggle_breakpoint: bool,
+    pub breakpoint_at_caret: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -422,4 +424,12 @@ fn git_busy(c: &ActionContext) -> bool {
 
 fn commit_focus(c: &ActionContext) -> bool {
     c.commit_focus
+}
+
+fn breakpoint_toggle(c: &ActionContext) -> bool {
+    c.can_toggle_breakpoint && !c.dock_focused
+}
+
+fn breakpoint_enabled(c: &ActionContext) -> bool {
+    breakpoint_toggle(c) && c.breakpoint_at_caret
 }

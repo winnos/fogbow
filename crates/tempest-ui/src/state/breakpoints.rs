@@ -111,6 +111,21 @@ impl Breakpoints {
             .iter()
             .map(|(path, lines)| (path.as_path(), lines))
     }
+
+    pub(crate) fn rekey(&mut self, old: &Path, new: &Path) {
+        let moved: Vec<_> = self
+            .by_path
+            .keys()
+            .filter_map(|path| {
+                let target = super::file_ops::renamed_path(path, old, new)?;
+                Some((path.clone(), target))
+            })
+            .collect();
+        for (path, target) in moved {
+            let lines = self.adopt(&path);
+            self.park(target, lines);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

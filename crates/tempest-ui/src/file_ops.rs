@@ -622,7 +622,7 @@ impl Foundation {
                         (id, result)
                     })
                     .collect::<Vec<_>>();
-                Ok((aliases, reopened))
+                Ok((aliases, reopened, canonical_old, canonical_new))
             }
             .await;
             (locked, new, result)
@@ -633,7 +633,8 @@ impl Foundation {
                 this.file_operation = false;
                 this.restore_locked_files(locked);
                 match result {
-                    Ok((aliases, reopened)) => {
+                    Ok((aliases, reopened, old, target)) => {
+                        this.documents.breakpoints.rekey(&old, &target);
                         this.finish_rename(aliases, reopened, cx);
                         this.refresh_file_parent(&new, Some((new.clone(), false)), cx);
                         this.release_rename_destination(cx);

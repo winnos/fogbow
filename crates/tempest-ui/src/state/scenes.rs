@@ -72,6 +72,7 @@ pub enum Step {
     RunDevServer,
     Services,
     Git(GitScene),
+    Debug(DebugScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -107,6 +108,11 @@ pub enum GitScene {
     CommitWindow,
     CommitComposing,
     CommitAmend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugScene {
+    GutterBreakpoints,
 }
 
 #[derive(Debug)]
@@ -1174,6 +1180,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
     },
+    Scene {
+        name: "gutter-breakpoints",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1371,5 +1383,12 @@ mod tests {
                 &[Step::ShowShell, Step::Git(kind)]
             );
         }
+    }
+    #[test]
+    fn the_gutter_breakpoints_scene_is_registered() {
+        assert_eq!(
+            find("gutter-breakpoints").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)]
+        );
     }
 }

@@ -646,3 +646,45 @@ fn git_tokens_match_the_approved_delta() {
         }
     }
 }
+
+#[test]
+fn debug_and_test_tokens_match_the_approved_delta() {
+    assert_eq!(Scales::load().unwrap().metric.gutter_breakpoint_size, 10.);
+    for (appearance, enabled, unverified, disabled) in [
+        (Appearance::Dark, "#FA6378", "#FF8C98", "#8790A3"),
+        (Appearance::Light, "#B82538", "#BD2F43", "#5D6578"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        for (name, ink, hex) in [
+            (
+                "breakpoint.enabled",
+                theme.color.breakpoint_enabled,
+                enabled,
+            ),
+            (
+                "breakpoint.unverified",
+                theme.color.breakpoint_unverified,
+                unverified,
+            ),
+            (
+                "breakpoint.disabled",
+                theme.color.breakpoint_disabled,
+                disabled,
+            ),
+        ] {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for background in ["surface.editor", "editor.current-line"] {
+                assert!(
+                    pairs.iter().any(|pair| {
+                        pair.foreground == name
+                            && pair.background == background
+                            && pair.minimum == 3.
+                            && pair.ratio >= pair.minimum
+                    }),
+                    "{appearance:?}: {name} on {background}"
+                );
+            }
+        }
+    }
+}

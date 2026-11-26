@@ -599,6 +599,15 @@ impl Theme {
             add(name, ink, "surface.chrome", self.color.surface_chrome, 3.);
             add(name, ink, "fill.selected", self.color.fill_selected, 3.);
         }
+        for (name, ink) in [
+            ("breakpoint.enabled", self.color.breakpoint_enabled),
+            ("breakpoint.unverified", self.color.breakpoint_unverified),
+            ("breakpoint.disabled", self.color.breakpoint_disabled),
+        ] {
+            for background in ["surface.editor", "editor.current-line"] {
+                add(name, ink, background, color(background), 3.);
+            }
+        }
         pairs
     }
 }

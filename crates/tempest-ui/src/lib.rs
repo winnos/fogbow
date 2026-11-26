@@ -168,3 +168,7 @@ mod clone_dialog_tests;
 mod commit_panel;
 #[cfg(test)]
 mod commit_panel_tests;
+
+#[cfg(test)]
+mod breakpoint_gutter_tests;
+mod debug_scenes;

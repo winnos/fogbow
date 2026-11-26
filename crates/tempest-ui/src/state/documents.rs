@@ -124,6 +124,9 @@ impl Document {
     pub(crate) fn is_diff(&self) -> bool {
         matches!(self.view, Some(super::git_view::GitView::Diff(_)))
     }
+    pub(crate) fn supports_breakpoints(&self) -> bool {
+        self.key().is_some() && self.buffer.is_some() && !self.is_diff()
+    }
     pub(crate) fn diff(&self) -> Option<&super::git_view::DiffTab> {
         match &self.view {
             Some(super::git_view::GitView::Diff(tab)) => Some(tab),
@@ -354,6 +357,7 @@ pub struct Documents {
     next: DocumentId,
     activation: u64,
     pub recent: super::recent::Recent,
+    pub(crate) breakpoints: super::breakpoints::Breakpoints,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -388,7 +392,13 @@ impl Documents {
         }
         if let Some(id) = remove {
             self.prepare_document(id);
-            self.tabs.retain(|doc| doc.id != id);
+            if let Some(index) = self.index_of(id) {
+                let doc = self.tabs.remove(index);
+                if let Some(key) = doc.key().filter(|_| doc.supports_breakpoints()) {
+                    self.breakpoints
+                        .park(key.path().to_owned(), doc.breakpoints);
+                }
+            }
             debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         }
         self.active = active;
@@ -507,6 +517,8 @@ impl Documents {
                 doc.valid_utf8 = opened.disk.read_only_reason().is_none();
                 doc.file = Some(opened.disk);
                 doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
+                doc.breakpoints = self.breakpoints.adopt(&doc.path);
+                doc.breakpoints.clamp(opened.buffer.line_count());
                 doc.buffer = Some(opened.buffer);
                 self.recent
                     .record(doc.canonical.as_ref().unwrap().clone(), doc.last_activation);

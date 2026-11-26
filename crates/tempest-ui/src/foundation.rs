@@ -1619,6 +1619,8 @@ impl Foundation {
             crate::state::find::line_action_context(&mut context, self.text_target());
         }
         context.commit_focus = self.commit_stage_context();
+        context.can_toggle_breakpoint = self.can_toggle_breakpoint();
+        context.breakpoint_at_caret = self.breakpoint_at_caret();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2139,6 +2141,30 @@ impl Render for Foundation {
                             this.hide_tool_window(window, cx)
                         }),
                     )
+                },
+            )
+            .when(
+                ActionId::ToggleLineBreakpoint
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::ToggleLineBreakpoint, window, cx| {
+                            this.toggle_caret_breakpoint(false, window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::ToggleBreakpointEnabled
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::ToggleBreakpointEnabled, window, cx| {
+                            this.toggle_caret_breakpoint(true, window, cx);
+                        },
+                    ))
                 },
             )
             .when(measuring, |el| {

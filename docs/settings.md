@@ -357,6 +357,8 @@ expanded when recent projects are available.
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
 | `Commit` | Commit | `cmd-k` | Built |
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
+| `ToggleLineBreakpoint` | Toggle Line Breakpoint | `cmd-f8` | Built |
+| `ToggleBreakpointEnabled` | Toggle Breakpoint Enabled | `Unbound` | Built |
 
 <!-- /actions -->
 
@@ -395,3 +397,9 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+## Debugger and test bindings
+
+Click the line-number gutter to toggle a breakpoint on that line. Press ⌘F8
+to toggle one at the primary caret. Option-click to disable or re-enable it, or
+run Toggle Breakpoint Enabled from the command palette.

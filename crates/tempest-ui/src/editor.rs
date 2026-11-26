@@ -1,4 +1,5 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+mod breakpoints;
 pub(crate) mod changes;
 mod diagnostics;
 
@@ -8,6 +9,7 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
+        breakpoints::{BreakpointLook, breakpoint_look},
         diagnostics::{Diagnostics, Severity, hidden_severity},
         documents::{Document, DocumentId},
         editor::{GutterLanes, GutterMetrics, Viewport, visible_lines},
@@ -238,6 +240,7 @@ struct DisplayRow {
     hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
+    breakpoint: Option<BreakpointLook>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -1500,7 +1503,7 @@ impl Element for EditorElement {
         let doc = owner.documents.get(self.document);
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
         let gutter = lanes.width;
-        let map = owner.documents.get(self.document).map(|doc| {
+        let map = doc.map(|doc| {
             owner.display_map_for(
                 doc,
                 &self.buffer,
@@ -1516,6 +1519,18 @@ impl Element for EditorElement {
         let change_markers = marker_preview
             .as_ref()
             .or_else(|| doc.map(|doc| &doc.changes));
+        let breakpoints = doc
+            .filter(|doc| doc.supports_breakpoints())
+            .map(|doc| &doc.breakpoints);
+        let breakpoint_preview = breakpoints
+            .zip(self.usages.preview.as_ref())
+            .filter(|(lines, _)| !lines.rows().is_empty())
+            .map(|(lines, record)| {
+                let mut lines = lines.clone();
+                lines.edited(std::slice::from_ref(record));
+                lines
+            });
+        let breakpoints = breakpoint_preview.as_ref().or(breakpoints);
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
@@ -1657,6 +1672,9 @@ impl Element for EditorElement {
                     header,
                     hidden_severity,
                     chevron,
+                    breakpoint: breakpoints
+                        .and_then(|lines| lines.at(index))
+                        .map(|line| breakpoint_look(line.enabled, None)),
                     change: change_markers.and_then(|markers| {
                         let mut change = changes::row_change(
                             markers,
@@ -2170,8 +2188,24 @@ impl Element for EditorElement {
                     }
                     let number_right =
                         text_left - length(layout.lanes.width - layout.lanes.numbers.end);
+                    let number_bounds = Bounds::new(
+                        point(origin.x + length(layout.lanes.numbers.start), y),
+                        size(
+                            length(layout.lanes.numbers.end - layout.lanes.numbers.start),
+                            length(layout.line_height),
+                        ),
+                    );
                     #[cfg(test)]
                     crate::git_gutter_tests::observe_number(row.index, number_right);
+                    #[cfg(test)]
+                    crate::breakpoint_gutter_tests::observe_gutter_row(
+                        row.index,
+                        number_bounds,
+                        number_right,
+                        strip,
+                        text_left,
+                        row.chevron.is_some(),
+                    );
                     row.number
                         .paint(
                             point(number_right - row.number.width(), y),
@@ -2182,6 +2216,24 @@ impl Element for EditorElement {
                             cx,
                         )
                         .expect("gutter paint");
+                    if let Some(look) = row.breakpoint {
+                        let current = !multi_line
+                            && v.visible.contains(&layout.caret_display)
+                            && row.display == layout.caret_display;
+                        let background = color(if current {
+                            c.editor_current_line
+                        } else {
+                            c.surface_editor
+                        });
+                        breakpoints::paint_breakpoint(
+                            look,
+                            number_bounds,
+                            background,
+                            a,
+                            window,
+                            row.index,
+                        );
+                    }
                     if let Some(chevron) = row.chevron {
                         chevron.paint(
                             strip,
@@ -2380,6 +2432,13 @@ impl Element for EditorElement {
                             .placeholder
                             .contains(&point(length(x), event.position.y - row_top))
                     }));
+            let breakpoint_target = event.button == MouseButton::Left
+                && (event.modifiers == Modifiers::default() || event.modifiers == Modifiers::alt())
+                && within_row
+                && lanes
+                    .hits(!event.modifiers.alt && row.change.is_some())
+                    .breakpoint
+                    .contains(&gutter_x);
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
@@ -2400,6 +2459,19 @@ impl Element for EditorElement {
                     this.flush_pending_command(cx);
                     this.commit_composition();
                     this.fold_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if breakpoint_target && this.can_toggle_breakpoint() {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    this.breakpoint_press_at(
+                        event.position,
+                        bounds,
+                        event.modifiers.alt,
+                        window,
+                        cx,
+                    );
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }

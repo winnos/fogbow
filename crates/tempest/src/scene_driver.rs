@@ -54,6 +54,19 @@ pub fn start(
             Step::Git(kind) => Some(*kind),
             _ => None,
         });
+        let debug_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Debug(kind) => Some(*kind),
+            _ => None,
+        });
+        let debug_fixture = if let Some(kind) = debug_scene {
+            Some(executor.spawn(async move { crate::debug_fixture::build(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: debug fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut debug_ready_frame = None;
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -284,9 +297,31 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let debug_ready = debug_scene.zip(debug_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.debug_scene_ready(kind) {
+                        view.arrange_debug_scene(kind, root, window, cx);
+                    }
+                    view.debug_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    debug_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *debug_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
+            let arranged = arranged && debug_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -413,6 +448,7 @@ fn arrange(
             Step::ShowSpecimen => view.show_specimen(cx),
             Step::Fold(_) => {}
             Step::Git(_) => {}
+            Step::Debug(_) => {}
         }
     }
 }

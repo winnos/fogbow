@@ -1,0 +1,234 @@
+use super::{changes, shape};
+use crate::{
+    foundation::Foundation,
+    state::{
+        breakpoints::{BreakpointLook, Lines},
+        documents::Document,
+    },
+    theme_adapter::{ThemeAdapter, color, length, no_fill},
+};
+use gpui::{BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size};
+use std::path::PathBuf;
+
+pub(super) fn paint_breakpoint(
+    look: BreakpointLook,
+    row_bounds: Bounds<Pixels>,
+    background: Hsla,
+    a: &ThemeAdapter,
+    window: &mut Window,
+    row: usize,
+) {
+    // The number remains laid out under the disc, including on multi-digit rows.
+    window.paint_quad(fill(row_bounds, background));
+    let diameter = length(a.scales.metric.gutter_breakpoint_size)
+        .min(row_bounds.size.width)
+        .min(row_bounds.size.height);
+    let radius = diameter / 2.;
+    let disc = Bounds::new(
+        row_bounds.center() - point(radius, radius),
+        size(diameter, diameter),
+    );
+    let colors = &a.theme.color;
+    let (fill, border_width, border) = match look {
+        BreakpointLook::Solid => (
+            color(colors.breakpoint_enabled),
+            length(a.scales.space.step_0),
+            no_fill(),
+        ),
+        BreakpointLook::Ring => (
+            no_fill(),
+            length(a.scales.border.indicator),
+            color(colors.breakpoint_unverified),
+        ),
+        BreakpointLook::Muted => (
+            color(colors.breakpoint_disabled),
+            length(a.scales.space.step_0),
+            no_fill(),
+        ),
+    };
+    window.paint_quad(quad(
+        disc,
+        radius,
+        fill,
+        border_width,
+        border,
+        BorderStyle::Solid,
+    ));
+    #[cfg(test)]
+    crate::breakpoint_gutter_tests::observe_breakpoint(row, look, disc);
+    #[cfg(not(test))]
+    let _ = row;
+}
+
+impl Foundation {
+    pub(crate) fn can_toggle_breakpoint(&self) -> bool {
+        self.documents
+            .active()
+            .is_some_and(Document::supports_breakpoints)
+    }
+
+    pub(crate) fn breakpoint_at_caret(&self) -> bool {
+        let Some(row) = self.breakpoint_caret_row() else {
+            return false;
+        };
+        self.documents
+            .active()
+            .is_some_and(|doc| doc.breakpoints.at(row).is_some())
+    }
+
+    fn breakpoint_caret_row(&self) -> Option<usize> {
+        let doc = self
+            .documents
+            .active()
+            .filter(|doc| doc.supports_breakpoints())?;
+        let buffer = doc.buffer.as_ref()?;
+        Some(buffer.byte_to_line(doc.selections.selections[0].head))
+    }
+
+    pub(crate) fn toggle_breakpoint_at(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(lines) = self.line_breakpoints_mut(row) {
+            lines.toggle(row);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_breakpoint_enabled_at(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(lines) = self.line_breakpoints_mut(row) {
+            lines.toggle_enabled(row);
+            cx.notify();
+        }
+    }
+
+    fn line_breakpoints_mut(&mut self, row: usize) -> Option<&mut Lines> {
+        let id = self.documents.active?;
+        let doc = self
+            .documents
+            .get_mut(id)
+            .filter(|doc| doc.supports_breakpoints())?;
+        (row < doc.buffer.as_ref()?.line_count()).then_some(&mut doc.breakpoints)
+    }
+
+    pub(crate) fn toggle_caret_breakpoint(
+        &mut self,
+        enabled_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        if let Some(row) = self.breakpoint_caret_row() {
+            self.toggle_breakpoint_for_press(row, enabled_only, cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn toggle_breakpoint_for_press(
+        &mut self,
+        row: usize,
+        enabled_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled_only {
+            self.toggle_breakpoint_enabled_at(row, cx);
+        } else {
+            self.toggle_breakpoint_at(row, cx);
+        }
+    }
+
+    pub(super) fn breakpoint_press_at(
+        &mut self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        enabled_only: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.drag = None;
+        self.input.drag_additive = false;
+        if let Some(row) = self.breakpoint_row_at(press, bounds, enabled_only, window, cx) {
+            self.toggle_breakpoint_for_press(row, enabled_only, cx);
+        }
+    }
+
+    fn breakpoint_row_at(
+        &self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        enabled_only: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<usize> {
+        let doc = self
+            .documents
+            .active()
+            .filter(|doc| doc.supports_breakpoints())?;
+        let buffer = doc.buffer.as_ref()?;
+        let map = self.visible_display_map(None)?;
+        let a = cx.global::<ThemeAdapter>();
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let mut viewport = doc.viewport.borrow_mut();
+        viewport.sync_segments(
+            (doc.version, self.input.composition_generation),
+            doc.indentation(&self.settings).tab_width,
+        );
+        self.settle_input_viewport(
+            buffer,
+            &doc.selections,
+            None,
+            &map,
+            &mut viewport,
+            cell,
+            a,
+            window,
+        );
+        let line = a.scales.typography.code_md.line;
+        let y = f32::from(press.y - bounds.origin.y) - a.scales.space.step_1 + viewport.y;
+        if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
+            return None;
+        }
+        let display = (y / line).floor() as usize;
+        let row = map.to_buffer(display);
+        let has_change = !enabled_only
+            && changes::row_change(
+                &doc.changes,
+                row,
+                map.header(row).map(|_| map.to_buffer(display + 1)),
+            )
+            .is_some();
+        let x = f32::from(press.x - bounds.origin.x);
+        lanes
+            .hits(has_change)
+            .breakpoint
+            .contains(&x)
+            .then_some(row)
+    }
+
+    /// Enabled, one-based rows for the current project's open and closed sources.
+    pub fn breakpoint_sources(&self) -> Vec<(PathBuf, Vec<u32>)> {
+        let Some(root) = self
+            .canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())
+        else {
+            return Vec::new();
+        };
+        let open = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.supports_breakpoints())
+            .filter_map(|doc| Some((doc.key()?.path(), &doc.breakpoints)));
+        let mut sources: Vec<_> = open
+            .chain(self.documents.breakpoints.parked())
+            .filter(|(path, _)| path.starts_with(root))
+            .filter_map(|(path, lines)| {
+                let rows = lines.enabled_lines();
+                (!rows.is_empty()).then(|| (path.to_owned(), rows))
+            })
+            .collect();
+        sources.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        sources
+    }
+}

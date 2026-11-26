@@ -168,6 +168,8 @@ macro_rules! action_table {
             CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
             Commit, "Commit", "Commit", None, key("k", CMD), 4, Some(git_repo), true;
             StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
+            ToggleLineBreakpoint, "ToggleLineBreakpoint", "Toggle Line Breakpoint", None, key("f8", CMD), 5, Some(breakpoint_toggle), true;
+            ToggleBreakpointEnabled, "ToggleBreakpointEnabled", "Toggle Breakpoint Enabled", None, None, 5, Some(breakpoint_enabled), true;
         }
     };
 }

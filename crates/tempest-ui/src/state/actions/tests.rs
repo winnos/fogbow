@@ -772,6 +772,24 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([StageSelection]).collect(),
         ),
+        (
+            ActionContext {
+                can_toggle_breakpoint: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ToggleLineBreakpoint]).collect(),
+        ),
+        (
+            ActionContext {
+                can_toggle_breakpoint: true,
+                breakpoint_at_caret: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ToggleLineBreakpoint, ToggleBreakpointEnabled])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -816,6 +834,8 @@ fn enabled_rule_table() {
             CancelGitOperation,
             Commit,
             StageSelection,
+            ToggleLineBreakpoint,
+            ToggleBreakpointEnabled,
         ]))
         .copied()
         .collect()
@@ -1065,6 +1085,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CloneRepository,
         Commit,
         StageSelection,
+        ToggleLineBreakpoint,
+        ToggleBreakpointEnabled,
     ]
     .into_iter()
     .collect();
