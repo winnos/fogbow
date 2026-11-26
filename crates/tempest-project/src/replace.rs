@@ -41,17 +41,18 @@ pub struct FileReplaceResult {
 /// Blocking. Each selected file produces a result in request order and is
 /// published independently.
 pub fn replace_in_files(request: &ReplaceRequest) -> Result<Vec<FileReplaceResult>, SearchError> {
-    replace_in_files_with_publish(request, |write| {
+    replace_in_files_with_publish(request, |write, _| {
         write.publish()?;
         Ok(true)
     })
 }
 
 /// Stage each file on the caller's thread and delegate its final rename.
-/// A false return skips publication and reports the target as stale.
+/// The publisher receives the expected destination fingerprint for revalidation
+/// at the rename site. A false return reports the target as stale.
 pub fn replace_in_files_with_publish(
     request: &ReplaceRequest,
-    publish: impl Fn(atomic::StagedWrite) -> io::Result<bool>,
+    publish: impl Fn(atomic::StagedWrite, FileFingerprint) -> io::Result<bool>,
 ) -> Result<Vec<FileReplaceResult>, SearchError> {
     let root = request.root.canonicalize().map_err(SearchError::Root)?;
     fs::read_dir(&root).map_err(SearchError::Root)?;
@@ -86,7 +87,7 @@ fn apply_file(
     selection: &FileSelection,
     query: &SearchQuery,
     template: &ReplaceTemplate,
-    publish: &impl Fn(atomic::StagedWrite) -> io::Result<bool>,
+    publish: &impl Fn(atomic::StagedWrite, FileFingerprint) -> io::Result<bool>,
 ) -> io::Result<ReplaceOutcome> {
     let path = selected_path(root, &selection.path)?;
     let destination = path.canonicalize()?;
@@ -153,7 +154,9 @@ fn apply_file(
     output.extend_from_slice(&bytes[previous_end..]);
 
     let staged = atomic::stage(&destination, &output)?;
-    if !destination_is_current(&path, &destination, selection.fingerprint)? || !publish(staged)? {
+    if !destination_is_current(&path, &destination, selection.fingerprint)?
+        || !publish(staged, selection.fingerprint)?
+    {
         return Ok(ReplaceOutcome::Stale);
     }
     atomic::sync_parent(&destination)?;

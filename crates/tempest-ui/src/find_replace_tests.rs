@@ -826,6 +826,37 @@ fn capped_results_disable_replace_all_but_keep_selected_replace(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn an_external_save_during_closed_replace_is_skipped_as_stale(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
+    let _history = work.with_history();
+    work.replace_search("hit", "new", false, "");
+    work.click("find-replace-all");
+
+    let path = work.root.path().join("a.ts");
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let writer = {
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            let result = fs::write(path, "hit and newer bytes");
+            barrier.wait();
+            result.unwrap();
+        })
+    };
+    work.update(move |view, _, _| {
+        view.find_window.replace.before_publish = Some(Box::new(move || {
+            barrier.wait();
+            barrier.wait();
+        }));
+    });
+    work.confirm_replace();
+    work.replaced();
+    writer.join().unwrap();
+    assert_eq!(work.disk("a.ts"), "hit and newer bytes");
+    work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.stale), (0, 1)));
+}
+
+#[gpui::test]
 fn a_file_opened_during_closed_replace_is_skipped_as_stale(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
     let _history = work.with_history();

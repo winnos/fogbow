@@ -24,7 +24,7 @@ use std::{
 };
 use tempest_history::{HistoryStore, Retention};
 use tempest_project::{
-    FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest,
+    FileFingerprint, FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest,
     atomic::StagedWrite, replace_in_files_with_publish, search_project_with_overlay,
 };
 use tempest_text::{
@@ -37,6 +37,8 @@ const MAX_DISK_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct Host {
     pub confirmation: Option<Confirmation>,
     pub running: Option<(SessionId, Arc<()>)>,
+    #[cfg(test)]
+    pub before_publish: Option<Box<dyn FnOnce()>>,
 }
 
 pub(crate) struct Confirmation {
@@ -279,6 +281,7 @@ impl Foundation {
         let trust_directory = self.git.trust_directory().map(Path::to_owned);
         let (publish, mut publications) = futures::channel::mpsc::unbounded::<(
             StagedWrite,
+            FileFingerprint,
             std::sync::mpsc::Sender<io::Result<bool>>,
         )>();
         let (finished, result) = futures::channel::oneshot::channel();
@@ -299,9 +302,12 @@ impl Foundation {
                     pending.plan.closed,
                     history.as_deref(),
                     &mut outcome,
-                    |write| {
+                    |write, fingerprint| {
                         let (response, received) = std::sync::mpsc::channel();
-                        if publish.unbounded_send((write, response)).is_err() {
+                        if publish
+                            .unbounded_send((write, fingerprint, response))
+                            .is_err()
+                        {
                             return Ok(false);
                         }
                         received.recv().unwrap_or(Ok(false))
@@ -312,14 +318,26 @@ impl Foundation {
             let _ = finished.send((outcome, refreshed));
         });
         cx.spawn(async move |view, cx| {
-            while let Some((write, response)) = publications.next().await {
+            while let Some((write, fingerprint, response)) = publications.next().await {
                 let result = view
                     .update(cx, |view, _| {
+                        #[cfg(test)]
+                        if let Some(before_publish) = view.find_window.replace.before_publish.take()
+                        {
+                            before_publish();
+                        }
                         if view
                             .documents
                             .tabs
                             .iter()
                             .any(|doc| doc.matches_file_path(write.path()))
+                        {
+                            return Ok(false);
+                        }
+                        let path = write.path();
+                        if !path.canonicalize().is_ok_and(|canonical| canonical == path)
+                            || !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+                            || !read_disk(path).is_ok_and(|bytes| fingerprint.matches(&bytes))
                         {
                             return Ok(false);
                         }
@@ -462,7 +480,7 @@ fn replace_closed_files(
     files: Vec<ReplaceFile>,
     history: Option<&HistoryStore>,
     outcome: &mut ReplaceOutcome,
-    publish: impl Fn(StagedWrite) -> io::Result<bool>,
+    publish: impl Fn(StagedWrite, FileFingerprint) -> io::Result<bool>,
 ) -> HashMap<Arc<Path>, AppliedFile> {
     let mut prepared = HashMap::new();
     let mut selections = Vec::new();
