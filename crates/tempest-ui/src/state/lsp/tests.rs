@@ -716,7 +716,9 @@ fn references_are_sent_at_the_caret_and_keep_their_ranges_and_files() {
         )
         .unwrap();
         let (session, key, generation) = open_request_session(&fixture, "ếvalue").await;
-        let Answer::References { targets, capped } = query(
+        let Answer::References {
+            targets, capped, ..
+        } = query(
             &session,
             Some(key),
             7,
@@ -724,7 +726,8 @@ fn references_are_sent_at_the_caret_and_keep_their_ranges_and_files() {
             Query::References { byte: 3 },
         )
         .await
-        .unwrap() else {
+        .unwrap()
+        else {
             panic!("expected references");
         };
         assert!(!capped);

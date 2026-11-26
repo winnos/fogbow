@@ -16,6 +16,7 @@ use gpui::{Context, Div, Stateful, Task, Window, prelude::*};
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicBool},
+    time::Instant,
 };
 use tempest_lsp::rpc::Error;
 use tempest_text::{Buffer, Movement, Selection, move_selection};
@@ -46,11 +47,13 @@ pub(crate) struct UsageRequest {
 pub(crate) struct ClassifiedUsages {
     pub files: Vec<UsageFile>,
     pub capped: bool,
+    timing: Option<(Instant, Instant)>,
 }
 
 pub(crate) struct UsageDelivery {
     pub request: Option<UsageRequest>,
     pub result: Result<(Vec<(GroupKind, FileNode)>, Summary), String>,
+    pub timing: Option<(Instant, Instant)>,
 }
 
 impl UsageDelivery {
@@ -140,16 +143,20 @@ impl Foundation {
                 inbox.lock().unwrap().usages = Some(UsageDelivery {
                     request: None,
                     result: Err(error),
+                    timing: None,
                 });
                 cx.notify();
                 return;
             }
         };
         let task = cx.background_executor().spawn(async move {
-            let result = task.await.map(|answer| grouped_usages(answer, query.scope));
+            let answer = task.await;
+            let timing = answer.as_ref().ok().and_then(|answer| answer.timing);
+            let result = answer.map(|answer| grouped_usages(answer, query.scope));
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: Some(request),
                 result,
+                timing,
             });
         });
         self.find_window.set_usage_task(id, task);
@@ -206,6 +213,7 @@ impl Foundation {
             .filter_map(|doc| Some((doc.key()?.clone(), doc.buffer.as_ref()?.snapshot())))
             .collect();
         let (reply, incoming) = tokio::sync::oneshot::channel();
+        let started = Instant::now();
         session.send(Command::Request {
             key: Some(query.origin.clone()),
             version: doc.version,
@@ -215,9 +223,14 @@ impl Foundation {
         });
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
-                Ok(Ok(Answer::References { targets, capped })) => Ok(ClassifiedUsages {
+                Ok(Ok(Answer::References {
+                    targets,
+                    capped,
+                    answered,
+                })) => Ok(ClassifiedUsages {
                     files: classify(targets, &open, &root, &cancelled),
                     capped,
+                    timing: Some((started, answered)),
                 }),
                 Ok(Ok(Answer::Stale)) => Err(STALE.into()),
                 Ok(Err(Error::Unsupported)) => Err(UNSUPPORTED.into()),
@@ -247,10 +260,12 @@ impl Foundation {
             let answer = ClassifiedUsages {
                 files: classify(targets, &Default::default(), &root, &cancelled),
                 capped: false,
+                timing: None,
             };
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: None,
                 result: Ok(grouped_usages(answer, scope)),
+                timing: None,
             });
         });
         self.find_window.set_usage_task(id, task);

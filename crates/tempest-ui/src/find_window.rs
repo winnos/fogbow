@@ -808,6 +808,7 @@ impl Foundation {
             std::mem::take(&mut *inbox)
         };
         if let Some(delivery) = usages {
+            let timing = delivery.timing;
             let generation = self
                 .lsp_status
                 .connection
@@ -815,6 +816,17 @@ impl Foundation {
                 .map(|connection| connection.generation);
             match delivery.into_result(&self.documents, generation, self.lsp_epoch) {
                 Ok((files, summary)) => {
+                    if let Some((started, answered)) = timing {
+                        crate::measurement::record(|m| {
+                            if let Some(search) = m.search.as_mut() {
+                                search.usage_answer(
+                                    (id, epoch),
+                                    crate::measurement::at(started),
+                                    crate::measurement::at(answered),
+                                );
+                            }
+                        });
+                    }
                     session.receive(files);
                     session.finish(summary);
                 }
@@ -1449,8 +1461,12 @@ impl Foundation {
             )
         };
         if crate::measurement::record(|m| m.search.is_some()).unwrap_or(false) {
+            let usages_run = matches!(session.source, Source::Usages(_))
+                .then_some((session.id, session.run.epoch));
             let done = match &session.run.status {
-                Status::Done(summary) if show_status => Some((summary.matches, summary.files)),
+                Status::Done(summary) if show_status || usages_run.is_some() => {
+                    Some((summary.matches, summary.files))
+                }
                 _ => None,
             };
             let replace_epoch = (done.is_some()
@@ -1476,6 +1492,7 @@ impl Foundation {
                                     rows,
                                     done,
                                     replace_epoch,
+                                    usages_run,
                                 });
                             }
                         });

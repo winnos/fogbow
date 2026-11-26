@@ -63,6 +63,7 @@ pub struct UsageTarget {
 }
 
 pub const USAGE_LIMIT: usize = 20_000;
+pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -432,6 +433,7 @@ pub enum Answer {
     References {
         targets: Vec<UsageTarget>,
         capped: bool,
+        answered: std::time::Instant,
     },
     Stale,
 }
@@ -741,7 +743,7 @@ async fn run(
                                     Either::Left((Ok(result), _)) => result,
                                     Either::Left((Err(_), _)) => {
                                         Err(tempest_lsp::rpc::Error::Protocol(
-                                            "Language request timed out".into(),
+                                            LANGUAGE_REQUEST_TIMEOUT.into(),
                                         ))
                                     }
                                     Either::Right(_) => return,
@@ -1082,9 +1084,11 @@ async fn request_at_version(
         }
         Query::WorkspaceSymbols { .. } => unreachable!(),
         Query::References { byte } => {
+            let locations =
+                tempest_lsp::references::request(connection, uri, position(byte)).await?;
+            let answered = std::time::Instant::now();
             let mut keys = HashMap::new();
-            let mut targets = tempest_lsp::references::request(connection, uri, position(byte))
-                .await?
+            let mut targets = locations
                 .into_iter()
                 .filter_map(|target| {
                     let key = keys
@@ -1100,7 +1104,11 @@ async fn request_at_version(
                 .collect::<Vec<_>>();
             let capped = targets.len() > USAGE_LIMIT;
             targets.truncate(USAGE_LIMIT);
-            Answer::References { targets, capped }
+            Answer::References {
+                targets,
+                capped,
+                answered,
+            }
         }
     })
 }

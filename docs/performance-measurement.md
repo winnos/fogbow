@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1365,3 +1365,21 @@ ends at the first submitted frame showing the new preview.
 | Reading | Measurement | Report above |
 |---|---|---|
 | `replace_preview_keystroke_p95` | Replacement keystroke to the submitted refreshed preview, p95 | 500 ms (informational) |
+
+### Find Usages
+
+Run `scripts/perf.sh <label> perf-usages` with the frozen binary, the pinned
+TypeScript v5.9.3 fixture, and a main display with a known refresh rate. The
+driver opens `src/compiler/checker.ts`, goes to the `getTypeOfSymbol`
+declaration, and warms tsserver with a hover request before pressing ⌥F7.
+At the fixture pin, the identifier appears 175 times in the checker source.
+A valid run must show at least 100 references in the submitted Find tree.
+
+| Reading | Definition | Report above |
+|---|---|---|
+| `usages_response_ms` | Time from dispatch to the decoded references answer. | 500 ms |
+| `usages_tree_ms` | Time from the answer through classification to the first submitted frame of its results tree. | 100 ms |
+
+Both readings are informational. A warm-up or references timeout yields
+`NOT MEASURED` with the reason. Track the first-page cost for the usages
+popup if `usages_tree_ms` exceeds 100 ms on the pinned fixture.

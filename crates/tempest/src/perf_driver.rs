@@ -59,6 +59,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-git"
                 || scene == "perf-find-tree"
                 || scene == "perf-replace-preview"
+                || scene == "perf-usages"
             {
                 let path = if matches!(
                     scene,
@@ -72,6 +73,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-git"
                         | "perf-find-tree"
                         | "perf-replace-preview"
+                        | "perf-usages"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -133,6 +135,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-replace-preview" {
                     run_replace_preview(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-usages" {
+                    run_usages(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3277,4 +3283,85 @@ async fn run_replace_preview(view: &Entity<Foundation>, cx: &mut gpui::AsyncWind
         cx.quit();
     })
     .expect("replacement preview shutdown");
+}
+
+async fn run_usages(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+    let text = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned TypeScript checker")
+        .replace("\r\n", "\n");
+    let byte = text
+        .find("function getTypeOfSymbol(symbol: Symbol)")
+        .expect("pinned Find Usages symbol")
+        + "function ".len();
+
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(60),
+        Foundation::language_server_settled,
+        "TypeScript server readiness for Find Usages",
+    )
+    .await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(byte, false, false, cx);
+            assert!(matches!(
+                view.arrange_language_hover(measurement::HoverProbe::Server, window, cx),
+                measurement::HoverArrangement::Ready
+            ));
+        });
+    })
+    .expect("warm TypeScript with one hover request");
+    let warm = wait_for_language(
+        view,
+        cx,
+        (Instant::now() + Duration::from_secs(12)).into(),
+        |_| measurement::record(|m| m.hover_show_ms.is_some()).unwrap_or(false),
+        "the warm-up hover answer",
+    )
+    .await
+    .is_ok();
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.read(cx)
+            .begin_perf_usages()
+            .expect("Find Usages measurement");
+        if warm {
+            window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            if !window.is_action_available(&tempest_ui::actions::FindUsages, cx) {
+                fail("the Find Usages action");
+            }
+            window.dispatch_keystroke(gpui::Keystroke::parse("alt-f7").unwrap(), cx);
+        } else {
+            measurement::record(|m| {
+                m.search.as_mut().unwrap().usages_timeout = Some("warm-up hover timed out");
+            });
+            measurement::collect(cx);
+            cx.quit();
+        }
+    })
+    .expect("Find Usages input");
+    if !warm {
+        return;
+    }
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(15),
+        Foundation::perf_usages_finished,
+        "a submitted Find Usages tree",
+    )
+    .await;
+    cx.update(|_, cx| {
+        view.read(cx)
+            .finish_perf_usages()
+            .unwrap_or_else(|error| fail(&error));
+        measurement::collect(cx);
+        cx.quit();
+    })
+    .expect("Find Usages shutdown");
 }

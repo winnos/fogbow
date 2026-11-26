@@ -1,4 +1,5 @@
 //! Diagnostic state. Times are monotonic milliseconds from process launch.
+use super::find_results::SessionId;
 use serde::Serialize;
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -1028,6 +1029,10 @@ pub struct SearchReadings {
     pub expand_all_ms: Vec<f64>,
     pub collapse_all_ms: Vec<f64>,
     pub replace_preview_ms: Vec<f64>,
+    pub usage_count: usize,
+    pub usages_response_ms: Option<f64>,
+    pub usages_classify_ms: Option<f64>,
+    pub usages_timeout: Option<&'static str>,
     #[serde(skip)]
     query_at: f64,
     #[serde(skip)]
@@ -1036,6 +1041,10 @@ pub struct SearchReadings {
     pending: Option<(FindTreeOperation, f64, f32, usize)>,
     #[serde(skip)]
     replace_preview_pending: Option<(u64, f64)>,
+    #[serde(skip)]
+    measure_usages: bool,
+    #[serde(skip)]
+    usages_answer: Option<((SessionId, u64), f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1052,6 +1061,7 @@ pub(crate) struct FindTreePaint {
     pub rows: usize,
     pub done: Option<(usize, usize)>,
     pub replace_epoch: Option<u64>,
+    pub usages_run: Option<(SessionId, u64)>,
 }
 
 impl SearchReadings {
@@ -1064,6 +1074,20 @@ impl SearchReadings {
 
     pub(crate) fn paint(&mut self, paint: FindTreePaint) {
         self.painted.push(paint);
+    }
+
+    pub(crate) fn begin_usages(at: f64) -> Self {
+        Self {
+            measure_usages: true,
+            ..Self::begin(at)
+        }
+    }
+
+    pub(crate) fn usage_answer(&mut self, run: (SessionId, u64), started: f64, answered: f64) {
+        if self.measure_usages && self.usages_response_ms.is_none() && started >= self.query_at {
+            self.usages_response_ms = Some(answered - started);
+            self.usages_answer = Some((run, answered));
+        }
     }
 
     pub(crate) fn start_operation(
@@ -1101,6 +1125,16 @@ impl SearchReadings {
             paint.at > submitted
         });
         let Some(frame) = frame else { return };
+        if let Some((run, answered)) = self.usages_answer
+            && frame.usages_run == Some(run)
+            && draw_start >= answered
+            && frame.rows > 0
+            && let Some((count, _)) = frame.done
+        {
+            self.usages_classify_ms = Some(submitted - answered);
+            self.usage_count = count;
+            self.usages_answer = None;
+        }
         if frame.rows > 0 {
             self.first_result_ms
                 .get_or_insert(submitted - self.query_at);
@@ -1152,6 +1186,7 @@ fn search_readings_serialize_under_search() {
         rows: 1,
         done: None,
         replace_epoch: None,
+        usages_run: None,
     });
     m.submitted(3., 5., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1162,6 +1197,7 @@ fn search_readings_serialize_under_search() {
         rows: 5300,
         done: Some((5000, 300)),
         replace_epoch: None,
+        usages_run: None,
     });
     m.submitted(6., 8., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1172,6 +1208,7 @@ fn search_readings_serialize_under_search() {
         rows: 5300,
         done: Some((5000, 300)),
         replace_epoch: None,
+        usages_run: None,
     });
     m.submitted(10., 12., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1182,6 +1219,7 @@ fn search_readings_serialize_under_search() {
         rows: 5300,
         done: Some((5000, 300)),
         replace_epoch: None,
+        usages_run: None,
     });
     m.submitted(13., 15., None, None);
     let json = serde_json::to_value(&m).unwrap();
@@ -1203,6 +1241,7 @@ fn replace_preview_requires_a_submitted_frame_with_a_new_preview_epoch() {
         rows: 5300,
         done: Some((5000, 300)),
         replace_epoch: Some(5),
+        usages_run: None,
     };
     search.paint(frame);
     search.submitted(3., 5.);
@@ -1215,6 +1254,36 @@ fn replace_preview_requires_a_submitted_frame_with_a_new_preview_epoch() {
     search.submitted(6., 8.);
     assert_eq!(search.replace_preview_ms, [6.]);
     assert!(search.start_replace_preview(6, 9.));
+}
+
+#[test]
+fn usage_measurements_require_a_submitted_tree_for_the_answered_run() {
+    use super::find_results::{FindWindow, Source, TextQuery};
+    let mut window = FindWindow::default();
+    let id = window.begin(Source::Text(TextQuery::default()));
+    let mut search = SearchReadings::begin_usages(1.);
+    search.usage_answer((id, 3), 2., 6.);
+    let frame = FindTreePaint {
+        at: 8.,
+        y: 0.,
+        rows: 181,
+        done: Some((174, 1)),
+        replace_epoch: None,
+        usages_run: Some((id, 2)),
+    };
+    search.paint(frame);
+    search.submitted(7., 10.);
+    assert_eq!(search.usages_response_ms, Some(4.));
+    assert_eq!(search.usages_classify_ms, None);
+
+    search.paint(FindTreePaint {
+        usages_run: Some((id, 3)),
+        at: 12.,
+        ..frame
+    });
+    search.submitted(11., 14.);
+    assert_eq!(search.usages_classify_ms, Some(8.));
+    assert_eq!(search.usage_count, 174);
 }
 
 #[derive(Debug)]

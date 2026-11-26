@@ -1261,6 +1261,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Search(SearchScene::UsagesEmpty)],
     },
+    Scene {
+        name: "perf-usages",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1489,4 +1495,5 @@ fn perf_search_scenes_are_registered_with_steps() {
         find("perf-replace-preview").unwrap().steps,
         &[Step::ShowShell]
     );
+    assert_eq!(find("perf-usages").unwrap().steps, &[Step::ShowShell]);
 }

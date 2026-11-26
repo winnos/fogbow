@@ -1381,6 +1381,43 @@ class SearchTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'perf-replace-preview'):
                     perf.replace_preview_readings(record)
 
+    def test_usages_rows_use_search_samples(self):
+        values = perf.usages_readings({'search': {
+            'complete': True, 'usage_count': 174,
+            'usages_response_ms': 600, 'usages_classify_ms': 120,
+        }})
+        self.assertEqual(values, {'usages_response_ms': 600, 'usages_tree_ms': 120})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('usages_response_ms | informational | 600.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+        self.assertIn('usages_tree_ms | informational | 120.000 ms | '
+                      'informational; above report threshold 100 ms', rows)
+
+    def test_usages_with_too_few_results_or_invalid_timings_is_invalid(self):
+        for field, value in [('usage_count', 99), ('usage_count', True),
+                             ('complete', False), ('usages_response_ms', -1),
+                             ('usages_classify_ms', float('nan'))]:
+            with self.subTest(field=field):
+                search = {'complete': True, 'usage_count': 174,
+                          'usages_response_ms': 1, 'usages_classify_ms': 2}
+                search[field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-usages'):
+                    perf.usages_readings({'search': search})
+
+    def test_a_usages_timeout_reports_not_measured(self):
+        for reason in ['warm-up hover timed out', 'references request timed out']:
+            with self.subTest(reason=reason):
+                values = perf.usages_readings({'search': {
+                    'complete': False, 'usage_count': 0, 'usages_timeout': reason,
+                }})
+                rows, missed = perf.compare({}, values)
+                self.assertFalse(missed)
+                self.assertEqual(rows, [
+                    f'usages_response_ms | informational | n/a | NOT MEASURED ({reason})',
+                    f'usages_tree_ms | informational | n/a | NOT MEASURED ({reason})',
+                ])
+
 
 
 class SnippetTests(unittest.TestCase):

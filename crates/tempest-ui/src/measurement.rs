@@ -761,6 +761,64 @@ impl crate::foundation::Foundation {
         })
         .ok_or("measurement disabled")?
     }
+
+    pub fn begin_perf_usages(&self) -> Option<()> {
+        record(|m| {
+            m.search = Some(crate::state::measurement::SearchReadings::begin_usages(
+                now(),
+            ))
+        })
+    }
+
+    pub fn perf_usages_finished(&self) -> bool {
+        use crate::state::find_results::{Source, Status};
+        let Some(tab) = self
+            .find_window
+            .window
+            .active()
+            .filter(|tab| matches!(tab.source, Source::Usages(_)))
+        else {
+            return false;
+        };
+        matches!(tab.run.status, Status::Failed(_))
+            || matches!(&tab.run.status, Status::Done(summary) if summary.matches == 0)
+            || record(|m| {
+                m.search
+                    .as_ref()
+                    .is_some_and(|search| search.usages_classify_ms.is_some())
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn finish_perf_usages(&self) -> Result<(), String> {
+        use crate::state::{find_results::Status, lsp::LANGUAGE_REQUEST_TIMEOUT};
+        let status = &self
+            .find_window
+            .window
+            .active()
+            .ok_or("missing Find Usages tab")?
+            .run
+            .status;
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing usages measurements")?;
+            if let Status::Failed(error) = status {
+                if error == LANGUAGE_REQUEST_TIMEOUT {
+                    search.usages_timeout = Some("references request timed out");
+                    return Ok(());
+                }
+                return Err(error.clone());
+            }
+            if search.usage_count < 100
+                || search.usages_response_ms.is_none()
+                || search.usages_classify_ms.is_none()
+            {
+                return Err("perf-usages requires at least 100 usages in a submitted tree".into());
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
 }
 
 #[cfg(test)]

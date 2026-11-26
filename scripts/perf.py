@@ -593,6 +593,8 @@ def process_limit(scenario, snippet=False):
         return 120
     if scenario == 'perf-lsp':
         return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
+    if scenario == 'perf-usages':
+        return 125
     return 180 if scenario == 'perf-completion' else 45
 
 
@@ -774,6 +776,8 @@ SEARCH_INFORMATIONAL_ROWS = {
     'find_tree_expand_all_ms': 16,
     'find_tree_collapse_all_ms': 16,
     'replace_preview_keystroke_p95': 500,
+    'usages_response_ms': 500,
+    'usages_tree_ms': 100,
 }
 
 def fold_readings(record):
@@ -884,6 +888,30 @@ def replace_preview_readings(record):
     if not isinstance(samples, list) or len(samples) < 20 or not all(map(search_timing, samples)):
         raise RuntimeError('perf-replace-preview requires at least 20 valid preview samples')
     return {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
+
+
+def usages_readings(record):
+    names = ('usages_response_ms', 'usages_tree_ms')
+    if record is None:
+        return dict.fromkeys(names)
+    search = record.get('search')
+    if not isinstance(search, dict):
+        raise RuntimeError('perf-usages requires a search workload record')
+    reason = search.get('usages_timeout')
+    if reason in ('warm-up hover timed out', 'references request timed out'):
+        if (search.get('complete') is not False or search.get('usage_count') != 0
+                or any(search.get(key) is not None for key in ('usages_response_ms', 'usages_classify_ms'))):
+            raise RuntimeError('perf-usages timeout record contains measured results')
+        return {**dict.fromkeys(names), 'usages_timeout': reason}
+    if reason is not None or search.get('complete') is not True:
+        raise RuntimeError('perf-usages requires a completed workload')
+    count = search.get('usage_count')
+    if type(count) is not int or count < 100:
+        raise RuntimeError('perf-usages requires at least 100 usages')
+    response, tree = search.get('usages_response_ms'), search.get('usages_classify_ms')
+    if not all(map(search_timing, (response, tree))):
+        raise RuntimeError('perf-usages requires valid response and tree timings')
+    return dict(zip(names, (response, tree)))
 
 
 def completion_readings(record):
@@ -1223,7 +1251,9 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS) and name in values:
-            rows.append(f'{name} | informational | n/a | NOT MEASURED')
+            reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
+            status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
+            rows.append(f'{name} | informational | n/a | {status}')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -1276,7 +1306,7 @@ def arguments():
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
-                                      'perf-replace-preview'}:
+                                      'perf-replace-preview', 'perf-usages'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1396,6 +1426,8 @@ def run_set(destination, scenarios, identity, window, options):
         raise NotRun('display', 'perf-find-tree requires a main display with a known refresh rate')
     if 'perf-replace-preview' in scenarios and display['hz'] is None:
         raise NotRun('display', 'perf-replace-preview requires a main display with a known refresh rate')
+    if 'perf-usages' in scenarios and display['hz'] is None:
+        raise NotRun('display', 'perf-usages requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
@@ -1410,7 +1442,7 @@ def run_set(destination, scenarios, identity, window, options):
             raise RuntimeError('large fixture changed during scenario')
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
-    replace_preview = None
+    replace_preview = usages = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1452,6 +1484,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-git': git = result
                 elif scenario == 'perf-find-tree': search = result
                 elif scenario == 'perf-replace-preview': replace_preview = result
+                elif scenario == 'perf-usages': usages = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1463,6 +1496,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(git_readings(git))
     values.update(search_readings(search))
     values.update(replace_preview_readings(replace_preview))
+    values.update(usages_readings(usages))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
