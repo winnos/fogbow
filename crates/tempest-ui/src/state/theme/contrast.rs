@@ -582,6 +582,13 @@ impl Theme {
             self.color.fill_selected,
             3.,
         );
+        add(
+            "diag.error",
+            self.color.diag_error,
+            "surface.overlay",
+            self.color.surface_overlay,
+            4.5,
+        );
         pairs
     }
 }

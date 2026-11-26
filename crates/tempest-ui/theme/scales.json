@@ -232,6 +232,9 @@
     "diff.header.height": 28,
     "diff.number-pad-x": 8,
     "merge.connector.width": 28,
-    "vcs.popup.width": 360
+    "vcs.popup.width": 360,
+    "clone-dialog.width": 520,
+    "clone-dialog.label.width": 88,
+    "form.field.height": 28
   }
 }

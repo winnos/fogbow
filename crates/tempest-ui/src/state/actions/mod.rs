@@ -126,6 +126,7 @@ pub struct ActionContext {
     pub git_merge_chunk: bool,
     pub git_merge_whole_file: bool,
     pub git_busy: bool,
+    pub clone_dialog_text: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -158,7 +159,8 @@ impl ActionSpec {
                 | ActionId::Paste
                 | ActionId::SelectAll
         );
-        (!context.dialog_open || context.run_dialog_text && line_edit)
+        (!context.dialog_open
+            || (context.run_dialog_text || context.clone_dialog_text) && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
                 || (!context.tab_switcher_open && line_edit)

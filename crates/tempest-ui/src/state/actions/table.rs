@@ -165,6 +165,7 @@ macro_rules! action_table {
             Push, "Push", "Push", None, None, 4, Some(git_idle), true;
             Fetch, "Fetch", "Fetch", None, None, 4, Some(git_idle), true;
             CancelGitOperation, "CancelGitOperation", "Cancel Git Operation", None, None, 4, Some(git_busy), true;
+            CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
         }
     };
 }

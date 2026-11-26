@@ -18,6 +18,7 @@ pub enum Choice {
     ForceDeleteBranch,
     UpdateProject,
     ResolveConflicts,
+    OpenCloned,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -258,6 +259,7 @@ impl Dialog {
                 || self.is_repository_trust()
                 || self.is_branch_delete()
                 || self.has_sync_action()
+                || self.is_clone_result()
             {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
@@ -281,6 +283,35 @@ impl Dialog {
             }
             _ => None,
         }
+    }
+
+    pub fn open_cloned(path: &std::path::Path) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let mut dialog = Self::notice(format!("Open {name} now?"), String::new());
+        dialog.path = Some(path.display().to_string());
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Not Now",
+                primary: false,
+            },
+            Button {
+                choice: Choice::OpenCloned,
+                title: "Open",
+                primary: true,
+            },
+        ];
+        dialog.focused = 1;
+        dialog
+    }
+
+    pub fn is_clone_result(&self) -> bool {
+        self.buttons
+            .last()
+            .is_some_and(|button| button.choice == Choice::OpenCloned)
     }
 }
 #[cfg(test)]

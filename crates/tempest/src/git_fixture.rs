@@ -125,6 +125,20 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             }
             worktree.canonicalize()
         }
+        GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid => {
+            let source = directory.join("source");
+            let remote = directory.join("Tempest Demo.git");
+            fs::create_dir_all(&source)?;
+            fs::create_dir(&remote)?;
+            git(&remote, &["init", "--bare", "-b", "main"])?;
+            git(&source, &["init", "-b", "main"])?;
+            fs::write(source.join("README.md"), "# Tempest Demo\n")?;
+            git(&source, &["add", "--", "README.md"])?;
+            git(&source, &["commit", "-m", "Add demo project"])?;
+            let url = format!("file://{}", remote.display());
+            git(&source, &["push", "--", &url, "main"])?;
+            remote.canonicalize()
+        }
     }
 }
 
@@ -137,4 +151,19 @@ fn merge_scene_fixtures_leave_two_conflict_chunks() {
         assert_eq!(contents.matches("<<<<<<< HEAD").count(), 2);
         assert_eq!(contents.matches(">>>>>>> incoming").count(), 2);
     }
+}
+
+#[test]
+fn clone_scene_fixture_has_a_bare_local_source() {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = build(GitScene::CloneProgress, temporary.path()).unwrap();
+    assert_eq!(
+        git(&source, &["rev-parse", "--is-bare-repository"]).unwrap(),
+        "true"
+    );
+    assert_eq!(
+        git(&source, &["show", "HEAD:README.md"]).unwrap(),
+        "# Tempest Demo"
+    );
+    assert!(!source.with_extension("").exists());
 }

@@ -101,6 +101,9 @@ pub enum GitScene {
     WidgetOff,
     SyncProgress,
     SyncError,
+    CloneDialog,
+    CloneProgress,
+    CloneInvalid,
 }
 
 #[derive(Debug)]
@@ -1132,6 +1135,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::SyncError)],
     },
+    Scene {
+        name: "git-clone-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneDialog)],
+    },
+    Scene {
+        name: "git-clone-progress",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneProgress)],
+    },
+    Scene {
+        name: "git-clone-invalid",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneInvalid)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1306,6 +1327,20 @@ mod tests {
             ("git-widget-off", GitScene::WidgetOff),
             ("git-sync-progress", GitScene::SyncProgress),
             ("git-sync-error", GitScene::SyncError),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn clone_dialog_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-clone-dialog", GitScene::CloneDialog),
+            ("git-clone-progress", GitScene::CloneProgress),
+            ("git-clone-invalid", GitScene::CloneInvalid),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

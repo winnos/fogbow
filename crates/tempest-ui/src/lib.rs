@@ -160,3 +160,7 @@ mod vcs_tests;
 mod vcs_widget;
 
 mod vcs_sync;
+
+mod clone_dialog;
+#[cfg(test)]
+mod clone_dialog_tests;

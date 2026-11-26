@@ -982,6 +982,9 @@ Approve, Fix or pending-user.
 | `git-widget-off` | pending-manager | pending-manager | The toolbar identifies the repository trust decision. |
 | `git-sync-progress` | pending-manager | pending-manager | The spinner and status bar show a fetch from origin at 42 percent. |
 | `git-sync-error` | pending-manager | pending-manager | A rejected push explains the divergence and offers Update Project. |
+| `git-clone-dialog` | pending-manager | pending-manager | The URL field has focus, the Directory follows the source, and Browse and Clone are available. |
+| `git-clone-progress` | pending-manager | pending-manager | The local clone shows Git progress and keeps Cancel visible. |
+| `git-clone-invalid` | pending-manager | pending-manager | The missing parent explains why Clone is disabled. |
 
 ### Git bar sheet
 
@@ -994,6 +997,7 @@ Approve, Fix or pending-user.
 | Merge tab | Chunk bands use `merge.conflict-background` and `merge.resolved-background`. The current controls use `fill.selected` and `focus.ring`. Hover uses `fill.hover`. Accept and ignore symbols use `text.primary` and `diag.error` respectively. Both themes check symbol contrast and the chunk fills against `surface.editor`. | pending-manager |
 | Branch widget and picker | The branch and project labels fit beside the centered title. The picker stays anchored and the group headings do not receive focus. | pending-manager |
 | Git sync | The spinner replaces the branch icon while Git runs. Remote, phase and percentage fit beside the caret position. | pending-manager |
+| Clone dialog | Both fields and their labels align. The focus outline, disabled Clone button and validation message stay legible. | pending-manager |
 
 ### Git live input checklist
 
@@ -1006,3 +1010,4 @@ Approve, Fix or pending-user.
 | Open a conflict in each theme, scroll across chunks with sides of different lengths, and compose “tiếng” in the result. Check the candidate position and Enter during composition. Apply a side, undo it, then check Edit as Text and Mark Resolved. | pending-user |
 | Search and name a branch with Telex in both themes. Check the marked text and candidate position. The first Enter commits the mark. A second Enter opens the selected branch action list or creates the branch. | pending-user |
 | Fetch and update a file remote, then cancel a held push. Verify the status line, the Cancel row, and the focused next step after a rejected push or a stopped merge. | pending-user |
+| Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |

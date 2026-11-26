@@ -323,6 +323,9 @@ tokens!(Metric {
     diff_number_pad_x: f32 => "diff.number-pad-x",
     merge_connector_width: f32 => "merge.connector.width",
     vcs_popup_width: f32 => "vcs.popup.width",
+    clone_dialog_width: f32 => "clone-dialog.width",
+    clone_dialog_label_width: f32 => "clone-dialog.label.width",
+    form_field_height: f32 => "form.field.height",
 
 });
 

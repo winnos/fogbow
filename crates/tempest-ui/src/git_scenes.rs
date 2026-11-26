@@ -22,7 +22,7 @@ impl Foundation {
         kind: GitScene,
         fixture: &Path,
         trust_directory: &Path,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match kind {
@@ -42,6 +42,9 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid => {
+                self.arrange_clone_scene(fixture, kind, window, cx);
+            }
         }
     }
 
@@ -52,6 +55,12 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            kind,
+            GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid
+        ) {
+            return;
+        }
         if kind == GitScene::WidgetOff {
             self.answer_repository_trust(false, cx);
             return;
@@ -300,6 +309,17 @@ impl Foundation {
                     .buttons
                     .iter()
                     .any(|button| button.choice == crate::state::dialog::Choice::UpdateProject)
+            }),
+            GitScene::CloneDialog => self.clone_dialog.as_ref().is_some_and(|form| {
+                form.model.request().is_ok() && self.input.line_bounds.is_some()
+            }),
+            GitScene::CloneProgress => self.clone_dialog.as_ref().is_some_and(|form| {
+                matches!(&form.model.phase,
+                    crate::state::clone_dialog::Phase::Cloning(activity) if activity.phase.is_some())
+            }),
+            GitScene::CloneInvalid => self.clone_dialog.as_ref().is_some_and(|form| {
+                matches!(form.model.request(), Err(crate::state::clone_dialog::Invalid::MissingParent))
+                    && self.input.line_bounds.is_some()
             }),
         }
     }

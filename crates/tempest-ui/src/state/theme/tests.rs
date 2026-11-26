@@ -512,6 +512,10 @@ fn every_terminal_ansi_colour_has_the_approved_contrast_floor() {
 #[test]
 fn git_tokens_match_the_approved_delta() {
     assert_eq!(Scales::load().unwrap().metric.vcs_popup_width, 360.);
+    let metrics = Scales::load().unwrap().metric;
+    assert_eq!(metrics.clone_dialog_width, 520.);
+    assert_eq!(metrics.clone_dialog_label_width, 88.);
+    assert_eq!(metrics.form_field_height, 28.);
     for (appearance, added, modified, deleted, added_fill, removed_fill) in [
         (
             Appearance::Dark,

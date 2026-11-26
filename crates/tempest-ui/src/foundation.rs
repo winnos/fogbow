@@ -208,6 +208,8 @@ pub struct Foundation {
     pub(crate) diff: crate::diff_view::Host,
     pub(crate) merge: crate::merge_view::Host,
     pub(crate) vcs: crate::vcs_widget::Widget,
+    pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
+    pub(crate) cloned_project: Option<PathBuf>,
 }
 
 impl Foundation {
@@ -375,9 +377,17 @@ impl Foundation {
             diff: Default::default(),
             merge: Default::default(),
             vcs: Default::default(),
+            clone_dialog: None,
+            cloned_project: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
+            if weak
+                .read_with(cx, |this, _| this.clone_dialog.is_some())
+                .unwrap_or(false)
+            {
+                return false;
+            }
             if weak
                 .update(cx, |this, cx| this.warn_git_operation_on_quit(cx))
                 .unwrap_or(false)
@@ -1186,9 +1196,17 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.clone_dialog.is_some() {
+            return self.clone_text();
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if let Some(form) = &mut self.clone_dialog {
+            return (self.dialog.is_none() && !self.project_prompt_open)
+                .then(|| form.model.focused_mut())
+                .flatten();
+        }
         crate::state::find::line_target_mut(
             &mut self.line_input,
             &mut self.find,
@@ -1265,6 +1283,7 @@ impl Foundation {
             && !self.active_document_is_trashing()
             && self.dialog.is_none()
             && self.run_dialog.is_none()
+            && self.clone_dialog.is_none()
             && self.menu.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
@@ -1496,6 +1515,7 @@ impl Foundation {
                 .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some()
                 || self.run_dialog.is_some()
+                || self.clone_dialog.is_some()
                 || self.save_batch.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
@@ -1586,6 +1606,7 @@ impl Foundation {
         self.diff_action_context(&mut context);
         self.merge_action_context(&mut context);
         context.git_busy = self.vcs_sync_operation().is_some();
+        context.clone_dialog_text = self.clone_text().is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1678,6 +1699,7 @@ impl Render for Foundation {
             self.commit_run_dialog_mark(window, cx);
         }
         self.sync_run_dialog_text();
+        self.sync_clone_dialog();
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
@@ -1744,6 +1766,7 @@ impl Render for Foundation {
             .map(|el| crate::merge_view::register(el, &context, cx))
             .map(|el| crate::vcs_widget::register(el, &context, cx))
             .map(|el| crate::vcs_sync::register(el, &context, cx))
+            .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
@@ -2153,7 +2176,8 @@ impl Render for Foundation {
                 {
                     popup.query_dragging = false;
                 }
-                if this.dialog.is_some() || this.run_dialog.is_some() {
+                if this.dialog.is_some() || this.run_dialog.is_some() || this.clone_dialog.is_some()
+                {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2235,6 +2259,12 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if this.clone_dialog.is_some() && this.dialog.is_none() {
+                    if this.clone_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if this.dialog.is_some() {
                     let trash = this.trash_prompt_matches();
                     let dialog = this.dialog.as_mut().unwrap();
@@ -2248,7 +2278,8 @@ impl Render for Foundation {
                         key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
-                    ) {
+                    ) && !this.respond_clone_open(choice, window, cx)
+                    {
                         this.respond_workbench_dialog(choice, cx);
                     }
                     cx.stop_propagation();
@@ -2512,11 +2543,20 @@ impl Render for Foundation {
             )
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
-                el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
-                    weak.update(cx, |this, cx| this.respond_workbench_dialog(choice, cx))
+                el.child(crate::dialog::render(
+                    dialog,
+                    a,
+                    move |choice, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            if !this.respond_clone_open(choice, window, cx) {
+                                this.respond_workbench_dialog(choice, cx);
+                            }
+                        })
                         .ok();
-                }))
+                    },
+                ))
             })
+            .children(self.render_clone_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

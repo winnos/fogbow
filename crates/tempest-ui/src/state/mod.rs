@@ -91,3 +91,5 @@ pub mod git_view;
 pub mod merge;
 
 pub mod vcs;
+
+pub mod clone_dialog;
