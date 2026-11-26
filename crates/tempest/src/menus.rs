@@ -198,7 +198,7 @@ mod tests {
     }
     #[test]
     fn native_adapter_preserves_actions_shortcuts_and_dynamic_validation() {
-        fn check(model: &[Row], native: &[MenuItem]) {
+        fn check(model: &[Row], native: &[MenuItem], keymap: &Keymap) {
             let mut model: Vec<_> = model
                 .iter()
                 .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
@@ -220,7 +220,13 @@ mod tests {
                             ..
                         },
                     ) => {
-                        assert_eq!(name.as_ref(), id.spec().title);
+                        let title = id.spec().title;
+                        match keymap.effective_shortcut(*id) {
+                            Some(binding) if binding.keystrokes.len() > 1 => {
+                                assert_eq!(name.as_ref(), format!("{title}    {}", binding.text()));
+                            }
+                            _ => assert_eq!(name.as_ref(), title),
+                        }
                         assert!(action.partial_eq(actions::action(*id).as_ref()));
                         assert_eq!(*disabled, !id.spec().is_built());
                     }
@@ -231,7 +237,7 @@ mod tests {
                             menu.disabled,
                             empty_recent || !title.enabled(&ActionContext::default())
                         );
-                        check(rows, &menu.items);
+                        check(rows, &menu.items, keymap);
                     }
                     (Row::Separator, MenuItem::Separator) => (),
                     (Row::System(SystemItem::Services), MenuItem::SystemMenu(_)) => (),
@@ -240,8 +246,9 @@ mod tests {
                 }
             }
         }
+        let keymap = Keymap::default();
         for menu in MENUS {
-            check(menu.rows, &rows(menu.rows, &Keymap::default(), &[]));
+            check(menu.rows, &rows(menu.rows, &keymap, &[]), &keymap);
         }
     }
 
