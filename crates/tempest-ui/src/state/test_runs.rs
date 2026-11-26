@@ -200,15 +200,20 @@ impl TestRuns {
             return false;
         };
         if !listing.nodes.is_empty() || !nodes.is_empty() {
+            let before = self
+                .tree
+                .file(file)
+                .map_or(0, |file| node_output_bytes(&file.children));
             self.tree.set_listed(file, &nodes);
-            if let Some(result) = self.tree.file(file)
-                && let Some(owners) = self.failure_owners.get_mut(file)
-            {
-                owners.retain(|names, _| {
-                    names.is_empty() || has_failed_node(&result.children, names)
-                });
-                if owners.is_empty() {
-                    self.failure_owners.remove(file);
+            if let Some(result) = self.tree.file(file) {
+                self.remaining_output += before - node_output_bytes(&result.children);
+                if let Some(owners) = self.failure_owners.get_mut(file) {
+                    owners.retain(|names, _| {
+                        names.is_empty() || has_failed_node(&result.children, names)
+                    });
+                    if owners.is_empty() {
+                        self.failure_owners.remove(file);
+                    }
                 }
             }
             self.rows_dirty = true;
@@ -354,13 +359,10 @@ impl TestRuns {
         self.rows_dirty = true;
         self.run_output = Console::default();
         self.file_output.clear();
-        self.remaining_output = TOTAL_OUTPUT_LIMIT.saturating_sub(
-            self.tree
-                .files
-                .iter()
-                .map(|file| node_output_bytes(&file.children))
-                .sum(),
-        );
+        for file in &mut self.tree.files {
+            clear_node_output(&mut file.children);
+        }
+        self.remaining_output = TOTAL_OUTPUT_LIMIT;
         self.run_truncated = false;
         self.output_revision += 1;
         self.invocation_files.clear();
@@ -573,8 +575,23 @@ impl TestRuns {
                 true
             }
         };
-        if matches!(event, TestEvent::Completed { .. }) {
+        if let TestEvent::Completed { report, .. } = event {
             self.running = false;
+            if report.is_some() {
+                let retained = self.run_output.text.len()
+                    + self
+                        .file_output
+                        .values()
+                        .map(|file| file.text.len())
+                        .sum::<usize>()
+                    + self
+                        .tree
+                        .files
+                        .iter()
+                        .map(|file| node_output_bytes(&file.children))
+                        .sum::<usize>();
+                self.remaining_output = TOTAL_OUTPUT_LIMIT - retained;
+            }
             self.finish_invocation_output();
         }
         self.output_revision += u64::from(output_changed);
@@ -778,6 +795,13 @@ fn node_output_bytes(nodes: &[TreeNode]) -> usize {
         .iter()
         .map(|node| node.output.first().map_or(0, String::len) + node_output_bytes(&node.children))
         .sum()
+}
+
+fn clear_node_output(nodes: &mut [TreeNode]) {
+    for node in nodes {
+        node.output.clear();
+        clear_node_output(&mut node.children);
+    }
 }
 
 fn output_node_mut<'a>(
@@ -1427,17 +1451,68 @@ mod tests {
             text: "x".repeat(NODE_OUTPUT_LIMIT),
         };
         state.apply(epoch, &event);
-        let rerun = begin(&mut state);
         assert_eq!(
             state.remaining_output,
             TOTAL_OUTPUT_LIMIT - NODE_OUTPUT_LIMIT
         );
+        let rerun = begin(&mut state);
+        assert_eq!(state.remaining_output, TOTAL_OUTPUT_LIMIT);
+        state.apply(rerun, &event);
         state.apply(rerun, &TestEvent::Started { file, names });
         assert_eq!(state.remaining_output, TOTAL_OUTPUT_LIMIT);
         state.apply(rerun, &event);
         assert_eq!(
             state.remaining_output,
             TOTAL_OUTPUT_LIMIT - NODE_OUTPUT_LIMIT
+        );
+    }
+
+    #[test]
+    fn a_rerun_after_a_full_budget_still_keeps_new_output() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        for i in 0..(TOTAL_OUTPUT_LIMIT / NODE_OUTPUT_LIMIT) {
+            state.apply(
+                epoch,
+                &TestEvent::TestOutput {
+                    file: FILE.into(),
+                    names: names(&["bulk", &i.to_string()]),
+                    stderr: false,
+                    text: "x".repeat(NODE_OUTPUT_LIMIT),
+                },
+            );
+        }
+        let rerun = begin(&mut state);
+        state.apply(
+            rerun,
+            &TestEvent::Output {
+                stderr: false,
+                bytes: b"run log\n".to_vec(),
+            },
+        );
+        state.apply(
+            rerun,
+            &TestEvent::Started {
+                file: FILE.into(),
+                names: names(&["math", "adds"]),
+            },
+        );
+        state.apply(
+            rerun,
+            &TestEvent::TestOutput {
+                file: FILE.into(),
+                names: names(&["math", "adds"]),
+                stderr: false,
+                text: "hello".into(),
+            },
+        );
+        state.flush_rows();
+        assert_eq!(
+            (
+                state.output_for(&names(&["results"])).console,
+                state.output_for(&result_key(&["math", "adds"])).console,
+            ),
+            ("run log\n".into(), "hello".into()),
         );
     }
 
