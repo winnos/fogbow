@@ -41,6 +41,18 @@ pub struct FileReplaceResult {
 /// Blocking. Each selected file produces a result in request order and is
 /// published independently.
 pub fn replace_in_files(request: &ReplaceRequest) -> Result<Vec<FileReplaceResult>, SearchError> {
+    replace_in_files_with_publish(request, |write| {
+        write.publish()?;
+        Ok(true)
+    })
+}
+
+/// Stage each file on the caller's thread and delegate its final rename.
+/// A false return skips publication and reports the target as stale.
+pub fn replace_in_files_with_publish(
+    request: &ReplaceRequest,
+    publish: impl Fn(atomic::StagedWrite) -> io::Result<bool>,
+) -> Result<Vec<FileReplaceResult>, SearchError> {
     let root = request.root.canonicalize().map_err(SearchError::Root)?;
     fs::read_dir(&root).map_err(SearchError::Root)?;
     let query =
@@ -56,7 +68,7 @@ pub fn replace_in_files(request: &ReplaceRequest) -> Result<Vec<FileReplaceResul
         .iter()
         .map(|selection| {
             let outcome = match query.as_ref().zip(template.as_ref()) {
-                Some((query, template)) => apply_file(&root, selection, query, template)
+                Some((query, template)) => apply_file(&root, selection, query, template, &publish)
                     .unwrap_or_else(|error| ReplaceOutcome::Failed(error.to_string())),
                 None if selection.ranges.is_empty() => ReplaceOutcome::Applied { count: 0 },
                 None => ReplaceOutcome::Stale,
@@ -74,6 +86,7 @@ fn apply_file(
     selection: &FileSelection,
     query: &SearchQuery,
     template: &ReplaceTemplate,
+    publish: &impl Fn(atomic::StagedWrite) -> io::Result<bool>,
 ) -> io::Result<ReplaceOutcome> {
     let path = selected_path(root, &selection.path)?;
     let destination = path.canonicalize()?;
@@ -139,10 +152,11 @@ fn apply_file(
     }
     output.extend_from_slice(&bytes[previous_end..]);
 
-    if !destination_is_current(&path, &destination, selection.fingerprint)? {
+    let staged = atomic::stage(&destination, &output)?;
+    if !destination_is_current(&path, &destination, selection.fingerprint)? || !publish(staged)? {
         return Ok(ReplaceOutcome::Stale);
     }
-    atomic::write(&destination, &output)?;
+    atomic::sync_parent(&destination)?;
     Ok(ReplaceOutcome::Applied {
         count: selected.len(),
     })

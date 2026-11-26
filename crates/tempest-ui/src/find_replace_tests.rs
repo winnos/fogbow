@@ -768,6 +768,37 @@ fn both_apply_actions_are_disabled_during_closed_file_writes(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_file_opened_during_closed_replace_is_skipped_as_stale(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
+    let _history = work.with_history();
+    let path = work.root.path().join("a.ts");
+    let opened = crate::document_view::read_document(path, Some(work.root.path().into())).unwrap();
+    let key = opened.0.disk.key().clone();
+    work.replace_search("hit", "new", false, "");
+    work.click("find-replace-all");
+    work.update(|view, window, cx| {
+        view.confirm_find_replace(window, cx);
+        assert!(view.find_window.replace.running.is_some());
+        let id = view
+            .activate_configured_navigation(&key, Some(opened))
+            .unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        let transaction = Transaction::new(
+            vec![Change::new(3..3, " unsaved")],
+            doc.selections.clone(),
+            doc.selections.clone(),
+        );
+        doc.apply(&transaction, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        cx.notify();
+    });
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "hit");
+    assert_eq!(work.buffer("a.ts"), ("hit unsaved".into(), true));
+    work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.stale), (0, 1)));
+}
+
+#[gpui::test]
 fn replace_all_skips_excluded_files_whether_open_or_closed(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "hit hit"), ("b.ts", "hit"), ("c.ts", "hit")]);
     let history = work.with_history();

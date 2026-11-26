@@ -11,6 +11,7 @@ use crate::{
         },
     },
 };
+use futures::StreamExt;
 use gpui::{Context, Window};
 use std::{
     collections::HashMap,
@@ -23,8 +24,8 @@ use std::{
 };
 use tempest_history::{HistoryStore, Retention};
 use tempest_project::{
-    FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest, replace_in_files,
-    search_project_with_overlay,
+    FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest,
+    atomic::StagedWrite, replace_in_files_with_publish, search_project_with_overlay,
 };
 use tempest_text::{
     Buffer, EditKind, ReplaceTemplate, SearchQuery, SelectionSet, Transaction, replace_transaction,
@@ -266,7 +267,13 @@ impl Foundation {
         }
         let history = self.git.history();
         let trust_directory = self.git.trust_directory().map(Path::to_owned);
-        let task = cx.background_executor().spawn(async move {
+        let (publish, mut publications) = futures::channel::mpsc::unbounded::<(
+            StagedWrite,
+            std::sync::mpsc::Sender<io::Result<bool>>,
+        )>();
+        let (finished, result) = futures::channel::oneshot::channel();
+        // The worker waits for each UI-thread rename while file staging stays off the UI thread.
+        std::thread::spawn(move || {
             if !pending.plan.closed.is_empty() {
                 let history = history.or_else(|| {
                     trust_directory.as_ref().and_then(|directory| {
@@ -275,21 +282,46 @@ impl Foundation {
                             .map(Arc::new)
                     })
                 });
-                replace_closed_files(
+                applied.extend(replace_closed_files(
                     &root,
                     &query,
                     &replacement,
                     pending.plan.closed,
                     history.as_deref(),
-                    &mut applied,
                     &mut outcome,
-                );
+                    |write| {
+                        let (response, received) = std::sync::mpsc::channel();
+                        if publish.unbounded_send((write, response)).is_err() {
+                            return Ok(false);
+                        }
+                        received.recv().unwrap_or(Ok(false))
+                    },
+                ));
             }
             let refreshed = refresh_files(&root, &query, applied);
-            (outcome, refreshed)
+            let _ = finished.send((outcome, refreshed));
         });
         cx.spawn(async move |view, cx| {
-            let (outcome, refreshed) = task.await;
+            while let Some((write, response)) = publications.next().await {
+                let result = view
+                    .update(cx, |view, _| {
+                        if view
+                            .documents
+                            .tabs
+                            .iter()
+                            .any(|doc| doc.matches_file_path(write.path()))
+                        {
+                            return Ok(false);
+                        }
+                        write.publish()?;
+                        Ok(true)
+                    })
+                    .unwrap_or(Ok(false));
+                let _ = response.send(result);
+            }
+            let Ok((outcome, refreshed)) = result.await else {
+                return;
+            };
             let _ = view.update(cx, |view, cx| {
                 let host = &mut view.find_window;
                 if !host
@@ -419,9 +451,9 @@ fn replace_closed_files(
     replacement: &Replacement,
     files: Vec<ReplaceFile>,
     history: Option<&HistoryStore>,
-    applied: &mut HashMap<Arc<Path>, AppliedFile>,
     outcome: &mut ReplaceOutcome,
-) {
+    publish: impl Fn(StagedWrite) -> io::Result<bool>,
+) -> HashMap<Arc<Path>, AppliedFile> {
     let mut prepared = HashMap::new();
     let mut selections = Vec::new();
     for file in files {
@@ -434,16 +466,20 @@ fn replace_closed_files(
             Err(error) => error.count(path, outcome),
         }
     }
+    let mut applied = HashMap::new();
     if selections.is_empty() {
-        return;
+        return applied;
     }
-    let result = replace_in_files(&ReplaceRequest {
-        root: root.to_owned(),
-        pattern: query.pattern.clone(),
-        options: query.options,
-        replace_with: query.replace.clone().unwrap(),
-        files: selections,
-    });
+    let result = replace_in_files_with_publish(
+        &ReplaceRequest {
+            root: root.to_owned(),
+            pattern: query.pattern.clone(),
+            options: query.options,
+            replace_with: query.replace.clone().unwrap(),
+            files: selections,
+        },
+        publish,
+    );
     match result {
         Ok(results) => {
             for result in results {
@@ -466,6 +502,7 @@ fn replace_closed_files(
             }
         }
     }
+    applied
 }
 
 fn refresh_files(

@@ -27,6 +27,7 @@ mod search;
 
 pub use replace::{
     FileReplaceResult, FileSelection, ReplaceOutcome, ReplaceRequest, replace_in_files,
+    replace_in_files_with_publish,
 };
 pub use search::{
     FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
