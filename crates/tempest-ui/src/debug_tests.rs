@@ -44,6 +44,7 @@ pub(crate) fn node_fixture(cx: &mut TestAppContext, trusted: bool) -> Fixture {
 }
 
 pub(crate) fn launch(fixture: &Fixture, cx: &mut TestAppContext) {
+    cx.run_until_parked();
     cx.simulate_keystrokes(fixture.window.into(), "shift-f9");
     cx.run_until_parked();
 }

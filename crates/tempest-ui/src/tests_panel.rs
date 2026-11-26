@@ -458,7 +458,7 @@ impl Foundation {
             .child(self.tests_search_view(a, cx))
     }
 
-    fn selected_test_to_debug(&self) -> Option<(&Path, &[String], Option<u32>)> {
+    pub(crate) fn selected_test_to_debug(&self) -> Option<(&Path, &[String], Option<u32>)> {
         let state = &self.tests.state;
         let tree = state.visible_rows();
         let key = tree.selected()?;

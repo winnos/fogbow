@@ -1720,6 +1720,8 @@ impl Render for Foundation {
         self.sync_debug_breakpoints(cx);
         self.sync_test_discovery(cx);
         self.sync_tests_panel(window, cx);
+        self.sync_debug_configuration(cx);
+        self.sync_test_debug_availability(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

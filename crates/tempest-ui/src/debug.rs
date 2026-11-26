@@ -16,7 +16,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{BoxFuture, Either, Shared, select},
 };
-use gpui::{Context, FocusHandle, UniformListScrollHandle, Window};
+use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
     EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent, locate,
     protocol::SourceBreakpoint,
@@ -44,6 +44,20 @@ const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <pr
 
 type Exit = Shared<BoxFuture<'static, ()>>;
 
+pub(crate) struct Availability<K> {
+    pub(crate) key: K,
+    pub(crate) result: Option<Result<(), &'static str>>,
+    pub(crate) _task: Task<()>,
+}
+
+impl<K> Availability<K> {
+    pub(crate) fn disabled_reason(&self) -> Option<&'static str> {
+        self.result
+            .unwrap_or(Err("Checking debug availability"))
+            .err()
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) controller: DebugController,
     pub(crate) tab: crate::debug_panel::DebugTab,
@@ -52,6 +66,7 @@ pub(crate) struct Host {
     pub(crate) watch_editor: Option<crate::debug_panel::WatchEditor>,
     canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
+    configuration: Option<Availability<(PathBuf, Target)>>,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
     #[cfg(test)]
@@ -146,11 +161,63 @@ impl Foundation {
     pub(crate) fn debug_disabled_reason(&self) -> Option<&'static str> {
         let entry = self.run_configs.selected()?;
         self.debug_start_disabled_reason().or_else(|| {
-            self.project_root
-                .as_deref()
-                .and_then(|root| debug_configuration(&entry.target, root).err())
-                .or_else(|| self.run_config_error.map(|error| error.message()))
+            let reason = self
+                .debug
+                .configuration
+                .as_ref()
+                .filter(|cached| {
+                    self.project_root.as_ref() == Some(&cached.key.0)
+                        && cached.key.1 == entry.target
+                })
+                .map_or(
+                    Some("Checking debug availability"),
+                    Availability::disabled_reason,
+                );
+            reason.or_else(|| self.run_config_error.map(|error| error.message()))
         })
+    }
+
+    pub(crate) fn sync_debug_configuration(&mut self, cx: &mut Context<Self>) {
+        let target = self.run_configs.selected().map(|entry| &entry.target);
+        let (Some(root), Some(target)) = (&self.project_root, target) else {
+            self.debug.configuration = None;
+            return;
+        };
+        if self
+            .debug
+            .configuration
+            .as_ref()
+            .is_some_and(|cached| &cached.key.0 == root && &cached.key.1 == target)
+        {
+            return;
+        }
+        let key = (root.clone(), target.clone());
+        let lookup = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let (key, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = debug_configuration(&lookup.1, &lookup.0).map(|_| ());
+                    (lookup, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(cached) = this
+                    .debug
+                    .configuration
+                    .as_mut()
+                    .filter(|cached| cached.key == key)
+                {
+                    cached.result = Some(result);
+                    cx.notify();
+                }
+            });
+        });
+        self.debug.configuration = Some(Availability {
+            key,
+            result: None,
+            _task: task,
+        });
     }
 
     pub(crate) fn debug_start_disabled_reason(&self) -> Option<&'static str> {
@@ -166,25 +233,6 @@ impl Foundation {
         None
     }
 
-    pub(crate) fn debug_target(&self, target: &Target) -> Result<LaunchRequest, &'static str> {
-        let root = self
-            .project_root
-            .as_ref()
-            .ok_or("Open a project to debug")?;
-        let (target, args, cwd) = debug_configuration(target, root)?;
-        Ok(LaunchRequest {
-            name: self
-                .run_configs
-                .selected()
-                .map_or_else(String::new, |entry| entry.name.clone()),
-            root: root.clone(),
-            target,
-            args,
-            cwd: cwd.to_owned(),
-            breakpoints: self.breakpoint_sources(),
-        })
-    }
-
     pub(crate) fn debug_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::DebugSelected
             .spec()
@@ -193,15 +241,43 @@ impl Foundation {
             return;
         }
         self.recheck_run_selection();
-        let request = self
-            .run_configs
-            .selected()
-            .filter(|_| self.run_config_error.is_none())
-            .and_then(|entry| self.debug_target(&entry.target).ok());
-        if let Some(request) = request {
-            self.start_debug(request, window, cx);
-        }
-        cx.notify();
+        let (Some(entry), Some(root)) = (
+            self.run_configs
+                .selected()
+                .filter(|_| self.run_config_error.is_none())
+                .cloned(),
+            self.project_root.clone(),
+        ) else {
+            cx.notify();
+            return;
+        };
+        let lookup_root = root.clone();
+        let lookup_target = entry.target.clone();
+        let lookup = cx.background_executor().spawn(async move {
+            debug_configuration(&lookup_target, &lookup_root)
+                .map(|(target, args, cwd)| (target, args, cwd.to_owned()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok((target, args, cwd)) = lookup.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.project_root.as_ref() == Some(&root)
+                        && this.run_configs.selected() == Some(&entry)
+                        && this.debug_start_disabled_reason().is_none()
+                    {
+                        let request = LaunchRequest {
+                            name: entry.name,
+                            root,
+                            target,
+                            args,
+                            cwd,
+                            breakpoints: this.breakpoint_sources(),
+                        };
+                        this.start_debug(request, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn start_debug(
@@ -542,6 +618,7 @@ impl Host {
             watch_editor: None,
             canonical_pause: None,
             worker: None,
+            configuration: None,
             #[cfg(test)]
             spawn_worker: false,
             #[cfg(test)]

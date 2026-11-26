@@ -562,6 +562,29 @@ fn the_tests_toolbar_debug_button_debugs_the_selected_test(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn test_debug_revalidates_the_cached_runner_entry_at_launch(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (owner, mut visual) = debug_results(&fixture, cx);
+    assert!(owner.read_with(&visual, |view, _| {
+        view.test_debug_disabled_reason(&fixture.project.join(RESULTS_FILE), view.tests.last_runner)
+            .is_none()
+    }));
+    fs::remove_file(fixture.project.join("node_modules/jest/package.json")).unwrap();
+    assert!(
+        owner.read_with(&visual, |view, _| {
+            view.test_debug_disabled_reason(
+                &fixture.project.join(RESULTS_FILE),
+                view.tests.last_runner,
+            )
+            .is_none()
+        }),
+        "availability should come from the cached lookup"
+    );
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| assert!(view.debug_commands().is_empty()));
+}
+
+#[gpui::test]
 fn the_debug_button_is_disabled_while_a_session_is_live(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     let (owner, mut visual) = debug_results(&fixture, cx);

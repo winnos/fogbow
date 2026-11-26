@@ -1,11 +1,14 @@
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use tempest_test::{Failure, NodeKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode};
 
 use super::virtual_tree::{Key, Node, VirtualTree};
+
+const MAX_DEBUG_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -56,7 +59,7 @@ pub struct GutterTest {
 #[derive(Default)]
 struct Listing {
     version: u64,
-    nodes: Vec<TestNode>,
+    nodes: Arc<[TestNode]>,
     rows: Vec<GutterTest>,
 }
 
@@ -99,7 +102,7 @@ impl TestRuns {
         listing.rows.clear();
         gutter_rows(&nodes, &mut Vec::new(), &mut listing.rows);
         listing.rows.sort_by_key(|test| test.row);
-        listing.nodes = nodes;
+        listing.nodes = nodes.into();
         true
     }
 
@@ -155,28 +158,38 @@ impl TestRuns {
         Self::scope_for_nodes(file, chain, line, &listing.nodes)
     }
 
+    pub(crate) fn listed_nodes(&self, file: &Path) -> Option<Arc<[TestNode]>> {
+        self.listings.get(file).map(|listing| listing.nodes.clone())
+    }
+
     pub(crate) fn debug_scope_for(
-        &self,
         file: &Path,
         chain: &[String],
         line: Option<u32>,
+        nodes: Option<&[TestNode]>,
         runner: tempest_test::RunnerKind,
     ) -> Scope {
-        if chain.is_empty() || self.listings.contains_key(file) {
-            return self.scope_for(file, chain, line);
+        if chain.is_empty() {
+            return Scope::File(file.to_owned());
+        }
+        if let Some(nodes) = nodes {
+            return Self::scope_for_nodes(file, chain, line, nodes);
         }
         // A result can refer to a file that has never been opened in the editor.
-        std::fs::read_to_string(file).map_or_else(
-            |_| Scope::File(file.to_owned()),
-            |source| {
-                Self::scope_for_nodes(
-                    file,
-                    chain,
-                    line,
-                    &tempest_test::list_tests_for(runner, file, &source),
-                )
-            },
-        )
+        tempest_project::read_bounded(file, MAX_DEBUG_SOURCE_BYTES)
+            .ok()
+            .and_then(|source| String::from_utf8(source).ok())
+            .map_or_else(
+                || Scope::File(file.to_owned()),
+                |source| {
+                    Self::scope_for_nodes(
+                        file,
+                        chain,
+                        line,
+                        &tempest_test::list_tests_for(runner, file, &source),
+                    )
+                },
+            )
     }
 
     fn scope_for_nodes(
@@ -1059,7 +1072,13 @@ mod tests {
         let expected = Scope::Failed(vec![(FILE.into(), names(&["math", "subtracts"]))]);
         assert_eq!(state.scope_for(file, chain, Some(4)), expected);
         assert_eq!(
-            state.debug_scope_for(file, chain, Some(4), tempest_test::RunnerKind::Jest),
+            TestRuns::debug_scope_for(
+                file,
+                chain,
+                Some(4),
+                state.listed_nodes(file).as_deref(),
+                tempest_test::RunnerKind::Jest,
+            ),
             expected
         );
         let ambiguous = listed(&source.replace("subtracts", "adds"));
@@ -1068,7 +1087,13 @@ mod tests {
             Scope::File(FILE.into())
         );
         assert_eq!(
-            ambiguous.debug_scope_for(file, chain, Some(4), tempest_test::RunnerKind::Jest),
+            TestRuns::debug_scope_for(
+                file,
+                chain,
+                Some(4),
+                ambiguous.listed_nodes(file).as_deref(),
+                tempest_test::RunnerKind::Jest,
+            ),
             Scope::File(FILE.into())
         );
     }

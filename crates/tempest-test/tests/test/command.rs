@@ -533,6 +533,17 @@ fn debug_command_is_none_without_a_package_entry() {
 }
 
 #[test]
+fn debug_command_rejects_an_oversized_runner_manifest() {
+    let (root, runner, file) = debug_fixture(RunnerKind::Jest);
+    let manifest = format!(
+        r#"{{"bin":"bin/cli.js","padding":"{}"}}"#,
+        "x".repeat(1024 * 1024)
+    );
+    install_debug_bin(root.path(), runner.kind, &manifest);
+    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+}
+
+#[test]
 fn debug_command_is_none_for_other_runners() {
     let (root, runner, file) = debug_fixture(RunnerKind::Mocha);
     install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);

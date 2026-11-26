@@ -1,13 +1,13 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
 };
 
 use crate::{Runner, RunnerKind, cypress::Mode, detect::ancestry};
 
 pub const DEBUG_TEST_TIMEOUT_MS: u64 = 86_400_000;
+const MAX_DEBUG_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Build a Node entry and arguments for debugging a Jest or Vitest test file.
 /// The runner entry must resolve within the project, including through symlinks.
@@ -25,7 +25,7 @@ pub fn debug_command(
     let root = project_root.canonicalize().ok()?;
     let package_dir = runner.package_dir.canonicalize().ok()?;
     let file = file.canonicalize().ok()?;
-    if !file.starts_with(&root) {
+    if !file.starts_with(&root) || !file.is_file() {
         return None;
     }
     let entry =
@@ -51,7 +51,8 @@ fn debug_entry(root: &Path, dir: &Path, kind: RunnerKind) -> Option<PathBuf> {
     if !manifest.starts_with(root) {
         return None;
     }
-    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    let bytes = tempest_project::read_bounded(&manifest, MAX_DEBUG_MANIFEST_BYTES).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let bin = manifest.get("bin")?;
     let relative = bin.as_str().or_else(|| bin.get(kind.name())?.as_str())?;
     let entry = package.join(relative).canonicalize().ok()?;

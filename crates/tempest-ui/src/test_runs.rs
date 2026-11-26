@@ -15,11 +15,12 @@ use futures::{
 use gpui::{Context, Task, Window};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestRequest, debug_command, detect,
-    list_tests_for, run,
+    Runner, RunnerKind, Scope, Status, TestEvent, TestKiller, TestNode, TestRequest, debug_command,
+    detect, list_tests_for, run,
 };
 
 use crate::{
+    debug::Availability,
     foundation::Foundation,
     state::{
         debug::{LaunchKind, LaunchRequest},
@@ -41,6 +42,7 @@ pub(crate) struct Host {
     pub(crate) menu_target: Option<MenuTarget>,
     pub(crate) last_runner: Option<RunnerKind>,
     documents: HashMap<DocumentId, Discovery>,
+    debug_availability: Vec<Availability<TestDebugKey>>,
     worker: Option<Worker>,
     stopping: Vec<Exit>,
     #[cfg(test)]
@@ -49,6 +51,13 @@ pub(crate) struct Host {
     pub(crate) requests: Vec<LastRun>,
     #[cfg(test)]
     pub(crate) wake: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TestDebugKey {
+    root: PathBuf,
+    file: PathBuf,
+    last: Option<(PathBuf, RunnerKind)>,
 }
 
 pub(crate) struct MenuTarget {
@@ -536,12 +545,97 @@ impl Foundation {
         }
     }
 
+    fn test_debug_key(&self, file: &Path, kind: Option<RunnerKind>) -> Option<TestDebugKey> {
+        Some(TestDebugKey {
+            root: self.project_root.clone()?,
+            file: file.to_owned(),
+            last: self
+                .tests
+                .state
+                .last
+                .as_ref()
+                .map(|last| last.package_dir.clone())
+                .zip(kind),
+        })
+    }
+
+    pub(crate) fn sync_test_debug_availability(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .project_root
+            .as_deref()
+            .filter(|_| self.server_trust() == Some(true))
+        else {
+            self.tests.debug_availability.clear();
+            return;
+        };
+        let gutter = self
+            .documents
+            .active()
+            .and_then(|doc| test_path(doc, root))
+            .and_then(|file| self.test_debug_key(file, None));
+        let selected = (self.dock.visible
+            && self.dock.active == crate::state::dock::ToolWindowId::Tests)
+            .then(|| self.selected_test_to_debug())
+            .flatten()
+            .and_then(|(file, _, _)| self.test_debug_key(file, self.tests.last_runner));
+        let keys = [gutter, selected];
+        self.tests
+            .debug_availability
+            .retain(|cached| keys.iter().flatten().any(|key| *key == cached.key));
+        for key in keys.into_iter().flatten() {
+            if self
+                .tests
+                .debug_availability
+                .iter()
+                .any(|cached| cached.key == key)
+            {
+                continue;
+            }
+            let lookup = key.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let (key, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = debug_test_target(&lookup, &[], None, None).map(|_| ());
+                        (lookup, result)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(cached) = this
+                        .tests
+                        .debug_availability
+                        .iter_mut()
+                        .find(|cached| cached.key == key)
+                    {
+                        cached.result = Some(result);
+                        cx.notify();
+                    }
+                });
+            });
+            self.tests.debug_availability.push(Availability {
+                key,
+                result: None,
+                _task: task,
+            });
+        }
+    }
+
     pub(crate) fn test_debug_disabled_reason(
         &self,
         file: &Path,
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
-        self.debug_test_target(file, None, None, kind).err()
+        self.debug_start_disabled_reason().or_else(|| {
+            let key = self.test_debug_key(file, kind)?;
+            self.tests
+                .debug_availability
+                .iter()
+                .find(|cached| cached.key == key)
+                .map_or(
+                    Some("Checking debug availability"),
+                    Availability::disabled_reason,
+                )
+        })
     }
 
     pub(crate) fn debug_test(
@@ -553,77 +647,95 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(request) = self.debug_test_target(file, Some(chain), line, kind) {
-            self.start_debug(request, window, cx);
+        if self.test_debug_disabled_reason(file, kind).is_some() {
+            return;
         }
-    }
-
-    fn debug_test_target(
-        &self,
-        file: &Path,
-        chain: Option<&[String]>,
-        line: Option<u32>,
-        kind: Option<RunnerKind>,
-    ) -> Result<LaunchRequest, &'static str> {
-        if let Some(reason) = self.debug_start_disabled_reason() {
-            return Err(reason);
-        }
-        let root = self
-            .project_root
-            .as_deref()
-            .ok_or("Open a project to debug")?;
-        let package_dir = package_dir_for(file, root).ok_or("No test package in the project")?;
-        let last_runner_for_package = kind.filter(|_| {
-            self.tests
-                .state
-                .last
-                .as_ref()
-                .is_some_and(|last| last.package_dir == package_dir)
-        });
-        let runner = match last_runner_for_package {
-            Some(kind) => Runner {
-                kind,
-                package_dir,
-                bin: None,
-            },
-            None => detect(root, &package_dir)
-                .ok()
-                .flatten()
-                .ok_or("No test runner for this file")?,
+        let Some(key) = self.test_debug_key(file, kind) else {
+            return;
         };
-        if !matches!(runner.kind, RunnerKind::Jest | RunnerKind::Vitest) {
-            return Err("Debug is available for Jest and Vitest");
-        }
-        let chains = if let Some(chain) = chain {
-            match self
-                .tests
-                .state
-                .debug_scope_for(file, chain, line, runner.kind)
-            {
-                Scope::Test { names, .. } => vec![names],
-                Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
-                Scope::File(_) | Scope::All => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        let (entry, args) = debug_command(root, &runner, file, &chains)
-            .ok_or("The runner entry is missing or the runner is outside the project")?;
-        let args = args
-            .iter()
-            .map(|arg| arg.to_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-            .ok_or("Debug test arguments must be valid UTF-8")?;
-        Ok(LaunchRequest {
-            name: chain
-                .and_then(|chain| chain.last())
-                .cloned()
-                .unwrap_or_else(|| runner.kind.name().to_owned()),
-            root: root.to_owned(),
-            target: LaunchKind::Program(entry),
-            args,
-            cwd: runner.package_dir,
-            breakpoints: chain.map_or_else(Vec::new, |_| self.breakpoint_sources()),
+        let lookup_key = key.clone();
+        let chain = chain.to_vec();
+        let nodes = self.tests.state.listed_nodes(file);
+        let lookup = cx
+            .background_executor()
+            .spawn(async move { debug_test_target(&lookup_key, &chain, line, nodes.as_deref()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = lookup.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(cached) = this
+                    .tests
+                    .debug_availability
+                    .iter_mut()
+                    .find(|cached| cached.key == key)
+                {
+                    cached.result = Some(result.as_ref().map(|_| ()).map_err(|error| *error));
+                }
+                if this.project_root.as_ref() == Some(&key.root)
+                    && this.debug_start_disabled_reason().is_none()
+                    && let Ok(mut request) = result
+                {
+                    request.breakpoints = this.breakpoint_sources();
+                    this.start_debug(request, window, cx);
+                }
+                cx.notify();
+            });
         })
+        .detach();
     }
+}
+
+fn debug_test_target(
+    key: &TestDebugKey,
+    chain: &[String],
+    line: Option<u32>,
+    nodes: Option<&[TestNode]>,
+) -> Result<LaunchRequest, &'static str> {
+    let root = key
+        .root
+        .canonicalize()
+        .map_err(|_| "Open a project to debug")?;
+    let file = key
+        .file
+        .canonicalize()
+        .ok()
+        .filter(|file| file.starts_with(&root) && file.is_file())
+        .ok_or("Test file is missing or is outside the project")?;
+    let package_dir = package_dir_for(&file, &root).ok_or("No test package in the project")?;
+    let runner = match key.last.as_ref().filter(|(last, _)| *last == package_dir) {
+        Some((_, kind)) => Runner {
+            kind: *kind,
+            package_dir,
+            bin: None,
+        },
+        None => detect(&root, &package_dir)
+            .ok()
+            .flatten()
+            .ok_or("No test runner for this file")?,
+    };
+    if !matches!(runner.kind, RunnerKind::Jest | RunnerKind::Vitest) {
+        return Err("Debug is available for Jest and Vitest");
+    }
+    let chains = match TestRuns::debug_scope_for(&file, chain, line, nodes, runner.kind) {
+        Scope::Test { names, .. } => vec![names],
+        Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
+        Scope::File(_) | Scope::All => Vec::new(),
+    };
+    let (entry, args) = debug_command(&root, &runner, &file, &chains)
+        .ok_or("The runner entry is missing or the runner is outside the project")?;
+    let args = args
+        .iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("Debug test arguments must be valid UTF-8")?;
+    Ok(LaunchRequest {
+        name: chain
+            .last()
+            .cloned()
+            .unwrap_or_else(|| runner.kind.name().to_owned()),
+        root,
+        target: LaunchKind::Program(entry),
+        args,
+        cwd: runner.package_dir,
+        breakpoints: Vec::new(),
+    })
 }
