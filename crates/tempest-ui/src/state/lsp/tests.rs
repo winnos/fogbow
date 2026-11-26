@@ -1692,6 +1692,13 @@ pub(crate) struct ReferencePeer {
 
 impl ReferencePeer {
     pub(crate) fn start(buffer: Buffer) -> (Self, Session) {
+        Self::start_with_capabilities(buffer, serde_json::json!({"referencesProvider":true}))
+    }
+
+    pub(crate) fn start_with_capabilities(
+        buffer: Buffer,
+        capabilities: serde_json::Value,
+    ) -> (Self, Session) {
         let (commands, mut incoming) = mpsc::unbounded_channel();
         let (shutdown, quit) = oneshot::channel();
         let (done, finished) = oneshot::channel();
@@ -1726,7 +1733,7 @@ impl ReferencePeer {
                     router,
                     encoding: Encoding::Utf16,
                     capabilities: Arc::new(tempest_lsp::capabilities::ServerCapabilities::parse(
-                        &serde_json::json!({"referencesProvider":true}),
+                        &capabilities,
                     )),
                     generation: 1,
                     process_id: 0,

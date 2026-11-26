@@ -657,6 +657,9 @@ fn search_tokens_match_the_approved_delta() {
     assert_eq!(scales.metric.find_window_preview_min_width, 320.);
     assert_eq!(scales.metric.find_window_preview_context_rows, 10.);
     assert_eq!(scales.metric.usages_popup_width, 560.);
+    assert_eq!(scales.metric.search_everywhere_width, 720.);
+    assert_eq!(scales.metric.search_everywhere_section_rows, 5.);
+    assert_eq!(scales.metric.search_everywhere_tab_height, 30.);
     assert_eq!(scales.motion.find_window_search_delay_ms, 250.);
     assert_eq!(scales.motion.find_window_drain_ms, 32.);
     for (appearance, ink) in [
@@ -666,6 +669,17 @@ fn search_tokens_match_the_approved_delta() {
         let theme = Theme::load(appearance).unwrap();
         assert_eq!(theme.color.picker_match, Color::parse(ink).unwrap());
         let pairs = theme.contrast_pairs();
+        for fill in ["fill.active", "fill.selected"] {
+            assert!(
+                pairs.iter().any(|pair| {
+                    pair.foreground == "accent.fg"
+                        && pair.background == fill
+                        && pair.minimum == 3.
+                        && pair.ratio >= pair.minimum
+                }),
+                "{appearance:?}: accent.fg on {fill}"
+            );
+        }
         for fill in [
             "surface.chrome",
             "fill.selected",

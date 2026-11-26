@@ -184,6 +184,7 @@ pub const MENUS: &[Menu] = &[
             A(RecentFiles),
             A(NextProblem),
             A(PreviousProblem),
+            A(SearchEverywhere),
         ],
     },
     Menu {
@@ -328,6 +329,7 @@ mod tests {
                 RecentFiles,
                 NextProblem,
                 PreviousProblem,
+                SearchEverywhere,
                 RunSelected,
                 Stop,
                 Rerun,

@@ -124,6 +124,22 @@ pub enum SearchScene {
     UsagesEmpty,
     UsagesPopup,
     UsagesPopupAnalysing,
+    EverywhereAll,
+    EverywhereClasses,
+    EverywhereText,
+    EverywhereTelex,
+}
+
+impl SearchScene {
+    pub fn is_everywhere(self) -> bool {
+        matches!(
+            self,
+            Self::EverywhereAll
+                | Self::EverywhereClasses
+                | Self::EverywhereText
+                | Self::EverywhereTelex
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -1284,6 +1300,33 @@ pub const SCENES: &[Scene] = &[
             Step::Search(SearchScene::UsagesPopupAnalysing),
         ],
     },
+    Scene {
+        name: "search-everywhere-all",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereAll)],
+    },
+    Scene {
+        name: "search-everywhere-classes",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Search(SearchScene::EverywhereClasses),
+        ],
+    },
+    Scene {
+        name: "search-everywhere-text",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereText)],
+    },
+    Scene {
+        name: "search-everywhere-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereTelex)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1500,6 +1543,10 @@ fn search_scenes_are_registered_with_steps() {
         ("find-usages-empty", SearchScene::UsagesEmpty),
         ("usages-popup", SearchScene::UsagesPopup),
         ("usages-popup-analysing", SearchScene::UsagesPopupAnalysing),
+        ("search-everywhere-all", SearchScene::EverywhereAll),
+        ("search-everywhere-classes", SearchScene::EverywhereClasses),
+        ("search-everywhere-text", SearchScene::EverywhereText),
+        ("search-everywhere-telex", SearchScene::EverywhereTelex),
     ] {
         let scene = find(name).unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);

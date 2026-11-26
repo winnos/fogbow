@@ -371,6 +371,7 @@ expanded when recent projects are available.
 | `ReplaceAllInFiles` | Replace All in Files | Unbound | Built |
 | `FindUsages` | Find Usages | `alt-f7` | Built |
 | `ShowUsages` | Show Usages | `alt-cmd-f7` | Built |
+| `SearchEverywhere` | Search Everywhere… | Unbound | Built |
 
 <!-- /actions -->
 

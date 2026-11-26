@@ -180,3 +180,7 @@ mod search_scenes;
 mod usages_popup;
 #[cfg(test)]
 mod usages_popup_tests;
+
+mod search_everywhere;
+#[cfg(test)]
+mod search_everywhere_tests;

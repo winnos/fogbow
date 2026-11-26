@@ -222,3 +222,24 @@ during that progress because they may be incomplete.
 Press ⌥F7 or click **Open in Find Window** to move the current scope's
 full result set to a Find tab, including rows beyond the current popup page.
 The Find window applies its usual pin and tab reuse rules.
+
+## Search Everywhere
+
+Choose **Search Everywhere…** in Navigate or the command palette. **All**
+starts with recent files. After you type a query, it shows up to five results
+per source in tab order. Select **More** to open that source's tab with the
+same query.
+
+- **Classes** shows classes, interfaces, enums and structs from the workspace
+  symbol results. **Symbols** shows all kinds. Both tabs use the same language
+  server request. The server's first 500 symbols are available to filter.
+- **Files** matches file names and paths using the quick-open index.
+- **Actions** matches command palette entries and runs them in the context you
+  opened the popup from.
+- **Text** searches project files for literal text without regard to case. It
+  includes unsaved edits to open files and shows up to 200 matches. All adds
+  Text results once the query reaches three characters.
+
+Use Tab and Shift+Tab to cycle tabs, the arrow and page keys to move through
+results, Enter to open or run the selection, and Escape to close. While
+composing text, Enter and Tab commit the mark in place and Escape clears it.

@@ -248,6 +248,9 @@
     "find-window.tree.width": 480,
     "find-window.preview.min-width": 320,
     "find-window.preview.context-rows": 10,
-    "usages-popup.width": 560
+    "usages-popup.width": 560,
+    "search-everywhere.width": 720,
+    "search-everywhere.section.rows": 5,
+    "search-everywhere.tab.height": 30
   }
 }

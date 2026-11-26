@@ -51,6 +51,7 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                         | ActionId::SelectTypeScriptVersion
                         | ActionId::CloneRepository
                         | ActionId::FindToolWindow
+                        | ActionId::SearchEverywhere
                 ),
                 "{:?}",
                 spec.id

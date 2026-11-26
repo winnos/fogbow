@@ -46,6 +46,14 @@ impl Foundation {
         if self.trust_dialog_visible() || !self.documents_ready() {
             return;
         }
+        if kind.is_everywhere() {
+            if !self.find_window_scene_started {
+                self.find_window_scene_started = true;
+                self.open_search_everywhere(window, cx);
+                self.populate_everywhere_scene(kind, window, cx);
+            }
+            return;
+        }
         if matches!(
             kind,
             SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing
@@ -69,7 +77,11 @@ impl Foundation {
                 SearchScene::UsagesResults
                 | SearchScene::UsagesEmpty
                 | SearchScene::UsagesPopup
-                | SearchScene::UsagesPopupAnalysing => unreachable!(),
+                | SearchScene::UsagesPopupAnalysing
+                | SearchScene::EverywhereAll
+                | SearchScene::EverywhereClasses
+                | SearchScene::EverywhereText
+                | SearchScene::EverywhereTelex => unreachable!(),
             };
             let replacing = matches!(
                 kind,
@@ -203,6 +215,36 @@ impl Foundation {
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
+        if kind.is_everywhere() {
+            use crate::state::search_everywhere::{Row, Tab};
+            return self.everywhere().is_some_and(|session| match kind {
+                SearchScene::EverywhereAll => {
+                    let model = &session.model;
+                    model.tab == Tab::All
+                        && Tab::ORDER[1..]
+                            .iter()
+                            .all(|&tab| model.rows.contains(&Row::Heading(tab)))
+                        && model.rows.contains(&Row::More(Tab::Classes))
+                        && model.file_rows().is_some()
+                        && model.text.ready().is_some()
+                }
+                SearchScene::EverywhereClasses => {
+                    session.model.tab == Tab::Classes && session.model.rows.len() == 6
+                }
+                SearchScene::EverywhereText => {
+                    session.model.tab == Tab::Text
+                        && session
+                            .model
+                            .text
+                            .ready()
+                            .is_some_and(|text| !text.rows.is_empty())
+                }
+                SearchScene::EverywhereTelex => {
+                    session.model.query == "tiếng" && self.composition().is_some()
+                }
+                _ => unreachable!(),
+            });
+        }
         if matches!(
             kind,
             SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing
@@ -257,11 +299,79 @@ impl Foundation {
                 .source
                 .as_ref()
                 .is_some_and(Result::is_ok),
-            SearchScene::UsagesPopup | SearchScene::UsagesPopupAnalysing => unreachable!(),
+            SearchScene::UsagesPopup
+            | SearchScene::UsagesPopupAnalysing
+            | SearchScene::EverywhereAll
+            | SearchScene::EverywhereClasses
+            | SearchScene::EverywhereText
+            | SearchScene::EverywhereTelex => unreachable!(),
             SearchScene::UsagesEmpty => {
                 matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
             }
         }
+    }
+
+    fn populate_everywhere_scene(
+        &mut self,
+        kind: SearchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::{
+            lsp::{DefinitionTarget, SymbolTarget},
+            search_everywhere::{Answer, SourceState, Tab},
+            symbols::workspace_rows,
+        };
+        use tempest_lsp::{lifecycle::Encoding, sync::Position};
+        match kind {
+            SearchScene::EverywhereTelex => {
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                return;
+            }
+            SearchScene::EverywhereText => self.switch_everywhere_tab(Tab::Text, cx),
+            SearchScene::EverywhereClasses => self.switch_everywhere_tab(Tab::Classes, cx),
+            _ => {}
+        }
+        self.replace_text_in_range(None, "search", window, cx);
+        self.sync_search_everywhere(cx);
+        if !matches!(
+            kind,
+            SearchScene::EverywhereAll | SearchScene::EverywhereClasses
+        ) {
+            return;
+        }
+        let root = self.project_root.as_ref().unwrap();
+        let key = tempest_project::DocumentKey::new(root.join("src/search.ts")).unwrap();
+        let targets = [
+            ("SearchIndex", 5),
+            ("SearchQuery", 11),
+            ("SearchScope", 10),
+            ("SearchResults", 5),
+            ("SearchSession", 5),
+            ("SearchHistory", 5),
+            ("searchFiles", 12),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(line, (name, kind))| SymbolTarget {
+            name: name.into(),
+            kind,
+            container: None,
+            target: DefinitionTarget {
+                key: key.clone(),
+                position: Position { line, character: 0 },
+                encoding: Encoding::Utf16,
+            },
+        })
+        .collect();
+        let rows = workspace_rows(targets, root);
+        let generation = self.everywhere().unwrap().model.generation;
+        self.apply_everywhere_answer(
+            self.popup_generation,
+            generation,
+            Answer::Symbols(SourceState::Ready(rows)),
+            cx,
+        );
     }
 
     fn advance_find_usages_scene(

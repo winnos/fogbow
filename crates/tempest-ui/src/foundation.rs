@@ -1241,7 +1241,9 @@ impl Foundation {
                     let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
                         return bounds;
                     };
-                    let placeholder = if let Some(branches) = &popup.branches {
+                    let placeholder = if popup.everywhere.is_some() {
+                        "Search everywhere"
+                    } else if let Some(branches) = &popup.branches {
                         if matches!(branches.page, crate::state::vcs::Page::Name(_)) {
                             "Branch name"
                         } else {
@@ -1813,6 +1815,7 @@ impl Render for Foundation {
             .map(|el| crate::find_window::register(el, &context, cx))
             .map(|el| crate::find_usages::register(el, &context, cx))
             .map(|el| crate::usages_popup::register(el, &context, cx))
+            .map(|el| crate::search_everywhere::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
@@ -2427,7 +2430,7 @@ impl Render for Foundation {
                     && this
                         .popup
                         .as_ref()
-                        .is_none_or(|popup| popup.usages.is_none())
+                        .is_none_or(|popup| popup.usages.is_none() && popup.everywhere.is_none())
                     && this.end_snippet(cx)
                 {
                     cx.stop_propagation();

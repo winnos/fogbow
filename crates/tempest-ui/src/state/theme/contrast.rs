@@ -654,6 +654,12 @@ impl Theme {
                 4.5,
             );
         }
+        for (background, fill) in [
+            ("fill.active", self.color.fill_active),
+            ("fill.selected", self.color.fill_selected),
+        ] {
+            add("accent.fg", self.color.accent_fg, background, fill, 3.);
+        }
         pairs
     }
 }

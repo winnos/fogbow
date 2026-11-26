@@ -1037,6 +1037,10 @@ Approve, Fix or pending-user.
 | `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
 | `usages-popup` | pending-manager | pending-manager | Eight uses from three files, with the second row selected below the caret. Check the path, usage kind and highlighted symbol in each row. |
 | `usages-popup-analysing` | pending-manager | pending-manager | The symbol and Project files scope stay visible while Analysing… fills the results area. |
+| `search-everywhere-all` | pending-manager | pending-manager | Check source order and More rows while scrolling through the fixed sections. |
+| `search-everywhere-classes` | pending-manager | pending-manager | Classes is active. Class, interface and enum glyphs identify the workspace symbol results. |
+| `search-everywhere-text` | pending-manager | pending-manager | Text is active. Highlighted snippets and file names with line numbers stay legible. |
+| `search-everywhere-telex` | pending-manager | pending-manager | The query shows tiếng with its composition underline. |
 
 ### Search bar sheet
 
@@ -1046,6 +1050,7 @@ Approve, Fix or pending-user.
 | Find tabs | The active tab is distinct, long queries truncate, and the lock and three controls stay legible. | pending-manager |
 | Find preview | Code and line numbers line up, the current match outline is distinct, and the pane fills the height beside the tree. | pending-manager |
 | Find Usages | Kind letters remain distinct on selected rows, and each folder or package path stays legible beside the occurrence count. | pending-manager |
+| Search Everywhere | The active tab is distinct from the row selection, section labels stay readable as results scroll, and long text previews truncate beside their locations. | pending-manager |
 
 ### Search live input checklist
 
@@ -1057,3 +1062,4 @@ Approve, Fix or pending-user.
 | Replacement field | Compose tiếng using Gõ Nhanh / Telex. Check the candidate position. Enter and Tab commit in place. Escape cancels the mark and keeps the Find window open. | pending-user |
 | Project replace | Test the inline warning and cancel. Confirm a replace across an open unsaved file and a closed file, undo the open file, and check the outcome for an externally edited file. | pending-user |
 | Find Usages | Press ⌥F7 on a symbol in a TypeScript project and compare Read, Write and Import with the source. Use Enter or F4 to open the previewed usage, then rerun after inserting a line above the origin. | pending-user |
+| Search Everywhere query | Compose tiếng in each tab. Enter and Tab commit the mark in place. Escape clears the mark and keeps the popup open. | pending-user |

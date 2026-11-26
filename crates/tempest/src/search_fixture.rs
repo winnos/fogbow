@@ -74,5 +74,11 @@ pub fn build(directory: &Path, kind: SearchScene) -> io::Result<PathBuf> {
             fs::write(root.join("src").join(name), text)?;
         }
     }
+    if kind.is_everywhere() {
+        fs::write(
+            root.join("src/search.ts"),
+            "export class SearchIndex {}\nexport interface SearchQuery {}\nexport enum SearchScope { Project }\nexport class SearchResults {}\nexport class SearchSession {}\nexport class SearchHistory {}\nexport function searchFiles() {}\n// Search results preserve source order.\n// tiếng\n",
+        )?;
+    }
     Ok(root)
 }
