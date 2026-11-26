@@ -97,3 +97,4 @@ pub mod clone_dialog;
 pub mod breakpoints;
 pub mod commit;
 pub mod debug;
+pub mod virtual_tree;
