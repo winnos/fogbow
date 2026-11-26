@@ -236,13 +236,11 @@ impl Foundation {
         let app_quit = cx.on_app_quit(|this, cx| {
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
-            crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
-            let session = this.take_language_server_for_shutdown();
-            async move {
-                if let Some(session) = session {
-                    session.shutdown().await;
-                }
+            if let Some(session) = this.take_language_server_for_shutdown() {
+                exits.push(Box::pin(session.shutdown()));
             }
+            crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
+            async {}
         });
         // The platform can retain the terminal input handler after the workbench is released.
         cx.on_release(|this, cx| {

@@ -1,0 +1,235 @@
+#![cfg(target_os = "macos")]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus},
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+struct Scene {
+    child: Child,
+    groups: BTreeSet<i32>,
+    log: PathBuf,
+    runtime: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+impl Scene {
+    fn start(name: &str) -> Option<Self> {
+        if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+            eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+            return None;
+        }
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+        let bin = sample.join("node_modules/.bin");
+        if !bin.join("typescript-language-server").is_file() {
+            eprintln!("skipped: the prepared TypeScript fixture is missing");
+            return None;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = temp.path().join("ts-sample");
+        assert!(
+            Command::new("/bin/cp")
+                .arg("-R")
+                .arg(sample)
+                .arg(&fixture)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let runtime = temp.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        let log = temp.path().join("scene.log");
+        let output = File::create(&log).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_tempest"))
+            .arg(fixture)
+            .env("TEMPEST_SCENE", name)
+            .env("TEMPEST_APPEARANCE", "dark")
+            .env("TMPDIR", &runtime)
+            .env("PATH", path)
+            .env("npm_config_offline", "true")
+            .process_group(0)
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .spawn()
+            .unwrap();
+        Some(Self {
+            child,
+            groups: BTreeSet::new(),
+            log,
+            runtime,
+            _temp: temp,
+        })
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(&self.log).unwrap()
+    }
+
+    fn wait_ready(&mut self) {
+        let marker = format!("tempest-scene-ready pid={} ", self.child.id());
+        let deadline = Instant::now() + Duration::from_secs(35);
+        while !self.log().lines().any(|line| line.starts_with(&marker)) {
+            assert!(
+                self.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "scene did not reach readiness\n{}",
+                self.log()
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn record_groups(&mut self) -> Option<i32> {
+        let output = Command::new("/bin/ps")
+            .args(["-axww", "-o", "pid=,ppid=,pgid=,command="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        let rows: Vec<_> = text
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next()?.parse::<i32>().ok()?;
+                let parent = fields.next()?.parse::<i32>().ok()?;
+                let group = fields.next()?.parse::<i32>().ok()?;
+                Some((pid, parent, group, line))
+            })
+            .collect();
+        let app = self.child.id() as i32;
+        let mut descendants = BTreeSet::from([app]);
+        loop {
+            let count = descendants.len();
+            for &(pid, parent, _, _) in &rows {
+                if descendants.contains(&parent) {
+                    descendants.insert(pid);
+                }
+            }
+            if descendants.len() == count {
+                break;
+            }
+        }
+        let mut server_group = None;
+        for &(pid, _, group, command) in &rows {
+            if pid != app && group > 1 && descendants.contains(&pid) {
+                self.groups.insert(group);
+                if command.contains("/typescript/lib/tsserver.js") {
+                    server_group = Some(group);
+                }
+            }
+        }
+        server_group
+    }
+
+    fn wait_for_exit(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "app did not quit\n{}",
+                self.log()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.record_groups();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        for &group in &self.groups {
+            if group_exists(group) {
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+fn group_exists(group: i32) -> bool {
+    (unsafe { libc::killpg(group, 0) == 0 })
+        || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+fn files(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
+    let mut result = BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        if metadata.is_dir() {
+            result.extend(files(&path));
+        } else {
+            result.insert(path, (metadata.modified().unwrap(), metadata.len()));
+        }
+    }
+    result
+}
+
+#[test]
+fn signal_quit_reaps_native_scene_process_groups() {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let Some(mut scene) = Scene::start("gutter-breakpoints") else {
+            return;
+        };
+        scene.wait_ready();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let server_group = loop {
+            if let Some(group) = scene.record_groups() {
+                break group;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "tsserver did not start\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        if signal == libc::SIGHUP {
+            assert_ne!(server_group, scene.child.id() as i32);
+            // A stopped server cannot reply to shutdown or exit on stdin EOF.
+            assert_eq!(unsafe { libc::killpg(server_group, libc::SIGSTOP) }, 0);
+        }
+        let quit_started = Instant::now();
+        assert_eq!(unsafe { libc::kill(scene.child.id() as i32, signal) }, 0);
+        let status = scene.wait_for_exit();
+        let quit_elapsed = quit_started.elapsed();
+        let survivors: Vec<_> = scene
+            .groups
+            .iter()
+            .copied()
+            .filter(|&pgid| group_exists(pgid))
+            .collect();
+        assert!(
+            survivors.is_empty(),
+            "signal {signal}: groups {survivors:?} outlived Tempest ({status})"
+        );
+        assert!(status.success(), "signal {signal}: {status}");
+        assert!(
+            quit_elapsed < Duration::from_secs(3),
+            "signal {signal}: Tempest took {quit_elapsed:?} to quit"
+        );
+        let at_exit = files(&scene.runtime);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            files(&scene.runtime),
+            at_exit,
+            "runtime files changed after quit"
+        );
+        fs::remove_dir_all(&scene.runtime).unwrap();
+    }
+}

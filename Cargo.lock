@@ -6888,9 +6888,12 @@ dependencies = [
 name = "tempest"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "libc",
+ "signal-hook",
  "tempest-ui",
  "tempfile",
 ]
