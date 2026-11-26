@@ -96,4 +96,5 @@ pub mod clone_dialog;
 
 pub mod commit;
 
+pub mod find_masks;
 pub mod find_results;
