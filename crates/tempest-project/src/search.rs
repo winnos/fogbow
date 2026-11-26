@@ -83,7 +83,7 @@ pub struct SearchMatch {
     pub replacement_truncated: bool,
 }
 
-/// Identifies the raw bytes observed by this process.
+/// Identifies the raw bytes observed by this process or marks a buffer overlay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileFingerprint {
     length: usize,
@@ -91,6 +91,12 @@ pub struct FileFingerprint {
 }
 
 impl FileFingerprint {
+    // The length lies outside the range of any byte slice.
+    const OVERLAY: Self = Self {
+        length: usize::MAX,
+        hash: 0,
+    };
+
     pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
@@ -147,12 +153,24 @@ pub fn search_project(
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_with_limits(request, &LIMITS, cancelled, sink)
+    search_project_with_overlay(request, &|_| None, cancelled, sink)
+}
+
+/// Search visited files, using a buffer snapshot when the overlay provides one.
+/// Walker threads call the overlay and sink concurrently with root-relative paths.
+pub fn search_project_with_overlay(
+    request: &SearchRequest,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_with_limits(request, &LIMITS, overlay, cancelled, sink)
 }
 
 pub(crate) fn search_with_limits(
     request: &SearchRequest,
     limits: &Limits,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
@@ -213,24 +231,25 @@ pub(crate) fn search_with_limits(
             if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
                 return WalkState::Continue;
             }
-            let bytes = match read_source(entry.path(), limits.max_file_bytes) {
-                Ok(bytes) => bytes,
-                Err(skip) => {
-                    match skip {
-                        FileSkip::Unreadable => &skipped_unreadable,
-                        FileSkip::Binary => &skipped_binary,
-                        FileSkip::TooLarge => &skipped_too_large,
+            let (buffer, read_only, fingerprint) = if let Some(buffer) = overlay(path) {
+                (buffer, false, FileFingerprint::OVERLAY)
+            } else {
+                let bytes = match read_source(entry.path(), limits.max_file_bytes) {
+                    Ok(bytes) => bytes,
+                    Err(skip) => {
+                        match skip {
+                            FileSkip::Unreadable => &skipped_unreadable,
+                            FileSkip::Binary => &skipped_binary,
+                            FileSkip::TooLarge => &skipped_too_large,
+                        }
+                        .fetch_add(1, Ordering::Relaxed);
+                        return WalkState::Continue;
                     }
-                    .fetch_add(1, Ordering::Relaxed);
-                    return WalkState::Continue;
-                }
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                let read_only = matches!(text, Cow::Owned(_));
+                (Buffer::new(&text), read_only, FileFingerprint::of(&bytes))
             };
-            let text = String::from_utf8_lossy(&bytes);
-            let read_only = matches!(text, Cow::Owned(_));
-            let buffer = Buffer::new(&text);
-            drop(text);
-            let fingerprint = FileFingerprint::of(&bytes);
-            drop(bytes);
             files_searched.fetch_add(1, Ordering::Relaxed);
 
             let Some(found) = budget.scan(&query, &buffer, &stopped) else {
@@ -439,11 +458,16 @@ mod tests {
                 replace_with: None,
             };
             let delivered = AtomicUsize::new(0);
-            let summary =
-                search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
+            let summary = search_with_limits(
+                &request,
+                &limits,
+                &|_| None,
+                &AtomicBool::new(false),
+                &|event| {
                     delivered.fetch_add(event.matches.len(), Ordering::Relaxed);
-                })
-                .unwrap();
+                },
+            )
+            .unwrap();
             assert_eq!(delivered.into_inner(), files.min(10));
             assert_eq!(summary.matches, files.min(10));
             assert_eq!(
@@ -488,9 +512,15 @@ mod tests {
             max_file_bytes: 6,
             ..LIMITS
         };
-        let summary = search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
-            assert_eq!(event.path, Path::new("small.txt"));
-        })
+        let summary = search_with_limits(
+            &request,
+            &limits,
+            &|_| None,
+            &AtomicBool::new(false),
+            &|event| {
+                assert_eq!(event.path, Path::new("small.txt"));
+            },
+        )
         .unwrap();
         assert_eq!(summary.skipped_too_large, 1);
         assert_eq!(summary.files_searched, 1);

@@ -30,7 +30,7 @@ pub use replace::{
 };
 pub use search::{
     FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
-    search_project,
+    search_project, search_project_with_overlay,
 };
 
 pub use file::{

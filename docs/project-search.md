@@ -28,3 +28,9 @@ See the public exports in [tempest-project](../crates/tempest-project/src/lib.rs
 - A file above 16 MiB is skipped. Search checks the open file's length and bounds the subsequent read so growth during the read also triggers the limit.
 - A NUL byte in the first 8 KiB marks a file as binary.
 - Line previews and matched text each use at most 256 UTF-8 bytes. The cut stays on a character boundary.
+
+## Open buffers
+
+Use `search_project_with_overlay` to provide open buffer snapshots alongside the files on disk. The walker applies the usual ignore rules and masks, then asks the overlay for each visited file using its root-relative path. A file deleted on disk falls outside that walk even when its buffer remains open.
+
+The overlay can return a `Buffer` or let the search read the file from disk. An overlaid result uses the buffer's byte offsets and is writable in the buffer. Its fingerprint marks it for buffer-only replacement. Apply replacements to the buffer using the snapshot version. Disk size and binary checks apply only to files read from disk.
