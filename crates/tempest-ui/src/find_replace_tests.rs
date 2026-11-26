@@ -444,6 +444,22 @@ fn two_open_files_each_receive_one_undo_step_and_are_left_unsaved(cx: &mut TestA
 }
 
 #[gpui::test]
+fn closed_replace_accepts_an_already_recorded_preimage(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
+    let history = work.with_history();
+    let path = work.root.path().join("a.ts");
+    let revision = history.record(&path, b"hit").unwrap().unwrap();
+    work.replace_search("hit", "new", false, "a.ts");
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("a.ts"), "new");
+    work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.no_history), (1, 0)));
+    assert_eq!(history.revisions(&path).unwrap().len(), 1);
+    assert_eq!(history.content(&path, revision.id).unwrap(), b"hit");
+}
+
+#[gpui::test]
 fn closed_file_confirmation_precedes_one_atomic_write_and_history_revision(
     cx: &mut TestAppContext,
 ) {

@@ -387,11 +387,13 @@ fn disk_selection(
     transaction
         .apply(&mut expected, &mut SelectionSet::caret(0))
         .map_err(|_| FileOutcome::Stale)?;
+    if !HistoryStore::accepts_size(bytes.len()) {
+        return Err(FileOutcome::NoHistory);
+    }
+    // Ok(None) for an accepted size means the newest revision has these bytes.
     history
         .record(&path, &bytes)
-        .ok()
-        .flatten()
-        .ok_or(FileOutcome::NoHistory)?;
+        .map_err(|_| FileOutcome::NoHistory)?;
     Ok((
         FileSelection {
             path: file.path.to_path_buf(),
