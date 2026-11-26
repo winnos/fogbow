@@ -744,6 +744,14 @@ impl Foundation {
     fn remove_watch(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.debug.controller.remove_watch(id);
         self.focus_region(FocusRegion::Dock, window, cx);
+        if self
+            .debug
+            .watch_editor
+            .as_ref()
+            .is_some_and(|editor| editor.id == Some(id))
+        {
+            self.debug.watch_editor = None;
+        }
         window.focus(&self.debug.variables_focus, cx);
     }
 
@@ -773,8 +781,9 @@ impl Foundation {
                         Some(id) => (id, controller.edit_watch(id, expression)),
                         None => controller.add_watch(expression),
                     };
-                    let key = controller.watch(id).unwrap().key();
-                    self.focus_debug_variable(key, window, cx);
+                    if let Some(key) = controller.watch(id).map(|watch| watch.key()) {
+                        self.focus_debug_variable(key, window, cx);
+                    }
                     self.input.line_bounds = None;
                     self.send_debug_commands(commands, cx);
                 }
@@ -965,4 +974,30 @@ pub(crate) fn register(
         Stop,
         ActionId::DebugStop.spec().enabled(context, true)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::debug_tests::node_fixture;
+
+    #[gpui::test]
+    fn removing_the_watch_being_edited_closes_its_editor(cx: &mut gpui::TestAppContext) {
+        let fixture = node_fixture(cx, true);
+        let owner = fixture.view(cx);
+        fixture
+            .window
+            .update(cx, |_, window, cx| {
+                owner.update(cx, |view, cx| {
+                    let (id, _) = view.debug.controller.add_watch("value".into());
+                    view.open_watch_editor(Some(id), window, cx);
+                    assert!(view.debug.watch_editor.is_some());
+
+                    view.remove_watch(id, window, cx);
+                    assert!(view.debug.controller.watch(id).is_none());
+                    assert!(view.debug.watch_editor.is_none());
+                    assert!(view.input.line_bounds.is_none());
+                });
+            })
+            .unwrap();
+    }
 }
