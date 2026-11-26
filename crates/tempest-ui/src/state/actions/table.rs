@@ -170,6 +170,7 @@ macro_rules! action_table {
             StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
             ToggleLineBreakpoint, "ToggleLineBreakpoint", "Toggle Line Breakpoint", None, key("f8", CMD), 5, Some(breakpoint_toggle), true;
             ToggleBreakpointEnabled, "ToggleBreakpointEnabled", "Toggle Breakpoint Enabled", None, None, 5, Some(breakpoint_enabled), true;
+            DebugSelected, "DebugSelected", "Debug Configuration", None, key("f9", SHIFT), 5, Some(debug_selected), true;
         }
     };
 }

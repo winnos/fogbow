@@ -308,7 +308,9 @@ impl Foundation {
                         .size_full(),
                     )
             };
-            let reason = if action == ActionId::RunSelected && self.project_root.is_some() {
+            let reason = if action == ActionId::DebugSelected {
+                self.debug_disabled_reason()
+            } else if action == ActionId::RunSelected && self.project_root.is_some() {
                 if self.server_trust() != Some(true) {
                     Some(crate::npm_scripts::TRUST_NOTICE)
                 } else {
@@ -403,28 +405,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clicking_debug_toolbar_is_inert(cx: &mut TestAppContext) {
-        let (_temp, owner, mut visual) = crate::input::tests::setup(cx, b"text");
+    fn clicking_debug_toolbar_starts_a_debug_launch(cx: &mut TestAppContext) {
+        let fixture = crate::debug_tests::node_fixture(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        visual.run_until_parked();
         let at = visual.debug_bounds("toolbar-debug").unwrap().center();
-        let tabs = owner.read_with(&visual, |view, _| view.open_document_ids());
         let modifiers = Modifiers::default();
         visual.simulate_mouse_down(at, MouseButton::Left, modifiers);
         visual.simulate_mouse_up(at, MouseButton::Left, modifiers);
         visual.run_until_parked();
         owner.read_with(&visual, |view, _| {
-            assert!(
-                view.menu.is_none() && view.popup.is_none(),
-                "Debug opened a menu"
-            );
-            assert!(
-                view.dialog.is_none() && view.run_dialog.is_none(),
-                "Debug opened a dialog"
-            );
-            assert!(!view.dock.visible, "Debug opened a tool window");
+            use crate::state::debug::{DebugCommand, LaunchKind};
+            let [DebugCommand::Launch(request)] = view.debug_commands() else {
+                panic!("expected one launch, got {:?}", view.debug_commands());
+            };
             assert_eq!(
-                view.open_document_ids(),
-                tabs,
-                "Debug changed the open tabs"
+                request.target,
+                LaunchKind::Program(fixture.project.join("app.js"))
             );
         });
     }
@@ -484,7 +482,7 @@ mod tests {
         for (target, expected) in [
             ("toolbar-run", vec!["Run Configuration (⇧F10)"]),
             ("toolbar-configurations", vec!["Run configurations (⌃⌥R)"]),
-            ("toolbar-debug", vec!["Debug", "Coming in milestone 5"]),
+            ("toolbar-debug", vec!["Debug Configuration (⇧F9)"]),
             ("toolbar-settings", vec!["Settings (⌘,)"]),
         ] {
             shell.read_with(cx, |shell, _| {

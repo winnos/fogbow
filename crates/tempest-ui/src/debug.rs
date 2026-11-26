@@ -1,0 +1,537 @@
+//! The workbench owns the debug controller. The worker owns the DAP session.
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::mpsc as worker_channel,
+    thread,
+    time::Duration,
+};
+
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::{BoxFuture, Either, Shared, select},
+};
+use gpui::Context;
+use tempest_dap::{
+    EndReason, JS_DEBUG_ENV, LaunchConfig, Pending, Session, SessionEvent, locate,
+    protocol::SourceBreakpoint,
+};
+use tempest_project::TrustStore;
+use tempest_run::Target;
+
+use crate::{
+    foundation::Foundation,
+    run::{NodeCommand, node_command},
+    state::{
+        actions::ActionId,
+        debug::{
+            DebugAction, DebugCommand, DebugController, DebugReply, LaunchKind, LaunchRequest,
+        },
+    },
+};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const SCRIPT_UNAVAILABLE: &str = "Debugging npm scripts is not available yet";
+const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <program> [args]";
+
+type Exit = Shared<BoxFuture<'static, ()>>;
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub(crate) controller: DebugController,
+    worker: Option<Worker>,
+    #[cfg(test)]
+    pub(crate) spawn_worker: bool,
+    #[cfg(test)]
+    commands: Vec<DebugCommand>,
+    #[cfg(test)]
+    pub(crate) adapter_env: Option<OsString>,
+    #[cfg(test)]
+    wake: Option<worker_channel::Receiver<()>>,
+}
+
+enum Work {
+    Command(DebugCommand),
+    Ended,
+}
+
+struct Worker {
+    commands: worker_channel::Sender<Work>,
+    cancel_launch: Option<oneshot::Sender<()>>,
+    exit: Exit,
+}
+
+impl Worker {
+    fn send(&mut self, command: DebugCommand) {
+        let disconnect = matches!(command, DebugCommand::Disconnect);
+        let _ = self.commands.send(Work::Command(command));
+        if disconnect && let Some(cancel) = self.cancel_launch.take() {
+            let _ = cancel.send(());
+        }
+    }
+}
+
+pub(crate) struct Update {
+    pub(crate) launch: u64,
+    pub(crate) payload: Payload,
+}
+
+pub(crate) enum Payload {
+    Event(SessionEvent),
+    Reply(DebugReply),
+}
+
+#[derive(Clone)]
+struct Updates {
+    launch: u64,
+    send: mpsc::UnboundedSender<Update>,
+    #[cfg(test)]
+    wake: worker_channel::Sender<()>,
+}
+
+impl Updates {
+    fn post(&self, payload: Payload) {
+        let _ = self.send.unbounded_send(Update {
+            launch: self.launch,
+            payload,
+        });
+        #[cfg(test)]
+        let _ = self.wake.send(());
+    }
+
+    fn reply(&self, reply: DebugReply) {
+        self.post(Payload::Reply(reply));
+    }
+
+    fn wait<T: Send + 'static>(
+        &self,
+        pending: Pending<T>,
+        reply: impl FnOnce(Result<T, String>) -> DebugReply + Send + 'static,
+    ) {
+        let updates = self.clone();
+        thread::spawn(move || {
+            updates.reply(reply(
+                pending
+                    .wait(REQUEST_TIMEOUT)
+                    .map_err(|error| error.to_string()),
+            ));
+        });
+    }
+}
+
+impl Foundation {
+    pub(crate) fn can_debug_selected(&self) -> bool {
+        self.run_configs.selected().is_some() && self.debug_disabled_reason().is_none()
+    }
+
+    pub(crate) fn debug_disabled_reason(&self) -> Option<&'static str> {
+        let entry = self.run_configs.selected()?;
+        if self.server_trust() != Some(true) {
+            return Some(crate::npm_scripts::TRUST_NOTICE);
+        }
+        if self.debug.controller.live() {
+            return Some("A debug session is already active");
+        }
+        if !self.can_start_run() || self.run_selector_scene {
+            return Some("Debug is unavailable while the project is closing");
+        }
+        debug_program(&entry.target)
+            .err()
+            .or_else(|| self.run_config_error.map(|error| error.message()))
+    }
+
+    pub(crate) fn debug_target(&self, target: &Target) -> Result<LaunchRequest, &'static str> {
+        let root = self
+            .project_root
+            .as_ref()
+            .ok_or("Open a project to debug")?;
+        let (command, cwd) = debug_program(target)?;
+        Ok(LaunchRequest {
+            name: self
+                .run_configs
+                .selected()
+                .map_or_else(String::new, |entry| entry.name.clone()),
+            root: root.clone(),
+            target: LaunchKind::Program(cwd.join(command.program)),
+            args: command.args,
+            cwd: cwd.to_owned(),
+            breakpoints: self.breakpoint_sources(),
+        })
+    }
+
+    pub(crate) fn debug_selected(&mut self, cx: &mut Context<Self>) {
+        if !ActionId::DebugSelected
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        self.recheck_run_selection();
+        let request = self
+            .run_configs
+            .selected()
+            .filter(|_| self.run_config_error.is_none())
+            .and_then(|entry| self.debug_target(&entry.target).ok());
+        if let Some(request) = request {
+            self.clear_menu(cx);
+            let commands = self.debug.controller.launch(request);
+            self.send_debug_commands(commands, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn debug_act(&mut self, action: DebugAction) {
+        let commands = self.debug.controller.act(action);
+        for command in commands {
+            self.debug.send(command);
+        }
+    }
+
+    pub(crate) fn shutdown_debug(&mut self) -> Option<BoxFuture<'static, ()>> {
+        self.debug_act(DebugAction::Stop);
+        let exit = self.debug.worker.as_ref()?.exit.clone();
+        Some(crate::project_switch::bounded_exit(exit.boxed()).boxed())
+    }
+
+    pub(crate) fn update_debug(&mut self, update: Update, cx: &mut Context<Self>) {
+        if update.launch != self.debug.controller.launch_id() {
+            return;
+        }
+        let commands = match update.payload {
+            Payload::Event(event) => {
+                if matches!(event, SessionEvent::Ended { .. }) {
+                    self.debug.worker = None;
+                }
+                self.debug.controller.event(&event)
+            }
+            Payload::Reply(reply) => {
+                if matches!(reply, DebugReply::StartFailed(_)) {
+                    self.debug.worker = None;
+                }
+                self.debug.controller.reply(reply)
+            }
+        };
+        self.send_debug_commands(commands, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn send_debug_commands(
+        &mut self,
+        commands: Vec<DebugCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        for command in commands {
+            match command {
+                DebugCommand::Launch(request) => {
+                    #[cfg(test)]
+                    if !self.debug.spawn_worker {
+                        self.debug.commands.push(DebugCommand::Launch(request));
+                        continue;
+                    }
+                    self.spawn_debug(request, cx);
+                }
+                command => self.debug.send(command),
+            }
+        }
+    }
+
+    fn spawn_debug(&mut self, request: LaunchRequest, cx: &mut Context<Self>) {
+        let trust_dir = self
+            .folder_trust
+            .as_ref()
+            .expect("trusted debug project")
+            .store()
+            .directory()
+            .to_owned();
+        let path = crate::run_environment::path(
+            self.run_environment.as_ref(),
+            &mut self.runs.path_probe,
+            cx,
+        );
+        let adapter_env = self.debug.adapter_env();
+        let launch = self.debug.controller.launch_id();
+        let (commands, inbox) = worker_channel::channel();
+        let (cancel, cancellation) = oneshot::channel();
+        let (exited, exit) = oneshot::channel();
+        let (send, mut updates) = mpsc::unbounded();
+        #[cfg(test)]
+        let (wake, notified) = worker_channel::channel();
+        #[cfg(test)]
+        {
+            self.debug.wake = Some(notified);
+        }
+        let outgoing = Updates {
+            launch,
+            send,
+            #[cfg(test)]
+            wake,
+        };
+        self.debug.worker = Some(Worker {
+            commands: commands.clone(),
+            cancel_launch: Some(cancel),
+            exit: exit.map(|_| ()).boxed().shared(),
+        });
+        thread::spawn(move || {
+            match futures::executor::block_on(select(cancellation, path)) {
+                Either::Left(_) => outgoing.post(Payload::Event(SessionEvent::Ended {
+                    reason: EndReason::Disconnected,
+                })),
+                Either::Right((resolution, _)) => {
+                    match launch_session(request, trust_dir, adapter_env, resolution.path) {
+                        Ok((session, events)) => {
+                            outgoing.reply(DebugReply::Started);
+                            let reason = run_session(session, events, commands, inbox, &outgoing);
+                            outgoing.post(Payload::Event(SessionEvent::Ended { reason }));
+                        }
+                        Err(message) => outgoing.reply(DebugReply::StartFailed(message)),
+                    }
+                }
+            }
+            let _ = exited.send(());
+        });
+        cx.spawn(async move |view, cx| {
+            while let Some(update) = updates.next().await {
+                if view
+                    .update(cx, |view, cx| view.update_debug(update, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Host {
+    fn adapter_env(&self) -> Option<OsString> {
+        #[cfg(test)]
+        if self.adapter_env.is_some() {
+            return self.adapter_env.clone();
+        }
+        std::env::var_os(JS_DEBUG_ENV)
+    }
+
+    fn send(&mut self, command: DebugCommand) {
+        #[cfg(test)]
+        if !self.spawn_worker {
+            self.commands.push(command);
+            return;
+        }
+        if let Some(worker) = &mut self.worker {
+            worker.send(command);
+        }
+    }
+}
+
+fn debug_program(target: &Target) -> Result<(NodeCommand, &Path), &'static str> {
+    match target {
+        Target::Script { .. } => Err(SCRIPT_UNAVAILABLE),
+        Target::Command { line, cwd } => Ok((node_command(line).ok_or(UNSUPPORTED_COMMAND)?, cwd)),
+    }
+}
+
+fn launch_session(
+    request: LaunchRequest,
+    trust_dir: PathBuf,
+    adapter_env: Option<OsString>,
+    path_env: OsString,
+) -> Result<(Session, worker_channel::Receiver<SessionEvent>), String> {
+    let adapter =
+        locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string())?;
+    let trust = TrustStore::load(trust_dir);
+    let LaunchKind::Program(program) = request.target;
+    Session::launch(
+        &adapter,
+        LaunchConfig {
+            project_root: &request.root,
+            program: &program,
+            args: &request.args,
+            cwd: &request.cwd,
+            stop_on_entry: false,
+            path_env: &path_env,
+            breakpoints: request
+                .breakpoints
+                .into_iter()
+                .map(|(path, lines)| (path, source_breakpoints(lines)))
+                .collect(),
+        },
+        &trust,
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn source_breakpoints(lines: Vec<u32>) -> Vec<SourceBreakpoint> {
+    lines
+        .into_iter()
+        .map(|line| SourceBreakpoint {
+            line,
+            condition: None,
+            log_message: None,
+        })
+        .collect()
+}
+
+fn run_session(
+    session: Session,
+    events: worker_channel::Receiver<SessionEvent>,
+    commands: worker_channel::Sender<Work>,
+    inbox: worker_channel::Receiver<Work>,
+    updates: &Updates,
+) -> EndReason {
+    let forwarder = {
+        let updates = updates.clone();
+        thread::spawn(move || {
+            let mut reason = EndReason::ConnectionClosed;
+            for event in events {
+                if let SessionEvent::Ended { reason: end } = event {
+                    reason = end;
+                    break;
+                }
+                updates.post(Payload::Event(event));
+            }
+            let _ = commands.send(Work::Ended);
+            reason
+        })
+    };
+    for work in inbox {
+        match work {
+            Work::Command(DebugCommand::Disconnect) => {
+                let _ = session.disconnect();
+                return forwarder.join().unwrap_or(EndReason::ConnectionClosed);
+            }
+            Work::Command(command) => execute(&session, command, updates),
+            Work::Ended => break,
+        }
+    }
+    drop(session);
+    forwarder.join().unwrap_or(EndReason::ConnectionClosed)
+}
+
+fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
+    use DebugCommand::*;
+    let (ticket, thread, action, pending) = match command {
+        SetBreakpoints { path, lines } => {
+            if let Err(error) = session.set_breakpoints(&path, source_breakpoints(lines)) {
+                updates.reply(DebugReply::BreakpointsFailed {
+                    path,
+                    message: error.to_string(),
+                });
+            }
+            return;
+        }
+        Threads { ticket } => {
+            updates.wait(session.threads(ticket.session), move |result| {
+                DebugReply::Threads { ticket, result }
+            });
+            return;
+        }
+        StackTrace { ticket, thread } => {
+            updates.wait(session.stack_trace(ticket.session, thread), move |result| {
+                DebugReply::Frames {
+                    ticket,
+                    thread,
+                    result,
+                }
+            });
+            return;
+        }
+        Resume { ticket, thread } => (
+            ticket,
+            thread,
+            DebugAction::Resume,
+            session.continue_(ticket.session, thread),
+        ),
+        Pause { ticket, thread } => (
+            ticket,
+            thread,
+            DebugAction::Pause,
+            session.pause(ticket.session, thread),
+        ),
+        StepOver { ticket, thread } => (
+            ticket,
+            thread,
+            DebugAction::StepOver,
+            session.next(ticket.session, thread),
+        ),
+        StepInto { ticket, thread } => (
+            ticket,
+            thread,
+            DebugAction::StepInto,
+            session.step_in(ticket.session, thread),
+        ),
+        StepOut { ticket, thread } => (
+            ticket,
+            thread,
+            DebugAction::StepOut,
+            session.step_out(ticket.session, thread),
+        ),
+        Launch(_) | Disconnect => unreachable!("launch and disconnect are handled by the worker"),
+    };
+    updates.wait(pending, move |result| DebugReply::Control {
+        ticket,
+        thread,
+        action,
+        result,
+    });
+}
+
+#[cfg(test)]
+impl Foundation {
+    pub(crate) fn debug_commands(&self) -> &[DebugCommand] {
+        &self.debug.commands
+    }
+
+    pub(crate) fn debug_inject(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
+        self.update_debug(
+            Update {
+                launch: self.debug.controller.launch_id(),
+                payload: Payload::Event(event),
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn debug_reply(&mut self, reply: DebugReply, cx: &mut Context<Self>) {
+        self.update_debug(
+            Update {
+                launch: self.debug.controller.launch_id(),
+                payload: Payload::Reply(reply),
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn debug_exit_for_test(&self) -> Exit {
+        self.debug
+            .worker
+            .as_ref()
+            .expect("debug worker")
+            .exit
+            .clone()
+    }
+
+    pub(crate) fn debug_wait_for(
+        view: &gpui::Entity<Self>,
+        cx: &mut gpui::TestAppContext,
+        predicate: impl Fn(&DebugController) -> bool,
+        timeout: Duration,
+    ) {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            cx.run_until_parked();
+            if view.read_with(cx, |view, _| predicate(&view.debug.controller)) {
+                return;
+            }
+            view.read_with(cx, |view, _| {
+                view.debug.wake.as_ref().expect("real debug worker")
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap_or_else(|error| panic!(
+                        "debug worker did not reach the expected state: {error}, phase {:?}, end {:?}, failure {:?}",
+                        view.debug.controller.phase, view.debug.controller.state.ended, view.debug.controller.failure,
+                    ));
+            });
+        }
+    }
+}

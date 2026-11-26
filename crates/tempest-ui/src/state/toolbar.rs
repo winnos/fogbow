@@ -94,7 +94,7 @@ pub const CONTROLS: &[ToolbarControl] = &[
         icon: Some("icons/play.svg"),
     },
     ToolbarControl {
-        action: ActionId::Debug,
+        action: ActionId::DebugSelected,
         target: "toolbar-debug",
         icon: Some("icons/bug.svg"),
     },
@@ -175,21 +175,18 @@ mod tests {
         assert!(rows[4].has_submenu());
     }
     #[test]
-    fn run_controls_and_settings_are_built_and_debug_is_future() {
+    fn run_debug_and_settings_toolbar_controls_are_built() {
         assert_eq!(
             CONTROLS.iter().map(|c| c.action).collect::<Vec<_>>(),
             [
                 ActionId::RunConfigurations,
                 ActionId::RunSelected,
-                ActionId::Debug,
+                ActionId::DebugSelected,
                 ActionId::Settings
             ]
         );
         for control in CONTROLS {
-            assert_eq!(
-                control.action.spec().is_built(),
-                control.action != ActionId::Debug
-            );
+            assert!(control.action.spec().is_built());
         }
     }
 }

@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -44,7 +44,7 @@ pub(crate) struct RunPanel {
     pub model: Runs,
     pub consoles: HashMap<RunId, Console>,
     closed: Vec<Shutdown>,
-    path_probe: Option<crate::run_environment::Probe>,
+    pub(crate) path_probe: Option<crate::run_environment::Probe>,
     pub scene: Option<(crate::state::scenes::Step, Instant)>,
     pub header_timer: Option<Task<()>>,
 }
@@ -440,6 +440,32 @@ impl Foundation {
     }
 }
 
+pub(crate) struct NodeCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+pub(crate) fn node_command(line: &str) -> Option<NodeCommand> {
+    if line.contains([
+        '\0', '\r', '\n', ';', '&', '|', '<', '>', '(', ')', '$', '`', '*', '?', '[', ']', '~',
+        '#', '{', '}',
+    ]) {
+        return None;
+    }
+    let mut words = shlex::split(line)?.into_iter();
+    if words.next()?.as_str() != "node" {
+        return None;
+    }
+    let program = words.next()?;
+    if program.is_empty() || program.starts_with('-') {
+        return None;
+    }
+    Some(NodeCommand {
+        program: program.into(),
+        args: words.collect(),
+    })
+}
+
 fn launch(
     target: &Target,
     root: &Path,
@@ -483,6 +509,44 @@ fn launch(
             )
             .map(|started| started.running)
             .map_err(|error| error.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_command_accepts_a_program_and_its_arguments() {
+        let command = node_command(r#"node "src/my app.js" --sample 'two words' """#).unwrap();
+        assert_eq!(command.program, PathBuf::from("src/my app.js"));
+        assert_eq!(command.args, ["--sample", "two words", ""]);
+        assert!(node_command("node app.js").unwrap().args.is_empty());
+    }
+
+    #[test]
+    fn node_command_rejects_metacharacters_env_prefixes_and_node_flags() {
+        for line in [
+            "",
+            "node",
+            "node ''",
+            "node -",
+            "node --inspect app.js",
+            "node -- app.js",
+            "DEBUG=1 node app.js",
+            "node app.js && echo done",
+            "node app.js | cat",
+            "node app.js > stdout",
+            "node app.js\nother",
+            "node app.js\0",
+            "node app.js *.js",
+            r#"node app.js "$HOME""#,
+            "node app.js `pwd`",
+            "node 'app.js",
+            "node app.js # comment",
+        ] {
+            assert!(node_command(line).is_none(), "{line:?}");
         }
     }
 }

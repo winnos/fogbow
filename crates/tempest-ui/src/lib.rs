@@ -172,3 +172,7 @@ mod commit_panel_tests;
 #[cfg(test)]
 mod breakpoint_gutter_tests;
 mod debug_scenes;
+
+mod debug;
+#[cfg(test)]
+mod debug_tests;

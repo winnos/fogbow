@@ -211,6 +211,7 @@ pub struct Foundation {
     pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
     pub(crate) commit: crate::commit_panel::Host,
     pub(crate) cloned_project: Option<PathBuf>,
+    pub(crate) debug: crate::debug::Host,
 }
 
 impl Foundation {
@@ -381,6 +382,7 @@ impl Foundation {
             clone_dialog: None,
             commit: Default::default(),
             cloned_project: None,
+            debug: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1621,6 +1623,7 @@ impl Foundation {
         context.commit_focus = self.commit_stage_context();
         context.can_toggle_breakpoint = self.can_toggle_breakpoint();
         context.breakpoint_at_caret = self.breakpoint_at_caret();
+        context.can_debug_selected = self.can_debug_selected();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2167,6 +2170,14 @@ impl Render for Foundation {
                     ))
                 },
             )
+            .when(
+                ActionId::DebugSelected.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::DebugSelected, _, cx| {
+                        this.debug_selected(cx);
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2568,6 +2579,20 @@ impl Render for Foundation {
                                     .child("Stopped at 1000 selections")
                             }))
                             .children(self.configuration_error(a))
+                            .children(self.debug.controller.failure.as_ref().map(|failure| {
+                                self.tooltips.anchor(
+                                    "debug-status",
+                                    crate::state::tooltip::Content::Text(failure.clone()),
+                                    div()
+                                        .id("debug-status")
+                                        .debug_selector(|| "debug-status".into())
+                                        .min_w(length(a.scales.space.step_0))
+                                        .text_ellipsis()
+                                        .text_color(color(a.theme.color.diag_error))
+                                        .child(failure.clone()),
+                                    a,
+                                )
+                            }))
                             .children(self.file_status_elements(a))
                             .children(
                                 self.documents

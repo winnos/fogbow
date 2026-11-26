@@ -359,6 +359,7 @@ expanded when recent projects are available.
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
 | `ToggleLineBreakpoint` | Toggle Line Breakpoint | `cmd-f8` | Built |
 | `ToggleBreakpointEnabled` | Toggle Breakpoint Enabled | `Unbound` | Built |
+| `DebugSelected` | Debug Configuration | `shift-f9` | Built |
 
 <!-- /actions -->
 
@@ -403,3 +404,6 @@ and return focus to the editor.
 Click the line-number gutter to toggle a breakpoint on that line. Press ⌘F8
 to toggle one at the primary caret. Option-click to disable or re-enable it, or
 run Toggle Breakpoint Enabled from the command palette.
+
+Press ⇧F9 or click Debug in the title bar to launch the selected Node command
+configuration in a trusted project.

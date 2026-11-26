@@ -790,6 +790,13 @@ fn enabled_rule_table() {
                 .chain([ToggleLineBreakpoint, ToggleBreakpointEnabled])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_debug_selected: true,
+                ..ready()
+            },
+            live.iter().copied().chain([DebugSelected]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -836,6 +843,7 @@ fn enabled_rule_table() {
             StageSelection,
             ToggleLineBreakpoint,
             ToggleBreakpointEnabled,
+            DebugSelected,
         ]))
         .copied()
         .collect()
@@ -1087,6 +1095,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         StageSelection,
         ToggleLineBreakpoint,
         ToggleBreakpointEnabled,
+        DebugSelected,
     ]
     .into_iter()
     .collect();
