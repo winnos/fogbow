@@ -250,6 +250,68 @@ fn a_stage_failure_after_the_write_restores_the_conflicted_file() {
     assert!(fixture.git(&["ls-files", "-u", "--", PATH]).is_empty());
 }
 
+fn fail_stage_after(fixture: &Fixture, command: &str) {
+    let launcher = fixture.root.with_file_name("bin").join("git.body");
+    let original = fs::read_to_string(launcher).unwrap();
+    fixture.script(
+        "git",
+        &format!(
+            r#"for arg do
+    if [ "$arg" = add ]; then
+        {command} || exit 2
+        : > .git/index.lock
+        break
+    fi
+done
+{original}"#
+        ),
+    );
+}
+
+#[test]
+fn a_stage_failure_keeps_a_newer_worktree_edit() {
+    let fixture = merge(false);
+    let repo = fixture.open(&fixture.root);
+    let conflict = entry(&repo);
+    let file = fixture.root.join(PATH);
+    let before = fs::read(&file).unwrap();
+    fail_stage_after(&fixture, "printf 'external edit' > folder/f");
+
+    assert!(
+        repo.resolve_conflict(&conflict, &history(&fixture), &before, b"resolution")
+            .is_err()
+    );
+    assert!(fixture.root.join(".git/index.lock").is_file());
+    assert_eq!(fs::read_to_string(file).unwrap(), "external edit");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stage_failure_keeps_the_file_beyond_a_new_parent_symlink() {
+    let fixture = merge(false);
+    let repo = fixture.open(&fixture.root);
+    let conflict = entry(&repo);
+    let before = fs::read(fixture.root.join(PATH)).unwrap();
+    let outside = fixture.root.with_file_name("outside");
+    fs::create_dir(&outside).unwrap();
+    // Matching bytes make the path check necessary even with a content check.
+    let resolution = "resolution";
+    fs::write(outside.join("f"), resolution).unwrap();
+    fail_stage_after(&fixture, "mv folder ../moved && ln -s ../outside folder");
+
+    assert!(
+        repo.resolve_conflict(
+            &conflict,
+            &history(&fixture),
+            &before,
+            resolution.as_bytes()
+        )
+        .is_err()
+    );
+    assert!(fixture.root.join(".git/index.lock").is_file());
+    assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), resolution);
+}
+
 #[test]
 fn resolve_is_refused_if_the_old_bytes_cannot_be_snapshotted() {
     let fixture = merge(false);

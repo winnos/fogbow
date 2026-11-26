@@ -279,7 +279,23 @@ impl Repository {
         self.check_conflict(entry, &file, expected)?;
         atomic::write(&file, result).map_err(io_error)?;
         if let Err(error) = self.stage(&[path]) {
-            atomic::write(&file, expected).map_err(io_error)?;
+            if self
+                .conflict_file(path)
+                .is_ok_and(|current| current == file)
+                && fs::read(&file).is_ok_and(|current| current == result)
+                && let Err(restore_error) = atomic::write(&file, expected)
+            {
+                let (code, stderr) = match error {
+                    GitError::Failed { code, stderr } => (code, stderr),
+                    error => (None, error.to_string()),
+                };
+                return Err(GitError::Failed {
+                    code,
+                    stderr: format!(
+                        "{stderr}. Could not restore conflicted bytes: {restore_error}"
+                    ),
+                });
+            }
             return Err(error);
         }
         Ok(())
