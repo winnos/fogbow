@@ -373,8 +373,12 @@ expanded when recent projects are available.
 | `FindUsages` | Find Usages | `alt-f7` | Built |
 | `ShowUsages` | Show Usages | `alt-cmd-f7` | Built |
 | `SearchEverywhere` | Search Everywhere… | `shift shift` | Built |
+| `NextFindTab` | Next Find Tab | Unbound | Built |
+| `PreviousFindTab` | Previous Find Tab | Unbound | Built |
 
 <!-- /actions -->
+
+With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 

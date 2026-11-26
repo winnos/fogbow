@@ -815,6 +815,7 @@ fn enabled_rule_table() {
         (
             ActionContext {
                 find_results_focus: true,
+                multiple_find_tabs: true,
                 ..ready()
             },
             live.iter()
@@ -826,6 +827,8 @@ fn enabled_rule_table() {
                     CollapseAllResults,
                     RerunFind,
                     CloseFindTab,
+                    NextFindTab,
+                    PreviousFindTab,
                 ])
                 .collect(),
         ),
@@ -897,6 +900,8 @@ fn enabled_rule_table() {
             ReplaceAllInFiles,
             FindUsages,
             ShowUsages,
+            NextFindTab,
+            PreviousFindTab,
         ]))
         .copied()
         .collect()
@@ -1161,6 +1166,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         FindUsages,
         ShowUsages,
         SearchEverywhere,
+        NextFindTab,
+        PreviousFindTab,
     ]
     .into_iter()
     .collect();

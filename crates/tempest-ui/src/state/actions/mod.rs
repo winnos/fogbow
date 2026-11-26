@@ -140,6 +140,7 @@ pub struct ActionContext {
     pub find_replace_selected: bool,
     pub can_references: bool,
     pub server_starting: bool,
+    pub multiple_find_tabs: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -450,6 +451,10 @@ fn find_tab(c: &ActionContext) -> bool {
 
 fn find_results(c: &ActionContext) -> bool {
     c.find_results_focus
+}
+
+fn find_tabs(c: &ActionContext) -> bool {
+    c.find_results_focus && c.multiple_find_tabs
 }
 
 fn replace_in_files_apply(c: &ActionContext) -> bool {

@@ -139,6 +139,22 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     ),
     contextual(ActionId::RerunFind, "r", "FindResults"),
     contextual(ActionId::CloseFindTab, "w", "FindResults"),
+    (
+        ActionId::NextFindTab,
+        Shortcut {
+            key: "right",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
+    (
+        ActionId::PreviousFindTab,
+        Shortcut {
+            key: "left",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -760,10 +776,34 @@ fn find_results_defaults_carry_their_own_modifiers() {
         (ActionId::PreviousOccurrence, "up", ALT | CMD),
         (ActionId::RerunFind, "r", CMD),
         (ActionId::CloseFindTab, "w", CMD),
+        (ActionId::NextFindTab, "right", ALT | CMD),
+        (ActionId::PreviousFindTab, "left", ALT | CMD),
     ] {
         assert_eq!(
             CONTEXT_DEFAULTS.iter().find(|(action, _, _)| *action == id),
             Some(&(id, Shortcut { key, modifiers }, "FindResults"))
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn find_tab_shortcuts_do_not_overlap_other_defaults() {
+    let keymap = Keymap::default();
+    for (action, shortcut, _) in CONTEXT_DEFAULTS.iter().filter(|(action, _, _)| {
+        matches!(action, ActionId::NextFindTab | ActionId::PreviousFindTab)
+    }) {
+        let key = shortcut.keystroke();
+        assert!(
+            !keymap
+                .bindings
+                .iter()
+                .any(|binding| binding.keystrokes[0].keystroke() == key)
+        );
+        assert!(
+            !CONTEXT_DEFAULTS
+                .iter()
+                .any(|(other, stroke, _)| { other != action && stroke.keystroke() == key })
         );
     }
 }

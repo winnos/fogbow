@@ -183,6 +183,8 @@ macro_rules! action_table {
             FindUsages, "FindUsages", "Find Usages", None, key("f7", ALT), 3, Some(find_usages), true;
             ShowUsages, "ShowUsages", "Show Usages", None, key("f7", ALT | CMD), 3, Some(show_usages), true;
             SearchEverywhere, "SearchEverywhere", "Search Everywhere…", None, None, 3, Some(always), true;
+            NextFindTab, "NextFindTab", "Next Find Tab", None, None, 3, Some(find_tabs), true;
+            PreviousFindTab, "PreviousFindTab", "Previous Find Tab", None, None, 3, Some(find_tabs), true;
         }
     };
 }

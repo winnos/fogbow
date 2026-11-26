@@ -263,6 +263,20 @@ pub(crate) fn register(
         view.step_find_occurrence(false, window, cx)
     );
     result_action!(RerunFind, view, window, cx, view.rerun_find(window, cx));
+    result_action!(
+        NextFindTab,
+        view,
+        window,
+        cx,
+        view.step_find_tab(true, window, cx)
+    );
+    result_action!(
+        PreviousFindTab,
+        view,
+        window,
+        cx,
+        view.step_find_tab(false, window, cx)
+    );
     result_action!(CloseFindTab, view, window, cx, {
         let id = view.find_tab_action_target(cx);
         if let Some(id) = id {
@@ -328,6 +342,7 @@ impl Foundation {
     pub(crate) fn find_window_action_context(&self, context: &mut ActionContext) {
         context.has_project = self.canonical_file_operation_root.is_some();
         context.find_sessions = self.find_window.window.active().is_some();
+        context.multiple_find_tabs = self.find_window.window.sessions.len() > 1;
         context.find_results_focus = self.find_window_focused();
         let unconfirmed = self.find_window.replace.confirmation.is_none();
         context.find_replace_ready = unconfirmed && self.find_replace_all_ready();
@@ -498,6 +513,17 @@ impl Foundation {
         }
         self.find_window.reveal_active_tab();
         self.focus_find_window(Focus::Tree, window, cx);
+    }
+
+    fn step_find_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = &self.find_window.window;
+        let count = host.sessions.len();
+        if count < 2 {
+            return;
+        }
+        let step = if forward { 1 } else { count - 1 };
+        let id = host.sessions[(host.active + step) % count].id;
+        self.select_find_tab(id, window, cx);
     }
 
     fn find_tab_action_target(&mut self, cx: &mut Context<Self>) -> Option<SessionId> {

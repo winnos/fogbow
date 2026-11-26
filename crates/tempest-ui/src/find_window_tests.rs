@@ -516,6 +516,23 @@ fn a_pinned_tab_header_is_read_only_and_cmd_shift_f_searches_in_another_tab(
 }
 
 #[gpui::test]
+fn find_tab_shortcuts_cycle_pinned_and_unpinned_tabs(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle other")]);
+    let first = work.new_search("needle");
+    work.click("find-pin");
+    let second = work.new_search("other");
+    let active =
+        |work: &Workbench| work.read(|view, _| view.find_window.window.active().unwrap().id);
+    work.field(Focus::Tree);
+    work.keys("alt-cmd-right");
+    assert_eq!(active(&work), first);
+    work.keys("alt-cmd-left");
+    assert_eq!(active(&work), second);
+    work.keys("escape alt-cmd-right");
+    assert_eq!(active(&work), second);
+}
+
+#[gpui::test]
 fn switching_tabs_keeps_each_tree_selection_and_scroll(cx: &mut TestAppContext) {
     let text = "needle other\n".repeat(120);
     let mut work = Workbench::open(cx, &[("a.ts", &text)]);
