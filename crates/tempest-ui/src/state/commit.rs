@@ -107,6 +107,7 @@ pub struct CommitModel {
     pub error: Option<String>,
     merge_head: Option<String>,
     merge_prefill_revision: Option<u64>,
+    last_merge_prefill: Option<(String, u64)>,
 }
 
 impl CommitModel {
@@ -124,6 +125,7 @@ impl CommitModel {
             error: None,
             merge_head: None,
             merge_prefill_revision: None,
+            last_merge_prefill: None,
         }
     }
 
@@ -196,7 +198,7 @@ impl CommitModel {
     }
 
     /// Supply the snapshot's sequence and, when available, its MERGE_MSG.
-    /// An empty draft can be prefilled until the user edits it.
+    /// An empty draft or untouched prefill can receive the next merge message.
     pub fn update_sequence(&mut self, sequence: &Sequence, merge_message: Option<&str>) {
         let Sequence::Merge { head } = sequence else {
             self.merge_head = None;
@@ -208,13 +210,15 @@ impl CommitModel {
                 self.toggle_amend(None);
             }
             self.merge_head = Some(head.clone());
-            self.merge_prefill_revision = self
-                .message
-                .buffer
-                .serialize()
-                .trim()
-                .is_empty()
-                .then_some(self.message.revision);
+            let draft = self.message.buffer.serialize();
+            self.merge_prefill_revision = (draft.trim().is_empty()
+                || self
+                    .last_merge_prefill
+                    .as_ref()
+                    .is_some_and(|(text, revision)| {
+                        draft == *text && self.message.revision == *revision
+                    }))
+            .then_some(self.message.revision);
         }
         if let Some(message) = merge_message
             && let Some(revision) = self.merge_prefill_revision.take()
@@ -222,6 +226,8 @@ impl CommitModel {
             && self.message.composition().is_none()
         {
             self.message = LineInput::multiline(message);
+            self.last_merge_prefill =
+                Some((self.message.buffer.serialize(), self.message.revision));
         }
     }
 
@@ -550,6 +556,24 @@ mod tests {
         model.update_sequence(&sequence, None);
         model.update_sequence(&sequence, Some("automatic message"));
         assert_eq!(model.message.text(), "my message");
+    }
+
+    #[test]
+    fn a_new_merge_replaces_the_previous_untouched_prefill() {
+        let mut model = CommitModel::from_status(&[]);
+        let first = Sequence::Merge {
+            head: "first".into(),
+        };
+        model.update_sequence(&first, None);
+        model.update_sequence(&first, Some("Merge first"));
+        assert_eq!(model.message.text(), "Merge first");
+        model.update_sequence(&Sequence::None, None);
+        let second = Sequence::Merge {
+            head: "second".into(),
+        };
+        model.update_sequence(&second, None);
+        model.update_sequence(&second, Some("Merge second"));
+        assert_eq!(model.message.text(), "Merge second");
     }
 
     #[test]
