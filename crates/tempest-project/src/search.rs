@@ -173,12 +173,25 @@ pub fn search_project_with_overlay(
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_with_limits(request, &LIMITS, overlay, cancelled, sink)
+    search_project_within(request, None, overlay, cancelled, sink)
+}
+
+/// Search within a root-relative directory, in addition to the request's masks.
+/// Keep the walk rooted at the project so its ignore rules still apply.
+pub fn search_project_within(
+    request: &SearchRequest,
+    directory: Option<&Path>,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_with_limits(request, &LIMITS, directory, overlay, cancelled, sink)
 }
 
 pub(crate) fn search_with_limits(
     request: &SearchRequest,
     limits: &Limits,
+    directory: Option<&Path>,
     overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
@@ -236,6 +249,9 @@ pub(crate) fn search_with_limits(
                 .path()
                 .strip_prefix(root)
                 .expect("walked path is under root");
+            if directory.is_some_and(|directory| !path.starts_with(directory)) {
+                return WalkState::Continue;
+            }
             // Filter here so an include cannot override an earlier gitignore decision.
             if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
                 return WalkState::Continue;
@@ -489,6 +505,7 @@ mod tests {
             let summary = search_with_limits(
                 &request,
                 &limits,
+                None,
                 &|_| None,
                 &AtomicBool::new(false),
                 &|event| {
@@ -543,6 +560,7 @@ mod tests {
         let summary = search_with_limits(
             &request,
             &limits,
+            None,
             &|_| None,
             &AtomicBool::new(false),
             &|event| {

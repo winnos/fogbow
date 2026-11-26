@@ -568,6 +568,38 @@ fn regex_groups_are_expanded_at_apply_time_and_masks_limit_closed_files(cx: &mut
 }
 
 #[gpui::test]
+fn rooted_masks_intersect_the_directory_for_preview_and_replace_all(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("tests/b.ts", "needle")]);
+    let _history = work.with_history();
+    let mut search = |masks: &str| {
+        work.update(|view, window, cx| {
+            view.begin_text_find(
+                TextQuery {
+                    pattern: "needle".into(),
+                    replace: Some("updated".into()),
+                    masks: masks.into(),
+                    directory: Some("src".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            view.start_text_find(cx);
+        });
+        work.finished();
+        work.paths()
+    };
+    assert_eq!(search("/tests/**/*.ts"), Vec::<String>::new());
+    assert_eq!(search("/src/**/*.ts,/tests/**/*.ts"), ["src/a.ts"]);
+    assert_eq!(work.replacements(), ["updated"]);
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("src/a.ts"), "updated");
+    assert_eq!(work.disk("tests/b.ts"), "needle");
+}
+
+#[gpui::test]
 fn replace_only_reruns_keep_anchored_exclusions_after_external_edits(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "hit stay\nhit change\n")]);
     let _history = work.with_history();

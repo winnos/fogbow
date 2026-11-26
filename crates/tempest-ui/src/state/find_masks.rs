@@ -1,10 +1,11 @@
 //! Find's comma-separated mask and project-relative directory scope.
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Masks {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
+    pub directory: Option<PathBuf>,
 }
 
 pub fn parse(text: &str) -> Masks {
@@ -57,10 +58,12 @@ pub fn scoped(mut masks: Masks, directory: Option<&str>) -> Result<Masks, &'stat
         return Ok(masks);
     };
     let mut prefix = String::new();
+    let mut scope = PathBuf::new();
     for component in Path::new(directory).components() {
         match component {
             Component::CurDir => continue,
             Component::Normal(part) => {
+                scope.push(part);
                 if !prefix.is_empty() {
                     prefix.push('/');
                 }
@@ -77,6 +80,7 @@ pub fn scoped(mut masks: Masks, directory: Option<&str>) -> Result<Masks, &'stat
     if prefix.is_empty() {
         return Ok(masks);
     }
+    masks.directory = Some(scope);
     if masks.include.is_empty() {
         masks.include.push(format!("{prefix}/**"));
     } else {

@@ -32,7 +32,7 @@ use std::{
     },
     time::Duration,
 };
-use tempest_project::{FileMatches, SearchRequest, SearchSummary, search_project_with_overlay};
+use tempest_project::{FileMatches, SearchRequest, SearchSummary, search_project_within};
 use tempest_text::{Buffer, EditKind, Selection, SelectionSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -728,8 +728,9 @@ impl Foundation {
         live.unavailable = unavailable;
         cx.background_executor()
             .spawn(async move {
-                let finished = search_project_with_overlay(
+                let finished = search_project_within(
                     &request,
+                    masks.directory.as_deref(),
                     &|path| overlays.get(path).map(Buffer::snapshot),
                     &cancel,
                     &|file| {
