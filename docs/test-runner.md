@@ -378,3 +378,10 @@ Choose **Debug** under the gutter's run icon or select a result and click
 dynamic descendant requires debugging the whole file. Debugging leaves the
 Tests tree and its recorded results unchanged. The Debug window's Console tab
 shows messages captured by the debugger.
+
+#### Vitest file selection
+
+Vitest 5.1 matches positional file filters by prefix or substring. Debugging
+`a.test.ts` can also execute tests named the same way in
+`a.test.ts.extra.test.ts`. The whole-file fallback can also execute that second
+file.

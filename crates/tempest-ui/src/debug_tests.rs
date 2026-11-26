@@ -1463,7 +1463,7 @@ fn a_stop_in_a_child_session_highlights_its_line(cx: &mut TestAppContext) {
     });
 }
 
-fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str) {
+fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_collision: bool) {
     use std::{path::Path, time::Instant};
     use tempest_dap::{LaunchConfig, LaunchTarget, Session, protocol::SourceBreakpoint};
     use tempest_project::TrustStore;
@@ -1516,8 +1516,31 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str) {
     );
     fs::copy(prepared.join("package.json"), root.join("package.json")).unwrap();
     fs::create_dir(root.join("src")).unwrap();
-    let file = root.join("src/math.test.js");
-    fs::copy(prepared.join("src/math.test.js"), &file).unwrap();
+    let file = if prefix_collision {
+        let file = root.join("src/a.test.ts");
+        for (path, marker) in [
+            (file.clone(), "selected-marker"),
+            (root.join("src/a.test.ts.extra.test.ts"), "extra-marker"),
+        ] {
+            fs::write(
+                path,
+                format!(
+                    "import {{ writeFileSync }} from 'node:fs';\n\
+                     import {{ describe, expect, test }} from 'vitest';\n\
+                     describe('math', () => describe('add', () => test('adds two numbers', () => {{\n\
+                       expect(1 + 2).toBe(3);\n\
+                       writeFileSync('{marker}', 'executed');\n\
+                     }})));\n"
+                ),
+            )
+            .unwrap();
+        }
+        file
+    } else {
+        let file = root.join("src/math.test.js");
+        fs::copy(prepared.join("src/math.test.js"), &file).unwrap();
+        file
+    };
     let line = fs::read_to_string(&file)
         .unwrap()
         .lines()
@@ -1601,7 +1624,7 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str) {
                     "{frame:?}; events: {seen:#?}",
                 );
                 stopped = true;
-                eprintln!("{name}: {id:?} stopped at src/math.test.js:{line}");
+                eprintln!("{name}: {id:?} stopped at {}:{line}", file.display());
                 session.continue_(id, thread).wait(WORKER_TIMEOUT).unwrap();
             }
             SessionEvent::Ended { reason } => {
@@ -1614,6 +1637,16 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str) {
             }
             _ => {}
         }
+    }
+    if prefix_collision {
+        assert_eq!(
+            fs::read_to_string(root.join("selected-marker")).unwrap(),
+            "executed",
+        );
+        assert!(
+            !root.join("extra-marker").exists(),
+            "Vitest executed the other file with the matching path prefix",
+        );
     }
     if kind == tempest_test::RunnerKind::Jest {
         let bytes = fs::read(&report_path)
@@ -1641,6 +1674,7 @@ fn real_jest_debug_stops_inside_a_test() {
     real_runner_debug_stops(
         tempest_test::RunnerKind::Jest,
         "real_jest_debug_stops_inside_a_test",
+        false,
     );
 }
 
@@ -1649,6 +1683,17 @@ fn real_vitest_debug_stops_inside_a_test() {
     real_runner_debug_stops(
         tempest_test::RunnerKind::Vitest,
         "real_vitest_debug_stops_inside_a_test",
+        false,
+    );
+}
+
+#[test]
+#[ignore = "known limitation: vitest positional filters match substrings (follow-up)"]
+fn real_vitest_debug_runs_only_the_selected_file() {
+    real_runner_debug_stops(
+        tempest_test::RunnerKind::Vitest,
+        "real_vitest_debug_runs_only_the_selected_file",
+        true,
     );
 }
 
