@@ -1159,3 +1159,34 @@ impl Status {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Convert workspace edit ranges against a single immutable buffer snapshot.
+pub(crate) fn workspace_edit_offsets(
+    buffer: &Buffer,
+    encoding: Encoding,
+    ranges: impl Iterator<Item = tempest_lsp::sync::Range>,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut converter = EditConverter::new(buffer, encoding);
+    let mut ascii_lines = HashMap::new();
+    let mut point = |position: tempest_lsp::sync::Position| {
+        let ascii = ascii_lines.entry(position.line).or_insert_with(|| {
+            let text = buffer.line(position.line)?.to_string();
+            let content = text.strip_suffix('\n').unwrap_or(&text);
+            // Plain ASCII bytes are also UTF-16 units and grapheme boundaries.
+            // Cache the line extent so bulk edits avoid repeated rope traversals.
+            (content.is_ascii() && !content.contains('\r'))
+                .then(|| (buffer.line_to_byte(position.line), content.len()))
+        });
+        match *ascii {
+            Some((start, len)) => (position.character <= len).then(|| start + position.character),
+            None => converter.point(position),
+        }
+    };
+    ranges
+        .map(|range| {
+            let start = point(range.start)?;
+            let end = point(range.end)?;
+            (start <= end).then_some(start..end)
+        })
+        .collect()
+}

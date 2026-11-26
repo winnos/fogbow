@@ -1,0 +1,798 @@
+use super::apply::{Stamp, check_destination};
+use crate::state::{
+    completion::grapheme_boundary,
+    documents::{DocumentId, Documents},
+    file_policy::FILE_THRESHOLDS,
+    lsp::{edits_conflict, workspace_edit_offsets},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
+use tempest_lsp::{
+    code_action::EditSource,
+    lifecycle::Encoding,
+    workspace_edit::{Operation, WorkspaceEdit},
+};
+use tempest_project::{DocumentKey, FileState, open_file_with_limit};
+use tempest_text::{Buffer, Change, SelectionSet, Transaction};
+
+const MAX_EDITS: usize = 50_000;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct EditPlan {
+    pub label: String,
+    pub source: EditSource,
+    pub files: Vec<FilePlan>,
+    pub ops: Vec<FsOp>,
+    pub conflicts: Vec<Conflict>,
+    pub(super) root: PathBuf,
+    pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileKey {
+    Existing(DocumentKey),
+    Created(PathBuf),
+}
+impl FileKey {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Existing(key) => key.path(),
+            Self::Created(path) => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FilePlan {
+    pub key: FileKey,
+    pub target: Target,
+    pub changes: Vec<Change>,
+    pub annotation: Option<String>,
+    pub annotations: Vec<Option<String>>,
+    pub(crate) before: Buffer,
+    pub(super) stamp: Option<Stamp>,
+    pub(super) open_mtime: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Target {
+    Open {
+        id: DocumentId,
+        version: u64,
+    },
+    Disk {
+        state: Arc<FileState>,
+        buffer: Buffer,
+    },
+    Created,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FsOp {
+    Rename { from: PathBuf, to: PathBuf },
+    Create { path: PathBuf },
+}
+impl FsOp {
+    pub(super) fn paths(&self) -> (&Path, Option<&Path>) {
+        match self {
+            Self::Rename { from, to } => (from, Some(to)),
+            Self::Create { path } => (path, None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub blocking: bool,
+    pub path: PathBuf,
+    pub reason: String,
+}
+impl Conflict {
+    pub(super) fn blocking(path: &Path, reason: impl ToString) -> Self {
+        Self {
+            blocking: true,
+            path: path.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlanError {
+    Root(String),
+    InvalidUri(String),
+    Stale(PathBuf),
+    InvalidRange(PathBuf),
+    Overlap(PathBuf),
+    Limit,
+}
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root(error) => write!(f, "Project root: {error}"),
+            Self::InvalidUri(uri) => write!(f, "Expected a local file URI: {uri}"),
+            Self::Stale(path) => write!(f, "Document version is stale: {}", path.display()),
+            Self::InvalidRange(path) => {
+                write!(f, "Edit is not on grapheme boundaries: {}", path.display())
+            }
+            Self::Overlap(path) => write!(f, "Edits overlap: {}", path.display()),
+            Self::Limit => f.write_str("Workspace edit exceeds the edit or byte limit"),
+        }
+    }
+}
+impl std::error::Error for PlanError {}
+
+struct OpenSource {
+    key: DocumentKey,
+    id: DocumentId,
+    version: u64,
+    protocol: Option<(u64, i32)>,
+    pending: bool,
+    buffer: Option<Buffer>,
+    read_only: Option<String>,
+    clean: bool,
+    mtime: Option<SystemTime>,
+}
+
+/// Capture on the UI thread. The snapshot can be sent to a worker for resolution.
+/// For linked rename, capture after reverting session edits and dropping their
+/// queued changes. The caller verifies the restored text against the rename base.
+#[derive(Default)]
+pub struct Sources {
+    open: HashMap<PathBuf, OpenSource>,
+}
+impl Sources {
+    pub fn capture(
+        documents: &Documents,
+        mut acknowledged: impl FnMut(&DocumentKey) -> Option<(u64, i32)>,
+    ) -> Self {
+        let open = documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                let key = doc.key()?;
+                if doc.view.is_some() {
+                    return None;
+                }
+                Some((
+                    key.path().to_owned(),
+                    OpenSource {
+                        key: key.clone(),
+                        id: doc.id,
+                        version: doc.version,
+                        protocol: acknowledged(key),
+                        pending: doc
+                            .lsp_edits
+                            .as_ref()
+                            .is_some_and(|edits| !edits.is_empty()),
+                        buffer: doc.buffer.as_ref().map(Buffer::snapshot),
+                        read_only: doc.read_only_reason.clone(),
+                        clean: !doc.dirty,
+                        mtime: doc.file.as_ref().map(FileState::known_mtime),
+                    },
+                ))
+            })
+            .collect();
+        Self { open }
+    }
+}
+
+impl EditPlan {
+    pub fn empty(
+        label: impl Into<String>,
+        source: EditSource,
+        root: &Path,
+    ) -> Result<Self, PlanError> {
+        let root = root
+            .canonicalize()
+            .map_err(|error| PlanError::Root(error.to_string()))?;
+        if !root.is_dir() {
+            return Err(PlanError::Root("Expected a directory".into()));
+        }
+        Ok(Self {
+            label: label.into(),
+            source,
+            root,
+            files: Vec::new(),
+            ops: Vec::new(),
+            conflicts: Vec::new(),
+            rename_stamps: HashMap::new(),
+        })
+    }
+
+    /// Add a resource operation from the tree or the server to this plan.
+    pub fn push_op(&mut self, op: FsOp) -> Result<(), Conflict> {
+        let (from, to) = op.paths();
+        let canonical = |path: &Path| {
+            checked_path(&self.root, path).map_err(|reason| Conflict::blocking(path, reason))
+        };
+        let first = canonical(from)?;
+        let second = to.map(canonical).transpose()?;
+        let dest = second.as_deref().unwrap_or(&first);
+        check_destination(&self.root, dest).map_err(|reason| Conflict::blocking(dest, reason))?;
+        if let Some(to) = &second
+            && (first == self.root || to.starts_with(&first))
+        {
+            return Err(Conflict::blocking(to, "Cannot move this item into itself"));
+        }
+        // Resource operations run after their document edits. Reject intersecting
+        // resource operations whose intermediate names would change that order.
+        for prior in &self.ops {
+            let (a, b) = prior.paths();
+            if [a, b.unwrap_or(a)].into_iter().any(|path| {
+                related(path, &first) || second.as_ref().is_some_and(|to| related(path, to))
+            }) {
+                return Err(Conflict::blocking(
+                    dest,
+                    "File operations have overlapping paths",
+                ));
+            }
+        }
+        let op = if let Some(to) = second {
+            if fs::symlink_metadata(from).is_ok_and(|metadata| metadata.is_symlink()) {
+                return Err(Conflict::blocking(
+                    from,
+                    "Cannot rename a symbolic link through a refactoring",
+                ));
+            }
+            let stamp = Stamp::at(&first).map_err(|reason| Conflict::blocking(&first, reason))?;
+            self.rename_stamps.insert(first.clone(), stamp);
+            FsOp::Rename { from: first, to }
+        } else {
+            FsOp::Create { path: first }
+        };
+        self.ops.push(op);
+        Ok(())
+    }
+
+    pub fn has_blocking_conflict(&self) -> bool {
+        self.conflicts.iter().any(|conflict| conflict.blocking)
+    }
+}
+
+pub(super) fn related(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+pub(super) fn vacant(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Destination already exists",
+        )),
+    }
+}
+
+/// Canonicalize an existing path, or its parent before creating a new leaf.
+pub(super) fn checked_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    fn canonical_candidate(path: &Path) -> io::Result<PathBuf> {
+        match path.canonicalize() {
+            Ok(path) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A dangling symlink is an existing item, not a new leaf.
+                if fs::symlink_metadata(path).is_ok() {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing parent directory"))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("Missing file name"))?;
+        match parent.canonicalize() {
+            Ok(parent) => Ok(parent.join(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(canonical_candidate(parent)?.join(name))
+            }
+            Err(error) => Err(error),
+        }
+    }
+    let candidate = canonical_candidate(path)?;
+    if candidate == root || !candidate.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Path is outside the project root",
+        ));
+    }
+    Ok(candidate)
+}
+
+/// Decode file URIs even when their leaf doesn't exist yet. Reject escaped
+/// separators and dot components so they cannot change filesystem traversal.
+fn uri_path(uri: &str) -> Result<PathBuf, PlanError> {
+    let invalid = || PlanError::InvalidUri(uri.to_owned());
+    let raw = uri.strip_prefix("file://").ok_or_else(invalid)?;
+    let raw = raw
+        .strip_prefix("localhost/")
+        .map_or_else(|| raw.strip_prefix('/'), Some)
+        .ok_or_else(invalid)?;
+    let mut path = PathBuf::from("/");
+    for segment in raw.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        let mut bytes = segment.bytes();
+        let mut name = Vec::new();
+        while let Some(byte) = bytes.next() {
+            let decoded = if byte == b'%' {
+                let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+                let high = bytes.next().and_then(hex).ok_or_else(invalid)?;
+                let low = bytes.next().and_then(hex).ok_or_else(invalid)?;
+                high * 16 + low
+            } else if matches!(byte, b'?' | b'#') {
+                return Err(invalid());
+            } else {
+                byte
+            };
+            if matches!(decoded, 0 | b'/') {
+                return Err(invalid());
+            }
+            name.push(decoded);
+        }
+        if name == b"." || name == b".." {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            path.push(std::ffi::OsStr::from_bytes(&name));
+        }
+        #[cfg(not(unix))]
+        path.push(std::str::from_utf8(&name).map_err(|_| invalid())?);
+    }
+    Ok(path)
+}
+
+pub fn resolve(
+    edit: &WorkspaceEdit,
+    encoding: Encoding,
+    sources: &Sources,
+    root: &Path,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    let mut slots = HashMap::new();
+    let mut resolved: Vec<Composition> = Vec::new();
+    let mut blocked = HashSet::new();
+    let (mut count, mut bytes) = (edit.operations.len(), 0usize);
+    let mut confirmations = HashSet::new();
+    for op in &edit.operations {
+        check_budget(count, bytes)?;
+        match op {
+            Operation::Delete { uri } => {
+                plan.conflicts.push(Conflict::blocking(
+                    &uri_path(uri)?,
+                    "Delete operations are unsupported",
+                ));
+            }
+            Operation::Rename {
+                old_uri,
+                new_uri,
+                overwrite,
+                ignore_if_exists,
+            } => {
+                let op = FsOp::Rename {
+                    from: uri_path(old_uri)?,
+                    to: uri_path(new_uri)?,
+                };
+                plan_resource(&mut plan, op, *ignore_if_exists && !*overwrite);
+            }
+            Operation::Create {
+                uri,
+                overwrite,
+                ignore_if_exists,
+            } => {
+                let op = FsOp::Create {
+                    path: uri_path(uri)?,
+                };
+                plan_resource(&mut plan, op, *ignore_if_exists && !*overwrite);
+            }
+            Operation::Edit {
+                uri,
+                version,
+                edits,
+            } => {
+                count = count.saturating_add(edits.len());
+                bytes = edits
+                    .iter()
+                    .fold(bytes, |size, edit| size.saturating_add(edit.new_text.len()));
+                check_budget(count, bytes)?;
+                let raw = uri_path(uri)?;
+                let path = match checked_path(&plan.root, &raw) {
+                    Ok(path) => path,
+                    Err(reason) => {
+                        plan.conflicts.push(Conflict::blocking(&raw, reason));
+                        continue;
+                    }
+                };
+                let mut original = path.clone();
+                let mut created = false;
+                for op in plan.ops.iter().rev() {
+                    match op {
+                        FsOp::Rename { from, to } => {
+                            if let Some(previous) =
+                                crate::state::file_ops::renamed_path(&original, to, from)
+                            {
+                                original = previous;
+                            } else if original.starts_with(from) {
+                                plan.conflicts.push(Conflict::blocking(
+                                    &path,
+                                    "The edit targets the old name of a renamed file",
+                                ));
+                                blocked.insert(original.clone());
+                            }
+                        }
+                        FsOp::Create { path } => created |= *path == original,
+                    }
+                }
+                if blocked.contains(&original) {
+                    continue;
+                }
+                check_version(sources, &original, *version)?;
+                let slot = match slots.entry(original.clone()) {
+                    std::collections::hash_map::Entry::Occupied(slot) => *slot.get(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        match load(&original, created, sources, MAX_BYTES - bytes) {
+                            Ok(file) => {
+                                bytes += file.snapshot_bytes();
+                                slot.insert(resolved.len());
+                                resolved.push(Composition::new(file));
+                                resolved.len() - 1
+                            }
+                            Err(reason) => {
+                                plan.conflicts.push(Conflict::blocking(&original, reason));
+                                blocked.insert(original);
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let composer = &mut resolved[slot];
+                let offsets = workspace_edit_offsets(
+                    composer.current()?,
+                    encoding,
+                    edits.iter().map(|edit| edit.range),
+                )
+                .ok_or_else(|| PlanError::InvalidRange(original.clone()))?;
+                let mut annotated = Vec::with_capacity(offsets.len());
+                for (range, text_edit) in offsets.into_iter().zip(edits) {
+                    let change = Change::new(range, &text_edit.new_text);
+                    let annotation = text_edit
+                        .annotation
+                        .as_ref()
+                        .and_then(|id| edit.annotations.get(id).map(|annotation| (id, annotation)));
+                    if let Some((id, annotation)) = annotation
+                        && annotation.needs_confirmation
+                        && confirmations.insert((original.clone(), id))
+                    {
+                        plan.conflicts.push(Conflict {
+                            blocking: false,
+                            path: original.clone(),
+                            reason: annotation
+                                .description
+                                .clone()
+                                .unwrap_or_else(|| annotation.label.clone()),
+                        });
+                    }
+                    annotated.push((
+                        change,
+                        annotation.map(|(_, annotation)| annotation.label.clone()),
+                    ));
+                }
+                composer.add(annotated)?;
+            }
+        }
+    }
+    plan.files = resolved
+        .into_iter()
+        .map(|item| item.file)
+        .filter(|file| !file.changes.is_empty())
+        .collect();
+    Ok(plan)
+}
+
+fn plan_resource(plan: &mut EditPlan, op: FsOp, ignore_exists: bool) {
+    let (from, to) = op.paths();
+    let destination = to.unwrap_or(from);
+    if ignore_exists
+        && checked_path(&plan.root, destination)
+            .is_ok_and(|path| fs::symlink_metadata(path).is_ok())
+    {
+        return;
+    }
+    if let Err(conflict) = plan.push_op(op) {
+        plan.conflicts.push(conflict);
+    }
+}
+
+fn check_version(sources: &Sources, path: &Path, expected: Option<i32>) -> Result<(), PlanError> {
+    let open = sources.open.get(path);
+    if open.is_some_and(|source| source.pending)
+        || expected.is_some_and(|expected| {
+            open.is_none_or(|source| source.protocol != Some((source.version, expected)))
+        })
+    {
+        return Err(PlanError::Stale(path.to_owned()));
+    }
+    Ok(())
+}
+
+/// Byte-coordinate edits (e.g. from ESLint) target the same snapshot and use
+/// the same validation and conflict rules as protocol edits.
+pub fn resolve_bytes(
+    key: &DocumentKey,
+    version: Option<u64>,
+    changes: Vec<Change>,
+    sources: &Sources,
+    root: &Path,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    let path = key.path();
+    let bytes = changes.iter().fold(0usize, |size, change| {
+        size.saturating_add(change.text().len())
+    });
+    check_budget(changes.len(), bytes)?;
+    check_version(sources, path, None)?;
+    if version.is_some_and(|version| {
+        sources
+            .open
+            .get(path)
+            .is_none_or(|open| open.version != version)
+    }) {
+        return Err(PlanError::Stale(path.to_owned()));
+    }
+    match checked_path(&plan.root, path)
+        .and_then(|checked| load(&checked, false, sources, MAX_BYTES - bytes))
+    {
+        Ok(file) => {
+            if changes.iter().any(|change| {
+                change.range.start > change.range.end
+                    || !grapheme_boundary(&file.before, change.range.start)
+                    || !grapheme_boundary(&file.before, change.range.end)
+            }) {
+                return Err(PlanError::InvalidRange(path.to_owned()));
+            }
+            let mut composer = Composition::new(file);
+            composer.add(changes.into_iter().map(|change| (change, None)).collect())?;
+            if !composer.file.changes.is_empty() {
+                plan.files.push(composer.file);
+            }
+        }
+        Err(reason) => plan.conflicts.push(Conflict::blocking(path, reason)),
+    }
+    Ok(plan)
+}
+
+fn check_budget(count: usize, bytes: usize) -> Result<(), PlanError> {
+    if count > MAX_EDITS || bytes > MAX_BYTES {
+        return Err(PlanError::Limit);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FILE_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::Result<FilePlan> {
+    #[cfg(test)]
+    FILE_RESOLVES.with(|count| count.set(count.get() + 1));
+    let mut stamp = None;
+    let mut open_mtime = None;
+    let (key, target, before) = if created {
+        (
+            FileKey::Created(path.to_owned()),
+            Target::Created,
+            Buffer::default(),
+        )
+    } else if let Some(open) = sources.open.get(path) {
+        if let Some(reason) = &open.read_only {
+            return Err(io::Error::other(reason.clone()));
+        }
+        if open.clean {
+            let disk = Stamp::at_canonical(path)?.require_writable()?;
+            if Some(disk.modified()) != open.mtime {
+                return Err(io::Error::other("Open file changed on disk"));
+            }
+            open_mtime = open.mtime;
+            stamp = Some(disk);
+        }
+        let buffer = open
+            .buffer
+            .as_ref()
+            .ok_or_else(|| io::Error::other("File is still loading"))?
+            .snapshot();
+        (
+            FileKey::Existing(open.key.clone()),
+            Target::Open {
+                id: open.id,
+                version: open.version,
+            },
+            buffer,
+        )
+    } else {
+        let before_load = Stamp::at_canonical(path)?.require_writable()?;
+        let max_file_bytes = FILE_THRESHOLDS.max_file_bytes;
+        let limit = if before_load.len() > max_file_bytes {
+            max_file_bytes
+        } else {
+            max_file_bytes.min(remaining as u64)
+        };
+        let opened = open_file_with_limit(path, limit).map_err(io::Error::other)?;
+        if opened.disk.key().path() != path || opened.disk.known_mtime() != before_load.modified() {
+            return Err(io::Error::other("File changed while resolving"));
+        }
+        if let Some(reason) = opened.disk.read_only_reason() {
+            return Err(io::Error::other(reason.to_owned()));
+        }
+        if Stamp::at_canonical(path)? != before_load {
+            return Err(io::Error::other("File changed while resolving"));
+        }
+        let serialized = opened.buffer.serialize();
+        // Buffer only removes CRs before LF, then writes every LF with the
+        // first newline's style. In either style, mixed endings change the
+        // byte count in one direction. Lone CRs survive and need their own check.
+        if serialized.len() as u64 != opened.size_bytes || has_lone_cr(serialized.as_bytes()) {
+            return Err(io::Error::other(
+                "Mixed or lone-CR line endings. Open the file to refactor it",
+            ));
+        }
+        stamp = Some(before_load);
+        (
+            FileKey::Existing(opened.disk.key().clone()),
+            Target::Disk {
+                state: Arc::new(opened.disk),
+                buffer: opened.buffer.snapshot(),
+            },
+            opened.buffer,
+        )
+    };
+    if before.len_bytes() > remaining {
+        return Err(io::Error::other("Workspace edit exceeds the byte limit"));
+    }
+    Ok(FilePlan {
+        key,
+        target,
+        before,
+        stamp,
+        open_mtime,
+        changes: Vec::new(),
+        annotation: None,
+        annotations: Vec::new(),
+    })
+}
+
+impl FilePlan {
+    fn snapshot_bytes(&self) -> usize {
+        if let Target::Disk { .. } = self.target {
+            return self.stamp.as_ref().unwrap().len() as usize;
+        }
+        self.before.len_bytes()
+    }
+}
+
+/// A lone CR can survive Buffer serialization and still be an LSP line break.
+pub fn line_endings_round_trip(buffer: &Buffer, bytes: &[u8]) -> bool {
+    !has_lone_cr(bytes) && buffer.serialize().as_bytes() == bytes
+}
+
+fn has_lone_cr(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(i, byte)| *byte == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+}
+
+struct Composition {
+    file: FilePlan,
+    current: Buffer,
+    pending: Vec<Change>,
+}
+impl Composition {
+    fn new(file: FilePlan) -> Self {
+        let current = file.before.snapshot();
+        Self {
+            file,
+            current,
+            pending: Vec::new(),
+        }
+    }
+
+    fn current(&mut self) -> Result<&Buffer, PlanError> {
+        // A subsequent protocol batch alone needs an intermediate buffer.
+        if !self.pending.is_empty() {
+            apply_to_buffer(&mut self.current, std::mem::take(&mut self.pending))
+                .map_err(|_| PlanError::InvalidRange(self.file.key.path().to_owned()))?;
+        }
+        Ok(&self.current)
+    }
+
+    fn add(&mut self, mut next: Vec<(Change, Option<String>)>) -> Result<(), PlanError> {
+        let path = self.file.key.path();
+        next.retain(|(change, _)| !change.range.is_empty() || !change.text().is_empty());
+        next.sort_by_key(|(change, _)| (change.range.start, change.range.end));
+        if next
+            .windows(2)
+            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
+        {
+            return Err(PlanError::Overlap(path.to_owned()));
+        }
+        if next.is_empty() {
+            return Ok(());
+        }
+
+        // Map the next snapshot's ranges back through untouched gaps in the
+        // original. A change touching previously edited text is ambiguous
+        // when the preview excludes either change.
+        self.pending = next.iter().map(|(change, _)| change.clone()).collect();
+        let mut previous = self.file.changes.iter().peekable();
+        let (mut original, mut current) = (0, 0);
+        for (change, _) in &mut next {
+            while let Some(prior) = previous.peek() {
+                let start = current + (prior.range.start - original);
+                let edited = start..start + prior.text().len();
+                if edits_conflict(&change.range, &edited) {
+                    return Err(PlanError::Overlap(path.to_owned()));
+                }
+                if change.range.end <= start {
+                    break;
+                }
+                original = prior.range.end;
+                current = edited.end;
+                previous.next();
+            }
+            change.range = map_gap(&change.range, original, current);
+        }
+
+        let mut prior = std::mem::take(&mut self.file.changes)
+            .into_iter()
+            .zip(std::mem::take(&mut self.file.annotations))
+            .peekable();
+        let mut combined = Vec::with_capacity(prior.len() + next.len());
+        for item in next {
+            while prior
+                .peek()
+                .is_some_and(|(change, _)| change.range.start <= item.0.range.start)
+            {
+                combined.push(prior.next().unwrap());
+            }
+            combined.push(item);
+        }
+        combined.extend(prior);
+        if combined
+            .windows(2)
+            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
+        {
+            return Err(PlanError::Overlap(path.to_owned()));
+        }
+        (self.file.changes, self.file.annotations) = combined.into_iter().unzip();
+        self.file.annotation = self.file.annotations.iter().find_map(Clone::clone);
+        Ok(())
+    }
+}
+
+fn map_gap(range: &Range<usize>, original: usize, current: usize) -> Range<usize> {
+    (original + (range.start - current))..(original + (range.end - current))
+}
+
+pub(super) fn apply_to_buffer(
+    buffer: &mut Buffer,
+    changes: Vec<Change>,
+) -> Result<(), tempest_text::TransactionError> {
+    let mut selections = SelectionSet::default();
+    Transaction::new(changes, selections.clone(), selections.clone())
+        .apply(buffer, &mut selections)?;
+    Ok(())
+}

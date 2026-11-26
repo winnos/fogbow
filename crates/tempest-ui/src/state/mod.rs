@@ -95,3 +95,4 @@ pub mod vcs;
 pub mod clone_dialog;
 
 pub mod commit;
+pub mod refactor;
