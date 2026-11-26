@@ -39,7 +39,8 @@ impl Foundation {
             | DebugScene::WatchTelex
             | DebugScene::Evaluate
             | DebugScene::EvaluateTelex
-            | DebugScene::QuickEvaluate => {
+            | DebugScene::QuickEvaluate
+            | DebugScene::HoverValue => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -365,6 +366,46 @@ impl Foundation {
                 cx,
             );
         }
+        if kind == DebugScene::HoverValue && self.debug.value_hover.is_none() {
+            self.focus_editor(window, cx);
+            let doc = self.documents.active().unwrap();
+            let source = doc.buffer.as_ref().unwrap().serialize();
+            let start = source.find("config.host").expect("hover fixture member") + "config.".len();
+            let key = crate::state::hover::WordKey {
+                document: doc.id,
+                version: doc.version,
+                range: start..start + "host".len(),
+                selections: doc.selections.clone(),
+            };
+            self.diagnostic_hover.point_at(None, Some(key), false, 0);
+            let motion = &cx
+                .global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .motion;
+            let delay = motion.hover_card_delay_ms as u64;
+            self.diagnostic_hover
+                .tick(delay, delay, motion.hover_ms as u64);
+            self.sync_hover(window, cx);
+            if let Some(card) = &self.debug.value_hover {
+                let evaluation = card.result.evaluation;
+                self.update_debug(
+                    Update {
+                        launch: evaluation.ticket.launch,
+                        payload: Payload::Reply(DebugReply::Evaluate {
+                            ticket: evaluation.ticket,
+                            frame: evaluation.frame,
+                            purpose: evaluation.purpose,
+                            result: Ok(EvaluateResult {
+                                result: "'localhost'".into(),
+                                type_name: Some("string".into()),
+                                variables_reference: 0,
+                            }),
+                        }),
+                    },
+                    cx,
+                );
+            }
+        }
         cx.notify();
     }
 
@@ -501,7 +542,7 @@ impl Foundation {
                         .composition()
                         .is_some_and(|mark| mark.text == "tiếng")
             }
-            DebugScene::QuickEvaluate => self
+            DebugScene::QuickEvaluate | DebugScene::HoverValue => self
                 .visible_value_hover()
                 .is_some_and(|result| !result.tree.is_empty()),
         }

@@ -123,6 +123,7 @@ pub enum DebugScene {
     Evaluate,
     EvaluateTelex,
     QuickEvaluate,
+    HoverValue,
 }
 
 #[derive(Debug)]
@@ -1261,6 +1262,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::QuickEvaluate)],
+    },
+    Scene {
+        name: "debug-hover-value",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::HoverValue)],
     },
 ];
 

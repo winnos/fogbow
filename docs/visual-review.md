@@ -1036,6 +1036,7 @@ Approve, Fix or pending-user.
 | `debug-evaluate` | pending-manager | pending-manager | The Evaluate panel is centered near the top of the editor and shows the expression, value and type. |
 | `debug-evaluate-telex` | pending-manager | pending-manager | The focused Evaluate field shows the Telex mark “tiếng”. |
 | `debug-quick-evaluate` | pending-manager | pending-manager | The value card is anchored to the selected expression and shows an expandable object. |
+| `debug-hover-value` | pending-manager | pending-manager | Hovering the member name displays the paused value and type of `config.host`. |
 
 ### M5 bar sheet
 
@@ -1055,3 +1056,4 @@ Approve, Fix or pending-user.
 | Switch frames, expand an object and use the arrow keys in Variables. Step and check that surviving expansions reopen. | pending-user |
 | Compose “tiếng” in Add watch. Check the candidate bounds, then press Enter to commit the mark and Enter again to save. Try Escape during composition, paste, edit and remove. | pending-user |
 | Open Evaluate with ⌥F8. Compose “tiếng” and check the candidate position. Press Enter to commit, then Enter to evaluate. Try Escape during composition and click back into the source editor. | pending-user |
+| While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |

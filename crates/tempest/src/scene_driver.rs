@@ -1079,6 +1079,7 @@ mod tests {
             ("debug-evaluate", DebugScene::Evaluate),
             ("debug-evaluate-telex", DebugScene::EvaluateTelex),
             ("debug-quick-evaluate", DebugScene::QuickEvaluate),
+            ("debug-hover-value", DebugScene::HoverValue),
         ] {
             let scene = find(name).unwrap();
             assert_eq!(scene.steps, &[Step::ShowShell, Step::Debug(kind)]);

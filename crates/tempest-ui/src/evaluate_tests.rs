@@ -4,7 +4,7 @@ use gpui::{
 };
 use tempest_dap::{
     EndReason, EvaluateContext, SessionEvent, SessionId,
-    protocol::{EvaluateResult, StackFrame, Variable},
+    protocol::{EvaluateResult, Source, StackFrame, Variable},
 };
 
 use crate::{
@@ -26,6 +26,10 @@ fn pause(fixture: &Fixture, cx: &mut TestAppContext) {
         stopped(view, cx);
         let controller = &view.debug.controller;
         let ticket = controller.ticket(controller.selected_session().unwrap());
+        let source = Source {
+            name: Some("app.js".into()),
+            path: Some(fixture.project.join("app.js").to_str().unwrap().into()),
+        };
         view.debug_reply(
             DebugReply::Frames {
                 ticket,
@@ -36,7 +40,7 @@ fn pause(fixture: &Fixture, cx: &mut TestAppContext) {
                         name: name.into(),
                         line: 3,
                         column: 1,
-                        source: None,
+                        source: Some(source.clone()),
                     })
                     .to_vec()),
             },
@@ -521,6 +525,7 @@ fn the_evaluate_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext)
             (DebugScene::Evaluate, "evaluate-value-0"),
             (DebugScene::EvaluateTelex, "evaluate-field"),
             (DebugScene::QuickEvaluate, "diagnostic-hover"),
+            (DebugScene::HoverValue, "diagnostic-hover"),
         ] {
             let source = tempfile::TempDir::new().unwrap();
             let root = source.path().canonicalize().unwrap();
@@ -666,4 +671,367 @@ fn resume_dismisses_the_quick_evaluate_card(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("diagnostic-hover").is_none());
+}
+
+fn point_hover_word(
+    owner: &gpui::Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    word: &str,
+    elapsed: bool,
+) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+            let start = buffer.serialize().find(word).expect("word in fixture");
+            let span =
+                buffer.byte_to_utf16_offset(start)..buffer.byte_to_utf16_offset(start + word.len());
+            let bounds = view
+                .input_range_bounds(span, view.input.bounds.unwrap().1, window, cx)
+                .unwrap();
+            assert!(view.hover_word_at(bounds.center(), window, cx).is_some());
+            view.hover_at(bounds.center(), window, cx);
+            if elapsed {
+                let motion = &cx.global::<ThemeAdapter>().scales.motion;
+                let delay = motion.hover_card_delay_ms as u64;
+                view.diagnostic_hover.tick(
+                    view.input.epoch.elapsed().as_millis() as u64 + delay,
+                    delay,
+                    motion.hover_ms as u64,
+                );
+            }
+            view.sync_hover(window, cx);
+            cx.notify();
+        })
+    });
+}
+
+fn evaluate_count(view: &Foundation) -> usize {
+    view.debug_commands()
+        .iter()
+        .filter(|command| matches!(command, DebugCommand::Evaluate { .. }))
+        .count()
+}
+
+#[gpui::test]
+fn hover_while_stopped_evaluates_the_member_chain_with_the_hover_context(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "log", false);
+    assert_eq!(owner.read_with(&visual, |view, _| evaluate_count(view)), 0);
+    point_hover_word(&owner, &mut visual, "log", true);
+    point_hover_word(&owner, &mut visual, "log", true);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(evaluate_count(view), 1);
+        assert!(
+            matches!(view.debug_commands().last(), Some(DebugCommand::Evaluate {
+            purpose: EvaluatePurpose::Hover(_),
+            context: EvaluateContext::Hover,
+            expression,
+            frame,
+            ..
+        }) if expression == "console.log" && Some(*frame) == view.debug.controller.selected_frame())
+        );
+    });
+}
+
+#[gpui::test]
+fn paused_hover_evaluates_without_a_language_server(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let session = owner.update(cx, |view, _| {
+        view.lsp_attached.clear();
+        view.take_language_server_for_shutdown()
+    });
+    if let Some(session) = session {
+        crate::state::lsp::tests::runtime().block_on(session.shutdown());
+    }
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    owner.update(&mut visual, |view, cx| {
+        assert!(view.lsp_session.is_none() && view.lsp_attached.is_empty());
+        reply(view, last_evaluation(view), Ok(value("3", 0)), cx);
+        assert!(view.visible_value_hover().is_some());
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("evaluate-value-0").is_some());
+}
+
+#[gpui::test]
+fn paused_hover_honours_hover_enabled(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    owner.update(&mut visual, |view, _| view.settings.hover_enabled = false);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(evaluate_count(view), 0);
+        assert!(view.debug.value_hover.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_hover_error_falls_back_to_the_language_hover(cx: &mut TestAppContext) {
+    use crate::state::lsp::{
+        Event, Session,
+        tests::{Fixture as LspFixture, runtime},
+    };
+    use std::time::{Duration, Instant};
+
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let lsp = LspFixture::new(false);
+    let source = std::fs::read_to_string(&lsp.server).unwrap()
+        .replace("capabilities={}", "capabilities={'hoverProvider':True}")
+        .replace("    if method == 'shutdown':", r#"    if method == 'textDocument/hover':
+        send(dict(id=message['id'], result=dict(contents=dict(kind='markdown',value='Symbol documentation'))))
+    if method == 'shutdown':"#);
+    std::fs::write(&lsp.server, source).unwrap();
+    let rt = runtime();
+    let (session, mut events) =
+        Session::start(fixture.project.clone(), true, lsp.environment.clone());
+    let ready = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let event = events.recv().await.expect("language server event");
+                if matches!(&event, Event::State { connection: Some(connection), .. } if connection.capabilities.hover) {
+                    break event;
+                }
+            }
+        }).await.expect("language server is ready")
+    });
+    let previous = owner.update(cx, |view, cx| {
+        view.lsp_epoch += 1;
+        view.lsp_attached.clear();
+        view.lsp_status.update(&ready);
+        let previous = view.lsp_session.replace(session);
+        view.sync_language_server(cx);
+        previous
+    });
+    if let Some(previous) = previous {
+        rt.block_on(previous.shutdown());
+    }
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert!(
+                view.lsp_attached
+                    .contains_key(&view.documents.active.unwrap())
+            );
+            assert!(view.hover_documentation.requested.is_none());
+            reply(view, last_evaluation(view), Err("unavailable".into()), cx);
+            view.sync_hover(window, cx);
+            assert!(view.visible_value_hover().is_none());
+            assert_eq!(
+                view.hover_documentation.requested.as_ref(),
+                view.diagnostic_hover.word()
+            );
+            assert_eq!(evaluate_count(view), 1);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let got_documentation = loop {
+        visual.run_until_parked();
+        if owner.read_with(&visual, |view, _| {
+            view.hover_documentation.documentation.is_some()
+        }) {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::yield_now();
+    };
+    let session = owner.update(&mut visual, |view, _| {
+        view.take_language_server_for_shutdown().unwrap()
+    });
+    rt.block_on(session.shutdown());
+    assert!(
+        got_documentation,
+        "the fallback answer should reach the shared hover"
+    );
+    assert_eq!(
+        lsp.messages()
+            .iter()
+            .filter(|message| message["method"] == "textDocument/hover")
+            .count(),
+        1
+    );
+    assert!(visual.debug_bounds("diagnostic-hover").is_some());
+}
+
+#[gpui::test]
+fn a_stale_hover_ticket_or_generation_is_dropped(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    let earlier = owner.read_with(&visual, |view, _| last_evaluation(view));
+    point_hover_word(&owner, &mut visual, "log", true);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    let previous_stop = owner.update(&mut visual, |view, cx| {
+        let current = last_evaluation(view);
+        assert_ne!(earlier.purpose, current.purpose);
+        reply(view, earlier, Ok(value("old pointer", 0)), cx);
+        assert!(view.debug.value_hover.as_ref().unwrap().result.pending);
+        continued(view, cx);
+        current
+    });
+    pause(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    owner.update(&mut visual, |view, cx| {
+        let current = last_evaluation(view);
+        assert_ne!(previous_stop.ticket, current.ticket);
+        reply(view, previous_stop, Ok(value("old stop", 0)), cx);
+        assert!(view.debug.value_hover.as_ref().unwrap().result.pending);
+        reply(view, current, Ok(value("current", 0)), cx);
+        assert_eq!(
+            view.visible_value_hover()
+                .unwrap()
+                .tree
+                .get(&vec!["sum".into()])
+                .unwrap()
+                .value,
+            "current"
+        );
+    });
+}
+
+#[gpui::test]
+fn resume_dismisses_the_value_card(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    owner.update(&mut visual, |view, cx| {
+        reply(view, last_evaluation(view), Ok(value("3", 0)), cx);
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("evaluate-value-0").is_some());
+    owner.update(&mut visual, continued);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("evaluate-value-0").is_none());
+    assert!(owner.read_with(&visual, |view, _| view.debug.value_hover.is_none()));
+}
+
+#[gpui::test]
+fn hover_while_running_never_evaluates(cx: &mut TestAppContext) {
+    let fixture = paused(cx);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    owner.update(&mut visual, continued);
+    point_hover_word(&owner, &mut visual, "sum", true);
+    assert_eq!(owner.read_with(&visual, |view, _| evaluate_count(view)), 0);
+}
+
+#[test]
+fn real_js_debug_hover_context_returns_a_value_without_resuming() {
+    use std::{
+        ffi::OsStr,
+        time::{Duration, Instant},
+    };
+    use tempest_dap::{JS_DEBUG_ENV, LaunchConfig, Session, locate, protocol::SourceBreakpoint};
+
+    const NAME: &str = "real_js_debug_hover_context_returns_a_value_without_resuming";
+    let support = tempfile::tempdir().unwrap();
+    let adapter = match locate(
+        None,
+        std::env::var_os(JS_DEBUG_ENV).as_deref(),
+        support.path(),
+    ) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            eprintln!("skipped: {NAME}: {error}");
+            return;
+        }
+    };
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if tempest_process::find_executable_in(OsStr::new("node"), &path, &root).is_none() {
+        eprintln!("skipped: {NAME}: node is unavailable on PATH");
+        return;
+    }
+    let source = include_str!("../../../fixtures/node-debuggee/app.js");
+    let line = source
+        .lines()
+        .position(|line| line.trim() == "return sum;")
+        .unwrap() as u32
+        + 1;
+    let program = root.join("app.js");
+    std::fs::write(&program, source).unwrap();
+    let mut trust = tempest_project::TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    let (session, events) = Session::launch(
+        &adapter,
+        LaunchConfig {
+            project_root: &root,
+            program: &program,
+            args: &[],
+            cwd: &root,
+            stop_on_entry: false,
+            path_env: &path,
+            breakpoints: vec![(
+                program.clone(),
+                vec![SourceBreakpoint {
+                    line,
+                    condition: None,
+                    log_message: None,
+                }],
+            )],
+        },
+        &trust,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (stopped_session, thread) = loop {
+        match events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            SessionEvent::Stopped {
+                session,
+                thread_id: Some(thread),
+                reason,
+                ..
+            } if reason == "breakpoint" => break (session, thread),
+            SessionEvent::Ended { reason } => {
+                panic!("session ended before the breakpoint: {reason:?}")
+            }
+            _ => {}
+        }
+    };
+    let timeout = Duration::from_secs(10);
+    let frames = session
+        .stack_trace(stopped_session, thread)
+        .wait(timeout)
+        .unwrap();
+    let frame = frames.first().unwrap();
+    assert_eq!(frame.name.rsplit('.').next(), Some("add"));
+    assert_eq!(frame.line, line);
+    let result = session
+        .evaluate_in(
+            stopped_session,
+            Some(frame.id),
+            "sum",
+            EvaluateContext::Hover,
+        )
+        .wait(timeout);
+    let still_paused = session.stack_trace(stopped_session, thread).wait(timeout);
+    let remained_stopped = events.try_iter().all(|event| {
+        !matches!(
+            event,
+            SessionEvent::Continued { .. } | SessionEvent::Ended { .. }
+        )
+    });
+    session.disconnect().unwrap();
+    assert_eq!(result.unwrap().result, "0");
+    let still_paused = still_paused.unwrap();
+    assert_eq!(
+        still_paused.first().map(|frame| (frame.id, frame.line)),
+        Some((frame.id, line))
+    );
+    assert!(remained_stopped);
 }

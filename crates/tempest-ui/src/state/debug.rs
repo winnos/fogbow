@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
     path::{Path, PathBuf},
 };
 use tempest_dap::{
@@ -71,6 +72,28 @@ impl Watch {
 
 pub fn watch_id(key: &Key) -> Option<u64> {
     key.first()?.strip_prefix("watch:")?.parse().ok()
+}
+
+/// Extend a hovered identifier over plain member access on its left.
+pub fn member_chain(line: &str, word: Range<usize>) -> Range<usize> {
+    let mut start = word.start;
+    while let Some(prefix) = line
+        .get(..start)
+        .and_then(|prefix| prefix.strip_suffix('.'))
+    {
+        let name =
+            prefix.trim_end_matches(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'));
+        let member = &prefix[name.len()..];
+        if !member
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '$'))
+        {
+            break;
+        }
+        start = name.len();
+    }
+    start..word.end
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1787,5 +1810,27 @@ mod tests {
         assert!(controller.variables.is_empty());
         assert!(controller.variables.expanded().is_empty());
         assert!(controller.variables.selected().is_none());
+    }
+
+    #[test]
+    fn member_chain_extends_left_over_dots_only() {
+        let line = "return cấu_hình.server.port + retries";
+        let start = line.find("port").unwrap();
+        let range = member_chain(line, start..start + "port".len());
+        assert_eq!(&line[range], "cấu_hình.server.port");
+        let line = "a + port";
+        assert_eq!(member_chain(line, 4..8), 4..8);
+    }
+
+    #[test]
+    fn member_chain_stops_at_calls_and_brackets() {
+        for line in [
+            "make().server.port",
+            "items[0].server.port",
+            "proxy?.server.port",
+        ] {
+            let start = line.find("port").unwrap();
+            assert_eq!(&line[member_chain(line, start..line.len())], "server.port");
+        }
     }
 }

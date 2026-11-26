@@ -209,3 +209,15 @@ Use Up and Down to browse the last 50 distinct expressions and return to your
 draft. The history lasts for the workbench run. Escape closes the panel, and
 ending the debug session closes it automatically. During text composition,
 Enter commits the mark and Escape cancels it.
+
+### Quick evaluate and hover
+
+Select an expression on one line and press ⌥⌘F8 while paused. Tempest
+evaluates the selection in the selected frame and opens a value card at the
+selection. Expand an object result with its chevron.
+
+With hover enabled, rest the pointer on an identifier in the selected frame's
+source file to see its value. Hover follows plain member access such as
+`config.server.port` and uses the adapter's Hover context. If evaluation fails,
+Tempest shows any available language documentation or diagnostic. Resuming
+closes the value card.
