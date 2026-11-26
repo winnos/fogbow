@@ -119,10 +119,9 @@ impl Session {
 
 impl Foundation {
     pub(crate) fn open_search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popup.is_some() {
+        if self.popup.is_some() || self.input_composition().is_some() {
             return;
         }
-        self.commit_composition();
         self.close_completion();
         self.close_signature();
         self.stop_hover_documentation();

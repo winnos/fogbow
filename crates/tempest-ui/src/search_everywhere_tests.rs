@@ -668,23 +668,21 @@ fn shift_with_another_modifier_does_not_count_as_a_tap(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn double_shift_while_composing_commits_the_mark_first(cx: &mut TestAppContext) {
+fn double_shift_while_composing_preserves_the_mark(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx);
     work.mark();
-    assert!(
-        crate::input::tests::state(&work.owner, &work.visual)
-            .0
-            .starts_with("const")
-    );
+    let before = crate::input::tests::state(&work.owner, &work.visual).0;
     work.tap_shift();
     work.tap_shift();
-    work.model(|model| assert_eq!(model.tab, Tab::All));
-    assert!(
-        crate::input::tests::state(&work.owner, &work.visual)
-            .0
-            .starts_with("tiếng")
+    assert!(work.read(|view| view.popup.is_none()));
+    assert_eq!(
+        crate::input::tests::state(&work.owner, &work.visual).0,
+        before
     );
-    assert_eq!(work.query_input(), (String::new(), String::new(), false));
+    assert_eq!(
+        work.read(|view| view.composition().unwrap().text.clone()),
+        "tiếng"
+    );
 }
 
 #[gpui::test]
