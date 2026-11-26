@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use gpui::{Context, Window};
 use tempest_dap::{
     OutputCategory, SessionEvent, SessionId,
-    protocol::{Breakpoint, Source, StackFrame},
+    protocol::{Breakpoint, Scope, Source, StackFrame, Thread, Variable},
 };
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
-        debug::{DebugReply, LaunchKind, LaunchRequest, Phase},
+        debug::{DebugReply, LaunchKind, LaunchRequest, Phase, Ticket},
         diagnostics::{Diagnostic, Severity},
         dock::ToolWindowId,
         git_markers::{ChangeKind, Marker},
@@ -33,7 +33,8 @@ impl Foundation {
             DebugScene::WindowPaused
             | DebugScene::Console
             | DebugScene::WindowEmpty
-            | DebugScene::PausedLine => {
+            | DebugScene::PausedLine
+            | DebugScene::Variables => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -191,6 +192,27 @@ impl Foundation {
             }
             let controller = &self.debug.controller;
             let ticket = controller.ticket(controller.selected_session().expect("scene stop"));
+            if kind == DebugScene::Variables {
+                self.update_debug(
+                    Update {
+                        launch,
+                        payload: Payload::Reply(DebugReply::Threads {
+                            ticket,
+                            result: Ok(vec![
+                                Thread {
+                                    id: 1,
+                                    name: "Main".into(),
+                                },
+                                Thread {
+                                    id: 2,
+                                    name: "Worker".into(),
+                                },
+                            ]),
+                        }),
+                    },
+                    cx,
+                );
+            }
             let source = Source {
                 name: Some("server.js".into()),
                 path: Some(path.display().to_string()),
@@ -217,8 +239,77 @@ impl Foundation {
                 },
                 cx,
             );
+            if kind == DebugScene::Variables {
+                self.arrange_debug_variables(ticket, cx);
+            }
         }
         cx.notify();
+    }
+
+    fn arrange_debug_variables(&mut self, ticket: Ticket, cx: &mut Context<Self>) {
+        let frame = self.debug.controller.selected_frame().expect("scene frame");
+        let launch = ticket.launch;
+        let locals = vec!["scope:Local".into()];
+        let config = vec!["scope:Local".into(), "config".into()];
+        let variable = |name: &str, value: &str, type_name: &str, variables_reference| Variable {
+            name: name.into(),
+            value: value.into(),
+            type_name: Some(type_name.into()),
+            variables_reference,
+        };
+        self.update_debug(
+            Update {
+                launch,
+                payload: Payload::Reply(DebugReply::Scopes {
+                    ticket,
+                    frame,
+                    result: Ok(vec![
+                        Scope {
+                            name: "Local".into(),
+                            variables_reference: 10,
+                            expensive: false,
+                        },
+                        Scope {
+                            name: "Global".into(),
+                            variables_reference: 20,
+                            expensive: true,
+                        },
+                    ]),
+                }),
+            },
+            cx,
+        );
+        for (key, variables) in [
+            (
+                locals,
+                vec![
+                    variable("port", "3000", "number", 0),
+                    variable("config", "{…}", "Object", 11),
+                ],
+            ),
+            (
+                config.clone(),
+                vec![
+                    variable("host", "'localhost'", "string", 0),
+                    variable("retries", "3", "number", 0),
+                ],
+            ),
+        ] {
+            self.debug.controller.toggle_variable(&key);
+            self.update_debug(
+                Update {
+                    launch,
+                    payload: Payload::Reply(DebugReply::Variables {
+                        ticket,
+                        frame,
+                        key,
+                        result: Ok(variables),
+                    }),
+                },
+                cx,
+            );
+        }
+        self.debug.controller.variables.select(Some(config));
     }
 
     pub fn debug_scene_ready(&self, kind: DebugScene) -> bool {
@@ -252,6 +343,12 @@ impl Foundation {
                     && self.debug.controller.verified(&doc.path, 0) == Some(false)
                     && self.debug.controller.verified(&doc.path, 1) == Some(true)
             }),
+            DebugScene::Variables => {
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && self.debug_frames().len() == 2
+                    && self.debug.controller.stopped_threads().len() == 2
+                    && self.debug.controller.variables.len() == 6
+            }
         }
     }
 

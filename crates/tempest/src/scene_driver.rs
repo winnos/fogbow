@@ -1073,6 +1073,7 @@ mod tests {
             ("debug-console", DebugScene::Console),
             ("debug-window-empty", DebugScene::WindowEmpty),
             ("debug-paused-line", DebugScene::PausedLine),
+            ("debug-variables", DebugScene::Variables),
         ] {
             let scene = find(name).unwrap();
             assert_eq!(scene.steps, &[Step::ShowShell, Step::Debug(kind)]);

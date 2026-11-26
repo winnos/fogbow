@@ -178,3 +178,6 @@ mod debug;
 mod debug_tests;
 
 mod debug_panel;
+
+#[cfg(test)]
+mod debug_panel_tests;

@@ -653,6 +653,7 @@ fn debug_and_test_tokens_match_the_approved_delta() {
     assert_eq!(metrics.gutter_breakpoint_size, 10.);
     assert_eq!(metrics.debug_toolbar_height, 28.);
     assert_eq!(metrics.debug_frames_width, 280.);
+    assert_eq!(metrics.debug_tree_indent, 16.);
     for (appearance, enabled, unverified, disabled, paused, arrow) in [
         (
             Appearance::Dark,
@@ -742,6 +743,23 @@ fn debug_and_test_tokens_match_the_approved_delta() {
             ("editor.selection-secondary-inactive", 1.025),
         ] {
             has("editor.paused-line", background, minimum);
+        }
+        let expected = match appearance {
+            Appearance::Dark => ["#D8C7FF", "#B6DEAA", "#A6B3C8"],
+            Appearance::Light => ["#563887", "#345825", "#4F5B70"],
+        };
+        for ((name, ink), hex) in [
+            ("debug.variable-name", theme.color.debug_variable_name),
+            ("debug.variable-value", theme.color.debug_variable_value),
+            ("debug.variable-type", theme.color.debug_variable_type),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for background in ["surface.chrome", "fill.hover", "fill.selected"] {
+                has(name, background, 4.5);
+            }
         }
     }
 }

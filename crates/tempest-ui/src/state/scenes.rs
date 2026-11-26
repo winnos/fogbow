@@ -117,6 +117,7 @@ pub enum DebugScene {
     Console,
     WindowEmpty,
     PausedLine,
+    Variables,
 }
 
 #[derive(Debug)]
@@ -1213,6 +1214,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::PausedLine)],
+    },
+    Scene {
+        name: "debug-variables",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Variables)],
     },
 ];
 

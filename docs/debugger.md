@@ -171,3 +171,15 @@ can come from a child session. If the adapter resolves a breakpoint to a
 different line, hover its gutter row to see the resolved line. Tempest resends
 enabled breakpoint rows after edits. Unsaved changes can shift the editor rows
 away from the source lines the running program uses on disk.
+
+### Frames and variables
+
+Each stop selects the top frame. Click another frame to inspect its scopes
+and variables. When several threads are stopped or a child session is live,
+use the Threads selector to switch between available paused threads.
+
+Expand a scope or object to load its children. Tempest reloads expanded paths
+at the next stop and drops paths that have disappeared. Click a Variables row
+to focus the tree. Use Up and Down to move between visible rows, Right to
+expand or enter a branch, and Left to collapse or move to the parent.
+Enter or Space toggles the selected branch.

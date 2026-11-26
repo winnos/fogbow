@@ -93,7 +93,10 @@
     "breakpoint.unverified": "#BD2F43",
     "breakpoint.disabled": "#5D6578",
     "editor.paused-line": "#E4F1EC",
-    "breakpoint.paused-arrow": "#FFFFFF"
+    "breakpoint.paused-arrow": "#FFFFFF",
+    "debug.variable-name": "#563887",
+    "debug.variable-value": "#345825",
+    "debug.variable-type": "#4F5B70"
   },
   "syntax": {
     "keyword": {

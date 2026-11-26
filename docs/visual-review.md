@@ -1030,6 +1030,7 @@ Approve, Fix or pending-user.
 | `debug-console` | pending-manager | pending-manager | The Console tab shows two lines of session output in a monospace font. |
 | `debug-window-empty` | pending-manager | pending-manager | The Debugger tab shows “No debug session” and disabled controls. |
 | `debug-paused-line` | pending-manager | pending-manager | The paused line spans the editor. The arrow sits over the verified disc, and the previous row shows an unverified ring. |
+| `debug-variables` | pending-manager | pending-manager | A selected frame and stopped thread sit beside a variable tree with expanded locals and an expanded object. Names, values and types remain legible on the selected row. |
 
 ### M5 bar sheet
 
@@ -1037,6 +1038,7 @@ Approve, Fix or pending-user.
 |---|---|---|
 | Breakpoint gutter | Check contrast on the editor and current line. The discs sit within the number column and leave the warning dot, change bar and fold strip visible. | pending-manager |
 | Paused line | Check that the band is distinct from the current line and selection. Check that the arrow stays legible over a breakpoint disc. | pending-manager |
+| Frames and variables | Check the boundary between panes, the selected rows and the indentation of the expanded object. | pending-manager |
 
 ### M5 live input checklist
 
@@ -1045,3 +1047,4 @@ Approve, Fix or pending-user.
 | Click a number, Option-click the disc, and press ⌘F8 at the primary caret. On a Git-changed row, check the left side toggles the breakpoint and the right side opens the hunk. | pending-user |
 | Compose “tiếng” with Telex and click a gutter row. Check the mark commits once and the breakpoint lands on the row under the pointer. | pending-user |
 | Press ⌘5 and check Debug dock focus. Try F7, F8, ⇧F8 and F9 while paused, with Terminal focused, and after Stop. | pending-user |
+| Switch frames, expand an object and use the arrow keys in Variables. Step and check that surviving expansions reopen. | pending-user |

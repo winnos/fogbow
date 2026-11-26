@@ -654,6 +654,15 @@ impl Theme {
         ] {
             add(band, band_color, background, color(background), minimum);
         }
+        for (name, ink) in [
+            ("debug.variable-name", self.color.debug_variable_name),
+            ("debug.variable-value", self.color.debug_variable_value),
+            ("debug.variable-type", self.color.debug_variable_type),
+        ] {
+            for background in ["surface.chrome", "fill.hover", "fill.selected"] {
+                add(name, ink, background, color(background), 4.5);
+            }
+        }
         pairs
     }
 }

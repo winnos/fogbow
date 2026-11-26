@@ -104,6 +104,9 @@ tokens!(Colors {
     breakpoint_disabled: Color => "breakpoint.disabled",
     editor_paused_line: Color => "editor.paused-line",
     breakpoint_paused_arrow: Color => "breakpoint.paused-arrow",
+    debug_variable_name: Color => "debug.variable-name",
+    debug_variable_value: Color => "debug.variable-value",
+    debug_variable_type: Color => "debug.variable-type",
 });
 
 tokens!(Syntax {
@@ -338,6 +341,7 @@ tokens!(Metric {
     gutter_breakpoint_size: f32 => "gutter.breakpoint-size",
     debug_toolbar_height: f32 => "debug.toolbar.height",
     debug_frames_width: f32 => "debug.frames.width",
+    debug_tree_indent: f32 => "debug.tree.indent",
 
 });
 

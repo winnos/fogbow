@@ -242,6 +242,7 @@
     "commit.preview.min-width": 360,
     "gutter.breakpoint-size": 10,
     "debug.toolbar.height": 28,
-    "debug.frames.width": 280
+    "debug.frames.width": 280,
+    "debug.tree.indent": 16
   }
 }

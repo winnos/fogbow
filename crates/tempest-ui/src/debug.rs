@@ -12,7 +12,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{BoxFuture, Either, Shared, select},
 };
-use gpui::{Context, Window};
+use gpui::{Context, FocusHandle, UniformListScrollHandle, Window};
 use tempest_dap::{
     EndReason, JS_DEBUG_ENV, LaunchConfig, Pending, Session, SessionEvent, locate,
     protocol::SourceBreakpoint,
@@ -38,10 +38,11 @@ const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <pr
 
 type Exit = Shared<BoxFuture<'static, ()>>;
 
-#[derive(Default)]
 pub(crate) struct Host {
     pub(crate) controller: DebugController,
     pub(crate) tab: crate::debug_panel::DebugTab,
+    pub(crate) variables_focus: FocusHandle,
+    pub(crate) variables_scroll: UniformListScrollHandle,
     canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     #[cfg(test)]
@@ -408,6 +409,25 @@ impl Foundation {
 }
 
 impl Host {
+    pub(crate) fn new(cx: &Context<Foundation>) -> Self {
+        Self {
+            controller: DebugController::default(),
+            tab: Default::default(),
+            variables_focus: cx.focus_handle(),
+            variables_scroll: UniformListScrollHandle::new(),
+            canonical_pause: None,
+            worker: None,
+            #[cfg(test)]
+            spawn_worker: false,
+            #[cfg(test)]
+            commands: Vec::new(),
+            #[cfg(test)]
+            adapter_env: None,
+            #[cfg(test)]
+            wake: None,
+        }
+    }
+
     fn adapter_env(&self) -> Option<OsString> {
         #[cfg(test)]
         if self.adapter_env.is_some() {
@@ -538,6 +558,33 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     result,
                 }
             });
+            return;
+        }
+        Scopes { ticket, frame } => {
+            updates.wait(session.scopes(ticket.session, frame.id), move |result| {
+                DebugReply::Scopes {
+                    ticket,
+                    frame,
+                    result,
+                }
+            });
+            return;
+        }
+        Variables {
+            ticket,
+            frame,
+            key,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::Variables {
+                    ticket,
+                    frame,
+                    key,
+                    result,
+                },
+            );
             return;
         }
         Resume { ticket, thread } => (
