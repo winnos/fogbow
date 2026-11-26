@@ -588,7 +588,7 @@ impl Foundation {
             && self.dock.active == crate::state::dock::ToolWindowId::Tests)
             .then(|| self.selected_test_to_debug())
             .flatten()
-            .and_then(|(file, _, _)| self.test_debug_key(file, self.tests.last_runner));
+            .and_then(|(file, _)| self.test_debug_key(file, self.tests.last_runner));
         let keys = [gutter, selected];
         self.tests
             .debug_availability

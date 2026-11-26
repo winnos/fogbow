@@ -16,8 +16,14 @@ use crate::{
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
     state::{
-        dock::ToolWindowId, focus::FocusRegion, label::single_line, line_input::LineInput,
-        measurement::Target, navigation, test_runs::format_duration, tooltip::Content,
+        dock::ToolWindowId,
+        focus::FocusRegion,
+        label::single_line,
+        line_input::LineInput,
+        measurement::Target,
+        navigation,
+        test_runs::{ResultRow, format_duration},
+        tooltip::Content,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -512,17 +518,20 @@ impl Foundation {
         let rerun = self.tests_can_rerun();
         let failed = rerun && self.tests_have_failures();
         let running = self.tests.state.running;
-        let debug_reason = self.selected_test_to_debug().map_or(
-            Some("Select a test or test file to debug"),
-            |(file, _, _)| self.test_debug_disabled_reason(file, self.tests.last_runner),
-        );
+        let debug_reason = self
+            .selected_test_to_debug()
+            .map_or(Some("Select a test or test file to debug"), |(file, _)| {
+                self.test_debug_disabled_reason(file, self.tests.last_runner)
+            });
         let can_debug = debug_reason.is_none();
         let debug = header_control("tests-debug", "Debug", "icons/bug.svg", can_debug, a).when(
             can_debug,
             |el| {
                 el.on_click(cx.listener(|view, _, window, cx| {
-                    if let Some((file, chain, line)) = view.selected_test_to_debug() {
-                        let (file, chain) = (file.to_owned(), chain.to_vec());
+                    if let Some((file, row)) = view.selected_test_to_debug()
+                        && let Some(chain) = view.tests.state.source_chain(row)
+                    {
+                        let (file, line) = (file.to_owned(), row.line);
                         view.debug_test(&file, &chain, line, view.tests.last_runner, window, cx);
                     }
                 }))
@@ -579,12 +588,11 @@ impl Foundation {
             .child(self.tests_search_view(a, cx))
     }
 
-    pub(crate) fn selected_test_to_debug(&self) -> Option<(&Path, &[String], Option<u32>)> {
+    pub(crate) fn selected_test_to_debug(&self) -> Option<(&Path, &ResultRow)> {
         let state = &self.tests.state;
         let tree = state.visible_rows();
-        let key = tree.selected()?;
-        let row = tree.get(key)?;
-        Some((state.file_for(row)?, key.get(2..)?, row.line))
+        let row = tree.get(tree.selected()?)?;
+        Some((state.file_for(row)?, row))
     }
 
     pub(crate) fn tests_search_focused(&self) -> bool {

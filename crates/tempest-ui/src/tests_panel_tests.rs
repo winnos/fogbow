@@ -618,6 +618,63 @@ fn the_tests_toolbar_debug_button_debugs_the_selected_test(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_tests_toolbar_debugs_the_second_same_named_suite(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowEmpty, cx);
+    let file = fixture.project.join(RESULTS_FILE);
+    let source = "describe('math', () => { test('adds', () => {}); });\n\
+                  describe('math', () => { test('subtracts', () => {}); });\n";
+    fs::write(&file, source).unwrap();
+    owner.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(tempest_test::RunnerKind::Jest);
+        view.tests.state.expect_listing(&file, 1);
+        assert!(view.tests.state.set_listed(
+            &file,
+            1,
+            tempest_test::list_tests_for(tempest_test::RunnerKind::Jest, &file, source),
+        ));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        let tree = view.tests.state.visible_rows_mut();
+        let key = tree
+            .rows()
+            .iter()
+            .find(|row| {
+                let value = tree.get(&row.key).unwrap();
+                value.name == "math" && value.line == Some(2)
+            })
+            .expect("second math suite is visible")
+            .key
+            .clone();
+        tree.select(Some(key));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let tree = view.tests.state.visible_rows();
+        let row = tree.get(tree.selected().unwrap()).unwrap();
+        assert_eq!((row.name.as_str(), row.line), ("math", Some(2)));
+    });
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert!(
+            request
+                .args
+                .windows(2)
+                .any(|args| args == ["-t", "^math subtracts$"]),
+            "unexpected launch args: {:?}",
+            request.args
+        );
+    });
+}
+
+#[gpui::test]
 fn test_debug_revalidates_the_cached_runner_entry_at_launch(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     let (owner, mut visual) = debug_results(&fixture, cx);

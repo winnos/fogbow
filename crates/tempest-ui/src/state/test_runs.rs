@@ -751,6 +751,18 @@ impl TestRuns {
         Some(&file.path)
     }
 
+    pub(crate) fn source_chain(&self, row: &ResultRow) -> Option<Vec<String>> {
+        let (&file, indices) = row.indices.split_first()?;
+        let mut children = &self.tree.files.get(file)?.children;
+        let mut chain = Vec::with_capacity(indices.len());
+        for &index in indices {
+            let node = children.get(index)?;
+            chain.push(node.name.clone());
+            children = &node.children;
+        }
+        Some(chain)
+    }
+
     pub fn output_for(&self, key: &Key) -> OutputView {
         let Some(row) = self.visible_rows().get(key) else {
             return OutputView::default();
