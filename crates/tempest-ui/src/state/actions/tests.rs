@@ -374,6 +374,7 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        FindToolWindow,
     ]
     .into_iter()
     .collect();
@@ -410,6 +411,7 @@ fn enabled_rule_table() {
         RunConfigurations,
         Services,
         CloneRepository,
+        FindToolWindow,
     ]
     .into_iter()
     .collect();
@@ -772,6 +774,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([StageSelection]).collect(),
         ),
+        (
+            ActionContext {
+                has_project: true,
+                ..ready()
+            },
+            live.iter().copied().chain([FindInFiles]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -816,6 +825,7 @@ fn enabled_rule_table() {
             CancelGitOperation,
             Commit,
             StageSelection,
+            FindInFiles,
         ]))
         .copied()
         .collect()
@@ -1065,6 +1075,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CloneRepository,
         Commit,
         StageSelection,
+        FindInFiles,
+        FindToolWindow,
     ]
     .into_iter()
     .collect();

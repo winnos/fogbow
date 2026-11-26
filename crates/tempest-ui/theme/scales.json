@@ -119,7 +119,9 @@
     "reduced-motion": "all durations 0 except caret blink",
     "submenu.open.delay.ms": 150,
     "menu.close.ms": 0,
-    "spinner.period.ms": 1000
+    "spinner.period.ms": 1000,
+    "find-window.search.delay.ms": 250,
+    "find-window.drain.ms": 32
   },
   "metric": {
     "completion.width.min": 280,
@@ -239,6 +241,8 @@
     "commit.list.width": 320,
     "commit.message.min-height": 72,
     "commit.checkbox.size": 14,
-    "commit.preview.min-width": 360
+    "commit.preview.min-width": 360,
+    "find-window.session.height": 28,
+    "find-window.mask.width": 200
   }
 }

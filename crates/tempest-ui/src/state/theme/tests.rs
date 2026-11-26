@@ -646,3 +646,36 @@ fn git_tokens_match_the_approved_delta() {
         }
     }
 }
+
+#[test]
+fn search_tokens_match_the_approved_delta() {
+    let scales = Scales::load().unwrap();
+    assert_eq!(scales.metric.find_window_session_height, 28.);
+    assert_eq!(scales.metric.find_window_mask_width, 200.);
+    assert_eq!(scales.motion.find_window_search_delay_ms, 250.);
+    assert_eq!(scales.motion.find_window_drain_ms, 32.);
+    for (appearance, ink) in [
+        (Appearance::Dark, "#66B3FF"),
+        (Appearance::Light, "#1A5CB0"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(theme.color.picker_match, Color::parse(ink).unwrap());
+        let pairs = theme.contrast_pairs();
+        for fill in [
+            "surface.chrome",
+            "fill.selected",
+            "fill.selected-inactive",
+            "fill.hover",
+        ] {
+            assert!(
+                pairs.iter().any(|p| {
+                    p.foreground == "picker.match"
+                        && p.background == fill
+                        && p.minimum == 4.5
+                        && p.ratio >= p.minimum
+                }),
+                "{appearance:?}: picker.match on {fill}"
+            );
+        }
+    }
+}

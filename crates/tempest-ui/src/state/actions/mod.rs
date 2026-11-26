@@ -128,6 +128,9 @@ pub struct ActionContext {
     pub git_busy: bool,
     pub clone_dialog_text: bool,
     pub commit_focus: bool,
+    pub has_project: bool,
+    pub find_sessions: bool,
+    pub find_results_focus: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -422,4 +425,8 @@ fn git_busy(c: &ActionContext) -> bool {
 
 fn commit_focus(c: &ActionContext) -> bool {
     c.commit_focus
+}
+
+fn find_in_files(c: &ActionContext) -> bool {
+    c.has_project
 }

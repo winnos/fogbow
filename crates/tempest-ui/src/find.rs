@@ -1419,7 +1419,7 @@ pub(crate) fn find_toggle_tooltip(id: ActionId, keymap: &crate::state::keymap::K
     text
 }
 
-fn find_toggle(
+pub(crate) fn find_toggle(
     icon: &'static str,
     selected: bool,
     enabled: bool,

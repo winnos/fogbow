@@ -168,6 +168,8 @@ macro_rules! action_table {
             CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
             Commit, "Commit", "Commit", None, key("k", CMD), 4, Some(git_repo), true;
             StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
+            FindInFiles, "FindInFiles", "Find in Files…", None, key("f", SHIFT | CMD), 3, Some(find_in_files), true;
+            FindToolWindow, "FindToolWindow", "Find Tool Window", None, key("3", CMD), 3, Some(always), true;
         }
     };
 }

@@ -81,6 +81,8 @@ pub struct SearchMatch {
     pub truncated: bool,
     pub replacement: Option<String>,
     pub replacement_truncated: bool,
+    /// Identifies the complete trimmed first line within the current process.
+    pub line_hash: u64,
 }
 
 /// Identifies the raw bytes observed by this process or marks a buffer overlay.
@@ -268,6 +270,8 @@ pub(crate) fn search_with_limits(
                 capped.store(true, Ordering::Relaxed);
             }
             if granted > 0 {
+                let mut last_line = None;
+                let mut line_hash = 0;
                 sink(FileMatches {
                     path: path.to_owned(),
                     read_only,
@@ -280,7 +284,22 @@ pub(crate) fn search_with_limits(
                             let replacement = template.as_ref().and_then(|template| {
                                 query.replacement_for_match(&buffer, range.clone(), template)
                             });
-                            describe_match(&buffer, range, limits.preview_bytes, replacement)
+                            let line = buffer.byte_to_line(range.start);
+                            if last_line != Some(line) {
+                                last_line = Some(line);
+                                let mut hasher = DefaultHasher::new();
+                                let text = buffer.line(line).expect("matched line").to_string();
+                                hasher.write(text.trim().as_bytes());
+                                line_hash = hasher.finish();
+                            }
+                            describe_match(
+                                &buffer,
+                                range,
+                                limits.preview_bytes,
+                                replacement,
+                                line,
+                                line_hash,
+                            )
                         })
                         .collect(),
                 });
@@ -361,8 +380,9 @@ fn describe_match(
     range: Range<usize>,
     limit: usize,
     mut replacement: Option<String>,
+    line: usize,
+    line_hash: u64,
 ) -> SearchMatch {
-    let line = buffer.byte_to_line(range.start);
     let line_start = buffer.line_to_byte(line);
     let column = range.start - line_start;
     let line_end = buffer.line_to_byte(line + 1) - usize::from(line + 1 < buffer.line_count());
@@ -407,6 +427,7 @@ fn describe_match(
         truncated,
         replacement,
         replacement_truncated,
+        line_hash,
     }
 }
 

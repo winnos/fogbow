@@ -723,3 +723,35 @@ fn an_overlay_fingerprint_cannot_authorize_replacement_in_an_empty_disk_file() {
     assert_eq!(applied[0].outcome, ReplaceOutcome::Stale);
     assert!(fs::read(dir.0.join("open.ts")).unwrap().is_empty());
 }
+
+#[test]
+fn line_identity_survives_trimmed_whitespace_and_covers_the_unshown_tail() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.txt");
+    let request = SearchRequest {
+        root: root.path().canonicalize().unwrap(),
+        pattern: "needle".into(),
+        options: SearchOptions::default(),
+        include: vec![],
+        exclude: vec![],
+        include_node_modules: false,
+        replace_with: None,
+    };
+    let line = format!("needle needle {} before", "x".repeat(512));
+    let search = |text: &str| {
+        fs::write(&path, text).unwrap();
+        let hits = Mutex::new(Vec::new());
+        search_project(&request, &AtomicBool::new(false), &|file| {
+            hits.lock().unwrap().extend(file.matches);
+        })
+        .unwrap();
+        hits.into_inner().unwrap()
+    };
+    let before = search(&line);
+    let moved = search(&format!("prefix\n  {line}  "));
+    let changed = search(&line.replace("before", "after"));
+    assert_eq!(before[0].line_hash, before[1].line_hash);
+    assert_eq!(before[0].line_hash, moved[0].line_hash);
+    assert_eq!(before[0].preview, changed[0].preview);
+    assert_ne!(before[0].line_hash, changed[0].line_hash);
+}

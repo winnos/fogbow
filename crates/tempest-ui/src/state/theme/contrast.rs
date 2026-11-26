@@ -599,6 +599,19 @@ impl Theme {
             add(name, ink, "surface.chrome", self.color.surface_chrome, 3.);
             add(name, ink, "fill.selected", self.color.fill_selected, 3.);
         }
+        for (background, fill) in [
+            ("surface.chrome", self.color.surface_chrome),
+            ("fill.selected-inactive", self.color.fill_selected_inactive),
+            ("fill.hover", self.color.fill_hover),
+        ] {
+            add(
+                "picker.match",
+                self.color.picker_match,
+                background,
+                fill,
+                4.5,
+            );
+        }
         pairs
     }
 }

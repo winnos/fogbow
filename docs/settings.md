@@ -357,6 +357,8 @@ expanded when recent projects are available.
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
 | `Commit` | Commit | `cmd-k` | Built |
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
+| `FindInFiles` | Find in Files… | `shift-cmd-f` | Built |
+| `FindToolWindow` | Find Tool Window | `cmd-3` | Built |
 
 <!-- /actions -->
 
@@ -395,3 +397,9 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+## Search bindings
+
+- ⌘⇧F opens Find in Files with the query focused.
+- ⌘3 shows or hides the Find tool window, including before the first search.
+- The query, file mask, and directory fields take ⌘A, ⌘C, ⌘V, and ⌘Z while they have dock focus.

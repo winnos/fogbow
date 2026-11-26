@@ -132,3 +132,15 @@ so one Undo restores both text and carets. With no matches it adds no undo step.
 Above 100,000 matches it changes nothing and shows
 `Too many matches to replace (100000+)` until the query, options, scope or
 document changes. Narrow the search before trying again.
+
+## Find in Files
+
+Press ⌘⇧F or choose **Edit → Find → Find in Files** to search from the Find dock. The query starts with the single-line editor selection or the word at the caret when available. Match Case, Words, and Regex apply the same rules as editor Find. Queries update after a short pause while you type. Enter starts the search immediately and focuses the results. Down moves to the tree.
+
+Enter comma-separated file masks such as `*.ts,!*.spec.ts`. A leading `!` excludes a pattern. Braces can contain alternatives such as `*.{ts,tsx}`. Click **Project** to enter a project-relative directory. The search still applies the project's ignore rules, and it includes unsaved text in open buffers. Search reports when it reaches the 20,000-match cap or skips files.
+
+## The Find tool window
+
+Press ⌘3 to show or hide the Find tool window. Results stream into a tree grouped by file. Use ↑ and ↓ to move between rows. Enter, F4, and a double-click on a match select it in the editor. Escape returns keyboard focus to the editor.
+
+Find in Files raises a short dock toward its default height within the available window space. The status row disappears first as the dock gets shorter, leaving the query, file masks, directory scope, and room for results. At the 120 px clamped height, the header and at least one results row fit. The rest of the panel clips when the window is too small to display it.

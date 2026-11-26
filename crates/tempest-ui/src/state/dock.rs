@@ -11,6 +11,7 @@ pub enum ToolWindowId {
     NpmScripts,
     Services,
     Commit,
+    Find,
 }
 
 pub struct ToolWindowSpec {
@@ -56,6 +57,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Commit",
         target: "dock-tab-commit",
         empty: "No Git repository",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Find,
+        action: ActionId::FindToolWindow,
+        title: "Find",
+        target: "dock-tab-find",
+        empty: "No searches yet",
     },
 ];
 
@@ -234,7 +242,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 5);
+        assert_eq!(TOOL_WINDOWS.len(), 6);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

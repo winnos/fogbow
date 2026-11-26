@@ -72,6 +72,7 @@ pub enum Step {
     RunDevServer,
     Services,
     Git(GitScene),
+    Search(SearchScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -107,6 +108,14 @@ pub enum GitScene {
     CommitWindow,
     CommitComposing,
     CommitAmend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchScene {
+    Results,
+    Empty,
+    Searching,
+    Telex,
 }
 
 #[derive(Debug)]
@@ -1174,6 +1183,30 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
     },
+    Scene {
+        name: "find-in-files-results",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Results)],
+    },
+    Scene {
+        name: "find-in-files-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Empty)],
+    },
+    Scene {
+        name: "find-in-files-searching",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Searching)],
+    },
+    Scene {
+        name: "find-in-files-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Search(SearchScene::Telex)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1371,5 +1404,19 @@ mod tests {
                 &[Step::ShowShell, Step::Git(kind)]
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn search_scenes_are_registered_with_steps() {
+    for (name, kind) in [
+        ("find-in-files-results", SearchScene::Results),
+        ("find-in-files-empty", SearchScene::Empty),
+        ("find-in-files-searching", SearchScene::Searching),
+        ("find-in-files-telex", SearchScene::Telex),
+    ] {
+        let scene = find(name).unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::Search(kind)]);
     }
 }

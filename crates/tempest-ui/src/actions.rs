@@ -144,6 +144,16 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
             )?);
         }
     }
+    for binding in &keymap.bindings {
+        if crate::state::keymap::COMMIT_MESSAGE_ACTIONS.contains(&binding.action) {
+            bindings.push(context_binding(
+                binding.keystroke(),
+                action(binding.action),
+                "FindField",
+                cx,
+            )?);
+        }
+    }
     Ok(bindings)
 }
 

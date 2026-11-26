@@ -168,3 +168,6 @@ mod clone_dialog_tests;
 mod commit_panel;
 #[cfg(test)]
 mod commit_panel_tests;
+
+mod find_window;
+mod search_scenes;

@@ -208,6 +208,8 @@ tokens!(Motion {
     submenu_open_delay_ms: f32 => "submenu.open.delay.ms",
     menu_close_ms: f32 => "menu.close.ms",
     spinner_period_ms: f32 => "spinner.period.ms",
+    find_window_search_delay_ms: f32 => "find-window.search.delay.ms",
+    find_window_drain_ms: f32 => "find-window.drain.ms",
 });
 
 tokens!(Metric {
@@ -330,6 +332,8 @@ tokens!(Metric {
     commit_message_min_height: f32 => "commit.message.min-height",
     commit_checkbox_size: f32 => "commit.checkbox.size",
     commit_preview_min_width: f32 => "commit.preview.min-width",
+    find_window_session_height: f32 => "find-window.session.height",
+    find_window_mask_width: f32 => "find-window.mask.width",
 
 });
 

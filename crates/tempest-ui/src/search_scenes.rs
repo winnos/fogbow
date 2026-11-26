@@ -1,0 +1,126 @@
+use crate::{
+    find_window::result_file,
+    foundation::Foundation,
+    state::{
+        find_results::{Row, Status, TextQuery},
+        scenes::SearchScene,
+    },
+};
+use gpui::{Context, EntityInputHandler, Window};
+use std::{path::Path, sync::atomic::AtomicBool};
+
+impl Foundation {
+    pub fn arrange_search_scene(
+        &mut self,
+        kind: SearchScene,
+        fixture: &Path,
+        trust_directory: &Path,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Repository discovery and TypeScript lookup also use this PATH.
+        // This fixture has no repository and can render without a server.
+        self.lsp_environment.path.clear();
+        self.open_project(fixture.to_owned(), cx);
+        self.begin_folder_trust(trust_directory.to_owned(), cx);
+        if kind != SearchScene::Searching {
+            self.open_document(fixture.join("src/router.ts"), cx);
+        }
+        // Start after the trust prompt has closed and the document is ready.
+        self.find_window_scene_started = false;
+    }
+
+    pub fn advance_search_scene(
+        &mut self,
+        kind: SearchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.trust_dialog_visible() || !self.documents_ready() {
+            return;
+        }
+        if !self.find_window_scene_started {
+            self.find_window_scene_started = true;
+            let pattern = match kind {
+                SearchScene::Results | SearchScene::Searching => "session",
+                SearchScene::Empty => "absent",
+                SearchScene::Telex => "",
+            };
+            self.begin_text_find(
+                TextQuery {
+                    pattern: pattern.into(),
+                    ..TextQuery::default()
+                },
+                window,
+                cx,
+            );
+            if kind == SearchScene::Searching {
+                self.hold_search_scene(cx);
+            } else if kind == SearchScene::Telex {
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            } else {
+                self.start_text_find(cx);
+            }
+        }
+        if kind == SearchScene::Results
+            && let Some(session) = self.find_window.window.active_mut()
+            && matches!(session.run.status, Status::Done(_))
+            && session.selected.is_none()
+        {
+            if let Some(Row::File(group, file)) = session.tree.row(0) {
+                let key = crate::state::find_results::RowKey::File(group, file.path.clone());
+                session.tree.toggle(&key);
+            }
+            self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
+            self.select_find_row(2, cx);
+        }
+    }
+
+    pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
+        let Some(session) = self.find_window.window.active() else {
+            return false;
+        };
+        match kind {
+            SearchScene::Results => {
+                matches!(session.run.status, Status::Done(_)) && session.selected.is_some()
+            }
+            SearchScene::Empty => {
+                matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
+            }
+            SearchScene::Searching => {
+                matches!(session.run.status, Status::Searching) && !session.tree.is_empty()
+            }
+            SearchScene::Telex => session.header.query.composition().is_some(),
+        }
+    }
+
+    fn hold_search_scene(&mut self, cx: &mut Context<Self>) {
+        let root = self.canonical_file_operation_root.clone().unwrap();
+        // Search the fixture, then hold the first file as a deterministic partial result.
+        cx.spawn(async move |this, cx| {
+            let file = cx
+                .background_executor()
+                .spawn(async move {
+                    let file = std::sync::Mutex::new(None);
+                    tempest_project::search_project(
+                        &tempest_project::SearchRequest {
+                            root,
+                            pattern: "session".into(),
+                            options: Default::default(),
+                            include: vec!["src/cache.ts".into()],
+                            exclude: vec![],
+                            include_node_modules: false,
+                            replace_with: None,
+                        },
+                        &AtomicBool::new(false),
+                        &|event| *file.lock().unwrap() = Some(event),
+                    )
+                    .unwrap();
+                    result_file(file.into_inner().unwrap().unwrap(), None)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.hold_find_scene(file, cx));
+        })
+        .detach();
+    }
+}

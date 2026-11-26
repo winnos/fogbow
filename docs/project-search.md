@@ -34,3 +34,5 @@ See the public exports in [tempest-project](../crates/tempest-project/src/lib.rs
 Use `search_project_with_overlay` to provide open buffer snapshots alongside the files on disk. The walker applies the usual ignore rules and masks, then asks the overlay for each visited file using its root-relative path. A file deleted on disk falls outside that walk even when its buffer remains open.
 
 The overlay can return a `Buffer` or let the search read the file from disk. An overlaid result uses the buffer's byte offsets and is writable in the buffer. Its fingerprint marks it for buffer-only replacement. Apply replacements to the buffer using the snapshot version. Disk size and binary checks apply only to files read from disk.
+
+Search matches also carry a process-local hash of the complete trimmed first line. Find uses it with the match's ordinal on that line to restore exclusions after content moves.

@@ -1,0 +1,1318 @@
+//! The dock's Find panel and its background text-search bridge.
+use crate::{
+    actions,
+    foundation::Foundation,
+    state::{
+        actions::{ActionContext, ActionId},
+        dock::ToolWindowId,
+        documents::DocumentId,
+        find_masks,
+        find_results::{
+            Anchor, FileNode, FindSession, FindWindow, GroupKind, Header, Occurrence, Row,
+            SessionId, Source, Status, Summary, TextQuery,
+        },
+        focus::FocusRegion,
+        line_input::LineInput,
+        measurement::Target,
+        tooltip::Content,
+        tree::{FileTint, file_glyph},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    ops::Range,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tempest_project::{FileMatches, SearchRequest, SearchSummary, search_project_with_overlay};
+use tempest_text::{Buffer, EditKind, Selection, SelectionSet};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Focus {
+    Query,
+    Replace,
+    Masks,
+    Directory,
+    #[default]
+    Tree,
+}
+
+impl Focus {
+    fn field(self, header: &Header) -> Option<&LineInput> {
+        match self {
+            Self::Query => Some(&header.query),
+            Self::Masks => Some(&header.masks),
+            Self::Directory if header.directory_shown => Some(&header.directory),
+            Self::Replace if header.replace_shown => Some(&header.replace),
+            _ => None,
+        }
+    }
+
+    fn field_mut(self, header: &mut Header) -> Option<&mut LineInput> {
+        match self {
+            Self::Query => Some(&mut header.query),
+            Self::Masks => Some(&mut header.masks),
+            Self::Directory if header.directory_shown => Some(&mut header.directory),
+            Self::Replace if header.replace_shown => Some(&mut header.replace),
+            _ => None,
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Query => "find-query",
+            Self::Replace => "find-replacement",
+            Self::Masks => "find-masks",
+            Self::Directory => "find-directory",
+            Self::Tree => "find-results-list",
+        }
+    }
+}
+
+#[derive(Default)]
+struct FieldLayout {
+    scroll: Cell<f32>,
+    bounds: Cell<Option<Bounds<Pixels>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub window: FindWindow,
+    pub focus: Focus,
+    root: Option<PathBuf>,
+    wanted: Option<(SessionId, TextQuery)>,
+    pending: Option<Task<()>>,
+    live: HashMap<SessionId, Live>,
+    pub scroll: UniformListScrollHandle,
+    fields: [FieldLayout; 4],
+    #[cfg(test)]
+    pub built_rows: Cell<usize>,
+}
+
+impl Host {
+    fn field_layout(&self, focus: Focus) -> &FieldLayout {
+        &self.fields[focus as usize]
+    }
+
+    fn reset_scroll(&mut self) {
+        self.scroll = UniformListScrollHandle::new();
+        self.fields = Default::default();
+    }
+
+    fn text_query(&self) -> Option<(SessionId, TextQuery)> {
+        let session = self.window.active()?;
+        let Source::Text(query) = &session.source else {
+            return None;
+        };
+        let header = &session.header;
+        Some((
+            session.id,
+            TextQuery {
+                pattern: header.query.text(),
+                options: query.options,
+                masks: header.masks.text(),
+                directory: header.directory_shown.then(|| header.directory.text()),
+                replace: header.replace_shown.then(|| header.replace.text()),
+            },
+        ))
+    }
+}
+
+type OverlayVersions = HashMap<PathBuf, (DocumentId, u64)>;
+
+#[derive(Default)]
+pub(crate) struct Inbox {
+    pub files: Vec<FileMatches>,
+    pub finished: Option<Result<SearchSummary, String>>,
+}
+
+struct Live {
+    epoch: u64,
+    cancel: Arc<AtomicBool>,
+    inbox: Arc<Mutex<Inbox>>,
+    overlay_versions: OverlayVersions,
+    _drain: Task<()>,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn register(
+    mut element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    if ActionId::FindToolWindow.spec().enabled(context, true) {
+        element = element.on_action(cx.listener(
+            |this, _: &actions::FindToolWindow, window, cx| {
+                this.commit_composition();
+                this.toggle_tool_window(ToolWindowId::Find, window, cx);
+            },
+        ));
+    }
+    if ActionId::FindInFiles.spec().enabled(context, true) {
+        element = element.on_action(cx.listener(|this, _: &actions::FindInFiles, window, cx| {
+            this.open_find_in_files(window, cx);
+        }));
+    }
+    element
+}
+
+impl Foundation {
+    pub(crate) fn find_window_focused(&self) -> bool {
+        self.dock_focused() && self.dock.active == ToolWindowId::Find
+    }
+
+    pub(crate) fn find_window_text(&self) -> Option<&LineInput> {
+        let session = self.find_window.window.active()?;
+        if !self.find_window_focused()
+            || session.pinned
+            || !matches!(session.source, Source::Text(_))
+        {
+            return None;
+        }
+        self.find_window.focus.field(&session.header)
+    }
+
+    pub(crate) fn find_window_text_mut(&mut self) -> Option<&mut LineInput> {
+        if !self.find_window_focused() {
+            return None;
+        }
+        let session = self.find_window.window.active_mut()?;
+        if session.pinned || !matches!(session.source, Source::Text(_)) {
+            return None;
+        }
+        self.find_window.focus.field_mut(&mut session.header)
+    }
+
+    pub(crate) fn find_window_action_context(&self, context: &mut ActionContext) {
+        context.has_project = self.canonical_file_operation_root.is_some();
+        context.find_sessions = self.find_window.window.active().is_some();
+        context.find_results_focus = self.find_window_focused();
+    }
+
+    pub(crate) fn commit_find_field_mark(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.find_window.window.active() else {
+            return;
+        };
+        let focus = self.find_window.focus;
+        let id = session.id;
+        let Some(input) = focus.field(&session.header) else {
+            return;
+        };
+        if input.composition().is_none() {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let generation = self.input.composition_generation;
+        window.on_next_frame(move |window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                if generation != view.input.composition_generation {
+                    return;
+                }
+                let now = view.input_now();
+                let Some(input) = view
+                    .find_window
+                    .window
+                    .session_mut(id)
+                    .and_then(|session| focus.field_mut(&mut session.header))
+                else {
+                    return;
+                };
+                if let Some(transaction) = input.composition().map(|mark| mark.transaction()) {
+                    input.composition = None;
+                    input.apply(&transaction, EditKind::Isolated, now);
+                    view.input.composition_generation += 1;
+                    window.notify_text_input_changed(&view.focus_handle);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub(crate) fn open_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canonical_file_operation_root.is_none() {
+            return;
+        }
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let mut query =
+            self.find_window
+                .text_query()
+                .map_or_else(TextQuery::default, |(_, mut query)| {
+                    query.replace = None;
+                    query
+                });
+        if let Some(seed) = self.documents.active().and_then(|doc| {
+            let buffer = doc.buffer.as_ref()?;
+            let selection = doc.selections.selections[0];
+            let range = if selection.is_empty() {
+                tempest_text::word_range_at_offset(buffer, selection.head).ok()?
+            } else {
+                selection.range()
+            };
+            let text = buffer.slice(range).ok()?.to_string();
+            (!text.is_empty() && !text.contains(['\r', '\n'])).then_some(text)
+        }) {
+            query.pattern = if query.options.regex {
+                tempest_text::escape(&seed)
+            } else {
+                seed
+            };
+        }
+        self.begin_text_find(query, window, cx);
+        if let Some(input) = self.find_window_text_mut() {
+            input.selections = SelectionSet {
+                selections: vec![Selection {
+                    anchor: 0,
+                    head: input.buffer.len_bytes(),
+                }],
+            };
+        }
+    }
+
+    pub(crate) fn begin_text_find(
+        &mut self,
+        query: TextQuery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = &mut self.find_window;
+        host.pending.take();
+        host.wanted = None;
+        host.root.clone_from(&self.canonical_file_operation_root);
+        host.window.begin(Source::Text(query));
+        host.live
+            .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
+        host.reset_scroll();
+        if self.dock.active != ToolWindowId::Find {
+            self.deactivate_dock_panel(window, cx);
+        }
+        self.dock.active = ToolWindowId::Find;
+        self.dock.visible = true;
+        let a = cx.global::<ThemeAdapter>();
+        self.resize_dock(
+            self.dock.height.max(a.scales.metric.dock_height_default),
+            a,
+            window,
+        );
+        self.focus_find_window(Focus::Query, window, cx);
+    }
+
+    pub(crate) fn focus_find_window(
+        &mut self,
+        focus: Focus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_window.focus != focus {
+            if self.find_window_text().is_some() {
+                self.commit_composition();
+            }
+            self.input.line_bounds = None;
+            self.find_window.focus = focus;
+        }
+        self.focus_region(FocusRegion::Dock, window, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn sync_find_window(&mut self, cx: &mut Context<Self>) {
+        if self.find_window.root != self.canonical_file_operation_root {
+            self.find_window = Host {
+                root: self.canonical_file_operation_root.clone(),
+                ..Host::default()
+            };
+        }
+        let Some(wanted) = self.find_window.text_query() else {
+            return;
+        };
+        if self.find_window.wanted.as_ref() == Some(&wanted) {
+            return;
+        }
+        let (id, _) = &wanted;
+        let id = *id;
+        self.find_window.wanted = Some(wanted);
+        self.find_window.live.remove(&id);
+        if let Some(session) = self.find_window.window.session_mut(id) {
+            session.cancel();
+            session.header.error = None;
+        }
+        let delay = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .motion
+            .find_window_search_delay_ms;
+        self.find_window.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(milliseconds(delay)).await;
+            let _ = this.update(cx, |this, cx| this.start_text_find(cx));
+        }));
+    }
+
+    pub(crate) fn start_text_find(&mut self, cx: &mut Context<Self>) {
+        let Some((id, query)) = self.find_window.text_query() else {
+            return;
+        };
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let host = &mut self.find_window;
+        host.pending.take();
+        host.live.remove(&id);
+        host.wanted = Some((id, query.clone()));
+        let session = host.window.active_mut().unwrap();
+        session.source = Source::Text(query.clone());
+        let epoch = session.restart();
+        let masks =
+            match find_masks::scoped(find_masks::parse(&query.masks), query.directory.as_deref()) {
+                Ok(masks) => masks,
+                Err(error) => {
+                    session.header.error = Some(error.into());
+                    session.run.status = Status::Failed(error.into());
+                    cx.notify();
+                    return;
+                }
+            };
+        if query.pattern.is_empty() {
+            session.finish(Summary::default());
+            session.run.status = Status::Idle;
+            cx.notify();
+            return;
+        }
+        let request = SearchRequest {
+            root: root.clone(),
+            pattern: query.pattern,
+            options: query.options,
+            include: masks.include,
+            exclude: masks.exclude,
+            include_node_modules: false,
+            replace_with: query.replace,
+        };
+        let mut overlays = HashMap::new();
+        let mut versions = HashMap::new();
+        for doc in &self.documents.tabs {
+            let Some((path, buffer)) = doc
+                .key()
+                .and_then(|key| key.path().strip_prefix(&root).ok())
+                .zip(doc.buffer.as_ref())
+            else {
+                continue;
+            };
+            if doc.valid_utf8
+                && doc.mode == crate::state::file_policy::FileMode::Normal
+                && doc.view.is_none()
+            {
+                overlays.insert(path.to_owned(), buffer.snapshot());
+                versions.insert(path.to_owned(), (doc.id, doc.version));
+            }
+        }
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.attach_find_drain(id, epoch, inbox.clone(), cancel.clone(), versions, cx);
+        cx.background_executor()
+            .spawn(async move {
+                let finished = search_project_with_overlay(
+                    &request,
+                    &|path| overlays.get(path).map(Buffer::snapshot),
+                    &cancel,
+                    &|file| {
+                        if !cancel.load(Ordering::Relaxed) {
+                            inbox.lock().unwrap().files.push(file);
+                        }
+                    },
+                )
+                .map_err(|error| error.to_string());
+                inbox.lock().unwrap().finished = Some(finished);
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn attach_find_drain(
+        &mut self,
+        id: SessionId,
+        epoch: u64,
+        inbox: Arc<Mutex<Inbox>>,
+        cancel: Arc<AtomicBool>,
+        overlay_versions: OverlayVersions,
+        cx: &mut Context<Self>,
+    ) {
+        let delay = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .motion
+            .find_window_drain_ms;
+        let drain = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(milliseconds(delay)).await;
+                if this
+                    .update(cx, |this, cx| this.drain_find_run(id, epoch, cx))
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+            }
+        });
+        self.find_window.live.insert(
+            id,
+            Live {
+                epoch,
+                cancel,
+                inbox,
+                overlay_versions,
+                _drain: drain,
+            },
+        );
+    }
+
+    pub(crate) fn hold_find_scene(&mut self, file: FileNode, cx: &mut Context<Self>) {
+        let host = &mut self.find_window;
+        host.pending.take();
+        host.wanted = host.text_query();
+        let session = host.window.active_mut().unwrap();
+        session.restart();
+        session.receive(vec![(GroupKind::All, file)]);
+        cx.notify();
+    }
+
+    fn drain_find_run(&mut self, id: SessionId, epoch: u64, cx: &mut Context<Self>) -> bool {
+        let host = &mut self.find_window;
+        let Some(live) = host.live.get(&id).filter(|live| live.epoch == epoch) else {
+            return true;
+        };
+        let Some(session) = host
+            .window
+            .session_mut(id)
+            .filter(|session| session.accepts(epoch))
+        else {
+            host.live.remove(&id);
+            return true;
+        };
+        let Inbox { files, finished } = std::mem::take(&mut *live.inbox.lock().unwrap());
+        if files.is_empty() && finished.is_none() {
+            return false;
+        }
+        if !files.is_empty() {
+            session.receive(
+                files
+                    .into_iter()
+                    .map(|file| {
+                        let version = live.overlay_versions.get(&file.path).copied();
+                        (GroupKind::All, result_file(file, version))
+                    })
+                    .collect(),
+            );
+        }
+        let done = finished.is_some();
+        if let Some(result) = finished {
+            match result {
+                Ok(summary) if summary.cancelled => session.cancel(),
+                Ok(summary) => session.finish(Summary {
+                    files: 0,
+                    matches: summary.matches,
+                    capped: summary.capped,
+                    skipped: summary.skipped_binary
+                        + summary.skipped_too_large
+                        + summary.skipped_unreadable,
+                }),
+                Err(error) => {
+                    session.header.error = Some(error.clone());
+                    session.run.status = Status::Failed(error);
+                }
+            }
+            host.live.remove(&id);
+        }
+        cx.notify();
+        done
+    }
+
+    pub(crate) fn find_window_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.find_window_focused() || self.find_window.window.active().is_none() {
+            return false;
+        }
+        let key = &event.keystroke;
+        let field = self.find_window_text();
+        let composing = field.is_some_and(|input| input.composition().is_some());
+        if composing && matches!(key.key.as_str(), "enter" | "tab" | "escape") {
+            if key.key == "escape" {
+                self.clear_composition();
+            } else {
+                self.commit_composition();
+            }
+            self.reset_caret(cx);
+        } else if key.key == "tab"
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && !key.modifiers.control
+        {
+            let session = self.find_window.window.active().unwrap();
+            let order: Vec<_> = [
+                Focus::Query,
+                Focus::Replace,
+                Focus::Masks,
+                Focus::Directory,
+                Focus::Tree,
+            ]
+            .into_iter()
+            .filter(|focus| {
+                *focus == Focus::Tree || (!session.pinned && focus.field(&session.header).is_some())
+            })
+            .collect();
+            let index = order
+                .iter()
+                .position(|focus| *focus == self.find_window.focus)
+                .unwrap_or(0);
+            self.focus_find_window(
+                order[(index
+                    + if key.modifiers.shift {
+                        order.len() - 1
+                    } else {
+                        1
+                    })
+                    % order.len()],
+                window,
+                cx,
+            );
+        } else if field.is_some() {
+            if key.modifiers == Modifiers::default() && matches!(key.key.as_str(), "down" | "enter")
+            {
+                let enter = key.key == "enter";
+                if enter {
+                    self.start_text_find(cx);
+                }
+                self.focus_find_window(Focus::Tree, window, cx);
+                self.select_find_row(0, cx);
+            } else if key.key == "escape" || !self.line_input_key(event, cx) {
+                return false;
+            }
+        } else if key.modifiers == Modifiers::default() {
+            match key.key.as_str() {
+                "up" | "down" => {
+                    let session = self.find_window.window.active().unwrap();
+                    let index = session
+                        .selected
+                        .as_ref()
+                        .and_then(|key| session.tree.index_of(key));
+                    let index = match (key.key.as_str(), index) {
+                        ("up", Some(index)) => index.saturating_sub(1),
+                        ("down", Some(index)) => index.saturating_add(1),
+                        _ => 0,
+                    };
+                    self.select_find_row(index, cx);
+                }
+                "enter" | "f4" => self.open_selected_occurrence(window, cx),
+                _ => return false,
+            }
+        } else {
+            return false;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        true
+    }
+
+    pub(crate) fn select_find_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .find_window
+            .window
+            .active_mut()
+            .filter(|s| !s.tree.is_empty())
+        else {
+            return;
+        };
+        let index = index.min(session.tree.len() - 1);
+        session.selected = session.tree.row(index).map(|row| row.key());
+        self.find_window
+            .scroll
+            .scroll_to_item(index, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn open_selected_occurrence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.find_window.window.active() else {
+            return;
+        };
+        let Some(row) = session
+            .selected
+            .as_ref()
+            .and_then(|key| session.tree.index_of(key))
+            .and_then(|index| session.tree.row(index))
+        else {
+            return;
+        };
+        let Row::Occurrence(file, occurrence) = row else {
+            return;
+        };
+        let Some(root) = &self.find_window.root else {
+            return;
+        };
+        self.open_occurrence(
+            root.join(file.path.as_ref()),
+            occurrence.range.clone(),
+            (occurrence.line, occurrence.column),
+            occurrence.matched.clone(),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_occurrence(
+        &mut self,
+        path: PathBuf,
+        range: Range<usize>,
+        position: (usize, usize),
+        matched: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.sync_navigation_history();
+        self.focus_editor(window, cx);
+        let request = self.navigation.checkpoint(&self.documents, 0);
+        if let Some(key) = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.view.is_none() && doc.matches_file_path(&path))
+            .and_then(|doc| doc.key())
+            .cloned()
+            && let Some(id) = self.activate_configured_navigation(&key, None)
+        {
+            self.place_find_occurrence(id, range, position, &matched, cx);
+            return;
+        }
+        let root = self.project_root.clone();
+        let current_root = root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::document_view::read_document(path, root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.project_root != current_root
+                    || !this.navigation.origin_current(&request, &this.documents)
+                {
+                    return;
+                }
+                match result {
+                    Ok(configured) => {
+                        let key = configured.0.disk.key().clone();
+                        if let Some(id) =
+                            this.activate_configured_navigation(&key, Some(configured))
+                        {
+                            this.place_find_occurrence(id, range, position, &matched, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+                            "Could not open search result".into(),
+                            error.to_string(),
+                        )));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn place_find_occurrence(
+        &mut self,
+        id: DocumentId,
+        range: Range<usize>,
+        position: (usize, usize),
+        matched: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
+        let valid = buffer.slice(range.clone()).is_ok_and(|text| {
+            let text = text.to_string();
+            text == matched || (range.len() > matched.len() && text.starts_with(matched))
+        });
+        let byte = if valid {
+            range.start
+        } else {
+            let line = position.0.min(buffer.line_count() - 1);
+            let start = buffer.line_to_byte(line);
+            start
+                + position
+                    .1
+                    .min(buffer.line(line).map_or(0, |text| text.len_bytes()))
+        };
+        self.place_navigation(id, byte, cx);
+        if valid {
+            let doc = self.documents.get_mut(id).unwrap();
+            doc.selections = SelectionSet {
+                selections: vec![Selection {
+                    anchor: range.start,
+                    head: range.end,
+                }],
+            };
+        }
+    }
+}
+
+fn milliseconds(value: f32) -> Duration {
+    Duration::from_millis(value as u64)
+}
+
+pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>) -> FileNode {
+    let mut line = None;
+    let mut ordinal = 0;
+    FileNode {
+        label: Arc::from(file.path.to_string_lossy().as_ref()),
+        path: Arc::from(file.path),
+        expanded: true,
+        read_only: file.read_only,
+        fingerprint: version.is_none().then_some(file.fingerprint),
+        overlay_version: version,
+        occurrences: file
+            .matches
+            .into_iter()
+            .map(|item| {
+                if line == Some(item.line) {
+                    ordinal += 1;
+                } else {
+                    line = Some(item.line);
+                    ordinal = 0;
+                }
+                Occurrence {
+                    range: item.range,
+                    line: item.line,
+                    column: item.column,
+                    preview: Arc::from(item.preview),
+                    preview_match: item.preview_match,
+                    matched: Arc::from(item.matched),
+                    replacement: item.replacement.map(Arc::from),
+                    truncated: item.truncated || item.replacement_truncated,
+                    kind: None,
+                    anchor: Anchor {
+                        line_hash: item.line_hash,
+                        ordinal,
+                    },
+                }
+            })
+            .collect(),
+    }
+}
+
+impl Foundation {
+    pub(crate) fn find_window_view(
+        &self,
+        panel_height: f32,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(session) = self.find_window.window.active() else {
+            return crate::dock_panels::empty_panel(ToolWindowId::Find, a);
+        };
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let show_status = panel_height
+            >= s.metric.find_row_height
+                + s.metric.find_window_session_height
+                + 2. * s.metric.tree_row_height;
+        let mut panel = div()
+            .id("find-window")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(s.space.step_0))
+            .overflow_hidden()
+            .bg(color(c.surface_chrome));
+        if let Source::Text(query) = &session.source {
+            panel = panel.child(self.find_window_header(session, query, a, cx));
+        }
+        if show_status {
+            let status = status_text(session, self.find_window.pending.is_some());
+            panel = panel.child(
+                div()
+                    .id("find-status")
+                    .debug_selector(|| "find-status".into())
+                    .px(length(s.space.step_2))
+                    .h(length(s.metric.find_window_session_height))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .border_b(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .text_size(length(s.typography.ui_sm.size))
+                    .text_color(color(if session.header.error.is_some() {
+                        c.diag_error
+                    } else {
+                        c.text_muted
+                    }))
+                    .child(
+                        div()
+                            .min_w(length(s.space.step_0))
+                            .text_ellipsis()
+                            .child(status),
+                    ),
+            );
+        }
+        let count = session.tree.len();
+        let list = div()
+            .id("find-results-list")
+            .debug_selector(|| "find-results-list".into())
+            .relative()
+            .flex_1()
+            .min_h(length(s.space.step_0))
+            .overflow_hidden();
+        panel
+            .child(if count == 0 {
+                let empty = if show_status {
+                    ""
+                } else if session.header.error.is_some() {
+                    session.header.error.as_deref().unwrap()
+                } else if self.find_window.pending.is_some()
+                    || matches!(session.run.status, Status::Searching)
+                {
+                    "Searching…"
+                } else if matches!(session.run.status, Status::Done(_)) {
+                    "No matches"
+                } else {
+                    "Type to search the project"
+                };
+                list.child(
+                    div()
+                        .px(length(s.space.step_2))
+                        .text_color(color(c.text_muted))
+                        .child(empty.to_owned()),
+                )
+            } else {
+                list.child(
+                    uniform_list(
+                        "find-results",
+                        count,
+                        cx.processor(|this, range: Range<usize>, _, cx| {
+                            let a = cx.global::<ThemeAdapter>();
+                            #[cfg(test)]
+                            this.find_window
+                                .built_rows
+                                .set(this.find_window.built_rows.get() + range.len());
+                            range
+                                .filter_map(|index| this.find_result_row(index, a, cx))
+                                .collect()
+                        }),
+                    )
+                    .size_full()
+                    .track_scroll(&self.find_window.scroll),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn find_window_header(
+        &self,
+        session: &FindSession,
+        query: &TextQuery,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let mut header = div()
+            .id("find-header")
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .h(length(s.metric.find_row_height))
+            .px(length(s.space.step_2))
+            .gap(length(s.space.step_1))
+            .border_b(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .child(
+                self.find_header_field(Focus::Query, "Find in Files", session, a, cx)
+                    .flex_1(),
+            );
+        for (icon, label, selected) in [
+            ("case", "Match Case", query.options.case_sensitive),
+            ("word", "Words", query.options.whole_word),
+            ("regex", "Regex", query.options.regex),
+        ] {
+            let toggle = crate::find::find_toggle(icon, selected, !session.pinned, a).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(session) = this.find_window.window.active_mut()
+                        && !session.pinned
+                        && let Source::Text(query) = &mut session.source
+                    {
+                        match icon {
+                            "case" => query.options.case_sensitive ^= true,
+                            "word" => query.options.whole_word ^= true,
+                            "regex" => query.options.regex ^= true,
+                            _ => unreachable!(),
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
+            header = header.child(self.tooltips.anchor(
+                &format!("find-window-{icon}"),
+                Content::Text(label.to_owned()),
+                toggle,
+                a,
+            ));
+        }
+        let scope = div()
+            .id("find-scope")
+            .debug_selector(|| "find-scope".into())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .h(length(s.metric.find_field_height))
+            .px(length(s.space.step_2))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(c.border_default))
+            .text_color(color(c.text_secondary))
+            .when(!session.pinned, |el| {
+                el.cursor_pointer().hover(|el| el.bg(color(c.fill_hover)))
+            })
+            .child(if session.header.directory_shown {
+                "Directory"
+            } else {
+                "Project"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.commit_composition();
+                let session = this.find_window.window.active_mut().unwrap();
+                if !session.pinned {
+                    session.header.directory_shown ^= true;
+                    let focus = if session.header.directory_shown {
+                        Focus::Directory
+                    } else {
+                        Focus::Query
+                    };
+                    this.focus_find_window(focus, window, cx);
+                }
+            }));
+        header
+            .child(
+                self.find_header_field(Focus::Masks, "File masks", session, a, cx)
+                    .w(length(s.metric.find_window_mask_width)),
+            )
+            .child(scope)
+            .when(session.header.directory_shown, |el| {
+                el.child(
+                    self.find_header_field(
+                        Focus::Directory,
+                        "Project-relative directory",
+                        session,
+                        a,
+                        cx,
+                    )
+                    .w(length(s.metric.find_window_mask_width)),
+                )
+            })
+    }
+
+    fn find_header_field(
+        &self,
+        focus: Focus,
+        placeholder: &'static str,
+        session: &FindSession,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let owner = cx.entity();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let focused =
+            self.find_window_focused() && self.find_window.focus == focus && !session.pinned;
+        let invalid = session.header.error.is_some() && focus == Focus::Query;
+        let id = focus.selector();
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .relative()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.find_field_height))
+            .rounded(length(s.radius.sm))
+            .overflow_hidden()
+            .border(length(if focused {
+                s.border.focus
+            } else {
+                s.border.hairline
+            }))
+            .border_color(color(if invalid {
+                c.diag_error
+            } else if focused {
+                c.focus_ring
+            } else {
+                c.border_default
+            }))
+            .bg(color(c.surface_editor))
+            .when(!session.pinned, |el| {
+                el.cursor(CursorStyle::IBeam).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.focus_find_window(focus, window, cx);
+                        this.commit_composition();
+                        this.input.line_bounds = this.find_window.field_layout(focus).bounds.get();
+                        if let Some(offset) =
+                            this.character_index_for_point(event.position, window, cx)
+                            && let Some(input) = this.find_window_text_mut()
+                        {
+                            input.select_pointer(
+                                input.buffer.utf16_offset_to_byte(offset),
+                                event.modifiers.shift,
+                                event.click_count,
+                            );
+                        }
+                        this.reset_caret(cx);
+                        window.notify_text_input_changed(&this.focus_handle);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let registration = owner.update(cx, |view, cx| {
+                            let header = &view.find_window.window.active()?.header;
+                            let input = focus.field(header)?;
+                            let layout = view.find_window.field_layout(focus);
+                            let text_bounds = crate::popup::paint_query(
+                                view,
+                                crate::popup::QueryPaint {
+                                    input,
+                                    placeholder,
+                                    scroll: &layout.scroll,
+                                    target: Target::FindField {
+                                        replace: focus == Focus::Replace,
+                                        revision: input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            layout.bounds.set(Some(text_bounds));
+                            if view.find_window.focus == focus && view.find_window_text().is_some()
+                            {
+                                view.input.line_bounds = Some(text_bounds);
+                                Some((view.focus_handle.clone(), text_bounds))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((focus, bounds)) = registration {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    fn find_result_row(
+        &self,
+        index: usize,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let session = self.find_window.window.active()?;
+        let row = session.tree.row(index)?;
+        let key = row.key();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let selected = session.selected.as_ref() == Some(&key);
+        let tree_focused = self.find_window_focused() && self.find_window.focus == Focus::Tree;
+        let id = ("find-result", index);
+        let el = div()
+            .id(id)
+            .debug_selector(move || format!("find-result-{index}"))
+            .h(length(s.metric.tree_row_height))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_1))
+            .px(length(s.space.step_2))
+            .overflow_hidden()
+            .text_color(color(c.text_primary))
+            .text_size(length(s.typography.ui_sm.size))
+            .when(selected, |el| {
+                el.bg(color(if tree_focused {
+                    c.fill_selected
+                } else {
+                    c.fill_selected_inactive
+                }))
+            })
+            .when(!selected, |el| el.hover(|el| el.bg(color(c.fill_hover))))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.focus_find_window(Focus::Tree, window, cx);
+                this.select_find_row(index, cx);
+                if event.click_count() >= 2 {
+                    this.open_selected_occurrence(window, cx);
+                }
+            }));
+        Some(match row {
+            Row::Group(kind, expanded) => {
+                let label = match kind {
+                    GroupKind::All => "All",
+                    GroupKind::Read => "Read",
+                    GroupKind::Write => "Write",
+                    GroupKind::Import => "Import",
+                };
+                el.child(chevron(index, expanded, a, cx)).child(label)
+            }
+            Row::File(_, file) => {
+                let (icon, tint) = file_glyph(&file.path);
+                let ink = match tint {
+                    FileTint::TypeScript => c.file_ts,
+                    FileTint::Tsx => c.file_tsx,
+                    FileTint::JavaScript => c.file_js,
+                    FileTint::Json => c.file_json,
+                    FileTint::Default => c.file_default,
+                };
+                el.child(chevron(index, file.expanded, a, cx))
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(length(s.metric.icon_sm))
+                            .text_color(color(ink)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .text_ellipsis()
+                            .child(SharedString::from(&file.label)),
+                    )
+                    .child(
+                        div()
+                            .text_color(color(c.text_muted))
+                            .child(file.occurrences.len().to_string()),
+                    )
+            }
+            Row::Occurrence(_, occurrence) => el
+                .pl(length(
+                    s.space.step_2 + s.metric.tree_indent + s.metric.tree_chevron_box,
+                ))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(color(c.text_muted))
+                        .child(format!("{}", occurrence.line + 1)),
+                )
+                .child(div().min_w(length(s.space.step_0)).overflow_hidden().child(
+                    StyledText::new(SharedString::from(&occurrence.preview)).with_highlights([(
+                        occurrence.preview_match.clone(),
+                        HighlightStyle {
+                            color: Some(color(c.picker_match)),
+                            ..Default::default()
+                        },
+                    )]),
+                )),
+        })
+    }
+}
+
+fn chevron(
+    index: usize,
+    expanded: bool,
+    a: &ThemeAdapter,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    let s = &a.scales;
+    div()
+        .id(("find-chevron", index))
+        .size(length(s.metric.tree_chevron_box))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(color(a.theme.color.text_muted))
+        .child(
+            svg()
+                .path(if expanded {
+                    "icons/chevron-down.svg"
+                } else {
+                    "icons/chevron-right.svg"
+                })
+                .size(length(s.metric.icon_sm)),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.focus_find_window(Focus::Tree, window, cx);
+            this.select_find_row(index, cx);
+            let session = this.find_window.window.active_mut().unwrap();
+            if let Some(key) = session.selected.clone() {
+                session.tree.toggle(&key);
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }))
+}
+
+pub(crate) fn status_text(session: &FindSession, pending: bool) -> String {
+    if let Some(error) = &session.header.error {
+        return error.clone();
+    }
+    if pending || matches!(session.run.status, Status::Searching) {
+        return "Searching…".into();
+    }
+    let Status::Done(summary) = &session.run.status else {
+        return "Type to search the project".into();
+    };
+    let mut status = if summary.capped {
+        "Results capped at 20,000".into()
+    } else if summary.matches == 0 {
+        "No matches".into()
+    } else {
+        let matches = if summary.matches == 1 {
+            "match"
+        } else {
+            "matches"
+        };
+        let files = if summary.files == 1 { "file" } else { "files" };
+        format!("{} {matches} in {} {files}", summary.matches, summary.files)
+    };
+    if summary.skipped > 0 {
+        use std::fmt::Write as _;
+        let noun = if summary.skipped == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        write!(status, " · {} {noun} skipped", summary.skipped).unwrap();
+    }
+    if session.dropped_exclusions > 0 {
+        use std::fmt::Write as _;
+        let noun = if session.dropped_exclusions == 1 {
+            "exclusion"
+        } else {
+            "exclusions"
+        };
+        write!(
+            status,
+            " · {} {noun} dropped because files changed",
+            session.dropped_exclusions
+        )
+        .unwrap();
+    }
+    status
+}
+
+#[cfg(test)]
+#[path = "find_window_tests.rs"]
+mod tests;

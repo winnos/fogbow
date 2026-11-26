@@ -1018,3 +1018,26 @@ Approve, Fix or pending-user.
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
 | Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |
+
+## M3 Search and Usages review — 2026-11-26
+
+### Search scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `find-in-files-results` | pending-manager | pending-manager | File groups with one collapsed and an occurrence selected. |
+| `find-in-files-empty` | pending-manager | pending-manager | Query stays visible with the No matches status. |
+| `find-in-files-searching` | pending-manager | pending-manager | Searching… above partial results. |
+| `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |
+
+### Search bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Find dock header and tree | The query, toggles, mask and directory scope share one row. At the normal dock minimum, two full result rows fit. The compact layout hides the status before clipping results. | pending-manager |
+
+### Search live input checklist
+
+| Input | Action | State |
+|---|---|---|
+| Find query, mask, and directory | Compose tiếng using Gõ Nhanh / Telex. Confirm the candidate window sits below the active field. Enter and Tab commit the mark with focus unchanged. Escape cancels the mark and leaves Find open. | pending-user |

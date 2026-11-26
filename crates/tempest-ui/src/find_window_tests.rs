@@ -1,0 +1,775 @@
+use crate::{
+    foundation::Foundation,
+    state::{dock::ToolWindowId, find_results::Status, theme::Appearance},
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{
+    App, Context, Entity, EntityInputHandler, TestAppContext, VisualTestContext, Window, size,
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+#[gpui::test]
+fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "needle\nneedle\nneedle\n")]);
+    work.search("needle");
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let m = &a.scales.metric;
+    work.update(|view, _, cx| {
+        view.dock.height = m.dock_height_min;
+        cx.notify();
+    });
+    assert_eq!(
+        work.visual.debug_bounds("dock").unwrap().size.height,
+        length(160.)
+    );
+    assert!(
+        work.visual
+            .debug_bounds("find-results-list")
+            .unwrap()
+            .size
+            .height
+            >= length(2. * m.tree_row_height)
+    );
+    let height = m.titlebar_height + m.statusbar_height + m.dock_editor_min_height;
+    work.visual
+        .simulate_resize(size(length(800.), length(height + 120.)));
+    work.visual.run_until_parked();
+    assert_eq!(
+        work.visual.debug_bounds("dock").unwrap().size.height,
+        length(120.)
+    );
+    assert!(work.visual.debug_bounds("find-query").is_some());
+    assert!(work.visual.debug_bounds("find-status").is_none());
+    assert!(
+        work.visual
+            .debug_bounds("find-results-list")
+            .unwrap()
+            .size
+            .height
+            >= length(m.tree_row_height)
+    );
+}
+
+#[gpui::test]
+fn find_in_files_raises_a_short_dock_to_the_default_height(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "needle")]);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    work.update(|view, _, cx| {
+        view.dock.height = a.scales.metric.dock_height_min;
+        cx.notify();
+    });
+    work.keys("cmd-shift-f");
+    assert_eq!(
+        work.visual.debug_bounds("dock").unwrap().size.height,
+        length(a.scales.metric.dock_height_default),
+    );
+}
+
+use super::{Focus, Inbox, status_text};
+use crate::theme_adapter::length;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+struct Workbench {
+    owner: Entity<Foundation>,
+    visual: VisualTestContext,
+    root: tempfile::TempDir,
+}
+
+impl Workbench {
+    fn open(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Self {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.lsp_environment.path.clear();
+            view.open_project(root.path().to_owned(), cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let work = Self {
+            owner,
+            visual: VisualTestContext::from_window(window.into(), cx),
+            root,
+        };
+        work.visual
+            .simulate_resize(size(length(1000.), length(800.)));
+        work.visual.run_until_parked();
+        work
+    }
+
+    fn update<T>(
+        &mut self,
+        update: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>) -> T,
+    ) -> T {
+        let result = self
+            .visual
+            .update(|window, cx| self.owner.update(cx, |view, cx| update(view, window, cx)));
+        self.visual.run_until_parked();
+        result
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&Foundation, &App) -> T) -> T {
+        self.owner.read_with(&self.visual, read)
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.visual.simulate_keystrokes(keys);
+        self.visual.run_until_parked();
+    }
+
+    fn field(&mut self, focus: Focus) {
+        self.update(|view, window, cx| view.focus_find_window(focus, window, cx));
+    }
+
+    fn open_file(&mut self, path: &str) {
+        let path = self.root.path().join(path);
+        self.update(|view, _, cx| view.open_document(path, cx));
+        self.until(|view| view.documents_ready());
+    }
+
+    fn input(&mut self, text: &str) {
+        self.visual.simulate_input(text);
+        self.visual.run_until_parked();
+    }
+
+    fn mark(&mut self) {
+        self.update(|view, window, cx| {
+            view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            let range = view.marked_text_range(window, cx).unwrap();
+            assert_eq!(range.len(), "tiếng".encode_utf16().count());
+        });
+    }
+
+    fn search(&mut self, text: &str) {
+        self.keys("cmd-shift-f");
+        self.input(text);
+        self.finished();
+    }
+
+    fn finished(&mut self) {
+        self.until(|view| {
+            view.find_window.pending.is_none()
+                && matches!(
+                    view.find_window.window.active().unwrap().run.status,
+                    Status::Done(_)
+                )
+        });
+    }
+
+    #[track_caller]
+    fn until(&mut self, ready: impl Fn(&Foundation) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !self.read(|view, _| ready(view)) {
+            self.visual
+                .executor()
+                .advance_clock(Duration::from_millis(32));
+            self.visual.run_until_parked();
+            assert!(Instant::now() < deadline, "find window did not settle");
+            std::thread::yield_now();
+        }
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.read(|view, _| {
+            view.find_window
+                .window
+                .active()
+                .unwrap()
+                .tree
+                .files()
+                .map(|file| file.label.to_string())
+                .collect()
+        })
+    }
+
+    fn matches(&self) -> usize {
+        self.read(|view, _| view.find_window.window.active().unwrap().tree.counts().1)
+    }
+
+    fn click(&mut self, target: &'static str) {
+        let at = self.visual.debug_bounds(target).unwrap().center();
+        self.visual
+            .simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        self.visual
+            .simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        self.visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn cmd_shift_f_shows_the_find_tab_and_focuses_the_query(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "needle")]);
+    work.keys("cmd-shift-f");
+    work.read(|view, _| {
+        assert_eq!(view.dock.active, ToolWindowId::Find);
+        assert!(view.find_window_focused());
+        assert_eq!(view.find_window.focus, Focus::Query);
+        assert!(view.text_target().is_some());
+    });
+    assert!(work.visual.debug_bounds("find-query").is_some());
+}
+
+#[gpui::test]
+fn the_query_is_seeded_from_a_single_line_selection_or_the_word_at_the_caret(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a.txt", "needle string")]);
+    work.open_file("a.txt");
+    work.keys("cmd-shift-f");
+    work.read(|view, _| assert_eq!(view.text_target().unwrap().text(), "needle"));
+    work.keys("escape");
+    work.update(|view, _, cx| {
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().selections.selections[0] = tempest_text::Selection {
+            anchor: 7,
+            head: 13,
+        };
+        cx.notify();
+    });
+    work.keys("cmd-shift-f");
+    work.read(|view, _| assert_eq!(view.text_target().unwrap().text(), "string"));
+}
+
+#[gpui::test]
+fn cmd_3_opens_and_toggles_the_empty_find_tab(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-3");
+    assert!(work.visual.debug_bounds("dock-tab-find").is_some());
+    assert!(work.visual.debug_bounds("dock-empty").is_some());
+    work.read(|view, _| {
+        assert!(view.find_window_focused());
+        assert!(view.find_window.window.active().is_none());
+    });
+    work.keys("cmd-3");
+    assert!(work.visual.debug_bounds("dock").is_none());
+}
+
+#[gpui::test]
+fn typing_runs_a_debounced_search_and_fills_the_tree_in_path_order(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("z.ts", "needle"), ("a.ts", "needle")]);
+    work.keys("cmd-shift-f");
+    work.input("needle");
+    work.read(|view, _| assert!(view.find_window.pending.is_some()));
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(249));
+    work.visual.run_until_parked();
+    assert_eq!(work.matches(), 0);
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts", "z.ts"]);
+    assert_eq!(work.matches(), 2);
+}
+
+#[gpui::test]
+fn case_words_and_regex_toggles_change_the_results(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "foo FOO foobar fOo7 foo9")]);
+    work.search("foo");
+    assert_eq!(work.matches(), 5);
+    work.click("find-case");
+    work.finished();
+    assert_eq!(work.matches(), 3);
+    work.click("find-word");
+    work.finished();
+    assert_eq!(work.matches(), 1);
+    work.click("find-regex");
+    work.keys("cmd-a");
+    work.input("foo[0-9]");
+    work.finished();
+    assert_eq!(work.matches(), 1);
+}
+
+#[gpui::test]
+fn the_mask_ts_but_not_spec_ts_filters_real_search_results(cx: &mut TestAppContext) {
+    let files = [
+        ("a.ts", "needle"),
+        ("a.spec.ts", "needle"),
+        ("a.js", "needle"),
+        ("src/deep.ts", "needle"),
+    ];
+    let mut work = Workbench::open(cx, &files);
+    work.search("needle");
+    work.keys("tab");
+    work.input("*.ts,!*.spec.ts");
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts", "src/deep.ts"]);
+}
+
+#[gpui::test]
+fn a_directory_scope_limits_results_and_keeps_parent_gitignore_rules(cx: &mut TestAppContext) {
+    let files = [
+        ("a.ts", "needle"),
+        ("src/a.ts", "needle"),
+        ("src/a.hidden.ts", "needle"),
+        (".gitignore", "*.hidden.ts"),
+    ];
+    let mut work = Workbench::open(cx, &files);
+    work.search("needle");
+    work.keys("tab");
+    work.input("*.ts");
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts", "src/a.ts"]);
+    work.click("find-scope");
+    work.input("src");
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+}
+
+#[gpui::test]
+fn an_invalid_regex_or_glob_shows_in_the_header_and_keeps_the_last_tree(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.click("find-regex");
+    work.keys("cmd-a");
+    work.input("(");
+    work.until(|view| {
+        view.find_window
+            .window
+            .active()
+            .unwrap()
+            .header
+            .error
+            .is_some()
+    });
+    assert_eq!(work.matches(), 1);
+    work.keys("cmd-a");
+    work.input("needle");
+    work.finished();
+    work.keys("tab");
+    work.input("[");
+    work.until(|view| {
+        view.find_window
+            .window
+            .active()
+            .unwrap()
+            .header
+            .error
+            .as_ref()
+            .is_some_and(|error| error.contains("Invalid glob"))
+    });
+    assert_eq!(work.matches(), 1);
+    assert!(work.visual.debug_bounds("find-status").is_some());
+}
+
+#[gpui::test]
+fn unsaved_text_in_an_open_buffer_is_searched(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "on disk")]);
+    work.open_file("a.ts");
+    work.keys("cmd-a");
+    work.input("onlyunsaved");
+    work.keys("cmd-shift-f");
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts"]);
+    assert_eq!(work.matches(), 1);
+    assert_eq!(
+        fs::read_to_string(work.root.path().join("a.ts")).unwrap(),
+        "on disk"
+    );
+}
+
+#[gpui::test]
+fn a_capped_search_says_so_and_no_matches_show_the_empty_result(cx: &mut TestAppContext) {
+    let text = "needle\n".repeat(20_001);
+    let mut work = Workbench::open(cx, &[("a.txt", &text)]);
+    work.search("needle");
+    assert_eq!(work.matches(), 20_000);
+    work.read(|view, _| {
+        assert_eq!(
+            status_text(view.find_window.window.active().unwrap(), false),
+            "Results capped at 20,000"
+        )
+    });
+    work.keys("cmd-a");
+    work.input("absent");
+    work.finished();
+    work.read(|view, _| {
+        assert_eq!(
+            status_text(view.find_window.window.active().unwrap(), false),
+            "No matches"
+        )
+    });
+}
+
+fn file_event(path: &str) -> tempest_project::FileMatches {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join(path), "needle\n").unwrap();
+    let events = Mutex::new(Vec::new());
+    let root = root.path().canonicalize().unwrap();
+    tempest_project::search_project(
+        &tempest_project::SearchRequest {
+            root,
+            pattern: "needle".into(),
+            options: Default::default(),
+            include: vec![],
+            exclude: vec![],
+            include_node_modules: false,
+            replace_with: None,
+        },
+        &AtomicBool::new(false),
+        &|file| events.lock().unwrap().push(file),
+    )
+    .unwrap();
+    events.into_inner().unwrap().pop().unwrap()
+}
+
+#[gpui::test]
+fn only_visible_rows_are_built_for_a_five_thousand_row_tree(cx: &mut TestAppContext) {
+    let text = "needle\n".repeat(5000);
+    let mut work = Workbench::open(cx, &[("a.txt", &text)]);
+    work.search("needle");
+    assert_eq!(work.matches(), 5000);
+    work.read(|view, _| {
+        let built = view.find_window.built_rows.get();
+        assert!((1..1000).contains(&built), "built {built} rows");
+    });
+    assert!(work.visual.debug_bounds("find-result-0").is_some());
+    assert!(work.visual.debug_bounds("find-result-4999").is_none());
+}
+
+#[gpui::test]
+fn editing_the_query_cancels_the_running_search(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "needle new")]);
+    work.keys("cmd-shift-f");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    work.update(|view, _, cx| {
+        view.find_window.pending.take();
+        let session = view.find_window.window.active_mut().unwrap();
+        let id = session.id;
+        let epoch = session.restart();
+        view.attach_find_drain(
+            id,
+            epoch,
+            Arc::new(Mutex::new(Inbox::default())),
+            cancelled.clone(),
+            Default::default(),
+            cx,
+        );
+    });
+    work.input("new");
+    assert!(cancelled.load(Ordering::Relaxed));
+    work.finished();
+    assert_eq!(work.matches(), 1);
+}
+
+#[gpui::test]
+fn a_batch_from_a_cancelled_run_never_reaches_the_tree(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f");
+    work.update(|view, _, cx| {
+        view.find_window.pending.take();
+        let session = view.find_window.window.active_mut().unwrap();
+        let id = session.id;
+        let old = session.restart();
+        session.restart();
+        view.attach_find_drain(
+            id,
+            old,
+            Arc::new(Mutex::new(Inbox {
+                files: vec![file_event("late.txt")],
+                finished: None,
+            })),
+            Arc::new(AtomicBool::new(false)),
+            Default::default(),
+            cx,
+        );
+    });
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(32));
+    work.visual.run_until_parked();
+    assert!(work.paths().is_empty());
+    work.read(|view, _| assert!(view.find_window.live.is_empty()));
+}
+
+#[gpui::test]
+fn many_files_arrive_in_one_notify_per_tick(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f");
+    work.keys("down");
+    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let observed = Rc::new(Cell::new(0));
+    let _observer = work.update(|view, _, cx| {
+        view.find_window.pending.take();
+        let session = view.find_window.window.active_mut().unwrap();
+        let id = session.id;
+        let epoch = session.restart();
+        view.attach_find_drain(
+            id,
+            epoch,
+            inbox.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Default::default(),
+            cx,
+        );
+        let owner = cx.entity();
+        let observed = observed.clone();
+        cx.observe(&owner, move |_, _, _| observed.set(observed.get() + 1))
+    });
+    inbox
+        .lock()
+        .unwrap()
+        .files
+        .extend([file_event("b.txt"), file_event("c.txt")]);
+    let tick = |work: &mut Workbench| {
+        work.visual
+            .executor()
+            .advance_clock(Duration::from_millis(32));
+        work.visual.run_until_parked();
+    };
+    let prior = observed.get();
+    tick(&mut work);
+    assert_eq!(work.paths(), ["b.txt", "c.txt"]);
+    assert_eq!(observed.get(), prior + 1);
+    tick(&mut work);
+    assert_eq!(observed.get(), prior + 1);
+    work.keys("down down");
+    let selected = work.read(|view, _| view.find_window.window.active().unwrap().selected.clone());
+    inbox.lock().unwrap().files.push(file_event("a.txt"));
+    tick(&mut work);
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert_eq!(session.selected, selected);
+        assert_eq!(session.tree.index_of(selected.as_ref().unwrap()), Some(3));
+    });
+}
+
+#[gpui::test]
+fn arrows_enter_and_f4_move_and_open_the_source_at_the_match(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "x needle\nneedle")]);
+    work.open_file("a.txt");
+    work.keys("cmd-shift-f");
+    work.keys("cmd-a");
+    work.input("needle");
+    work.finished();
+    for key in ["enter", "f4"] {
+        work.field(Focus::Query);
+        work.keys("down down");
+        work.read(|view, _| {
+            let session = view.find_window.window.active().unwrap();
+            assert_eq!(
+                session.tree.index_of(session.selected.as_ref().unwrap()),
+                Some(1)
+            );
+        });
+        work.keys(key);
+        work.read(|view, _| {
+            assert!(view.editor_focused());
+            assert_eq!(
+                view.documents.active().unwrap().selections.selections[0].range(),
+                2..8
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn opening_a_match_in_a_closed_file_selects_it_after_the_file_loads(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "x needle")]);
+    work.search("needle");
+    work.keys("down down f4");
+    work.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.selections.selections[0].range() == (2..8))
+    });
+}
+
+#[gpui::test]
+fn tab_cycles_the_header_fields_and_the_tree_and_escape_focuses_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f tab");
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Masks));
+    work.click("find-scope");
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Directory));
+    work.keys("tab");
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Tree));
+    work.keys("tab");
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Query));
+    work.keys("escape");
+    work.read(|view, _| assert!(view.editor_focused()));
+}
+
+#[gpui::test]
+fn cmd_a_cmd_c_cmd_v_and_cmd_z_edit_the_query_with_dock_focus(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f");
+    work.input("needle");
+    work.keys("cmd-a cmd-c backspace cmd-v");
+    work.read(|view, _| assert_eq!(view.text_target().unwrap().text(), "needle"));
+    work.keys("cmd-z");
+    work.read(|view, _| assert_eq!(view.text_target().unwrap().text(), ""));
+}
+
+fn telex_field(cx: &mut TestAppContext, focus: Focus) -> Workbench {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("other/tiếng", "needle tiếng"),
+            ("tiếng/file.txt", "needle tiếng"),
+            ("other.txt", "needle"),
+        ],
+    );
+    // The query test starts with an empty field. The other fields qualify a real query.
+    if focus == Focus::Query {
+        work.keys("cmd-shift-f");
+    } else {
+        work.search("needle");
+        match focus {
+            Focus::Masks => work.keys("tab"),
+            Focus::Directory => work.click("find-scope"),
+            _ => unreachable!(),
+        }
+    }
+    work.read(|view, _| assert_eq!(view.find_window.focus, focus));
+    work.mark();
+    work
+}
+
+macro_rules! ime_checks {
+    ($focus:ident, $mark:ident, $enter:ident, $escape:ident, $tab:ident, $candidate:ident) => {
+        #[gpui::test]
+        fn $mark(cx: &mut TestAppContext) {
+            let mut work = telex_field(cx, Focus::$focus);
+            work.read(|view, _| {
+                let input = view.text_target().unwrap();
+                assert!(input.buffer.is_empty());
+                assert_eq!(input.text(), "tiếng");
+            });
+            work.finished();
+            let expected: &[&str] = match Focus::$focus {
+                Focus::Query => &["other/tiếng", "tiếng/file.txt"],
+                Focus::Masks => &["other/tiếng"],
+                Focus::Directory => &["tiếng/file.txt"],
+                _ => unreachable!(),
+            };
+            assert_eq!(work.paths(), expected);
+            work.read(|view, _| assert!(view.text_target().unwrap().composition().is_some()));
+        }
+
+        #[gpui::test]
+        fn $enter(cx: &mut TestAppContext) {
+            let mut work = telex_field(cx, Focus::$focus);
+            let epoch = work.read(|view, _| view.find_window.window.active().unwrap().run.epoch);
+            work.keys("enter");
+            work.read(|view, _| {
+                assert!(view.find_window_focused());
+                assert_eq!(view.find_window.focus, Focus::$focus);
+                let input = view.text_target().unwrap();
+                assert!(input.composition().is_none());
+                assert_eq!(input.buffer.serialize(), "tiếng");
+                assert_eq!(view.find_window.window.active().unwrap().run.epoch, epoch);
+            });
+        }
+
+        #[gpui::test]
+        fn $escape(cx: &mut TestAppContext) {
+            let mut work = telex_field(cx, Focus::$focus);
+            work.keys("escape");
+            work.read(|view, _| {
+                assert!(view.find_window_focused());
+                assert_eq!(view.find_window.focus, Focus::$focus);
+                let input = view.text_target().unwrap();
+                assert!(input.composition().is_none());
+                assert!(input.buffer.is_empty());
+            });
+        }
+
+        #[gpui::test]
+        fn $tab(cx: &mut TestAppContext) {
+            let mut work = telex_field(cx, Focus::$focus);
+            work.keys("tab");
+            work.read(|view, _| {
+                assert_eq!(view.find_window.focus, Focus::$focus);
+                let input = view.text_target().unwrap();
+                assert!(input.composition().is_none());
+                assert_eq!(input.buffer.serialize(), "tiếng");
+            });
+        }
+
+        #[gpui::test]
+        fn $candidate(cx: &mut TestAppContext) {
+            let mut work = telex_field(cx, Focus::$focus);
+            let field = work.visual.debug_bounds(Focus::$focus.selector()).unwrap();
+            work.update(|view, window, cx| {
+                let range = view.marked_text_range(window, cx).unwrap();
+                let bounds = view.input.line_bounds.unwrap();
+                let candidate = view.bounds_for_range(range, bounds, window, cx).unwrap();
+                let line = length(cx.global::<ThemeAdapter>().scales.typography.ui_md.line);
+                assert_eq!(candidate.bottom(), bounds.top() + line);
+                assert!(candidate.top() >= field.top() && candidate.bottom() <= field.bottom());
+                assert!(candidate.left() >= field.left() && candidate.right() <= field.right());
+                assert!(candidate.size.width > gpui::Pixels::ZERO);
+            });
+        }
+    };
+}
+
+ime_checks!(
+    Query,
+    query_field_marks_telex_text,
+    enter_while_composing_in_the_query_field_commits_without_running,
+    escape_while_composing_in_the_query_field_cancels_the_mark_and_keeps_focus,
+    tab_while_composing_in_the_query_field_commits_the_mark_without_moving,
+    the_candidate_window_sits_under_the_query_field
+);
+ime_checks!(
+    Masks,
+    mask_field_marks_telex_text,
+    enter_while_composing_in_the_mask_field_commits_without_running,
+    escape_while_composing_in_the_mask_field_cancels_the_mark_and_keeps_focus,
+    tab_while_composing_in_the_mask_field_commits_the_mark_without_moving,
+    the_candidate_window_sits_under_the_mask_field
+);
+ime_checks!(
+    Directory,
+    directory_field_marks_telex_text,
+    enter_while_composing_in_the_directory_field_commits_without_running,
+    escape_while_composing_in_the_directory_field_cancels_the_mark_and_keeps_focus,
+    tab_while_composing_in_the_directory_field_commits_the_mark_without_moving,
+    the_candidate_window_sits_under_the_directory_field
+);
+
+#[gpui::test]
+fn cmd_shift_f_while_composing_in_the_editor_commits_the_mark_first(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.txt", "")]);
+    work.open_file("a.txt");
+    work.mark();
+    work.keys("cmd-shift-f");
+    work.read(|view, _| {
+        assert!(view.composition().is_none());
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            "tiếng"
+        );
+        assert_eq!(view.text_target().unwrap().text(), "tiếng");
+    });
+}
