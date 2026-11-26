@@ -112,6 +112,10 @@ impl Breakpoints {
             .map(|(path, lines)| (path.as_path(), lines))
     }
 
+    pub(crate) fn forget(&mut self, removed: &Path) {
+        self.by_path.retain(|path, _| !path.starts_with(removed));
+    }
+
     pub(crate) fn rekey(&mut self, old: &Path, new: &Path) {
         let moved: Vec<_> = self
             .by_path

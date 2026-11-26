@@ -983,6 +983,15 @@ impl Foundation {
                                     this.documents.close(id);
                                 }
                             }
+                            this.documents.breakpoints.forget(&canonical);
+                            for doc in &mut this.documents.tabs {
+                                if doc
+                                    .key()
+                                    .is_some_and(|key| key.path().starts_with(&canonical))
+                                {
+                                    doc.breakpoints = Default::default();
+                                }
+                            }
                             this.sync_navigation_history();
                             this.history.forget(&canonical);
                             this.documents.recent.forget(&canonical);
