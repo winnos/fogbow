@@ -109,6 +109,8 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual(ActionId::ClearTerminal, "k", "Terminal"),
     contextual(ActionId::NewTerminalSession, "t", "Terminal"),
     contextual(ActionId::CloseTerminalSession, "w", "Terminal"),
+    contextual_with(ActionId::SelectAllMatches, "enter", ALT, "Find"),
+    contextual_with(ActionId::ToggleFindCaseSensitive, "c", ALT | CMD, "Find"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -133,6 +135,15 @@ const fn contextual(
         },
         context,
     )
+}
+
+const fn contextual_with(
+    id: ActionId,
+    key: &'static str,
+    modifiers: u8,
+    context: &'static str,
+) -> (ActionId, Shortcut<&'static str>, &'static str) {
+    (id, Shortcut { key, modifiers }, context)
 }
 
 impl Default for Keymap {
@@ -704,4 +715,41 @@ fn effective_shortcut_of_an_action_with_an_extra_is_its_table_default() {
             id.spec().shortcut.unwrap().keystroke()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
+    let scoped: Vec<_> = CONTEXT_DEFAULTS
+        .iter()
+        .filter(|(_, _, context)| *context == "Find")
+        .map(|(id, stroke, _)| (*id, stroke.keystroke()))
+        .collect();
+    assert_eq!(
+        scoped,
+        [
+            (ActionId::SelectAllMatches, "alt-enter".into()),
+            (ActionId::ToggleFindCaseSensitive, "alt-cmd-c".into()),
+        ]
+    );
+    let defaults = Keymap::default();
+    assert_eq!(
+        defaults
+            .effective_shortcut(ActionId::SelectAllMatches)
+            .unwrap()
+            .keystroke(),
+        "ctrl-cmd-g"
+    );
+    assert_eq!(
+        defaults
+            .effective_shortcut(ActionId::ShowContextActions)
+            .unwrap()
+            .keystroke(),
+        "alt-enter"
+    );
+    assert!(
+        defaults
+            .effective_shortcut(ActionId::ToggleFindCaseSensitive)
+            .is_none()
+    );
 }

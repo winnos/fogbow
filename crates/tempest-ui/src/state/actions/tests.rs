@@ -779,6 +779,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([RefactorPreview]).collect(),
         ),
+        (
+            ActionContext {
+                can_code_action: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ShowContextActions]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -824,6 +831,7 @@ fn enabled_rule_table() {
             Commit,
             StageSelection,
             RefactorPreview,
+            ShowContextActions,
         ]))
         .copied()
         .collect()
@@ -1074,6 +1082,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Commit,
         StageSelection,
         RefactorPreview,
+        ShowContextActions,
     ]
     .into_iter()
     .collect();

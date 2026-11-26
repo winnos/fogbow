@@ -10,8 +10,8 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 use gpui::{Context, Window};
-use std::path::Path;
-use tempest_lsp::code_action::EditSource;
+use std::{path::Path, rc::Rc, sync::Arc, time::Duration};
+use tempest_lsp::code_action::{Action, EditSource};
 use tempest_project::DocumentKey;
 use tempest_text::Change;
 
@@ -39,6 +39,13 @@ impl Foundation {
                 self.arrange_preview_scene(scene, window, cx);
                 return;
             }
+            RefactorScene::Intentions
+            | RefactorScene::IntentionsTelex
+            | RefactorScene::IntentionsMultiFile
+            | RefactorScene::IntentionsUnavailable => {
+                self.arrange_intentions_scene(scene, window, cx);
+                return;
+            }
         };
         self.replace_dialog(Some(dialog));
         cx.notify();
@@ -54,6 +61,15 @@ impl Foundation {
                 return self.dock.visible
                     && self.dock.active == ToolWindowId::RefactorPreview
                     && self.refactor.preview.is_some();
+            }
+            RefactorScene::Intentions
+            | RefactorScene::IntentionsTelex
+            | RefactorScene::IntentionsMultiFile
+            | RefactorScene::IntentionsUnavailable => {
+                return self
+                    .intentions
+                    .as_ref()
+                    .is_some_and(|popup| popup.scene_ready());
             }
         };
         self.dialog.as_ref().is_some_and(|dialog| {
@@ -93,6 +109,134 @@ impl Foundation {
         }
         let a = cx.global::<ThemeAdapter>();
         self.resize_dock(a.scales.metric.dock_height_default, a, window);
+    }
+
+    fn arrange_intentions_scene(
+        &mut self,
+        scene: RefactorScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let path = root.join("src/refactor/consumer.ts");
+        self.close_intentions(cx);
+        self.open_document(path.clone(), cx);
+        self.focus_editor(window, cx);
+        cx.spawn(async move |this, cx| {
+            for _ in 0..300 {
+                if this
+                    .update(cx, |this, cx| {
+                        this.seed_intentions_scene(&root, &path, scene, cx)
+                    })
+                    .ok()
+                    != Some(false)
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn seed_intentions_scene(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        scene: RefactorScene,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::{
+            intentions::{IntentionsPopup, Prepared, PreviewState},
+            state::input::{Composition, InputIdentity},
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(path) && doc.file.is_some())
+        else {
+            return false;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        let anchor = buffer.line_to_byte(2);
+        let mut popup = IntentionsPopup::new(
+            doc.id,
+            anchor,
+            cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+        );
+        let action = |kind: &str, title: &str, preferred| Action {
+            kind: Some(kind.into()),
+            title: title.into(),
+            preferred,
+            edit: None,
+            command: None,
+            raw: Arc::new(serde_json::Value::Null),
+        };
+        let actions = match scene {
+            RefactorScene::IntentionsTelex => {
+                let input = &mut popup.input;
+                input.composition = Some(Composition::replace(
+                    &input.buffer,
+                    &input.selections,
+                    (InputIdentity::LineInput, input.revision),
+                    None,
+                    None,
+                    "tiếng",
+                    None,
+                ));
+                vec![action("quickfix", "Add Vietnamese label ‘tiếng’", true)]
+            }
+            RefactorScene::IntentionsMultiFile => vec![action(
+                "refactor.rewrite.export.default",
+                "Update score references",
+                false,
+            )],
+            RefactorScene::IntentionsUnavailable => vec![action(
+                "refactor.rewrite.arrow",
+                "Convert to arrow function",
+                false,
+            )],
+            _ => vec![
+                action("quickfix", "Add explicit return type", true),
+                action("quickfix", "Add missing return annotation", false),
+                action(
+                    "refactor.extract.function",
+                    "Extract to function in module scope",
+                    false,
+                ),
+                action("refactor.rewrite.arrow", "Convert to arrow function", false),
+                action("source.organizeImports", "Organize imports", false),
+            ],
+        };
+        popup.list.replace(actions, &popup.input.text());
+        popup.preview = if scene == RefactorScene::IntentionsUnavailable {
+            PreviewState::Unavailable
+        } else {
+            let plan = if scene == RefactorScene::IntentionsMultiFile {
+                sample_preview(root, RefactorScene::Preview).ok()
+            } else {
+                let Some(key) = doc.key() else { return false };
+                let sources = Sources::capture(&self.documents, |_| None);
+                let change = if scene == RefactorScene::IntentionsTelex {
+                    Change::new(anchor..anchor, "const label = \"tiếng\";\n\n")
+                } else {
+                    let offset = anchor + "export function namedExample()".len();
+                    Change::new(offset..offset, ": string")
+                };
+                resolve_bytes(key, None, vec![change], &sources, root).ok()
+            };
+            let Some(plan) = plan else { return false };
+            PreviewState::Ready(Rc::new(Prepared::new(plan)))
+        };
+        self.intentions = Some(popup);
+        self.reset_caret(cx);
+        true
     }
 }
 

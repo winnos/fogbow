@@ -1220,6 +1220,42 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::PreviewStale),
         ],
     },
+    Scene {
+        name: "intentions-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::Intentions),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsTelex),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-multi-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsMultiFile),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-no-preview",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsUnavailable),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

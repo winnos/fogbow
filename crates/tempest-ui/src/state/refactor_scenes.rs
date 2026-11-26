@@ -5,4 +5,8 @@ pub enum RefactorScene {
     Preview,
     PreviewConflicts,
     PreviewStale,
+    Intentions,
+    IntentionsTelex,
+    IntentionsMultiFile,
+    IntentionsUnavailable,
 }

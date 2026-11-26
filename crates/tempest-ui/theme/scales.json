@@ -239,6 +239,8 @@
     "commit.list.width": 320,
     "commit.message.min-height": 72,
     "commit.checkbox.size": 14,
-    "commit.preview.min-width": 360
+    "commit.preview.min-width": 360,
+    "intentions.width": 336,
+    "intentions.preview.width": 420
   }
 }

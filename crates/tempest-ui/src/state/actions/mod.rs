@@ -131,6 +131,7 @@ pub struct ActionContext {
     pub workspace_can_undo: bool,
     pub workspace_can_redo: bool,
     pub refactor_preview_open: bool,
+    pub can_code_action: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -429,4 +430,8 @@ fn commit_focus(c: &ActionContext) -> bool {
 
 fn refactor_preview_open(c: &ActionContext) -> bool {
     c.refactor_preview_open
+}
+
+fn code_action(c: &ActionContext) -> bool {
+    text_plain(c) && c.server_ready && c.can_code_action
 }

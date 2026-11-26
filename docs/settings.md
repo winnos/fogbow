@@ -257,11 +257,11 @@ expanded when recent projects are available.
 | `Find` | Find… | `cmd-f` | Built |
 | `FindNext` | Find Next | `cmd-g` | Built |
 | `FindPrevious` | Find Previous | `shift-cmd-g` | Built |
-| `ToggleFindCaseSensitive` | Match Case | `alt-cmd-c` | Built |
+| `ToggleFindCaseSensitive` | Match Case | `Unbound` | Built |
 | `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
 | `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
-| `SelectAllMatches` | Select All Matches | `alt-enter` | Built |
+| `SelectAllMatches` | Select All Matches | `ctrl-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
 | `ReplaceAll` | Replace All | `alt-cmd-enter` | Built |
@@ -358,6 +358,7 @@ expanded when recent projects are available.
 | `Commit` | Commit | `cmd-k` | Built |
 | `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
 | `RefactorPreview` | Refactor Preview | `Unbound` | Built |
+| `ShowContextActions` | Show Context Actions | `alt-enter` | Built |
 
 <!-- /actions -->
 
@@ -401,3 +402,12 @@ In Refactor Preview, ↑ and ↓ select a row, Space toggles its checkbox and
 ← and → collapse or expand the selected file. Use ⌘Enter to apply the
 selected edits, or ⌘. to cancel. Esc returns focus to the editor while the
 preview stays open.
+
+## Find and context action bindings
+
+Inside a Find field, ⌥Enter selects all matches and ⌥⌘C toggles Match Case.
+With the editor focused, ⌥Enter opens Show Context Actions even if Find is
+open, and ⌃⌘G selects all matches from the open Find bar. The editor reserves
+⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
+↓ to see the selected change, and press Enter to apply it or review its
+changes in Refactor Preview.

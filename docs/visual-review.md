@@ -1046,3 +1046,14 @@ Approve, Fix or pending-user.
 | Apply a language-server edit across an open file and unopened files. Press ⌘Z once and confirm every file is restored, then press ⇧⌘Z and confirm the changes return on disk. | pending-user |
 | Toggle preview checkboxes with the mouse and Space, resize the dock, then switch themes while it is open. Check the selection, exclusions and diff. | pending-user |
 | Open a conflict prompt. Press Escape to cancel, then reopen it and use Tab and Enter to confirm the selected choice. | pending-user |
+
+### Context actions
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `intentions-popup` | Preferred quick fixes precede other quick fixes and intentions. The side pane shows the selected addition and removal. | pending-manager |
+| `intentions-popup-filter-telex` | The active mark underlines tiếng in the filter and the matching action remains visible. | pending-manager |
+| `intentions-popup-multi-file` | The side pane shows the affected file count and the Preview link. | pending-manager |
+| `intentions-popup-no-preview` | The side pane explains that a preview is unavailable. | pending-manager |
+
+With Gõ Nhanh enabled, type tiếng and check the candidate window against the filter caret. Enter commits the mark, Escape clears it and Tab keeps the field focused. Click a row, then check that the selected diff changes. With Find open, press ⌥Enter inside Find and again with the editor focused, then use ⌃⌘G from the editor to select all matches.

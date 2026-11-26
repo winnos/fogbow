@@ -330,6 +330,8 @@ tokens!(Metric {
     commit_message_min_height: f32 => "commit.message.min-height",
     commit_checkbox_size: f32 => "commit.checkbox.size",
     commit_preview_min_width: f32 => "commit.preview.min-width",
+    intentions_width: f32 => "intentions.width",
+    intentions_preview_width: f32 => "intentions.preview.width",
 
 });
 

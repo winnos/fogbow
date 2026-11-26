@@ -213,6 +213,7 @@ pub struct Foundation {
     pub(crate) cloned_project: Option<PathBuf>,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
     pub(crate) refactor: crate::refactor::RefactorState,
+    pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
 }
 
 impl Foundation {
@@ -385,6 +386,7 @@ impl Foundation {
             cloned_project: None,
             workspace_history: Default::default(),
             refactor: Default::default(),
+            intentions: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -704,6 +706,7 @@ impl Foundation {
     ) {
         self.cancel_tree_edit(cx);
         self.refactor.cancel_pending_preview();
+        self.close_intentions(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
@@ -1209,11 +1212,17 @@ impl Foundation {
         if self.clone_dialog.is_some() {
             return self.clone_text();
         }
+        if self.intentions_input_focused() {
+            return self.intentions.as_ref().map(|popup| &popup.input);
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
+        }
+        if self.intentions_input_focused() {
+            return self.intentions.as_mut().map(|popup| &mut popup.input);
         }
         if let Some(form) = &mut self.clone_dialog {
             return (self.dialog.is_none() && !self.project_prompt_open)
@@ -1290,6 +1299,7 @@ impl Foundation {
     }
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
+            && self.intentions.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
             && !self.project_switch_waiting
@@ -1594,6 +1604,7 @@ impl Foundation {
             dock_focused: self.dock_focused(),
             ..Default::default()
         };
+        context.popup_open |= self.intentions.is_some();
         if let Some(connection) = &self.lsp_status.connection {
             let capabilities = &connection.capabilities;
             context.can_hover = capabilities.hover;
@@ -1602,6 +1613,8 @@ impl Foundation {
             context.can_implementation = capabilities.implementation;
             context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
+            context.can_code_action =
+                capabilities.code_action.is_some() && self.server_trust() == Some(true);
         }
         context.has_problems = self
             .documents
@@ -1721,6 +1734,7 @@ impl Render for Foundation {
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
         self.sync_refactor_preview_dock(window, cx);
+        self.sync_intentions(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
                 && self.dock.visible
@@ -1784,6 +1798,8 @@ impl Render for Foundation {
                 "Tempest Dock CommitMessage"
             } else if context.dock_focused {
                 "Tempest Dock"
+            } else if self.find_focused() {
+                "Tempest Find"
             } else {
                 "Tempest"
             })
@@ -1797,6 +1813,7 @@ impl Render for Foundation {
             .map(|el| crate::vcs_sync::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .map(|el| crate::intentions::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -2278,6 +2295,7 @@ impl Render for Foundation {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dismiss_intentions_at(event, cx);
                     this.tooltips.hide_on_input();
                     if !this
                         .diagnostic_card_bounds
@@ -2292,6 +2310,7 @@ impl Render for Foundation {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dismiss_intentions_at(event, cx);
                     this.tooltips.hide_on_input();
                     if !this
                         .diagnostic_card_bounds
@@ -2399,6 +2418,7 @@ impl Render for Foundation {
                     || this.services_key(event, cx)
                     || this.commit_key(event, window, cx)
                     || this.refactor_preview_key(event, window, cx)
+                    || this.intentions_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2519,6 +2539,7 @@ impl Render for Foundation {
                                             && !self.active_document_is_trashing()
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
+                                            && self.intentions.is_none()
                                             && self.line_input.is_none();
                                         if let Some(merge) = self.merge_view(focused, a, window, cx)
                                         {
@@ -2591,6 +2612,7 @@ impl Render for Foundation {
                 |el| el.child(self.line_input_element(cx)),
             )
             .children(caret_panels)
+            .children(self.render_intentions(a, window, cx))
             .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))

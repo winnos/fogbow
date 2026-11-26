@@ -174,3 +174,7 @@ mod refactor_preview;
 mod refactor_scenes;
 #[cfg(test)]
 mod refactor_test_support;
+
+mod intentions;
+#[cfg(test)]
+mod intentions_tests;
