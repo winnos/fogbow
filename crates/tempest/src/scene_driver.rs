@@ -287,8 +287,12 @@ pub fn start(
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
+            // The sync scene keeps presenting frames while its spinner is running.
+            let animated_ready = git_ready_frame.filter(|_| {
+                git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
+            });
             if let (Some(last), Some(id)) = (submitted, window_number)
-                && arranged && last.elapsed() >= Duration::from_millis(100) {
+                && arranged && capture_frame_ready(last, animated_ready, Instant::now()) {
                 if completion_scene {
                     if let Ok(evidence) = cx.update(|_, cx| view.read(cx).arrange_completion_scene_evidence()) {
                         eprintln!("tempest-scene-completion {evidence}");
@@ -310,7 +314,7 @@ pub fn start(
                     if completion_scene && completion_arranged { eprintln!("tempest-scene-incomplete active={} {}", window.is_window_active(), view.arrange_completion_scene_evidence()); }
                     format!("active={active} language-arranged={language_arranged} language-ready={language_ready} completion-arranged={completion_arranged} completion-ready={completion_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
                 });
-                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
+                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; arranged={arranged} git-ready={git_ready} frame-age={:?}; state={state:?}", submitted.is_some(), submitted.map(|frame| frame.elapsed()));
                 std::process::exit(1);
             }
             if cx.update(|_,_| ()).is_err() { break; }
@@ -644,6 +648,11 @@ fn caret_scene_ready(
         _ => true,
     }
 }
+fn capture_frame_ready(submitted: Instant, animated_ready: Option<Instant>, now: Instant) -> bool {
+    let settle_since = animated_ready.unwrap_or(submitted);
+    submitted >= settle_since && now.duration_since(settle_since) >= Duration::from_millis(100)
+}
+
 fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
     scene.name != "dialog-trust"
         && scene
@@ -660,6 +669,26 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_progress_can_capture_a_recent_frame_after_arrangement() {
+        let ready = Instant::now();
+        let submitted = ready + Duration::from_millis(112);
+        let now = ready + Duration::from_millis(120);
+        assert!(capture_frame_ready(submitted, Some(ready), now));
+        assert!(!capture_frame_ready(submitted, None, now));
+        assert!(!capture_frame_ready(
+            ready - Duration::from_millis(1),
+            Some(ready),
+            now
+        ));
+        assert!(!capture_frame_ready(
+            ready,
+            Some(ready),
+            ready + Duration::from_millis(99)
+        ));
+    }
+
     #[gpui::test]
     fn completion_scenes_are_not_ready_without_a_document(cx: &mut gpui::TestAppContext) {
         use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
