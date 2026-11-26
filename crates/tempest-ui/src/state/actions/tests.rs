@@ -765,6 +765,13 @@ fn enabled_rule_table() {
                 .chain([Branches, NewBranch, CancelGitOperation, Commit])
                 .collect(),
         ),
+        (
+            ActionContext {
+                commit_focus: true,
+                ..ready()
+            },
+            live.iter().copied().chain([StageSelection]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -808,6 +815,7 @@ fn enabled_rule_table() {
             Fetch,
             CancelGitOperation,
             Commit,
+            StageSelection,
         ]))
         .copied()
         .collect()
@@ -1056,6 +1064,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CancelGitOperation,
         CloneRepository,
         Commit,
+        StageSelection,
     ]
     .into_iter()
     .collect();

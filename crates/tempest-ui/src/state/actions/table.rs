@@ -167,6 +167,7 @@ macro_rules! action_table {
             CancelGitOperation, "CancelGitOperation", "Cancel Git Operation", None, None, 4, Some(git_busy), true;
             CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
             Commit, "Commit", "Commit", None, key("k", CMD), 4, Some(git_repo), true;
+            StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
         }
     };
 }

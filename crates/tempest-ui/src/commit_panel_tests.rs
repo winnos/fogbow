@@ -3,14 +3,15 @@ use std::{
     io::{BufRead, BufReader},
     os::unix::{fs::PermissionsExt, net::UnixListener},
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler, TestAppContext,
-    VisualTestContext, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler, Modifiers,
+    MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, Window,
 };
 use gpui_component::Root;
-use tempest_git::{Entry, Sequence, discover};
+use tempest_git::{DiffTarget, Entry, GitError, Sequence, discover};
 
 use crate::{
     actions,
@@ -20,7 +21,10 @@ use crate::{
     git_gutter_tests::click,
     git_test_support::{Fixture, WAIT},
     project_switch,
-    state::{commit::Group, dock::ToolWindowId, focus::FocusRegion, theme::Appearance},
+    state::{
+        commit::Group, diff_view::RowKind, dock::ToolWindowId, focus::FocusRegion,
+        git_view::DiffBase, scenes::GitScene, theme::Appearance,
+    },
     terminal::Environment,
     theme_adapter::{ThemeAdapter, length, register_fonts},
 };
@@ -109,11 +113,6 @@ impl Workbench {
         self.visual.run_until_parked();
     }
 
-    fn refresh(&mut self) {
-        self.update(|view, _, _| view.request_git_status());
-        self.drain();
-    }
-
     fn click(&mut self, selector: &'static str) {
         let point = self
             .visual
@@ -127,6 +126,38 @@ impl Workbench {
     fn keys(&mut self, keys: &str) {
         self.visual.simulate_keystrokes(keys);
         self.visual.run_until_parked();
+    }
+
+    fn select_file(&mut self, group: Group, path: &str) {
+        let index = self.row(group, path);
+        self.click(selector("commit-file", index));
+    }
+
+    fn open_diff(&mut self, group: Group, path: &str) {
+        let index = self.row(group, path);
+        let position = self
+            .visual
+            .debug_bounds(selector("commit-file", index))
+            .unwrap()
+            .center();
+        self.visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        self.visual.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        self.visual.run_until_parked();
+    }
+
+    fn diff_base(&self) -> DiffBase {
+        self.read(|view, _| view.documents.active().unwrap().diff().unwrap().base)
     }
 
     fn paste(&mut self, text: &str) {
@@ -701,4 +732,416 @@ fn the_panel_shows_its_empty_text_without_a_repository(cx: &mut TestAppContext) 
     work.update(|view, window, cx| view.toggle_tool_window(ToolWindowId::Commit, window, cx));
     assert!(work.visual.debug_bounds("dock-empty").is_some());
     work.read(|view, _| assert!(view.commit.model.is_none()));
+}
+
+fn two_hunks() -> (Fixture, String, String) {
+    let fixture = Fixture::new();
+    let original: String = (1..=60).map(|line| format!("line {line:02}\n")).collect();
+    let first = original.replace("line 02", "first change");
+    let both = first.replace("line 43", "second change");
+    fixture.commit_file(FILE, &original);
+    fs::write(fixture.root.join(FILE), &both).unwrap();
+    (fixture, first, both)
+}
+
+#[gpui::test]
+fn selecting_a_file_previews_its_git_hunks(cx: &mut TestAppContext) {
+    let (fixture, _, _) = two_hunks();
+    fixture.commit_file("another.txt", "old\n");
+    fs::write(fixture.root.join("another.txt"), "new\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.select_file(Group::Unstaged, FILE);
+    let git = work
+        .fixture
+        .open()
+        .diff(DiffTarget::WorktreeVsIndex, Some(Path::new(FILE)))
+        .unwrap();
+    work.read(|view, _| {
+        let model = view.commit.model.as_ref().unwrap();
+        let preview = model.preview.as_ref().unwrap();
+        assert_eq!(preview.row.path, Path::new(FILE));
+        assert_eq!(preview.file, git[0]);
+        assert_eq!(preview.rows.len(), 2);
+        assert!(
+            preview.rows[0]
+                .iter()
+                .any(|row| row.row.kind == RowKind::Added && row.text == b"first change\n")
+        );
+    });
+    assert!(work.visual.debug_bounds("commit-hunk-0").is_some());
+}
+
+#[gpui::test]
+fn stage_hunk_moves_one_hunk_to_the_index(cx: &mut TestAppContext) {
+    let (fixture, first, both) = two_hunks();
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-hunk-action-0");
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), first.trim_end());
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        both
+    );
+    work.read(|view, _| {
+        let preview = view
+            .commit
+            .model
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap();
+        assert_eq!(preview.row.group, Group::Unstaged);
+        assert_eq!(preview.file.hunks.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn unstage_hunk_on_a_staged_row(cx: &mut TestAppContext) {
+    let (fixture, _, both) = two_hunks();
+    fixture.git(&["add", "--", FILE]);
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-hunk-action-0");
+    work.drain();
+    let index = work.fixture.git(&["show", ":file.txt"]);
+    assert!(index.contains("line 02\n"));
+    assert!(index.contains("second change\n"));
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        both
+    );
+}
+
+#[gpui::test]
+fn a_checked_line_is_the_only_line_staged(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fs::write(fixture.root.join(FILE), "base\nfirst\nsecond\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-line-0-2");
+    work.read(|view, _| {
+        assert_eq!(
+            view.commit.model.as_ref().unwrap().selected_lines(0),
+            vec![2]
+        )
+    });
+    work.click("commit-lines-action-0");
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "base\nsecond");
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        "base\nfirst\nsecond\n"
+    );
+}
+
+#[gpui::test]
+fn checked_lines_are_unstaged_from_a_staged_row(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fs::write(fixture.root.join(FILE), "base\nfirst\nsecond\n").unwrap();
+    fixture.git(&["add", "--", FILE]);
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-line-0-1");
+    work.read(|view, _| {
+        assert_eq!(
+            view.commit.model.as_ref().unwrap().selected_lines(0),
+            vec![1]
+        )
+    });
+    work.click("commit-lines-action-0");
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "base\nsecond");
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        "base\nfirst\nsecond\n"
+    );
+}
+
+#[gpui::test]
+fn staging_the_rest_empties_the_unstaged_preview(cx: &mut TestAppContext) {
+    let (fixture, _, both) = two_hunks();
+    let mut work = Workbench::open(cx, fixture);
+    for _ in 0..2 {
+        work.click("commit-hunk-action-0");
+        work.drain();
+    }
+    work.read(|view, _| {
+        let model = view.commit.model.as_ref().unwrap();
+        assert!(model.rows.iter().all(|row| row.group == Group::Staged));
+        assert_eq!(model.preview.as_ref().unwrap().row.group, Group::Staged);
+    });
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), both.trim_end());
+}
+
+#[gpui::test]
+fn a_dirty_open_file_is_saved_first(cx: &mut TestAppContext) {
+    let (fixture, first, both) = two_hunks();
+    let mut work = Workbench::open(cx, fixture);
+    let path = work.fixture.root.join(FILE);
+    work.update(|view, window, cx| {
+        view.focus_editor(window, cx);
+        view.open_document(path.clone(), cx);
+    });
+    work.keys("cmd-down");
+    work.visual.simulate_input("editor draft");
+    work.visual.run_until_parked();
+    work.read(|view, _| assert!(view.documents.active().unwrap().dirty));
+    assert_eq!(fs::read_to_string(&path).unwrap(), both);
+    work.click("dock-tab-commit");
+    work.click("commit-hunk-action-0");
+    work.drain();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{both}editor draft")
+    );
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), first.trim_end());
+    work.read(|view, _| {
+        assert!(!view.documents.active().unwrap().dirty);
+        assert!(!view.commit.model.as_ref().unwrap().busy);
+    });
+}
+
+#[gpui::test]
+fn a_stale_preview_is_refetched_with_a_notice(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    let (held, ongoing) = mpsc::channel();
+    let (release, waiting) = mpsc::channel();
+    work.update(|view, _, _| {
+        assert!(view.git_write(
+            "Hold write queue",
+            false,
+            move |_, _, _| {
+                held.send(()).unwrap();
+                waiting.recv_timeout(WAIT).unwrap();
+                Ok::<(), GitError>(())
+            },
+            |_, result, _| result.unwrap(),
+        ));
+    });
+    ongoing.recv_timeout(WAIT).unwrap();
+    work.click("commit-hunk-action-0");
+    fs::write(work.fixture.root.join(FILE), "moved\n").unwrap();
+    release.send(()).unwrap();
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "before");
+    assert!(work.visual.debug_bounds("commit-error").is_some());
+    work.read(|view, _| {
+        let model = view.commit.model.as_ref().unwrap();
+        assert_eq!(model.error.as_deref(), Some("Changes moved — select again"));
+        assert!(
+            model.preview.as_ref().unwrap().rows[0]
+                .iter()
+                .any(|row| row.text == b"moved\n")
+        );
+    });
+}
+
+#[gpui::test]
+fn an_unversioned_file_has_no_line_boxes(cx: &mut TestAppContext) {
+    let fixture = changed();
+    fs::write(fixture.root.join("new.txt"), "one\ntwo\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.select_file(Group::Unversioned, "new.txt");
+    work.read(|view, _| {
+        let preview = view
+            .commit
+            .model
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap();
+        assert_eq!(preview.row.group, Group::Unversioned);
+        assert!(
+            preview.rows[0]
+                .iter()
+                .all(|row| row.row.kind == RowKind::Added)
+        );
+    });
+    assert!(work.visual.debug_bounds("commit-preview-line-1").is_some());
+    assert!(work.visual.debug_bounds("commit-line-0-0").is_none());
+    assert!(work.visual.debug_bounds("commit-hunk-action-0").is_none());
+    work.keys("alt-cmd-a");
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":new.txt"]), "one\ntwo");
+}
+
+#[gpui::test]
+fn space_and_the_shortcut_drive_staging_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    for key in ["tab", "down", "space"] {
+        work.keys(key);
+    }
+    work.read(|view, _| {
+        assert_eq!(
+            view.commit.model.as_ref().unwrap().selected_lines(0),
+            vec![0]
+        )
+    });
+    work.keys("alt-cmd-a");
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "");
+    assert_eq!(
+        fs::read_to_string(work.fixture.root.join(FILE)).unwrap(),
+        "after\n"
+    );
+}
+
+#[gpui::test]
+fn the_preview_fills_the_panel_height_at_the_default_and_minimum_dock_heights(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _, _) = two_hunks();
+    let mut work = Workbench::open(cx, fixture);
+    let heights = work.read(|_, cx| {
+        let metric = &cx.global::<ThemeAdapter>().scales.metric;
+        [metric.dock_height_default, metric.dock_height_min]
+    });
+    let border = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.border.hairline));
+    for height in heights {
+        work.update(|view, _, cx| {
+            view.dock.height = height;
+            cx.notify();
+        });
+        let panel = work.visual.debug_bounds("dock-panel").unwrap();
+        let preview = work.visual.debug_bounds("commit-preview").unwrap();
+        assert_eq!(preview.top(), panel.top() + border);
+        assert_eq!(preview.bottom(), panel.bottom());
+        assert!(work.visual.debug_bounds("commit-hunk-0").is_some());
+    }
+}
+
+#[gpui::test]
+fn double_click_opens_the_read_only_diff_tab(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    work.open_diff(Group::Unstaged, FILE);
+    assert_eq!(work.diff_base(), DiffBase::WorktreeVsIndex);
+    work.read(|view, _| {
+        assert!(!view.action_context().editor_focused);
+        assert!(view.action_context().read_only);
+    });
+    assert!(work.visual.debug_bounds("git-diff").is_some());
+}
+
+#[gpui::test]
+fn double_click_on_a_staged_row_shows_index_against_head(cx: &mut TestAppContext) {
+    let fixture = staged();
+    fs::write(fixture.root.join(FILE), "unstaged\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.open_diff(Group::Staged, FILE);
+    assert_eq!(work.diff_base(), DiffBase::IndexVsHead);
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().diff().unwrap();
+        let diff = tab.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "before");
+        assert_eq!(diff.right.line(0), "after");
+    });
+}
+
+#[gpui::test]
+fn a_deleted_file_opens_from_the_commit_window(cx: &mut TestAppContext) {
+    let fixture = changed();
+    fs::remove_file(fixture.root.join(FILE)).unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.open_diff(Group::Unstaged, FILE);
+    assert_eq!(work.diff_base(), DiffBase::WorktreeVsIndex);
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.file.is_none());
+        assert!(doc.diff().unwrap().content.as_ref().unwrap().is_ok());
+    });
+}
+
+#[gpui::test]
+fn the_diff_tab_has_no_staging_controls(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    work.open_diff(Group::Unstaged, FILE);
+    work.update(|view, window, cx| view.hide_tool_window(window, cx));
+    assert!(work.visual.debug_bounds("diff-row-0").is_some());
+    assert!(work.visual.debug_bounds("commit-hunk-action-0").is_none());
+    assert!(work.visual.debug_bounds("commit-line-0-0").is_none());
+    work.keys("alt-cmd-a");
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "before");
+}
+
+#[gpui::test]
+fn stage_selection_from_the_palette_uses_the_selected_file(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, changed());
+    work.keys("shift-cmd-p");
+    work.visual.simulate_input("Stage Selection");
+    work.visual.run_until_parked();
+    work.read(|view, _| {
+        let popup = view.popup.as_ref().expect("palette");
+        let index = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(
+            popup.actions[index],
+            crate::state::actions::ActionId::StageSelection
+        );
+    });
+    work.keys("enter");
+    work.visual.update(|window, app| {
+        assert!(window.simulate_next_frame(app) > 0);
+    });
+    work.visual.run_until_parked();
+    work.drain();
+    assert_eq!(work.fixture.git(&["show", ":file.txt"]), "after");
+}
+
+#[gpui::test]
+fn a_staged_rename_accepts_more_edits_and_unstages_both_paths(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let original = "original line one\noriginal line two\noriginal line three\n";
+    fixture.commit_file(FILE, original);
+    fixture.git(&["mv", FILE, "renamed.txt"]);
+    fs::write(
+        fixture.root.join("renamed.txt"),
+        format!("{original}edit\n"),
+    )
+    .unwrap();
+    let mut work = Workbench::open(cx, fixture);
+    work.checkbox(Group::Unstaged, "renamed.txt");
+    assert_eq!(
+        work.fixture.git(&["show", ":renamed.txt"]),
+        format!("{original}edit")
+    );
+    work.checkbox(Group::Staged, "renamed.txt");
+    assert_eq!(
+        work.fixture.git(&["show", ":file.txt"]),
+        original.trim_end()
+    );
+    assert!(
+        work.fixture
+            .git(&["diff", "--cached", "--name-only"])
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+fn the_commit_scenes_arrange_in_both_squall_themes(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let fixture = staged();
+        fs::write(fixture.root.join(FILE), "after\nworktree\n").unwrap();
+        fs::write(fixture.root.join("notes.txt"), "new\n").unwrap();
+        let mut work = Workbench::new(cx, fixture, appearance, true);
+        for scene in [
+            GitScene::CommitWindow,
+            GitScene::CommitComposing,
+            GitScene::CommitAmend,
+        ] {
+            for _ in 0..6 {
+                work.update(|view, window, cx| view.advance_commit_scene(scene, window, cx));
+                work.drain();
+                if work.read(|view, _| view.commit_scene_ready(scene)) {
+                    break;
+                }
+            }
+            assert!(
+                work.read(|view, _| view.commit_scene_ready(scene)),
+                "{scene:?} in {appearance:?}"
+            );
+            if scene == GitScene::CommitComposing {
+                work.keys("escape");
+            }
+        }
+    }
 }

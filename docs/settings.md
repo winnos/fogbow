@@ -356,6 +356,7 @@ expanded when recent projects are available.
 | `CancelGitOperation` | Cancel Git Operation | `Unbound` | Built |
 | `CloneRepository` | Clone Repository… | `Unbound` | Built |
 | `Commit` | Commit | `cmd-k` | Built |
+| `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
 
 <!-- /actions -->
 

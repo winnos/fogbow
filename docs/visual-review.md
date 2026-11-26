@@ -985,7 +985,7 @@ Approve, Fix or pending-user.
 | `git-clone-dialog` | pending-manager | pending-manager | The URL field has focus, the Directory follows the source, and Browse and Clone are available. |
 | `git-clone-progress` | pending-manager | pending-manager | The local clone shows Git progress and keeps Cancel visible. |
 | `git-clone-invalid` | pending-manager | pending-manager | The missing parent explains why Clone is disabled. |
-| `git-commit-window` | pending-manager | pending-manager | Staged, Unstaged and Unversioned rows appear above the message, with a mixed checkbox for a partially staged file. |
+| `git-commit-window` | pending-manager | pending-manager | Staged, Unstaged and Unversioned rows appear above the message. A mixed checkbox shows a partially staged file, and the full-height Git preview shows one checked line. |
 | `git-commit-composing` | pending-manager | pending-manager | The second message line shows the marked Telex text. |
 | `git-commit-amend` | pending-manager | pending-manager | Amend is selected and the message shows the current commit text. |
 
@@ -1002,6 +1002,7 @@ Approve, Fix or pending-user.
 | Git sync | The spinner replaces the branch icon while Git runs. Remote, phase and percentage fit beside the caret position. | pending-manager |
 | Clone dialog | Both fields and their labels align. The focus outline, disabled Clone button and validation message stay legible. | pending-manager |
 | Commit dock | The panel uses `surface.chrome`. Checkboxes use `border.default` or `focus.ring` and `fill.selected` for checked and mixed states. The error strip uses `diag.error`. Git status letters use `git.added`, `git.modified`, `git.deleted`, `diag.error` and `text.muted`, checked against the dock and selected row in both themes. | pending-manager |
+| Commit preview | Hunk headers use `diff.filler-background` and `editor.line-number-active`. The focused hunk uses `focus.ring`. Changed lines reuse the unified diff fills and the Commit checkbox states. The preview fills the dock from top to bottom. | pending-manager |
 
 ### Git live input checklist
 
@@ -1016,3 +1017,4 @@ Approve, Fix or pending-user.
 | Fetch and update a file remote, then cancel a held push. Verify the status line, the Cancel row, and the focused next step after a rejected push or a stopped merge. | pending-user |
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
+| Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |

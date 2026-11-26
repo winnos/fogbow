@@ -1618,6 +1618,7 @@ impl Foundation {
         if self.commit_message_focused() {
             crate::state::find::line_action_context(&mut context, self.text_target());
         }
+        context.commit_focus = self.commit_stage_context();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1712,7 +1713,14 @@ impl Render for Foundation {
         self.sync_run_dialog_text();
         self.sync_clone_dialog();
         self.sync_commit(cx);
+        self.sync_commit_preview(cx);
         if let Some(id) = self.popup_action.take() {
+            if id == ActionId::StageSelection
+                && self.dock.visible
+                && self.dock.active == ToolWindowId::Commit
+            {
+                self.focus_commit(self.commit.focus, window, cx);
+            }
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
         if !self.dock_focused() {
@@ -2115,6 +2123,14 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Commit, window, cx);
                 }))
             })
+            .when(
+                ActionId::StageSelection.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::StageSelection, _, cx| {
+                        this.stage_commit_selection(cx);
+                    }))
+                },
+            )
             .when(
                 ActionId::HideToolWindow.spec().enabled(&context, true),
                 |el| {

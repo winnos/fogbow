@@ -3,12 +3,16 @@
 use std::{
     collections::{BTreeSet, HashMap},
     path::PathBuf,
+    sync::Arc,
 };
 
-use tempest_diff::FileDiff;
+use tempest_diff::{FileChange, FileDiff};
 use tempest_git::{Change, Entry, Sequence};
 
-use super::line_input::LineInput;
+use super::{
+    diff_view::{HunkRows, from_hunks},
+    line_input::LineInput,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Group {
@@ -35,6 +39,60 @@ impl FileRow {
 pub struct Preview {
     pub row: FileRow,
     pub file: FileDiff,
+    pub rows: HunkRows,
+    pub items: Vec<PreviewItem>,
+}
+
+#[derive(Clone, Copy)]
+pub enum PreviewItem {
+    Hunk(usize),
+    Line { hunk: usize, line: usize },
+}
+
+impl PreviewItem {
+    pub fn hunk(self) -> usize {
+        match self {
+            Self::Hunk(hunk) | Self::Line { hunk, .. } => hunk,
+        }
+    }
+}
+
+impl Preview {
+    pub fn new(row: FileRow, file: FileDiff) -> Self {
+        let rows = from_hunks(&file.hunks);
+        let items = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(hunk, rows)| {
+                std::iter::once(PreviewItem::Hunk(hunk)).chain(rows.iter().map(move |row| {
+                    PreviewItem::Line {
+                        hunk,
+                        line: row.hunk_line,
+                    }
+                }))
+            })
+            .collect();
+        Self {
+            row,
+            file,
+            rows,
+            items,
+        }
+    }
+
+    pub fn can_stage_hunks(&self) -> bool {
+        self.row.change == Some(Change::Modified) && can_stage_hunks(&self.file)
+    }
+}
+
+pub(crate) fn can_stage_hunks(file: &FileDiff) -> bool {
+    file.change == FileChange::Modified && !file.binary && !file.mode_changed
+}
+
+#[derive(Default)]
+struct CheckedFile {
+    preview: Option<Arc<Preview>>,
+    hunks: HashMap<usize, BTreeSet<usize>>,
 }
 
 pub struct CommitModel {
@@ -43,8 +101,8 @@ pub struct CommitModel {
     pub message: LineInput,
     pub amend: bool,
     draft: Option<LineInput>,
-    pub preview: Option<Preview>,
-    checked_lines: HashMap<(Group, PathBuf, usize), BTreeSet<usize>>,
+    pub preview: Option<Arc<Preview>>,
+    checked_files: HashMap<(Group, PathBuf), CheckedFile>,
     pub busy: bool,
     pub error: Option<String>,
     merge_head: Option<String>,
@@ -61,7 +119,7 @@ impl CommitModel {
             amend: false,
             draft: None,
             preview: None,
-            checked_lines: HashMap::new(),
+            checked_files: HashMap::new(),
             busy: false,
             error: None,
             merge_head: None,
@@ -70,7 +128,11 @@ impl CommitModel {
     }
 
     pub fn refresh(&mut self, entries: &[Entry]) {
-        self.rows = file_rows(entries);
+        let rows = file_rows(entries);
+        if self.rows == rows {
+            return;
+        }
+        self.rows = rows;
         self.selected = self
             .selected
             .as_ref()
@@ -82,9 +144,30 @@ impl CommitModel {
             })
             .or_else(|| self.rows.first())
             .map(FileRow::key);
-        // A fresh Git snapshot can change hunk lines without changing status.
         self.preview = None;
-        self.checked_lines.clear();
+        self.checked_files.clear();
+    }
+
+    pub fn set_preview(&mut self, preview: Option<Arc<Preview>>) {
+        if let (Some(current), Some(next)) = (&self.preview, &preview)
+            && current.row == next.row
+            && current.file == next.file
+        {
+            return;
+        }
+        // Preserve a file's checks when switching away and back to the same
+        // patch. Porcelain can remain identical even when the patch changes.
+        if let Some(key) = &self.selected
+            && let Some(checked) = self.checked_files.get(key)
+            && !checked
+                .preview
+                .as_ref()
+                .zip(preview.as_ref())
+                .is_some_and(|(previous, next)| previous.file == next.file)
+        {
+            self.checked_files.remove(key);
+        }
+        self.preview = preview;
     }
 
     pub fn select(&mut self, index: usize) {
@@ -146,11 +229,15 @@ impl CommitModel {
     }
 
     pub fn toggle_line(&mut self, hunk: usize, line: usize) {
-        if let Some((group, path)) = &self.selected {
-            let lines = self
-                .checked_lines
-                .entry((*group, path.clone(), hunk))
-                .or_default();
+        if let Some(key) = &self.selected {
+            let checked = self
+                .checked_files
+                .entry(key.clone())
+                .or_insert_with(|| CheckedFile {
+                    preview: self.preview.clone(),
+                    ..CheckedFile::default()
+                });
+            let lines = checked.hunks.entry(hunk).or_default();
             if !lines.remove(&line) {
                 lines.insert(line);
             }
@@ -160,7 +247,8 @@ impl CommitModel {
     pub fn selected_lines(&self, hunk: usize) -> Vec<usize> {
         self.selected
             .as_ref()
-            .and_then(|(group, path)| self.checked_lines.get(&(*group, path.clone(), hunk)))
+            .and_then(|key| self.checked_files.get(key))
+            .and_then(|checked| checked.hunks.get(&hunk))
             .map(|lines| lines.iter().copied().collect())
             .unwrap_or_default()
     }
@@ -371,6 +459,38 @@ mod tests {
         assert_eq!(model.selected_lines(0), [5]);
         model.select(1);
         assert_eq!(model.selected_lines(0), [9]);
+    }
+
+    #[test]
+    fn checked_lines_survive_reselecting_the_same_patch_until_it_changes() {
+        let fixture = Fixture::new();
+        fixture.commit_file("a", "before\n");
+        fixture.commit_file("b", "before\n");
+        for file in ["a", "b"] {
+            std::fs::write(fixture.root.join(file), "after\n").unwrap();
+        }
+        let repo = fixture.open();
+        let entries = repo.status().unwrap().entries;
+        let mut model = CommitModel::from_status(&entries);
+        let preview = |row: &FileRow| {
+            let file = repo
+                .diff(tempest_git::DiffTarget::WorktreeVsIndex, Some(&row.path))
+                .unwrap()
+                .remove(0);
+            Arc::new(Preview::new(row.clone(), file))
+        };
+        model.set_preview(Some(preview(&model.rows[0])));
+        model.toggle_line(0, 1);
+        model.select(1);
+        model.set_preview(Some(preview(&model.rows[1])));
+        model.select(0);
+        model.set_preview(Some(preview(&model.rows[0])));
+        assert_eq!(model.selected_lines(0), [1]);
+        std::fs::write(fixture.root.join(&model.rows[0].path), "different\n").unwrap();
+        assert_eq!(repo.status().unwrap().entries, entries);
+        model.refresh(&entries);
+        model.set_preview(Some(preview(&model.rows[0])));
+        assert!(model.selected_lines(0).is_empty());
     }
 
     #[test]

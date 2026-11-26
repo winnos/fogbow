@@ -2,19 +2,23 @@
 use std::sync::{Arc, Weak};
 
 use gpui::{prelude::*, *};
+use tempest_diff::{FileChange, FileDiff};
 use tempest_git::{
-    Cancel, Change, GitError, LogQuery, LogRefs, Progress, PushOptions, Repository, Sequence,
-    SyncError,
+    Cancel, Change, DiffTarget, GitError, LogQuery, LogRefs, Progress, PushOptions, Repository,
+    Sequence, SyncError,
 };
 use tempest_text::{EditCommand, EditKind};
 
 use crate::{
     foundation::Foundation,
     state::{
-        commit::{CommitModel, FileRow, Group},
+        commit::{CommitModel, FileRow, Group, Preview, PreviewItem, can_stage_hunks},
+        diff_view::RowKind,
         dock::ToolWindowId,
+        documents::DocumentId,
         focus::FocusRegion,
         git::Repo,
+        git_view::DiffBase,
         line_input::LineInput,
         vcs::{Feedback, NextStep, SyncOperation},
     },
@@ -42,6 +46,10 @@ pub(crate) struct Host {
     update_project: bool,
     scroll: Point<Pixels>,
     message_bounds: Option<Bounds<Pixels>>,
+    preview_request: Option<(FileRow, u64)>,
+    preview_scroll: UniformListScrollHandle,
+    preview_cursor: usize,
+    preview_save: Option<PreviewSave>,
 }
 
 const PUSHED: &str = "The current commit is already on the upstream branch";
@@ -67,6 +75,26 @@ impl Foundation {
                 model.message = LineInput::multiline("Tune the cache rollout");
                 cx.notify();
             }
+            GitScene::CommitWindow => {
+                if let Some(index) = model
+                    .rows
+                    .iter()
+                    .position(|row| row.group == Group::Unstaged)
+                {
+                    if selected_index(model) != Some(index) {
+                        model.select(index);
+                        cx.notify();
+                    } else if model.selected_lines(0).is_empty()
+                        && let Some(preview) = &model.preview
+                        && let Some(line) = preview.rows.first().and_then(|rows| {
+                            rows.iter().find(|row| row.row.kind != RowKind::Context)
+                        })
+                    {
+                        model.toggle_line(0, line.hunk_line);
+                        cx.notify();
+                    }
+                }
+            }
             GitScene::CommitComposing if model.message.composition().is_none() => {
                 model.message = LineInput::multiline("Tune the cache rollout\nAdd ");
                 self.focus_commit(Focus::Message, window, cx);
@@ -81,7 +109,15 @@ impl Foundation {
         use crate::state::scenes::GitScene;
         self.commit_visible()
             && self.commit.model.as_ref().is_some_and(|model| match kind {
-                GitScene::CommitWindow => model.rows.len() >= 3 && !model.message.buffer.is_empty(),
+                GitScene::CommitWindow => {
+                    model.rows.len() >= 3
+                        && !model.message.buffer.is_empty()
+                        && model
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.row.group == Group::Unstaged)
+                        && model.selected_lines(0).len() == 1
+                }
                 GitScene::CommitComposing => {
                     model.message.composition().is_some() && self.commit.message_bounds.is_some()
                 }
@@ -128,6 +164,7 @@ impl Foundation {
         }
         if opened {
             self.request_git_status();
+            self.commit.preview_request = None;
         }
         let Repo::Ready(ready) = &self.git.state.repo else {
             self.commit.model = None;
@@ -360,7 +397,9 @@ impl Foundation {
             false,
             move |repo, _, _| {
                 let mut paths = vec![row.path.as_path()];
-                if let Some(original) = &row.orig_path {
+                if (row.group == Group::Staged || row.change == Some(Change::Renamed))
+                    && let Some(original) = &row.orig_path
+                {
                     paths.push(original);
                 }
                 if row.group == Group::Staged {
@@ -381,7 +420,15 @@ impl Foundation {
     fn finish_commit_staging(&mut self, result: Result<(), GitError>, cx: &mut Context<Self>) {
         if let Some(model) = &mut self.commit.model {
             model.busy = false;
-            model.error = result.err().map(|error| error.to_string());
+            model.error = match result {
+                Err(GitError::StalePatch) => {
+                    self.commit.preview_request = None;
+                    model.set_preview(None);
+                    Some("Changes moved — select again".into())
+                }
+                Err(error) => Some(error.to_string()),
+                Ok(()) => None,
+            };
         }
         cx.notify();
     }
@@ -464,11 +511,16 @@ impl Foundation {
                 }
                 (Focus::Files, "space" | "enter") => {
                     if let Some(row) = self.selected_commit_file() {
-                        if row.group == Group::Conflicted {
-                            self.open_commit_conflict(&row, window, cx);
+                        if key.key == "enter" || row.group == Group::Conflicted {
+                            self.open_commit_diff(&row, window, cx);
                         } else {
                             self.stage_commit_file(row, cx);
                         }
+                    }
+                }
+                (Focus::Preview, key) => {
+                    if !self.commit_preview_key(key, window, cx) {
+                        return false;
                     }
                 }
                 (Focus::Buttons, "enter" | "space") => self.submit_commit(false, cx),
@@ -546,6 +598,7 @@ impl Foundation {
             .flex()
             .size_full()
             .min_h(min)
+            .bg(color(c.surface_chrome))
             .child(
                 div()
                     .id("commit-controls")
@@ -562,13 +615,7 @@ impl Foundation {
                     .child(self.commit_message(a, cx))
                     .child(self.commit_buttons(a, cx)),
             )
-            .child(
-                div()
-                    .id("commit-preview")
-                    .debug_selector(|| "commit-preview".into())
-                    .flex_1()
-                    .h_full(),
-            )
+            .child(self.commit_preview_view(a, cx))
             .into_any_element()
     }
 
@@ -645,13 +692,13 @@ impl Foundation {
                     .truncate()
                     .child(row.path.to_string_lossy().into_owned()),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus_commit(Focus::Files, window, cx);
                 if let Some(model) = &mut this.commit.model {
                     model.select(index);
                 }
-                if file.group == Group::Conflicted {
-                    this.open_commit_conflict(&file, window, cx);
+                if file.group == Group::Conflicted || event.click_count() == 2 {
+                    this.open_commit_diff(&file, window, cx);
                 }
             }))
     }
@@ -1140,4 +1187,578 @@ fn push_commit(repo: &Repository, progress: &mut dyn FnMut(Progress), cancel: &C
         Ok(report) => Feedback::pushed(report),
         Err(error) => Feedback::error(SyncOperation::Push, error, None),
     }
+}
+
+impl Foundation {
+    pub(crate) fn commit_stage_context(&self) -> bool {
+        self.commit_visible()
+            && self.focus.owns(FocusRegion::Dock)
+            && matches!(self.commit.focus, Focus::Files | Focus::Preview)
+            && self.commit.model.as_ref().is_some_and(|model| {
+                !model.busy && (self.commit.focus != Focus::Preview || model.preview.is_some())
+            })
+            && self
+                .selected_commit_file()
+                .is_some_and(|row| row.group != Group::Conflicted)
+    }
+
+    pub(crate) fn sync_commit_preview(&mut self, cx: &mut Context<Self>) {
+        self.finish_commit_preview_save(cx);
+        if !self.commit_visible() {
+            return;
+        }
+        let Some(row) = self
+            .selected_commit_file()
+            .filter(|row| row.group != Group::Conflicted)
+        else {
+            self.commit.preview_request = None;
+            return;
+        };
+        let epoch = self.git.marker_epoch;
+        if self
+            .commit
+            .preview_request
+            .as_ref()
+            .is_some_and(|(previous, previous_epoch)| previous == &row && *previous_epoch == epoch)
+        {
+            return;
+        }
+        if self
+            .commit
+            .preview_request
+            .as_ref()
+            .is_none_or(|(previous, _)| previous != &row)
+        {
+            self.commit.preview_cursor = 0;
+            self.commit
+                .preview_scroll
+                .scroll_to_item_strict(0, ScrollStrategy::Top);
+        }
+        self.commit.preview_request = Some((row.clone(), epoch));
+        self.git_read(
+            {
+                let row = row.clone();
+                move |repo| {
+                    read_preview(repo, &row).map(|file| file.map(|file| Preview::new(row, file)))
+                }
+            },
+            move |this, result, cx| {
+                if this.git.marker_epoch != epoch
+                    || this.selected_commit_file().as_ref() != Some(&row)
+                {
+                    cx.notify();
+                    return;
+                }
+                if let Some(model) = &mut this.commit.model {
+                    match result {
+                        Ok(preview) => model.set_preview(preview.map(Arc::new)),
+                        Err(error) => model.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn open_commit_diff(&mut self, row: &FileRow, window: &mut Window, cx: &mut Context<Self>) {
+        if row.group == Group::Conflicted {
+            self.open_commit_conflict(row, window, cx);
+            return;
+        }
+        let base = match row.group {
+            Group::Staged => DiffBase::IndexVsHead,
+            Group::Unstaged | Group::Unversioned => DiffBase::WorktreeVsIndex,
+            Group::Conflicted => unreachable!(),
+        };
+        if self.open_git_diff(row.path.clone(), base, cx).is_some() {
+            self.focus_editor(window, cx);
+        }
+    }
+
+    pub(crate) fn stage_commit_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.commit_stage_context() {
+            return;
+        }
+        let model = self.commit.model.as_ref().unwrap();
+        if let Some(preview) = &model.preview
+            && preview.can_stage_hunks()
+        {
+            let focused_hunk = (self.commit.focus == Focus::Preview)
+                .then(|| preview.items.get(self.commit.preview_cursor))
+                .flatten()
+                .map(|item| item.hunk());
+            let checked_hunk =
+                (0..preview.file.hunks.len()).find(|&hunk| !model.selected_lines(hunk).is_empty());
+            if let Some(hunk) = focused_hunk.or(checked_hunk) {
+                let lines = model.selected_lines(hunk);
+                self.stage_commit_preview(hunk, lines, cx);
+                return;
+            }
+        }
+        if let Some(row) = self.selected_commit_file() {
+            self.stage_commit_file(row, cx);
+        }
+    }
+
+    fn focus_preview_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_commit(Focus::Preview, window, cx);
+        self.commit.preview_cursor = index;
+    }
+
+    fn commit_preview_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(model) = &mut self.commit.model else {
+            return false;
+        };
+        let Some(preview) = &model.preview else {
+            return false;
+        };
+        let index = self.commit.preview_cursor;
+        match key {
+            "up" | "down" if !preview.items.is_empty() => {
+                let next = if key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(preview.items.len() - 1)
+                };
+                self.focus_preview_row(next, window, cx);
+                self.commit
+                    .preview_scroll
+                    .scroll_to_item(next, ScrollStrategy::Nearest);
+            }
+            "space" if !model.busy && preview.can_stage_hunks() => {
+                if let Some(PreviewItem::Line { hunk, line }) = preview.items.get(index).copied()
+                    && preview.rows[hunk][line].row.kind != RowKind::Context
+                {
+                    model.toggle_line(hunk, line);
+                    cx.notify();
+                }
+            }
+            "enter" => {
+                let row = preview.row.clone();
+                self.open_commit_diff(&row, window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn stage_commit_preview(&mut self, hunk: usize, lines: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(preview) = self
+            .commit
+            .model
+            .as_ref()
+            .filter(|model| !model.busy)
+            .and_then(|model| model.preview.as_ref())
+            .filter(|preview| preview.can_stage_hunks() && hunk < preview.file.hunks.len())
+            .cloned()
+        else {
+            return;
+        };
+        let worktree = self.git.session.as_ref().unwrap().repo.worktree();
+        let path = worktree.join(&preview.row.path);
+        let dirty = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.dirty && doc.matches_file_path(&path))
+            .map(|doc| doc.id);
+        let stage = PreviewStage {
+            preview,
+            hunk,
+            lines,
+        };
+        if let Some(document) = dirty {
+            let started = self
+                .documents
+                .get(document)
+                .is_some_and(|doc| doc.file.is_some())
+                && self.start_save(document, false, false, cx)
+                && self.dialog.is_none()
+                && self
+                    .documents
+                    .get(document)
+                    .is_some_and(|doc| doc.file.is_none());
+            if started {
+                self.clear_commit_error();
+                self.commit.model.as_mut().unwrap().busy = true;
+                self.commit.preview_save = Some(PreviewSave { document, stage });
+            } else {
+                self.commit.model.as_mut().unwrap().error =
+                    Some("Save the selected file before staging".into());
+            }
+            cx.notify();
+        } else {
+            self.write_commit_preview(stage, cx);
+        }
+    }
+
+    fn finish_commit_preview_save(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = &self.commit.preview_save else {
+            return;
+        };
+        if self
+            .documents
+            .get(save.document)
+            .is_some_and(|doc| doc.file.is_none() && doc.dirty)
+        {
+            return;
+        }
+        let save = self.commit.preview_save.take().unwrap();
+        if !self
+            .documents
+            .get(save.document)
+            .is_some_and(|doc| !doc.dirty && doc.file.is_some())
+            || self.dialog.is_some()
+        {
+            if let Some(model) = &mut self.commit.model {
+                model.busy = false;
+                model.error = Some("Save the selected file before staging".into());
+            }
+            return;
+        }
+        self.write_commit_preview(save.stage, cx);
+    }
+
+    fn write_commit_preview(&mut self, stage: PreviewStage, cx: &mut Context<Self>) {
+        let staged = stage.preview.row.group == Group::Staged;
+        let title = match (staged, stage.lines.is_empty()) {
+            (true, true) => "Unstage Hunk",
+            (false, true) => "Stage Hunk",
+            (true, false) => "Unstage Selected Lines",
+            (false, false) => "Stage Selected Lines",
+        };
+        let queued = self.git_write(
+            title,
+            false,
+            move |repo, _, _| {
+                let fresh = read_preview(repo, &stage.preview.row)?.ok_or(GitError::StalePatch)?;
+                let index = stage.hunk;
+                if fresh.hunks.get(index) != stage.preview.file.hunks.get(index)
+                    || fresh.old_path != stage.preview.file.old_path
+                    || fresh.new_path != stage.preview.file.new_path
+                    || !can_stage_hunks(&fresh)
+                {
+                    return Err(GitError::StalePatch);
+                }
+                match (staged, stage.lines.is_empty()) {
+                    (true, true) => repo.unstage_hunk(&fresh, index),
+                    (false, true) => repo.stage_hunk(&fresh, index),
+                    (true, false) => repo.unstage_lines(&fresh, index, &stage.lines),
+                    (false, false) => repo.stage_lines(&fresh, index, &stage.lines),
+                }
+            },
+            |this, result, cx| this.finish_commit_staging(result, cx),
+        );
+        if queued {
+            self.clear_commit_error();
+        }
+        if let Some(model) = &mut self.commit.model {
+            model.busy = queued;
+        }
+        cx.notify();
+    }
+
+    fn commit_preview_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let focused = self.commit_focused() && self.commit.focus == Focus::Preview;
+        let model = self.commit.model.as_ref().unwrap();
+        let pane = div()
+            .id("commit-preview")
+            .debug_selector(|| "commit-preview".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(s.space.step_0))
+            .min_w(length(s.metric.commit_preview_min_width))
+            .h_full()
+            .overflow_hidden()
+            .bg(color(c.surface_editor))
+            .border(length(s.border.hairline))
+            .border_color(color(if focused {
+                c.focus_ring
+            } else {
+                c.border_subtle
+            }));
+        let Some(preview) = model.preview.clone() else {
+            return pane;
+        };
+        let path = preview.row.path.to_string_lossy().into_owned();
+        let base = match preview.row.group {
+            Group::Staged => "HEAD ↔ Index",
+            Group::Unstaged => "Index ↔ Working Tree",
+            _ => "Unversioned",
+        };
+        let pane = pane.child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(length(s.space.step_2))
+                .px(length(s.space.step_2))
+                .h(length(s.metric.dock_tabstrip_height))
+                .bg(color(c.surface_chrome))
+                .child(div().flex_1().truncate().child(path))
+                .child(div().text_color(color(c.text_secondary)).child(base)),
+        );
+        if preview.items.is_empty() {
+            let text = if preview.file.binary {
+                "Binary file"
+            } else {
+                "No text changes"
+            };
+            return pane.child(
+                div()
+                    .p(length(s.space.step_2))
+                    .text_color(color(c.text_muted))
+                    .child(text),
+            );
+        }
+        let longest = preview.file.hunks.last().map_or(0, |hunk| {
+            (hunk.old_start + hunk.old_lines).max(hunk.new_start + hunk.new_lines) as usize
+        });
+        let style = crate::diff_view::RowStyle::new(longest, a, cx);
+        let ready = preview.can_stage_hunks() && !model.busy;
+        let cursor = focused.then_some(self.commit.preview_cursor);
+        let lines: Vec<_> = (0..preview.rows.len())
+            .map(|hunk| model.selected_lines(hunk))
+            .collect();
+        let owner = cx.entity();
+        let unstage = preview.row.group == Group::Staged;
+        let rows = uniform_list(
+            "commit-preview-rows",
+            preview.items.len(),
+            move |range, _, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                range
+                    .map(|index| {
+                        let item = preview.items[index];
+                        let hunk = item.hunk();
+                        let focus = cursor == Some(index);
+                        let stageable_line = match item {
+                            PreviewItem::Line { line, .. }
+                                if ready
+                                    && preview.rows[hunk][line].row.kind != RowKind::Context =>
+                            {
+                                Some(line)
+                            }
+                            _ => None,
+                        };
+                        let hunk_box = match item {
+                            PreviewItem::Hunk(_) => {
+                                let hunk_data = &preview.file.hunks[hunk];
+                                let label = format!(
+                                    "@@ -{},{} +{},{} @@{}",
+                                    hunk_data.old_start,
+                                    hunk_data.old_lines,
+                                    hunk_data.new_start,
+                                    hunk_data.new_lines,
+                                    String::from_utf8_lossy(&hunk_data.section)
+                                );
+                                let controls = preview.can_stage_hunks().then(|| {
+                                    let owner = owner.clone();
+                                    let staged_lines = lines[hunk].clone();
+                                    let whole = button(
+                                        "commit-hunk-action",
+                                        if unstage {
+                                            "Unstage Hunk"
+                                        } else {
+                                            "Stage Hunk"
+                                        },
+                                        ready,
+                                        false,
+                                        a,
+                                    )
+                                    .h_full()
+                                    .debug_selector(move || format!("commit-hunk-action-{hunk}"))
+                                    .on_mouse_down(MouseButton::Left, {
+                                        let owner = owner.clone();
+                                        move |_, window, cx| {
+                                            owner.update(cx, |view, cx| {
+                                                cx.stop_propagation();
+                                                view.focus_preview_row(index, window, cx);
+                                                view.stage_commit_preview(hunk, Vec::new(), cx);
+                                            })
+                                        }
+                                    });
+                                    div()
+                                        .flex()
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .child(whole)
+                                        .when(!staged_lines.is_empty(), |el| {
+                                            el.child(
+                                                button(
+                                                    "commit-lines-action",
+                                                    if unstage {
+                                                        "Unstage Selected Lines"
+                                                    } else {
+                                                        "Stage Selected Lines"
+                                                    },
+                                                    ready,
+                                                    false,
+                                                    a,
+                                                )
+                                                .h_full()
+                                                .debug_selector(move || {
+                                                    format!("commit-lines-action-{hunk}")
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, window, cx| {
+                                                        owner.update(cx, |view, cx| {
+                                                            cx.stop_propagation();
+                                                            view.focus_preview_row(
+                                                                index, window, cx,
+                                                            );
+                                                            view.stage_commit_preview(
+                                                                hunk,
+                                                                staged_lines.clone(),
+                                                                cx,
+                                                            );
+                                                        })
+                                                    },
+                                                ),
+                                            )
+                                        })
+                                        .into_any_element()
+                                });
+                                style.hunk_header(
+                                    index,
+                                    label,
+                                    controls.map(crate::diff_view::Staging::Hunk),
+                                )
+                            }
+                            PreviewItem::Line { line, .. } => {
+                                let row = &preview.rows[hunk][line];
+                                let stage = (preview.can_stage_hunks()
+                                    && row.row.kind != RowKind::Context)
+                                    .then(|| {
+                                        let state = if lines[hunk].contains(&line) {
+                                            Check::On
+                                        } else {
+                                            Check::Off
+                                        };
+                                        crate::diff_view::Staging::Line(
+                                            checkbox("commit-line-checkbox", state, ready, a)
+                                                .debug_selector(move || {
+                                                    format!("commit-line-{hunk}-{line}")
+                                                })
+                                                .into_any_element(),
+                                        )
+                                    });
+                                style.preview_row(
+                                    index,
+                                    row.row,
+                                    String::from_utf8_lossy(&row.text)
+                                        .trim_end_matches(['\r', '\n']),
+                                    stage,
+                                )
+                            }
+                        };
+                        let owner = owner.clone();
+                        div()
+                            .id(("commit-preview-target", index))
+                            .h(length(a.scales.typography.code_md.line))
+                            .w_full()
+                            .when(stageable_line.is_some(), |el| el.cursor_pointer())
+                            .when(focus, |el| {
+                                el.relative().child(
+                                    div()
+                                        .absolute()
+                                        .inset(length(a.scales.space.step_0))
+                                        .size_full()
+                                        .border(length(a.scales.border.hairline))
+                                        .border_color(color(a.theme.color.focus_ring)),
+                                )
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                owner.update(cx, |view, cx| {
+                                    cx.stop_propagation();
+                                    view.focus_preview_row(index, window, cx);
+                                    if let Some(line) = stageable_line
+                                        && let Some(model) =
+                                            view.commit.model.as_mut().filter(|model| !model.busy)
+                                    {
+                                        model.toggle_line(hunk, line);
+                                        cx.notify();
+                                    }
+                                })
+                            })
+                            .child(hunk_box)
+                    })
+                    .collect()
+            },
+        )
+        .track_scroll(&self.commit.preview_scroll)
+        .size_full();
+        pane.child(
+            div()
+                .id("commit-preview-viewport")
+                .debug_selector(|| "commit-preview-viewport".into())
+                .flex_1()
+                .min_h(length(s.space.step_0))
+                .font_family(a.code_family())
+                .text_size(length(s.typography.code_md.size))
+                .line_height(length(s.typography.code_md.line))
+                .child(rows),
+        )
+    }
+}
+
+struct PreviewSave {
+    document: DocumentId,
+    stage: PreviewStage,
+}
+
+struct PreviewStage {
+    preview: Arc<Preview>,
+    hunk: usize,
+    lines: Vec<usize>,
+}
+
+fn read_preview(repo: &Repository, row: &FileRow) -> Result<Option<FileDiff>, GitError> {
+    let target = match row.group {
+        Group::Staged => DiffTarget::IndexVsHead,
+        Group::Unstaged => DiffTarget::WorktreeVsIndex,
+        Group::Conflicted => return Ok(None),
+        Group::Unversioned => {
+            let path = repo.worktree().join(&row.path);
+            let bytes =
+                crate::diff_view::read_worktree(repo.worktree(), &path).map_err(|error| {
+                    GitError::Failed {
+                        code: None,
+                        stderr: format!("Could not preview {}: {error}", row.path.display()),
+                    }
+                })?;
+            let binary = bytes.contains(&0);
+            let hunks = if binary {
+                Vec::new()
+            } else {
+                repo.diff_buffers(&[], &bytes)?
+            };
+            return Ok(Some(FileDiff {
+                old_path: None,
+                new_path: Some(row.path.as_os_str().as_encoded_bytes().to_vec()),
+                change: FileChange::Added,
+                binary,
+                mode_changed: false,
+                header: Vec::new(),
+                hunks,
+            }));
+        }
+    };
+    let bytes = row.path.as_os_str().as_encoded_bytes();
+    Ok(repo
+        .diff(target, Some(&row.path))?
+        .into_iter()
+        .find(|file| {
+            file.new_path.as_deref() == Some(bytes) || file.old_path.as_deref() == Some(bytes)
+        }))
 }

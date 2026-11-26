@@ -555,7 +555,7 @@ fn read_diff(
     DiffRows::build(&left, &right)
 }
 
-fn read_worktree(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_worktree(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -735,6 +735,11 @@ pub(crate) struct RowStyle {
     number_active: gpui::Hsla,
 }
 
+pub(crate) enum Staging {
+    Hunk(AnyElement),
+    Line(AnyElement),
+}
+
 impl RowStyle {
     pub(crate) fn new(lines: usize, a: &ThemeAdapter, cx: &gpui::App) -> Self {
         let s = &a.scales;
@@ -857,38 +862,109 @@ impl RowStyle {
                     .child(self.number(row.right, changed, if changed { " +" } else { "" }))
                     .child(self.text(line_text(&data.right, row.right), x, "diff-right-text")),
             )
+            .into_any_element()
         } else {
-            grid.when(changed, |el| {
-                el.bg(if row.kind == RowKind::Removed {
-                    self.removed
-                } else {
-                    self.added
-                })
-            })
-            .child(self.number(
-                row.left,
-                changed,
-                if row.kind == RowKind::Removed {
-                    " −"
-                } else {
-                    ""
-                },
-            ))
-            .child(self.number(
-                row.right,
-                changed,
-                if row.kind == RowKind::Added { " +" } else { "" },
-            ))
-            .child(
-                self.text(
-                    row.right
-                        .map(|line| data.right.line(line))
-                        .unwrap_or_else(|| line_text(&data.left, row.left)),
-                    x,
-                    "diff-unified-text",
-                ),
-            )
+            let text = row
+                .right
+                .map(|line| data.right.line(line))
+                .unwrap_or_else(|| line_text(&data.left, row.left));
+            self.unified_row(grid, row, text, x, None)
         }
+    }
+
+    pub(crate) fn preview_row(
+        self,
+        index: usize,
+        row: Row,
+        text: &str,
+        staging: Option<Staging>,
+    ) -> AnyElement {
+        self.unified_row(
+            div()
+                .id(("commit-preview-line", index))
+                .debug_selector(move || format!("commit-preview-line-{index}"))
+                .h(self.height)
+                .w_full()
+                .flex(),
+            row,
+            text,
+            Pixels::ZERO,
+            staging,
+        )
+    }
+
+    pub(crate) fn hunk_header(
+        self,
+        index: usize,
+        label: String,
+        staging: Option<Staging>,
+    ) -> AnyElement {
+        div()
+            .id(("commit-hunk", index))
+            .debug_selector(move || format!("commit-hunk-{index}"))
+            .h(self.height)
+            .w_full()
+            .flex()
+            .items_center()
+            .bg(self.filler)
+            .text_color(self.number_active)
+            .child(
+                div()
+                    .min_w(Pixels::ZERO)
+                    .flex_1()
+                    .px(self.number_padding)
+                    .truncate()
+                    .child(label),
+            )
+            .when_some(staging, |el, staging| match staging {
+                Staging::Hunk(control) => el.child(control),
+                Staging::Line(_) => el,
+            })
+            .into_any_element()
+    }
+
+    fn unified_row(
+        self,
+        grid: Stateful<Div>,
+        row: Row,
+        text: &str,
+        x: Pixels,
+        staging: Option<Staging>,
+    ) -> AnyElement {
+        let changed = row.kind != RowKind::Context;
+        grid.when(changed, |el| {
+            el.bg(if row.kind == RowKind::Removed {
+                self.removed
+            } else {
+                self.added
+            })
+        })
+        .when_some(staging, |el, staging| match staging {
+            Staging::Line(control) => el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px(self.number_padding)
+                    .child(control),
+            ),
+            Staging::Hunk(_) => el,
+        })
+        .child(self.number(
+            row.left,
+            changed,
+            if row.kind == RowKind::Removed {
+                " −"
+            } else {
+                ""
+            },
+        ))
+        .child(self.number(
+            row.right,
+            changed,
+            if row.kind == RowKind::Added { " +" } else { "" },
+        ))
+        .child(self.text(text, x, "diff-unified-text"))
         .into_any_element()
     }
 }
