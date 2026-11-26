@@ -115,10 +115,18 @@ Call `history.restore(&repository.worktree().join(path), revision.id)` on the `H
 
 ## Calling from the UI
 
+Tempest opens a Git session after project and worktree trust are settled. The session serializes
+writes and refreshes status after each write, on save and when a watcher reports external changes.
+
 1. Open a trusted `Repository` and run its commands on a background executor. Serialize checkout, sync, rollback and other writes for the worktree. Save pending editor buffers and hold autosave for selected rollback paths until the result is known. Git and external tools can still race separate checks and writes.
 2. Use `remotes()` and `upstream()` to populate sync choices. Use a fresh `Cancel` for each operation, forward `Progress`, and refresh status and refs on completion, refusal or cancellation.
 3. For park, update and unpark, open a `ParkStore` and save the selected tracked changes with `ParkStore::save`. Keep its entry ID while running `update_project`. Resolve and continue any stopped sequence or abort it before calling `ParkStore::restore`. Set `remove_when_clean` if the entry should be removed on clean restoration. Use the existing conflict model if unpark returns `RestoreOutcome::Conflicted`. Keep the saved entry available when update is blocked or fetching fails.
 4. For destructive rollback, confirm the selected files or displayed hunks. Treat deletion of added or untracked files as separate opt-in actions. Reload affected buffers and status after the call and make the reported revision IDs available for undo.
+
+The [branch widget](../crates/tempest-ui/src/state/vcs.rs) maps typed sync outcomes to status
+text or a dialog. It offers Update Project for push rejections and Resolve Conflicts when
+update stops in a merge. It displays the paths that block an update and the sync core’s redacted
+error text. A first push with one configured remote selects that remote and Git sets the upstream.
 
 ## Conflict views
 
@@ -190,3 +198,70 @@ When reading the sequence fails with an I/O error, the snapshot still returns st
 | `git.blame` | Annotate with Blame | Path |
 
 [Operations API](../crates/tempest-git/src/operation.rs)
+
+## Watching the Git directory
+
+`GitWatcher::new(git_dir, callback)` watches HEAD, the index, refs and merge, cherry-pick,
+revert and rebase markers. Pass the Git directory returned by `discover`. Linked worktrees
+also watch their shared refs and packed refs. Moving the checked-out branch tip reports
+a HEAD change even when HEAD remains a symbolic ref.
+
+The callback runs on the watcher's thread after a 200 ms quiet period. Continuous writes are
+reported at least once per second. Keep the callback lightweight and refresh Git state on
+receipt. Dropping the watcher stops delivery and requests thread shutdown.
+
+## Reading blobs
+
+`read_blob(Revision::Head, path)` reads the bytes stored in the current commit.
+`Revision::Index` reads the stage-zero index entry. Paths can be relative to the
+worktree or absolute within it. Git treats them literally. Missing paths,
+unborn HEAD and unmerged index entries without stage zero return `None`.
+An empty blob returns `Some(Vec::new())`.
+
+## Resolving conflicts
+
+`conflict_sides(entry)` reads the three optional stage blobs. `conflict_worktree_preview(entry)` returns a three-way model and the exact bytes it read. When those bytes differ from Git’s staged preview, complete markers and common text are taken from disk.
+
+`resolve_conflict(entry, history, expected, result)` requires the same stage IDs and working bytes. It records the pre-write bytes in Local History, atomically replaces the regular file and stages the path. If external Git changes the index or file before the final comparison, reopen the file. An external writer can still race the separate file replacement and Git staging commands. If staging fails after replacement, the old working bytes remain in Local History.
+
+## Branch management
+
+`remote_branches()` lists remote-tracking names and tip IDs, excluding symbolic aliases such as
+`origin/HEAD`. `check_branch_name(name)` validates a literal name for local use. It rejects Git
+syntax that expands to a different name. `create_branch(name, start)` switches to a new branch at
+HEAD or at the specified commit. `checkout_remote(remote, branch)` creates a local branch of the
+same name and configures its upstream.
+
+`delete_branch(name, false)` uses Git’s merged-branch check and returns `DeleteOutcome::NotMerged`
+if the check refuses deletion. After confirmation, `delete_branch(name, true)` can remove that
+reference. Git protects branches checked out in another worktree, and the core also refuses to
+delete the current branch. [Branch API](../crates/tempest-git/src/branch.rs)
+
+## Clone
+
+`clone(url, destination, path_env, progress, cancel)` runs on a background thread before project
+trust is established. Its parent directory must exist and the destination must be absent or empty.
+Git resolves relative source paths from the destination's parent. Clone disables Git's `ext`
+transport and uses the same progress, cancellation and credential handling as sync. On failure or
+cancellation, cleanup waits for Git to exit, removes a directory the call created, and empties a
+pre-existing destination while preserving the directory itself. Open the result through the normal
+project trust flow. [Clone API](../crates/tempest-git/src/clone.rs)
+
+## Line staging
+
+`stage_lines(file, hunk, lines)` accepts a fresh worktree-versus-index patch.
+`unstage_lines(file, hunk, lines)` accepts an index-versus-HEAD patch. Each
+line index refers to its position in the original hunk, including context
+rows. The operation changes only the index of a modified regular text file
+with unchanged mode. Refresh the patch after a write or if the index blob
+has changed. When a partial selection moves an unterminated line away from
+the end of the file, the constructed blob adds its required line terminator.
+
+## Amend
+
+`commit_amend(message)` rewrites HEAD with the staged tree and the supplied
+message. Git runs commit hooks and keeps the original parents. A message-only
+amend is allowed. `head_message()` returns the full message, including embedded
+newlines and lines beginning with `#`, or `None` before the first commit.
+`merge_message()` reads the per-worktree `MERGE_MSG` for use with a merge
+sequence.

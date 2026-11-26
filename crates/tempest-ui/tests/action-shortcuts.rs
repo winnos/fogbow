@@ -30,6 +30,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .count()
                 + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
                 + tempest_ui::state::keymap::CONTEXT_DEFAULTS.len()
+                + tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
         );
         assert_eq!(
             bindings
@@ -68,6 +69,33 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 "{id:?} was bound outside Terminal"
             );
             assert!(matching.next().is_none(), "{id:?} has a duplicate binding");
+        }
+        for id in [
+            ActionId::Paste,
+            ActionId::Copy,
+            ActionId::SelectAll,
+            ActionId::Undo,
+            ActionId::Redo,
+            ActionId::Cut,
+        ] {
+            let action = actions::action(id);
+            let matching = || {
+                bindings
+                    .iter()
+                    .filter(|binding| binding.action().partial_eq(action.as_ref()))
+            };
+            let default = matching()
+                .find(|binding| binding.predicate().is_none())
+                .expect("global editing shortcut");
+            let mut message = matching().filter(|binding| {
+                matches!(
+                    binding.predicate().as_deref(),
+                    Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "CommitMessage"
+                )
+            });
+            let binding = message.next().expect("commit-message editing shortcut");
+            assert_eq!(binding.keystrokes(), default.keystrokes(), "{id:?}");
+            assert!(message.next().is_none(), "{id:?} has a duplicate message binding");
         }
         app.bind_keys(bindings);
         let calls = calls.clone();

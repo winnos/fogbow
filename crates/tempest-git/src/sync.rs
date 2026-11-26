@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
+use tempest_process::{Collected, Event, ExitStatus, ProcessError, Running, Stream};
 
 use crate::{
     Cancel, Entry, GitError, Progress, Repository, Sequence, SequenceOutcome,
@@ -809,61 +809,69 @@ impl Repository {
         if cancel.is_cancelled() {
             return Err(SyncError::Cancelled);
         }
-        let running = self.git.stream(args, &[])?;
-        let killer = running.killer();
-        let _registration = cancel.register(killer.clone());
-        let mut stdout = Vec::new();
-        let mut output_limit = false;
-        let mut lines = Lines::default();
-        let mut stderr = VecDeque::<String>::new();
-        let mut stderr_bytes = 0;
-        let mut unsafe_directory = false;
-        let mut emit = |line: &str| {
-            unsafe_directory |= line.contains("detected dubious ownership");
-            stderr_bytes += line.len() + 1;
-            while stderr_bytes > STDERR_BYTES {
-                stderr_bytes -= stderr.pop_front().expect("one line fits in the tail").len();
-            }
-            stderr.push_back(format!("{line}\n"));
-            if let Some(event) = parse(remote, line) {
-                progress(event);
-            }
-        };
-        let code = loop {
-            match running.events().recv() {
-                Ok(Event::Stdout(chunk)) if !output_limit => {
-                    if stdout.len() + chunk.len() > STDOUT_BYTES {
-                        output_limit = true;
-                        killer.kill();
-                    } else {
-                        stdout.extend(chunk);
-                    }
-                }
-                Ok(Event::Stdout(_)) => {}
-                Ok(Event::Stderr(chunk)) => lines.push(&chunk, &mut emit),
-                Ok(Event::Exited(ExitStatus::Code(code))) => break Some(code),
-                Ok(Event::Exited(ExitStatus::Signal(_))) => break None,
-                Err(error) => {
-                    return Err(GitError::Process(ProcessError::Io(io::Error::other(error))).into());
-                }
-            }
-        };
-        lines.finish(&mut emit);
-        if cancel.is_cancelled() {
-            return Err(SyncError::Cancelled);
-        }
-        if output_limit {
-            return Err(GitError::Process(ProcessError::OutputLimit(Stream::Stdout)).into());
-        }
-        if code != Some(0) && unsafe_directory {
-            return Err(GitError::UnsafeDirectory.into());
-        }
-        Ok(Streamed {
-            code,
-            stdout,
-            stderr: stderr.into_iter().collect(),
-        })
+        drain(self.git.stream(args, &[])?, remote, progress, cancel)
     }
+}
+
+pub(crate) fn drain(
+    running: Running,
+    remote: &str,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &Cancel,
+) -> Result<Streamed, SyncError> {
+    let killer = running.killer();
+    let _registration = cancel.register(killer.clone());
+    let mut stdout = Vec::new();
+    let mut output_limit = false;
+    let mut lines = Lines::default();
+    let mut stderr = VecDeque::<String>::new();
+    let mut stderr_bytes = 0;
+    let mut unsafe_directory = false;
+    let mut emit = |line: &str| {
+        unsafe_directory |= line.contains("detected dubious ownership");
+        stderr_bytes += line.len() + 1;
+        while stderr_bytes > STDERR_BYTES {
+            stderr_bytes -= stderr.pop_front().expect("one line fits in the tail").len();
+        }
+        stderr.push_back(format!("{line}\n"));
+        if let Some(event) = parse(remote, line) {
+            progress(event);
+        }
+    };
+    let code = loop {
+        match running.events().recv() {
+            Ok(Event::Stdout(chunk)) if !output_limit => {
+                if stdout.len() + chunk.len() > STDOUT_BYTES {
+                    output_limit = true;
+                    killer.kill();
+                } else {
+                    stdout.extend(chunk);
+                }
+            }
+            Ok(Event::Stdout(_)) => {}
+            Ok(Event::Stderr(chunk)) => lines.push(&chunk, &mut emit),
+            Ok(Event::Exited(ExitStatus::Code(code))) => break Some(code),
+            Ok(Event::Exited(ExitStatus::Signal(_))) => break None,
+            Err(error) => {
+                return Err(GitError::Process(ProcessError::Io(io::Error::other(error))).into());
+            }
+        }
+    };
+    lines.finish(&mut emit);
+    if cancel.is_cancelled() {
+        return Err(SyncError::Cancelled);
+    }
+    if output_limit {
+        return Err(GitError::Process(ProcessError::OutputLimit(Stream::Stdout)).into());
+    }
+    if code != Some(0) && unsafe_directory {
+        return Err(GitError::UnsafeDirectory.into());
+    }
+    Ok(Streamed {
+        code,
+        stdout,
+        stderr: stderr.into_iter().collect(),
+    })
 }
 
 pub(crate) fn failure(remote: &str, output: &Streamed) -> SyncError {

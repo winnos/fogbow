@@ -17,6 +17,7 @@ thread_local! {
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
     Accept(&'a Transaction, &'a [Option<usize>]),
+    Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
 }
@@ -61,6 +62,8 @@ pub struct Document {
     pub snippet: Option<super::snippet::SnippetSession>,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
+    pub changes: super::git_markers::Markers,
+    pub view: Option<super::git_view::GitView>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -101,11 +104,51 @@ impl Document {
         self.canonical.as_ref()
     }
     pub fn name(&self) -> String {
-        self.path
+        let name = self
+            .path
             .file_name()
             .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+            .to_string_lossy();
+        self.tab_label(&name)
+    }
+    pub(crate) fn tab_label(&self, label: &str) -> String {
+        if self.is_diff() {
+            format!("{label} (Diff)")
+        } else if self.merge().is_some() {
+            format!("{label} (Merge)")
+        } else {
+            label.to_owned()
+        }
+    }
+    pub(crate) fn is_diff(&self) -> bool {
+        matches!(self.view, Some(super::git_view::GitView::Diff(_)))
+    }
+    pub(crate) fn diff(&self) -> Option<&super::git_view::DiffTab> {
+        match &self.view {
+            Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn diff_mut(&mut self) -> Option<&mut super::git_view::DiffTab> {
+        match &mut self.view {
+            Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn merge(&self) -> Option<&super::merge::MergeTab> {
+        match &self.view {
+            Some(super::git_view::GitView::Merge(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn merge_mut(&mut self) -> Option<&mut super::merge::MergeTab> {
+        match &mut self.view {
+            Some(super::git_view::GitView::Merge(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn matches_file_path(&self, path: &std::path::Path) -> bool {
+        !self.is_diff() && (self.path == path || self.key().is_some_and(|key| key.path() == path))
     }
     /// All text changes, including replay and composition commits, enter here.
     pub fn apply<'a>(
@@ -114,12 +157,18 @@ impl Document {
         kind: EditKind,
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
-        if let Some(reason) = &self.read_only_reason {
+        let edit = edit.into();
+        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
+        let merge = self.merge();
+        if merge.is_some_and(|merge| merge.exiting) {
+            return Err("The merge result is being refreshed".into());
+        }
+        if let Some(reason) = &self.read_only_reason
+            && !(merge.is_some() && (replay || matches!(edit, DocumentEdit::Merge(_))))
+        {
             return Err(reason.clone());
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
-        let edit = edit.into();
-        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
         if replay
             || self
                 .snippet
@@ -141,6 +190,10 @@ impl Document {
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
+            DocumentEdit::Merge(choice) => self
+                .history
+                .apply(&choice.transaction, buffer, &mut self.selections, kind, now)
+                .map(|record| vec![record]),
             DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
         }
@@ -148,11 +201,20 @@ impl Document {
         self.pairs.edited(&records);
         let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
         if changes != 0 {
-            self.dirty = self.history.version() != self.saved_history_version;
+            let version = self.history.version();
+            if let Some(merge) = self.merge_mut() {
+                let choice = match edit {
+                    DocumentEdit::Merge(choice) => Some(choice),
+                    _ => None,
+                };
+                merge.edited(&records, version, replay, choice);
+            }
+            self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
             self.folds.edited(&records);
             self.find.edited(&records);
+            self.changes.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
             if self
@@ -204,6 +266,44 @@ impl Document {
             }
         }
         Ok(records)
+    }
+
+    pub(crate) fn replace_merge_buffer(&mut self, buffer: Buffer) -> Result<(), String> {
+        let old = self.buffer.as_ref().ok_or("The file is still loading")?;
+        let tx = Transaction::new(
+            vec![tempest_text::Change::new(
+                0..old.len_bytes(),
+                buffer.to_string(),
+            )],
+            self.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        let reason = self.read_only_reason.take();
+        let result = self.apply(&tx, EditKind::Isolated, Duration::ZERO);
+        self.read_only_reason = reason;
+        result?;
+        self.buffer
+            .as_mut()
+            .unwrap()
+            .set_line_ending(buffer.line_ending());
+        self.history = UndoHistory::new(Duration::from_millis(500));
+        self.saved_history_version = 0;
+        self.dirty = false;
+        *self.viewport.borrow_mut() = Default::default();
+        Ok(())
+    }
+
+    pub(crate) fn finish_merge_reload(&mut self, opened: OpenedFile) -> Result<(), String> {
+        let view = self.view.take();
+        if let Err(error) = self.replace_merge_buffer(opened.buffer) {
+            self.view = view;
+            return Err(error);
+        }
+        self.read_only_reason = opened.disk.read_only_reason().map(str::to_owned);
+        self.valid_utf8 = self.read_only_reason.is_none();
+        self.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
+        self.file = Some(opened.disk);
+        Ok(())
     }
 }
 #[derive(Clone)]
@@ -297,23 +397,38 @@ impl Documents {
         path: PathBuf,
         read_only_reason: Option<String>,
     ) -> Option<OpenRequest> {
-        if let Some(doc) = self
-            .tabs
-            .iter_mut()
-            .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
-        {
+        if let Some(doc) = self.tabs.iter_mut().find(|d| d.matches_file_path(&path)) {
             let id = doc.id;
             let retry = doc.buffer.is_none() && doc.error.take().is_some();
             self.switch(id);
             return retry.then_some(OpenRequest { id, path });
         }
+        let id = self.push_tab(path.clone(), read_only_reason, None);
+        Some(OpenRequest { id, path })
+    }
+    pub fn open_view(&mut self, path: PathBuf, view: super::git_view::GitView) -> DocumentId {
+        if let Some(id) = self.tabs.iter().find_map(|doc| {
+            (doc.path == path && doc.view.as_ref().is_some_and(|open| open.same_key(&view)))
+                .then_some(doc.id)
+        }) {
+            self.switch(id);
+            return id;
+        }
+        self.push_tab(path, None, Some(view))
+    }
+    fn push_tab(
+        &mut self,
+        path: PathBuf,
+        read_only_reason: Option<String>,
+        view: Option<super::git_view::GitView>,
+    ) -> DocumentId {
         self.next += 1;
         let id = self.next;
         self.tabs.push(Document {
             history_edits: self.history_edits.clone(),
             id,
             last_activation: 0,
-            path: path.clone(),
+            path,
             file: None,
             canonical: None,
             buffer: None,
@@ -338,16 +453,18 @@ impl Documents {
             snippet: None,
             lsp_edits: None,
             editorconfig: None,
+            changes: Default::default(),
+            view,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
-        Some(OpenRequest { id, path })
+        id
     }
     pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
         let Some(index) = self.tabs.iter().position(|d| d.id == id) else {
             return;
         };
-        if self.tabs[index].buffer.is_some() {
+        if self.tabs[index].is_diff() || self.tabs[index].buffer.is_some() {
             return;
         }
         match result {
@@ -438,8 +555,9 @@ impl Documents {
         let activation = self.activation;
         let doc = self.get_mut(id).unwrap();
         doc.last_activation = activation;
-        let key = doc.key().cloned();
-        if let Some(key) = key {
+        if !doc.is_diff()
+            && let Some(key) = doc.key().cloned()
+        {
             self.recent.record(key, activation);
         }
     }
@@ -447,7 +565,7 @@ impl Documents {
         self.prepare_all();
         self.tabs
             .iter()
-            .filter(|doc| doc.dirty)
+            .filter(|doc| !doc.is_diff() && doc.dirty)
             .map(|doc| doc.id)
             .collect()
     }
@@ -539,6 +657,9 @@ impl Documents {
     ) -> Result<(), String> {
         self.prepare_document(id);
         let doc = self.get_mut(id).ok_or("The document was closed")?;
+        if doc.is_diff() {
+            return Ok(());
+        }
         if doc.version != version {
             return Err("The document changed while reloading".into());
         }

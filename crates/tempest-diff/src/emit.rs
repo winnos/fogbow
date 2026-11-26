@@ -1,4 +1,4 @@
-use crate::{FileDiff, LineKind, unified::NO_NEWLINE};
+use crate::{FileDiff, Hunk, LineKind, unified::NO_NEWLINE};
 
 /// The file version that the single-hunk patch will be applied to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,7 +13,82 @@ pub enum PatchBase {
 ///
 /// Returns `None` if the hunk is absent or a rewritten start cannot fit in a line number.
 pub fn emit_single_hunk(file: &FileDiff, hunk: usize, base: PatchBase) -> Option<Vec<u8>> {
-    let hunk = file.hunks.get(hunk)?;
+    emit_anchored_hunk(file, file.hunks.get(hunk)?, base)
+}
+
+/// Emit one hunk with only the selected changes, anchored on the application side.
+///
+/// Indices refer to `Hunk::lines`. Returns `None` for an invalid index or when
+/// the selection contains no changed lines.
+pub fn emit_lines(
+    file: &FileDiff,
+    hunk: usize,
+    selected: &[usize],
+    base: PatchBase,
+) -> Option<Vec<u8>> {
+    let original = file.hunks.get(hunk)?;
+    let mut keep = vec![false; original.lines.len()];
+    for &index in selected {
+        *keep.get_mut(index)? = true;
+    }
+    let (base_only, other_only) = match base {
+        PatchBase::Old => (LineKind::Removed, LineKind::Added),
+        PatchBase::New => (LineKind::Added, LineKind::Removed),
+    };
+    let mut hunk = Hunk {
+        old_start: original.old_start,
+        old_lines: 0,
+        new_start: original.new_start,
+        new_lines: 0,
+        section: original.section.clone(),
+        lines: Vec::with_capacity(original.lines.len()),
+    };
+    let mut has_change = false;
+    for (line, keep) in original.lines.iter().zip(keep) {
+        let mut line = line.clone();
+        if keep {
+            has_change |= line.kind != LineKind::Context;
+        } else if line.kind == other_only {
+            continue;
+        } else {
+            line.kind = LineKind::Context;
+        }
+        hunk.lines.push(line);
+    }
+    if !has_change {
+        return None;
+    }
+    // A line moved away from EOF needs a terminator on the constructed side.
+    // Keep the application side byte-for-byte intact.
+    if let Some(last) = hunk.lines.iter().rposition(|line| line.kind != base_only)
+        && let Some(index) = hunk.lines[..last]
+            .iter()
+            .position(|line| line.kind != base_only && line.no_newline)
+    {
+        let mut line = hunk.lines[index].clone();
+        line.no_newline = false;
+        line.content.push(b'\n');
+        if line.kind == LineKind::Context {
+            hunk.lines[index].kind = base_only;
+            line.kind = other_only;
+            let insert_at = if base == PatchBase::Old {
+                index + 1
+            } else {
+                index
+            };
+            hunk.lines.insert(insert_at, line);
+        } else {
+            hunk.lines[index] = line;
+        }
+    }
+    for line in &hunk.lines {
+        hunk.old_lines += u32::from(line.kind != LineKind::Added);
+        hunk.new_lines += u32::from(line.kind != LineKind::Removed);
+    }
+    emit_anchored_hunk(file, &hunk, base)
+}
+
+fn emit_anchored_hunk(file: &FileDiff, hunk: &Hunk, base: PatchBase) -> Option<Vec<u8>> {
     let (old_start, new_start) = match base {
         PatchBase::Old => (
             hunk.old_start,
@@ -26,28 +101,7 @@ pub fn emit_single_hunk(file: &FileDiff, hunk: usize, base: PatchBase) -> Option
     };
 
     let mut patch = file.header.clone();
-    patch.extend_from_slice(
-        format!(
-            "@@ -{old_start},{} +{new_start},{} @@",
-            hunk.old_lines, hunk.new_lines
-        )
-        .as_bytes(),
-    );
-    patch.extend_from_slice(&hunk.section);
-    patch.push(b'\n');
-    for line in &hunk.lines {
-        patch.push(match line.kind {
-            LineKind::Context => b' ',
-            LineKind::Added => b'+',
-            LineKind::Removed => b'-',
-        });
-        patch.extend_from_slice(&line.content);
-        if line.no_newline {
-            patch.push(b'\n');
-            patch.extend_from_slice(NO_NEWLINE);
-            patch.push(b'\n');
-        }
-    }
+    emit_hunk_body(&mut patch, hunk, old_start, new_start);
     Some(patch)
 }
 

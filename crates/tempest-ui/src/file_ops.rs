@@ -529,7 +529,8 @@ impl Foundation {
             })
             .collect();
         if self.documents.tabs.iter().any(|doc| {
-            (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
+            !doc.is_diff()
+                && (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
                 && !ids.contains(&doc.id)
         }) {
             self.file_operation = false;
@@ -735,7 +736,9 @@ impl Foundation {
             .documents
             .tabs
             .iter()
-            .filter(|doc| doc.path.starts_with(path) || doc.path.starts_with(canonical))
+            .filter(|doc| {
+                !doc.is_diff() && (doc.path.starts_with(path) || doc.path.starts_with(canonical))
+            })
             .map(|doc| doc.id)
             .collect();
         for &id in &ids {
@@ -745,6 +748,9 @@ impl Foundation {
         self.sync_navigation_history();
         for &id in &ids {
             let doc = self.documents.get(id).unwrap();
+            if doc.merge().is_some() {
+                return Err(crate::merge_view::MERGE_SAVE_NOTICE.into());
+            }
             if doc.buffer.is_none() || doc.file.is_none() {
                 return Err(format!(
                     "{} is still opening or has a file operation in progress",

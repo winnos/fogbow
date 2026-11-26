@@ -11,6 +11,7 @@ impl Foundation {
         let Some(folder) = self.project_root.clone() else {
             return;
         };
+        self.begin_git_trust(directory.clone());
         self.folder_trust = None;
         let root = folder.clone();
         let task = cx
@@ -28,6 +29,7 @@ impl Foundation {
                     this.replace_dialog(Some(Dialog::trust(root.to_string_lossy().into_owned())));
                 }
                 this.folder_trust = Some(trust);
+                this.detect_repository(cx);
                 this.sync_language_server(cx);
                 cx.notify();
             });
@@ -53,6 +55,7 @@ impl Foundation {
             trust.dont_trust();
             self.folder_trust = Some(trust);
             self.dialog = None;
+            self.detect_repository(cx);
             self.sync_language_server(cx);
             cx.notify();
             return;
@@ -72,6 +75,7 @@ impl Foundation {
                 this.replace_dialog(result.err().map(|error| {
                     Dialog::notice("Could not trust folder".into(), error.to_string())
                 }));
+                this.detect_repository(cx);
                 this.sync_language_server(cx);
                 cx.notify();
             });

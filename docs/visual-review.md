@@ -961,3 +961,60 @@ Approve, Fix or pending-user.
 | 22. **Dev server** — Start Vite and webpack-dev-server one at a time. Check the Run URL, Open in Browser and HMR after editing a file. Record the server PID, group and port. Press ⌘F2 and verify the group is gone and the port can be bound again. | pending-user |
 | 23. **Services** — Start two scripts, a command and a dev server. Open Services with ⌘8 and check grouping, states and the selected console. Use the server row’s Open in Browser, Stop and Rerun. Repeat Stop for Vite and webpack-dev-server and check the recorded groups are gone and ports are free. | pending-user |
 | 24. **Existing scenes** — Compare the pre-M4 release originals with the new ones for the toolbar selector, stripe and Run tooltip. | pending-user |
+
+## M4 Git UI review — 2026-11-26
+
+### Git scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `git-worktree-trust` | pending-manager | pending-manager | The second trust prompt names the enclosing repository and explains that approval also trusts its root as a project folder. |
+| `dialog-trust` | pending-manager | pending-manager | The folder-trust body now mentions Git hooks and configuration. |
+| `git-gutter-markers` | pending-manager | pending-manager | Added, modified, deleted and staged runs are distinct. A marker, error dot and folded chevron share the refresh header. The flush header represents a hidden change. |
+| `git-hunk-popup` | pending-manager | pending-manager | The change opens next to its row and shows the removed and added lines with both actions enabled. |
+| `git-diff-side-by-side` | pending-manager | pending-manager | Rows align across both columns. Empty cells use the filler tint. The header names the comparison. |
+| `git-diff-unified` | pending-manager | pending-manager | Removed lines appear above their additions. Both line number gutters remain visible. |
+| `git-merge-view` | pending-manager | pending-manager | Ours, Result and Theirs show two pending chunks. The result has an editor gutter and the connector controls align to each chunk. |
+| `git-merge-resolved` | pending-manager | pending-manager | Both chunks show the resolved tint and the result is available to mark resolved. |
+| `git-branches-popup` | pending-manager | pending-manager | The picker opens under the branch widget. Local and Remote headings separate the rows. |
+| `git-branch-actions` | pending-manager | pending-manager | Checkout, New Branch from the chosen branch and Delete share the same anchor. |
+| `git-branch-new` | pending-manager | pending-manager | The branch name field shows the Telex mark and creation hint. |
+| `git-widget-off` | pending-manager | pending-manager | The toolbar identifies the repository trust decision. |
+| `git-sync-progress` | pending-manager | pending-manager | The spinner and status bar show a fetch from origin at 42 percent. |
+| `git-sync-error` | pending-manager | pending-manager | A rejected push explains the divergence and offers Update Project. |
+| `git-clone-dialog` | pending-manager | pending-manager | The URL field has focus, the Directory follows the source, and Browse and Clone are available. |
+| `git-clone-progress` | pending-manager | pending-manager | The local clone shows Git progress and keeps Cancel visible. |
+| `git-clone-invalid` | pending-manager | pending-manager | The missing parent explains why Clone is disabled. |
+| `git-commit-window` | pending-manager | pending-manager | Staged, Unstaged and Unversioned rows appear above the message. A mixed checkbox shows a partially staged file, and the full-height Git preview shows one checked line. |
+| `git-commit-composing` | pending-manager | pending-manager | The second message line shows the marked Telex text. |
+| `git-commit-amend` | pending-manager | pending-manager | Amend is selected and the message shows the current commit text. |
+
+### Git bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Repository trust prompt | The repository path, folder-trust disclosure and focused Don't Trust button are legible in both Squall themes. | pending-manager |
+| Change gutter | The bar and hollow outline stay separate from right-aligned numbers, diagnostic dots and the full-row fold strip. The lane appears on repository discovery. | pending-manager |
+| Hunk popup | The focused button is visible and the diff backgrounds distinguish old and new lines in both Squall themes. Markers covered by the displayed hunk carry an outline. | pending-manager |
+| Diff tab | The header stays in place while rows scroll. Both columns move horizontally together. The layout toggle preserves the top source line. | pending-manager |
+| Merge tab | Chunk bands use `merge.conflict-background` and `merge.resolved-background`. The current controls use `fill.selected` and `focus.ring`. Hover uses `fill.hover`. Accept and ignore symbols use `text.primary` and `diag.error` respectively. Both themes check symbol contrast and the chunk fills against `surface.editor`. | pending-manager |
+| Branch widget and picker | The branch and project labels fit beside the centered title. The picker stays anchored and the group headings do not receive focus. | pending-manager |
+| Git sync | The spinner replaces the branch icon while Git runs. Remote, phase and percentage fit beside the caret position. | pending-manager |
+| Clone dialog | Both fields and their labels align. The focus outline, disabled Clone button and validation message stay legible. | pending-manager |
+| Commit dock | The panel uses `surface.chrome`. Checkboxes use `border.default` or `focus.ring` and `fill.selected` for checked and mixed states. The error strip uses `diag.error`. Git status letters use `git.added`, `git.modified`, `git.deleted`, `diag.error` and `text.muted`, checked against the dock and selected row in both themes. | pending-manager |
+| Commit preview | Hunk headers use `diff.filler-background` and `editor.line-number-active`. The focused hunk uses `focus.ring`. Changed lines reuse the unified diff fills and the Commit checkbox states. The preview fills the dock from top to bottom. | pending-manager |
+
+### Git live input checklist
+
+| Live input or observation | User result |
+|---|---|
+| Open and trust a subfolder of an untrusted worktree. Check that the second prompt names the worktree root and that Escape declines it. | pending-user |
+| Compose “tiếng” on a changed row, then verify the mark, gutter bar and neighboring fold chevron stay aligned when the text commits. | pending-user |
+| Click a changed row while composing “tiếng”. Check that the mark commits before the popup opens. Verify Tab, Enter, Escape and an outside click in the popup. | pending-user |
+| Open Show Diff from a changed file and from the hunk popup. Check layout switching, F7, Shift-F7 and horizontal trackpad scrolling in both layouts. | pending-user |
+| Open a conflict in each theme, scroll across chunks with sides of different lengths, and compose “tiếng” in the result. Check the candidate position and Enter during composition. Apply a side, undo it, then check Edit as Text and Mark Resolved. | pending-user |
+| Search and name a branch with Telex in both themes. Check the marked text and candidate position. The first Enter commits the mark. A second Enter opens the selected branch action list or creates the branch. | pending-user |
+| Fetch and update a file remote, then cancel a held push. Verify the status line, the Cancel row, and the focused next step after a rejected push or a stopped merge. | pending-user |
+| Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
+| Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
+| Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |

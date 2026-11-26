@@ -25,6 +25,38 @@ struct Workbench {
     root: PathBuf,
 }
 
+#[gpui::test]
+fn git_view_renaming_the_file_leaves_the_diff_tab_alone(cx: &mut TestAppContext) {
+    use crate::state::git_view::{DiffBase, DiffTab, GitView};
+
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.txt");
+    let new = temp.path().join("new.txt");
+    fs::write(&old, "before").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let file = work.open(&old);
+    let diff = work.visual.update(|_, cx| {
+        work.owner.update(cx, |view, _| {
+            view.documents.open_view(
+                old.clone(),
+                GitView::Diff(DiffTab::new(old.clone(), DiffBase::HeadVsWorktree)),
+            )
+        })
+    });
+    work.rename(&old, &new);
+    assert!(!old.exists());
+    assert_eq!(fs::read_to_string(&new).unwrap(), "before");
+    work.read(|view, _| {
+        let doc = view.documents.get(diff).unwrap();
+        assert_eq!(doc.path, old);
+        assert!(doc.is_diff());
+        assert_eq!(
+            view.documents.get(file).unwrap().path,
+            new.canonicalize().unwrap()
+        );
+    });
+}
+
 impl Workbench {
     fn new(root: &Path, cx: &mut TestAppContext) -> Self {
         cx.update(|app| {

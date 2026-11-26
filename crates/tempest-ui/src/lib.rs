@@ -129,3 +129,42 @@ mod terminal;
 mod terminal_input;
 #[cfg(test)]
 mod terminal_tests;
+
+mod git;
+#[cfg(test)]
+mod git_gutter_tests;
+#[cfg(test)]
+mod git_test_support;
+#[cfg(test)]
+mod git_tests;
+mod hunk_popup;
+#[cfg(test)]
+mod hunk_popup_tests;
+
+mod git_scenes;
+#[doc(hidden)]
+pub use tempest_git::fixture as git_fixture_commands;
+
+#[cfg(test)]
+mod git_view_tests;
+
+mod diff_view;
+#[cfg(test)]
+mod diff_view_tests;
+mod merge_view;
+#[cfg(test)]
+mod merge_view_tests;
+
+#[cfg(test)]
+mod vcs_tests;
+mod vcs_widget;
+
+mod vcs_sync;
+
+mod clone_dialog;
+#[cfg(test)]
+mod clone_dialog_tests;
+
+mod commit_panel;
+#[cfg(test)]
+mod commit_panel_tests;

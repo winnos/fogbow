@@ -1,0 +1,340 @@
+use std::path::Path;
+
+use gpui::{Context, EntityInputHandler, Window};
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        diagnostics::{Diagnostic, Severity},
+        dialog::Dialog,
+        git::{Off, Repo},
+        git_view::{DiffBase, DiffMode},
+        merge::{Choice, PaneSide},
+        scenes::GitScene,
+        vcs::{Page, Row, SyncOperation, Target},
+    },
+};
+
+impl Foundation {
+    pub fn arrange_git_scene(
+        &mut self,
+        kind: GitScene,
+        fixture: &Path,
+        trust_directory: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            GitScene::WorktreeTrust
+            | GitScene::GutterMarkers
+            | GitScene::HunkPopup
+            | GitScene::DiffSideBySide
+            | GitScene::DiffUnified
+            | GitScene::MergeView
+            | GitScene::MergeResolved
+            | GitScene::BranchesPopup
+            | GitScene::BranchActions
+            | GitScene::BranchNew
+            | GitScene::WidgetOff
+            | GitScene::SyncProgress
+            | GitScene::SyncError => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
+            GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid => {
+                self.arrange_clone_scene(fixture, kind, window, cx);
+            }
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
+        }
+    }
+
+    pub fn advance_git_scene(
+        &mut self,
+        kind: GitScene,
+        fixture: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            kind,
+            GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid
+        ) {
+            return;
+        }
+        if kind == GitScene::WidgetOff {
+            self.answer_repository_trust(false, cx);
+            return;
+        }
+        if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend
+        ) {
+            self.advance_commit_scene(kind, window, cx);
+            return;
+        }
+        if kind == GitScene::SyncProgress {
+            if self.vcs_sync_operation().is_none()
+                && let Some(session) = &self.git.session
+            {
+                self.vcs.sync = Some(crate::vcs_sync::Pending::new(
+                    &session.repo,
+                    SyncOperation::Fetch,
+                ));
+                self.git.state.start_write("Fetch".into(), true);
+                self.git.state.progress(tempest_git::Progress::Phase {
+                    remote: "origin".into(),
+                    phase: "Receiving objects".into(),
+                    current: 42,
+                    total: Some(100),
+                    done: false,
+                });
+                cx.notify();
+            }
+            return;
+        }
+        if kind == GitScene::SyncError {
+            self.start_vcs_sync(SyncOperation::Push, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::BranchesPopup | GitScene::BranchActions | GitScene::BranchNew
+        ) {
+            if self.popup.is_none() {
+                self.open_branches_popup(window, cx);
+            }
+            if kind == GitScene::BranchActions
+                && let Some(branches) = self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                && matches!(branches.page, Page::Branches)
+                && let Some(row) = branches.rows.iter().position(
+                    |row| matches!(row, Row::Branch(Target::Local(branch)) if !branch.current),
+                )
+            {
+                self.accept_branch_row(row, window, cx);
+            }
+            if kind == GitScene::BranchNew {
+                if self
+                    .popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                    .is_some_and(|branches| matches!(branches.page, Page::Branches))
+                {
+                    self.accept_branch_row(0, window, cx);
+                }
+                if self
+                    .line_input
+                    .as_ref()
+                    .is_some_and(|input| input.text().is_empty())
+                {
+                    self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                }
+            }
+            return;
+        }
+        let path = fixture.join("cache.ts");
+        if matches!(kind, GitScene::MergeView | GitScene::MergeResolved) {
+            let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+                self.open_document(path, cx);
+                return;
+            };
+            if let Some(merge) = doc.merge()
+                && kind == GitScene::MergeResolved
+            {
+                let pending: Vec<_> = merge
+                    .chunks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, chunk)| chunk.unresolved().then_some(index))
+                    .collect();
+                for index in pending {
+                    self.choose_merge_chunk(index, Choice::Accept(PaneSide::Left), cx);
+                }
+            }
+            return;
+        }
+        if matches!(kind, GitScene::DiffSideBySide | GitScene::DiffUnified) {
+            let active = self.documents.active().and_then(|doc| doc.diff());
+            match active {
+                None => {
+                    self.focus_editor(window, cx);
+                    self.open_git_diff(path, DiffBase::HeadVsWorktree, cx);
+                }
+                Some(tab) if kind == GitScene::DiffUnified && tab.mode == DiffMode::SideBySide => {
+                    self.toggle_diff_layout(cx);
+                }
+                Some(_) => {}
+            }
+            return;
+        }
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        if kind == GitScene::HunkPopup {
+            if self.hunk_popup.is_none() && doc.changes.at_row(1).is_some() {
+                self.focus_editor(window, cx);
+                self.show_change_at_row(1, None, window, cx);
+            }
+            return;
+        }
+        if doc.changes.rows().len() < 5 || !self.active_syntax_ready() || self.git_scene_ready(kind)
+        {
+            return;
+        }
+        let id = doc.id;
+        let Some(buffer) = &doc.buffer else { return };
+        let text = buffer.to_string();
+        let Some(error) = text.find("MissingFlag") else {
+            return;
+        };
+        let headers = ["function flush", "function refresh"];
+        self.focus_editor(window, cx);
+        for header in headers {
+            let Some(offset) = text.find(header) else {
+                return;
+            };
+            self.select_at(offset, false, false, cx);
+            self.editor_command(ActionId::Fold, window, cx);
+        }
+        let doc = self
+            .documents
+            .get_mut(id)
+            .expect("Git gutter scene document");
+        doc.diagnostics.entries = std::sync::Arc::new(vec![Diagnostic {
+            server: tempest_lsp::lifecycle::ServerId(0),
+            range: error..error + "MissingFlag".len(),
+            severity: Severity::Error,
+            unnecessary: false,
+            deprecated: false,
+            source: Some("ts".into()),
+            code: Some("2304".into()),
+            message: "Cannot find name 'MissingFlag'".into(),
+        }]);
+        doc.diagnostics.revision += 1;
+        cx.notify();
+    }
+
+    pub fn git_scene_ready(&self, kind: GitScene) -> bool {
+        match kind {
+            GitScene::WorktreeTrust => {
+                matches!(self.git.state.repo, Repo::Off(Off::UntrustedWorktree(_)))
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(Dialog::is_repository_trust)
+            }
+            GitScene::GutterMarkers => self.documents.active().is_some_and(|doc| {
+                doc.changes.rows().len() >= 5
+                    && doc.folds.iter().count() >= 2
+                    && !doc.diagnostics.entries.is_empty()
+            }),
+            GitScene::DiffSideBySide | GitScene::DiffUnified => {
+                let mode = if kind == GitScene::DiffUnified {
+                    DiffMode::Unified
+                } else {
+                    DiffMode::SideBySide
+                };
+                self.documents
+                    .active()
+                    .and_then(|doc| doc.diff())
+                    .is_some_and(|tab| {
+                        tab.mode == mode
+                            && tab.content.as_ref().is_some_and(|data| {
+                                data.as_ref()
+                                    .is_ok_and(|data| !data.layout(mode).changes.is_empty())
+                            })
+                    })
+            }
+            GitScene::HunkPopup => self.hunk_popup.as_ref().is_some_and(|popup| {
+                popup
+                    .previews
+                    .first()
+                    .is_some_and(|preview| preview.stage && preview.rollback)
+                    && popup.bounds.get().width > 0.
+            }),
+            GitScene::MergeView | GitScene::MergeResolved => self
+                .documents
+                .active()
+                .and_then(|doc| doc.merge())
+                .is_some_and(|merge| {
+                    merge.chunks.len() == 2
+                        && merge.unresolved()
+                            == if kind == GitScene::MergeResolved {
+                                0
+                            } else {
+                                2
+                            }
+                }),
+            GitScene::BranchesPopup => self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.branches.as_ref())
+                .is_some_and(|branches| {
+                    matches!(branches.page, Page::Branches)
+                        && branches
+                            .catalog
+                            .as_ref()
+                            .is_some_and(|catalog| !catalog.remote.is_empty())
+                        && self.vcs.bounds.get().width > 0.
+                }),
+            GitScene::BranchActions => self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.branches.as_ref())
+                .is_some_and(|branches| matches!(branches.page, Page::Actions(_))),
+            GitScene::BranchNew => {
+                self.popup
+                    .as_ref()
+                    .and_then(|popup| popup.branches.as_ref())
+                    .is_some_and(|branches| matches!(branches.page, Page::Name(_)))
+                    && self
+                        .line_input
+                        .as_ref()
+                        .is_some_and(|input| input.composition().is_some())
+            }
+            GitScene::WidgetOff => {
+                matches!(self.git.state.repo, Repo::Off(Off::UntrustedWorktree(_)))
+                    && self.dialog.is_none()
+                    && self.vcs.bounds.get().width > 0.
+            }
+            GitScene::SyncProgress => {
+                self.git
+                    .state
+                    .activity
+                    .as_ref()
+                    .is_some_and(|activity| activity.percent == Some(42))
+                    && self.vcs.bounds.get().width > 0.
+            }
+            GitScene::SyncError => self.dialog.as_ref().is_some_and(|dialog| {
+                dialog
+                    .buttons
+                    .iter()
+                    .any(|button| button.choice == crate::state::dialog::Choice::UpdateProject)
+            }),
+            GitScene::CloneDialog => self.clone_dialog.as_ref().is_some_and(|form| {
+                form.model.request().is_ok() && self.input.line_bounds.is_some()
+            }),
+            GitScene::CloneProgress => self.clone_dialog.as_ref().is_some_and(|form| {
+                matches!(&form.model.phase,
+                    crate::state::clone_dialog::Phase::Cloning(activity) if activity.phase.is_some())
+            }),
+            GitScene::CloneInvalid => self.clone_dialog.as_ref().is_some_and(|form| {
+                matches!(form.model.request(), Err(crate::state::clone_dialog::Invalid::MissingParent))
+                    && self.input.line_bounds.is_some()
+            }),
+            GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
+                self.commit_scene_ready(kind)
+            }
+        }
+    }
+}

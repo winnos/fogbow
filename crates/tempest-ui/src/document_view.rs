@@ -128,12 +128,15 @@ impl Foundation {
         if self
             .documents
             .active()
-            .is_some_and(|doc| doc.path == path || doc.key().is_some_and(|key| key.path() == path))
+            .is_some_and(|doc| doc.matches_file_path(&path))
         {
             self.flush_pending_command(cx);
         }
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
+            if let Some(id) = self.documents.active {
+                self.maybe_open_merge(id, cx);
+            }
             self.ensure_active_tab_visible();
             cx.notify();
             return;
@@ -192,6 +195,7 @@ impl Foundation {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
+                    this.maybe_open_merge(request.id, cx);
                     if let Some(error) = error {
                         this.replace_dialog(Some(Dialog::notice(
                             "Could not open file".into(),
@@ -200,6 +204,7 @@ impl Foundation {
                     }
                 }
                 this.ensure_active_tab_visible();
+                this.sync_git_markers(cx);
                 this.advance_document_scene(cx);
                 this.request_syntax(request.id, Vec::new(), cx);
                 this.sync_language_server(cx);
@@ -210,10 +215,12 @@ impl Foundation {
         cx.notify();
     }
     pub fn documents_ready(&self) -> bool {
-        self.documents
-            .tabs
-            .iter()
-            .all(|doc| doc.buffer.is_some() && doc.error.is_none())
+        self.documents.tabs.iter().all(|doc| {
+            doc.diff().map_or_else(
+                || doc.buffer.is_some() && doc.error.is_none(),
+                |tab| tab.content.as_ref().is_some_and(Result::is_ok),
+            )
+        })
     }
     pub fn open_document_ids(&self) -> Vec<DocumentId> {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
@@ -244,6 +251,19 @@ impl Foundation {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
             return;
         }
+        if self.respond_hunk_dialog(choice, cx) {
+            return;
+        }
+        if self.respond_branch_delete(choice, cx) {
+            return;
+        }
+        if matches!(
+            choice,
+            Choice::TrustRepository | Choice::DontTrustRepository
+        ) {
+            self.answer_repository_trust(choice == Choice::TrustRepository, cx);
+            return;
+        }
         if self.trust_dialog_visible() {
             self.answer_folder_trust(choice == Choice::Trust, cx);
             return;
@@ -255,6 +275,10 @@ impl Foundation {
         let close = self.dialog.as_ref().is_some_and(|d| d.close_after_save);
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
+            (_, Choice::MarkResolved) => self.confirm_mark_resolved(cx),
+            (_, Choice::UpdateProject | Choice::ResolveConflicts) => {
+                self.respond_vcs_sync(choice, cx)
+            }
             (Some(id), Choice::DontSave) => {
                 self.sync_language_server(cx);
                 self.documents.close(id);
@@ -290,12 +314,36 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.save_document_snapshot(id, close, force, None, cx)
+    }
+    pub(crate) fn start_hunk_save(
+        &mut self,
+        request: crate::hunk_popup::WriteRequest,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.break_edit_run();
+        self.save_document_snapshot(request.document, false, false, Some(request), cx)
+    }
+    fn save_document_snapshot(
+        &mut self,
+        id: DocumentId,
+        close: bool,
+        force: bool,
+        hunk: Option<crate::hunk_popup::WriteRequest>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.refuse_merge_save(id, cx) {
+            return true;
+        }
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
         };
-        if doc.read_only_reason.is_some() || doc.file.is_none() {
+        if doc.is_diff() || doc.read_only_reason.is_some() || doc.file.is_none() {
+            return false;
+        }
+        if hunk.as_ref().is_some_and(|request| !request.matches(doc)) {
             return false;
         }
         if !force && self.rename_conflicts.contains(&id) {
@@ -303,7 +351,9 @@ impl Foundation {
             cx.notify();
             return true;
         }
-        let records = if let Some(cleanup) = save_cleanup(doc) {
+        let records = if hunk.is_none()
+            && let Some(cleanup) = save_cleanup(doc)
+        {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
                 Ok(records) => records,
                 Err(error) => {
@@ -348,6 +398,7 @@ impl Foundation {
                     Ok(clean) => {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
+                        this.request_git_status();
                         if close && clean {
                             this.documents.close(id);
                         }
@@ -363,15 +414,22 @@ impl Foundation {
                         if batch_save {
                             if clean {
                                 this.advance_save_batch(cx);
+                                this.finish_vcs_save(cx);
                             } else if this.save_batch.take().is_some() {
+                                this.cancel_vcs_save();
                                 this.dialog = None;
                             }
                         }
+                        if let Some(request) = hunk {
+                            this.finish_hunk_save(request, clean, cx);
+                        }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
+                        this.cancel_vcs_save();
                         this.show_save_conflict(id, close);
                     }
                     Err(error) => {
+                        this.cancel_vcs_save();
                         this.save_batch = None;
                         this.replace_dialog(Some(Dialog::notice(
                             "Could not save file".into(),
@@ -384,6 +442,22 @@ impl Foundation {
             });
         })
         .detach();
+        true
+    }
+    pub(crate) fn refuse_merge_save(&mut self, id: DocumentId, cx: &mut Context<Self>) -> bool {
+        if !self
+            .documents
+            .get(id)
+            .is_some_and(|doc| doc.merge().is_some())
+        {
+            return false;
+        }
+        self.save_batch = None;
+        self.replace_dialog(Some(Dialog::notice(
+            "Could not save merge result".into(),
+            crate::merge_view::MERGE_SAVE_NOTICE.into(),
+        )));
+        cx.notify();
         true
     }
     pub(crate) fn show_save_conflict(&mut self, id: DocumentId, close: bool) {
@@ -418,11 +492,14 @@ impl Foundation {
             .to_string_lossy()
             .into_owned()
     }
-    fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+    pub(crate) fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
+        if doc.is_diff() || doc.merge().is_some() {
+            return;
+        }
         let Some(disk) = doc.file.take() else {
             return;
         };

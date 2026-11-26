@@ -203,6 +203,14 @@ pub struct Foundation {
     pub(crate) child_exits: Vec<futures::future::BoxFuture<'static, ()>>,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
+    pub(crate) git: crate::git::Host,
+    pub(crate) hunk_popup: Option<crate::hunk_popup::HunkPopup>,
+    pub(crate) diff: crate::diff_view::Host,
+    pub(crate) merge: crate::merge_view::Host,
+    pub(crate) vcs: crate::vcs_widget::Widget,
+    pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
+    pub(crate) commit: crate::commit_panel::Host,
+    pub(crate) cloned_project: Option<PathBuf>,
 }
 
 impl Foundation {
@@ -365,9 +373,29 @@ impl Foundation {
             project_switch_waiting: false,
             child_exits: Vec::new(),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
+            git: Default::default(),
+            hunk_popup: None,
+            diff: Default::default(),
+            merge: Default::default(),
+            vcs: Default::default(),
+            clone_dialog: None,
+            commit: Default::default(),
+            cloned_project: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
+            if weak
+                .read_with(cx, |this, _| this.clone_dialog.is_some())
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            if weak
+                .update(cx, |this, cx| this.warn_git_operation_on_quit(cx))
+                .unwrap_or(false)
+            {
+                return false;
+            }
             let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
@@ -705,6 +733,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.reset_git_project();
         self.project = Some(project);
         cx.notify();
     }
@@ -1169,9 +1198,23 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.commit_message_focused() {
+            return self.commit.model.as_ref().map(|model| &model.message);
+        }
+        if self.clone_dialog.is_some() {
+            return self.clone_text();
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.commit_message_focused() {
+            return self.commit.model.as_mut().map(|model| &mut model.message);
+        }
+        if let Some(form) = &mut self.clone_dialog {
+            return (self.dialog.is_none() && !self.project_prompt_open)
+                .then(|| form.model.focused_mut())
+                .flatten();
+        }
         crate::state::find::line_target_mut(
             &mut self.line_input,
             &mut self.find,
@@ -1188,7 +1231,13 @@ impl Foundation {
                     let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
                         return bounds;
                     };
-                    let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
+                    let placeholder = if let Some(branches) = &popup.branches {
+                        if matches!(branches.page, crate::state::vcs::Page::Name(_)) {
+                            "Branch name"
+                        } else {
+                            "Filter branches"
+                        }
+                    } else if popup.state.mode == crate::state::popup::Mode::InputOnly {
                         "Line or line:column"
                     } else if let Some(symbols) = &popup.symbols {
                         match symbols.kind {
@@ -1242,6 +1291,7 @@ impl Foundation {
             && !self.active_document_is_trashing()
             && self.dialog.is_none()
             && self.run_dialog.is_none()
+            && self.clone_dialog.is_none()
             && self.menu.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
@@ -1473,6 +1523,7 @@ impl Foundation {
                 .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some()
                 || self.run_dialog.is_some()
+                || self.clone_dialog.is_some()
                 || self.save_batch.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
@@ -1559,6 +1610,15 @@ impl Foundation {
             && !self.lsp_restart_running;
         self.run_action_context(&mut context);
         crate::state::find::line_action_context(&mut context, self.text_target());
+        self.hunk_action_context(&mut context);
+        self.diff_action_context(&mut context);
+        self.merge_action_context(&mut context);
+        context.git_busy = self.vcs_sync_operation().is_some();
+        context.clone_dialog_text = self.clone_text().is_some();
+        if self.commit_message_focused() {
+            crate::state::find::line_action_context(&mut context, self.text_target());
+        }
+        context.commit_focus = self.commit_stage_context();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1611,6 +1671,10 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show_pending_git_trust(cx);
+        self.sync_git_markers(cx);
+        self.sync_hunk_popup(cx);
+        self.sync_diff_tab(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -1640,13 +1704,23 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
         if self.dialog.is_some() {
             self.commit_run_dialog_mark(window, cx);
         }
         self.sync_run_dialog_text();
+        self.sync_clone_dialog();
+        self.sync_commit(cx);
+        self.sync_commit_preview(cx);
         if let Some(id) = self.popup_action.take() {
+            if id == ActionId::StageSelection
+                && self.dock.visible
+                && self.dock.active == ToolWindowId::Commit
+            {
+                self.focus_commit(self.commit.focus, window, cx);
+            }
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
         if !self.dock_focused() {
@@ -1699,6 +1773,8 @@ impl Render for Foundation {
             .track_focus(&self.focus_handle)
             .key_context(if self.terminal_focused() {
                 "Tempest Dock Terminal"
+            } else if self.commit_message_focused() {
+                "Tempest Dock CommitMessage"
             } else if context.dock_focused {
                 "Tempest Dock"
             } else {
@@ -1706,6 +1782,13 @@ impl Render for Foundation {
             })
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
+            .map(|el| crate::git::register(el, &context, cx))
+            .map(|el| crate::hunk_popup::register(el, &context, cx))
+            .map(|el| crate::diff_view::register(el, &context, cx))
+            .map(|el| crate::merge_view::register(el, &context, cx))
+            .map(|el| crate::vcs_widget::register(el, &context, cx))
+            .map(|el| crate::vcs_sync::register(el, &context, cx))
+            .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
@@ -1829,7 +1912,15 @@ impl Render for Foundation {
                 )
             })
             .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
+                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| {
+                    if !this
+                        .documents
+                        .active
+                        .is_some_and(|id| this.refuse_merge_save(id, cx))
+                    {
+                        this.save_all(cx);
+                    }
+                }))
             })
             .when(ActionId::Save.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
@@ -2024,6 +2115,22 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Run, window, cx)
                 }))
             })
+            .when(ActionId::Commit.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Commit, window, cx| {
+                    if this.commit_message_focused() {
+                        this.commit_composition();
+                    }
+                    this.toggle_tool_window(ToolWindowId::Commit, window, cx);
+                }))
+            })
+            .when(
+                ActionId::StageSelection.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::StageSelection, _, cx| {
+                        this.stage_commit_selection(cx);
+                    }))
+                },
+            )
             .when(
                 ActionId::HideToolWindow.spec().enabled(&context, true),
                 |el| {
@@ -2107,7 +2214,8 @@ impl Render for Foundation {
                 {
                     popup.query_dragging = false;
                 }
-                if this.dialog.is_some() || this.run_dialog.is_some() {
+                if this.dialog.is_some() || this.run_dialog.is_some() || this.clone_dialog.is_some()
+                {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2189,6 +2297,12 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if this.clone_dialog.is_some() && this.dialog.is_none() {
+                    if this.clone_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if this.dialog.is_some() {
                     let trash = this.trash_prompt_matches();
                     let dialog = this.dialog.as_mut().unwrap();
@@ -2202,7 +2316,8 @@ impl Render for Foundation {
                         key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
-                    ) {
+                    ) && !this.respond_clone_open(choice, window, cx)
+                    {
                         this.respond_workbench_dialog(choice, cx);
                     }
                     cx.stop_propagation();
@@ -2212,6 +2327,25 @@ impl Render for Foundation {
                     if this.run_dialog_key(event, window, cx) {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if this.hunk_popup_key(event, cx) {
+                    window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
+                if matches!(event.keystroke.key.as_str(), "enter" | "tab")
+                    && this.editor_focused()
+                    && this.composition().is_some()
+                    && this
+                        .documents
+                        .active()
+                        .is_some_and(|doc| doc.merge().is_some())
+                {
+                    this.commit_composition();
+                    this.reset_caret(cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
                     return;
                 }
                 if this.tree_edit.is_some() {
@@ -2244,6 +2378,7 @@ impl Render for Foundation {
                 }
                 if this.npm_scripts_key(event, window, cx)
                     || this.services_key(event, cx)
+                    || this.commit_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2359,14 +2494,20 @@ impl Render for Foundation {
                                     .min_h(length(a.scales.space.step_0))
                                     .overflow_hidden()
                                     .bg(color(a.theme.color.surface_editor))
-                                    .children(self.editor(
-                                        self.focus.owns(FocusRegion::Editor)
+                                    .map(|el| {
+                                        let focused = self.focus.owns(FocusRegion::Editor)
                                             && !self.active_document_is_trashing()
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
-                                            && self.line_input.is_none(),
-                                        cx,
-                                    ))
+                                            && self.line_input.is_none();
+                                        if let Some(merge) = self.merge_view(focused, a, window, cx)
+                                        {
+                                            el.child(merge)
+                                        } else {
+                                            el.children(self.editor(focused, cx))
+                                                .children(self.git_view(a, cx))
+                                        }
+                                    })
                                     .children(self.problem_widget(a, cx)),
                             ),
                     ),
@@ -2418,7 +2559,8 @@ impl Render for Foundation {
                                     .flex_shrink_0()
                                     .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
-                            })),
+                            }))
+                            .children(self.vcs_sync_status(a)),
                     ),
             )
             .when(
@@ -2429,6 +2571,7 @@ impl Render for Foundation {
                 |el| el.child(self.line_input_element(cx)),
             )
             .children(caret_panels)
+            .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
@@ -2439,11 +2582,20 @@ impl Render for Foundation {
             )
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
-                el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
-                    weak.update(cx, |this, cx| this.respond_workbench_dialog(choice, cx))
+                el.child(crate::dialog::render(
+                    dialog,
+                    a,
+                    move |choice, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            if !this.respond_clone_open(choice, window, cx) {
+                                this.respond_workbench_dialog(choice, cx);
+                            }
+                        })
                         .ok();
-                }))
+                    },
+                ))
             })
+            .children(self.render_clone_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

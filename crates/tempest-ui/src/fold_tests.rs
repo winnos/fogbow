@@ -3227,6 +3227,28 @@ pub(crate) fn observe_chevron(
     });
 }
 
+pub(crate) fn hold_newline_completion(view: &mut Foundation) {
+    use crate::state::{
+        completion::{MainEdit, ResolveState},
+        completion_accept::AcceptItem,
+    };
+    overlays::completion(view, 0);
+    let doc = view
+        .documents
+        .get_mut(view.documents.active.unwrap())
+        .unwrap();
+    let mut item = AcceptItem::from_list(doc.completion.showing.as_ref().unwrap(), 0).unwrap();
+    Arc::make_mut(&mut item.payload).insert = "\n".into();
+    item.ranges.main = MainEdit::Range(0..0);
+    doc.hold_pending_accept(
+        item,
+        ResolveState::NotRequested,
+        std::time::Duration::MAX,
+        false,
+    )
+    .unwrap();
+}
+
 mod gutter {
     use super::*;
     use crate::{

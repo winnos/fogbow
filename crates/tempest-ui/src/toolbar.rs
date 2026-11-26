@@ -26,6 +26,16 @@ fn run_selector_text(text: StyledText, a: &ThemeAdapter) -> Div {
         .child(text)
 }
 
+pub(crate) fn project_label(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .min_w(length(s.space.step_0))
+        .truncate()
+        .font_weight(weight(&s.typography.ui_md_strong))
+        .debug_selector(|| "toolbar-project-label".into())
+        .child(text)
+}
+
 impl Foundation {
     pub(crate) fn run_selector_label(&self) -> String {
         self.run_configs.selected().map_or_else(
@@ -69,10 +79,12 @@ impl Foundation {
             .project_root
             .as_ref()
             .map(|root| {
-                root.file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
+                single_line(
+                    &root
+                        .file_name()
+                        .unwrap_or(root.as_os_str())
+                        .to_string_lossy(),
+                )
             })
             .unwrap_or_default();
         let natural_project_width = (measure(&folder, true)
@@ -101,7 +113,12 @@ impl Foundation {
         let width: f32 = window.viewport_size().width.into();
         let project_width =
             natural_project_width.min((width - left_fixed - right_width - s.space.step_6).max(0.));
-        let left_end = left_fixed + project_width;
+        let vcs_width = self.vcs_widget_width(
+            &measure,
+            s,
+            width - left_fixed - project_width - right_width - s.space.step_6,
+        );
+        let left_end = left_fixed + project_width + vcs_width;
         let budget = title_budget(width, left_end, right_width, s.space.step_6);
         let title = Title::for_path(
             self.project_root
@@ -132,13 +149,7 @@ impl Foundation {
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::ProjectMenu), cx))
-            .child(
-                div()
-                    .min_w(length(s.space.step_0))
-                    .text_ellipsis()
-                    .font_weight(weight(&s.typography.ui_md_strong))
-                    .child(folder),
-            )
+            .child(project_label(StyledText::new(folder), a))
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
@@ -198,7 +209,13 @@ impl Foundation {
         if self.project_root.is_some() {
             left = left
                 .child(div().w(length(s.space.step_1)).flex_shrink_0())
-                .child(project);
+                .child(project)
+                .children((vcs_width > 0.).then(|| {
+                    div()
+                        .w(length(vcs_width - s.space.step_0_5))
+                        .flex_shrink_0()
+                        .child(self.vcs_widget(a, window))
+                }));
         }
         let mut right = div()
             .absolute()

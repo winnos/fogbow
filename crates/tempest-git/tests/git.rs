@@ -1,13 +1,23 @@
 #[path = "git/blame.rs"]
 mod blame;
+#[path = "git/blob.rs"]
+mod blob;
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/branch_manage.rs"]
+mod branch_manage;
 #[path = "git/cherry_pick.rs"]
 mod cherry_pick;
+#[path = "git/clone.rs"]
+mod clone;
 #[path = "git/commit.rs"]
 mod commit;
+#[path = "git/commit_amend.rs"]
+mod commit_amend;
 #[path = "git/conflict.rs"]
 mod conflict;
+#[path = "git/conflict_resolve.rs"]
+mod conflict_resolve;
 #[path = "git/conflict_stages.rs"]
 mod conflict_stages;
 #[path = "git/diff.rs"]
@@ -42,6 +52,8 @@ mod sequence;
 mod stage_file;
 #[path = "git/stage_hunk.rs"]
 mod stage_hunk;
+#[path = "git/stage_lines.rs"]
+mod stage_lines;
 #[path = "git/stash.rs"]
 mod stash;
 #[path = "git/status.rs"]
@@ -61,3 +73,5 @@ mod sync_push_force;
 mod sync_remote;
 #[path = "git/sync_update.rs"]
 mod sync_update;
+#[path = "git/watch.rs"]
+mod watch;

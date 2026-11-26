@@ -91,6 +91,14 @@ tokens!(Colors {
     terminal_ansi_bright_magenta: Color => "terminal.ansi.bright-magenta",
     terminal_ansi_bright_cyan: Color => "terminal.ansi.bright-cyan",
     terminal_ansi_bright_white: Color => "terminal.ansi.bright-white",
+    git_added: Color => "git.added",
+    git_modified: Color => "git.modified",
+    git_deleted: Color => "git.deleted",
+    diff_added_background: Color => "diff.added-background",
+    diff_removed_background: Color => "diff.removed-background",
+    diff_filler_background: Color => "diff.filler-background",
+    merge_conflict_background: Color => "merge.conflict-background",
+    merge_resolved_background: Color => "merge.resolved-background",
 });
 
 tokens!(Syntax {
@@ -308,6 +316,20 @@ tokens!(Metric {
     toolbar_selector_max_width: f32 => "toolbar.selector.max-width",
     services_list_width: f32 => "services.list.width",
     toolbar_selector_min_width: f32 => "toolbar.selector.min-width",
+    gutter_change_lane: f32 => "gutter.change-lane",
+    gutter_change_bar: f32 => "gutter.change-bar",
+    hunk_popup_max_rows: f32 => "hunk-popup.max-rows",
+    diff_header_height: f32 => "diff.header.height",
+    diff_number_pad_x: f32 => "diff.number-pad-x",
+    merge_connector_width: f32 => "merge.connector.width",
+    vcs_popup_width: f32 => "vcs.popup.width",
+    clone_dialog_width: f32 => "clone-dialog.width",
+    clone_dialog_label_width: f32 => "clone-dialog.label.width",
+    form_field_height: f32 => "form.field.height",
+    commit_list_width: f32 => "commit.list.width",
+    commit_message_min_height: f32 => "commit.message.min-height",
+    commit_checkbox_size: f32 => "commit.checkbox.size",
+    commit_preview_min_width: f32 => "commit.preview.min-width",
 
 });
 

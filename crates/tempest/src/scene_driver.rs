@@ -16,6 +16,7 @@ pub fn start(
     window: &mut Window,
     view: gpui::Entity<tempest_ui::foundation::Foundation>,
     scene: &'static tempest_ui::state::scenes::Scene,
+    trust_directory: std::path::PathBuf,
     cx: &mut App,
 ) {
     profiler::set_trace_enabled(true);
@@ -49,6 +50,39 @@ pub fn start(
         }
         let fold_fixture = fold_scene.map(fold_fixture);
         let mut fold_arranged_at = None;
+        let git_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Git(kind) => Some(*kind),
+            _ => None,
+        });
+        let git_view_scene = matches!(git_scene, Some(
+            tempest_ui::state::scenes::GitScene::DiffSideBySide
+                | tempest_ui::state::scenes::GitScene::DiffUnified
+                | tempest_ui::state::scenes::GitScene::MergeView
+                | tempest_ui::state::scenes::GitScene::MergeResolved
+                | tempest_ui::state::scenes::GitScene::BranchesPopup
+                | tempest_ui::state::scenes::GitScene::BranchActions
+                | tempest_ui::state::scenes::GitScene::BranchNew
+                | tempest_ui::state::scenes::GitScene::WidgetOff
+                | tempest_ui::state::scenes::GitScene::SyncProgress
+                | tempest_ui::state::scenes::GitScene::SyncError
+                | tempest_ui::state::scenes::GitScene::CloneDialog
+                | tempest_ui::state::scenes::GitScene::CloneProgress
+                | tempest_ui::state::scenes::GitScene::CloneInvalid
+                | tempest_ui::state::scenes::GitScene::CommitWindow
+                | tempest_ui::state::scenes::GitScene::CommitComposing
+                | tempest_ui::state::scenes::GitScene::CommitAmend
+        ));
+        let git_fixture = if let Some(kind) = git_scene {
+            let directory = trust_directory.clone();
+            Some(executor.spawn(async move { crate::git_fixture::build(kind, &directory) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Git fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut git_arranged = false;
+        let mut git_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -223,10 +257,42 @@ pub fn start(
                         .then_some(revision)
                 }).ok().flatten()
             });
-            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
+            let git_ready = git_scene.zip(git_fixture.as_ref()).is_none_or(|(kind, fixture)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !git_arranged {
+                        view.arrange_git_scene(kind, fixture, &trust_directory, window, cx);
+                        git_arranged = true;
+                        return false;
+                    }
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
+                    view.advance_git_scene(kind, fixture, window, cx);
+                    view.git_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    git_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *git_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
+            let arranged = arranged && git_ready;
+            // The sync scene keeps presenting frames while its spinner is running.
+            let animated_ready = git_ready_frame.filter(|_| {
+                git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
+            });
             if let (Some(last), Some(id)) = (submitted, window_number)
-                && arranged && last.elapsed() >= Duration::from_millis(100) {
+                && arranged && capture_frame_ready(last, animated_ready, Instant::now()) {
                 if completion_scene {
                     if let Ok(evidence) = cx.update(|_, cx| view.read(cx).arrange_completion_scene_evidence()) {
                         eprintln!("tempest-scene-completion {evidence}");
@@ -248,7 +314,7 @@ pub fn start(
                     if completion_scene && completion_arranged { eprintln!("tempest-scene-incomplete active={} {}", window.is_window_active(), view.arrange_completion_scene_evidence()); }
                     format!("active={active} language-arranged={language_arranged} language-ready={language_ready} completion-arranged={completion_arranged} completion-ready={completion_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
                 });
-                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
+                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; arranged={arranged} git-ready={git_ready} frame-age={:?}; state={state:?}", submitted.is_some(), submitted.map(|frame| frame.elapsed()));
                 std::process::exit(1);
             }
             if cx.update(|_,_| ()).is_err() { break; }
@@ -346,6 +412,7 @@ fn arrange(
             Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
             Step::ShowSpecimen => view.show_specimen(cx),
             Step::Fold(_) => {}
+            Step::Git(_) => {}
         }
     }
 }
@@ -581,6 +648,11 @@ fn caret_scene_ready(
         _ => true,
     }
 }
+fn capture_frame_ready(submitted: Instant, animated_ready: Option<Instant>, now: Instant) -> bool {
+    let settle_since = animated_ready.unwrap_or(submitted);
+    submitted >= settle_since && now.duration_since(settle_since) >= Duration::from_millis(100)
+}
+
 fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
     scene.name != "dialog-trust"
         && scene
@@ -597,6 +669,26 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_progress_can_capture_a_recent_frame_after_arrangement() {
+        let ready = Instant::now();
+        let submitted = ready + Duration::from_millis(112);
+        let now = ready + Duration::from_millis(120);
+        assert!(capture_frame_ready(submitted, Some(ready), now));
+        assert!(!capture_frame_ready(submitted, None, now));
+        assert!(!capture_frame_ready(
+            ready - Duration::from_millis(1),
+            Some(ready),
+            now
+        ));
+        assert!(!capture_frame_ready(
+            ready,
+            Some(ready),
+            ready + Duration::from_millis(99)
+        ));
+    }
+
     #[gpui::test]
     fn completion_scenes_are_not_ready_without_a_document(cx: &mut gpui::TestAppContext) {
         use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};

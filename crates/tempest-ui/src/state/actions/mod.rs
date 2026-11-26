@@ -117,6 +117,17 @@ pub struct ActionContext {
     pub can_run_selected: bool,
     pub temporary_selected: bool,
     pub run_has_url: bool,
+    pub git_repo: bool,
+    pub git_change_at_caret: bool,
+    pub git_file: bool,
+    pub git_view: bool,
+    pub git_conflicts: bool,
+    pub git_merge_view: bool,
+    pub git_merge_chunk: bool,
+    pub git_merge_whole_file: bool,
+    pub git_busy: bool,
+    pub clone_dialog_text: bool,
+    pub commit_focus: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -149,7 +160,8 @@ impl ActionSpec {
                 | ActionId::Paste
                 | ActionId::SelectAll
         );
-        (!context.dialog_open || context.run_dialog_text && line_edit)
+        (!context.dialog_open
+            || (context.run_dialog_text || context.clone_dialog_text) && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
                 || (!context.tab_switcher_open && line_edit)
@@ -236,7 +248,7 @@ fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }
 fn save(c: &ActionContext) -> bool {
-    writable(c) && c.document_writable
+    (writable(c) && c.document_writable) || c.git_merge_view
 }
 fn selected(c: &ActionContext) -> bool {
     active(c) && (c.has_selection || c.editor_focused)
@@ -245,10 +257,10 @@ fn cut(c: &ActionContext) -> bool {
     writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
-    writable(c) && c.can_undo
+    (writable(c) || c.git_merge_view) && c.can_undo
 }
 fn redo(c: &ActionContext) -> bool {
-    writable(c) && c.can_redo
+    (writable(c) || c.git_merge_view) && c.can_redo
 }
 fn back(c: &ActionContext) -> bool {
     c.can_go_back
@@ -362,4 +374,52 @@ fn temporary_selected(c: &ActionContext) -> bool {
 
 fn run_url(c: &ActionContext) -> bool {
     c.run_has_url
+}
+
+fn git_change_at_caret(c: &ActionContext) -> bool {
+    active(c) && c.git_repo && c.git_change_at_caret
+}
+
+fn git_file(c: &ActionContext) -> bool {
+    active(c) && c.git_repo && c.git_file
+}
+
+fn git_view(c: &ActionContext) -> bool {
+    active(c) && (c.git_view || c.git_merge_view)
+}
+
+fn git_diff_view(c: &ActionContext) -> bool {
+    active(c) && c.git_view
+}
+
+fn git_conflicts(c: &ActionContext) -> bool {
+    c.git_conflicts
+}
+
+fn git_merge_view(c: &ActionContext) -> bool {
+    active(c) && c.git_merge_view && !(c.git_merge_whole_file && c.git_merge_chunk)
+}
+
+fn git_merge_chunk(c: &ActionContext) -> bool {
+    active(c) && c.git_merge_chunk
+}
+
+fn git_merge_both(c: &ActionContext) -> bool {
+    git_merge_chunk(c) && !c.git_merge_whole_file
+}
+
+fn git_repo(c: &ActionContext) -> bool {
+    c.git_repo
+}
+
+fn git_idle(c: &ActionContext) -> bool {
+    git_repo(c) && !c.git_busy
+}
+
+fn git_busy(c: &ActionContext) -> bool {
+    git_repo(c) && c.git_busy
+}
+
+fn commit_focus(c: &ActionContext) -> bool {
+    c.commit_focus
 }

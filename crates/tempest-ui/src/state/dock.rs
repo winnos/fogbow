@@ -10,6 +10,7 @@ pub enum ToolWindowId {
     Run,
     NpmScripts,
     Services,
+    Commit,
 }
 
 pub struct ToolWindowSpec {
@@ -48,6 +49,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Services",
         target: "dock-tab-services",
         empty: "No runs yet",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Commit,
+        action: ActionId::Commit,
+        title: "Commit",
+        target: "dock-tab-commit",
+        empty: "No Git repository",
     },
 ];
 
@@ -226,7 +234,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 4);
+        assert_eq!(TOOL_WINDOWS.len(), 5);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

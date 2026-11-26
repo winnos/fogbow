@@ -508,3 +508,141 @@ fn every_terminal_ansi_colour_has_the_approved_contrast_floor() {
         }
     }
 }
+
+#[test]
+fn git_tokens_match_the_approved_delta() {
+    assert_eq!(Scales::load().unwrap().metric.vcs_popup_width, 360.);
+    let metrics = Scales::load().unwrap().metric;
+    assert_eq!(metrics.clone_dialog_width, 520.);
+    assert_eq!(metrics.clone_dialog_label_width, 88.);
+    assert_eq!(metrics.form_field_height, 28.);
+    assert_eq!(metrics.commit_list_width, 320.);
+    assert_eq!(metrics.commit_message_min_height, 72.);
+    assert_eq!(metrics.commit_checkbox_size, 14.);
+    assert_eq!(metrics.commit_preview_min_width, 360.);
+    for (appearance, added, modified, deleted, added_fill, removed_fill) in [
+        (
+            Appearance::Dark,
+            "#6FD08F",
+            "#6DB6F5",
+            "#F47C86",
+            "#233632",
+            "#392930",
+        ),
+        (
+            Appearance::Light,
+            "#227A43",
+            "#1F64B8",
+            "#C8303F",
+            "#D7E6DF",
+            "#F2DBDF",
+        ),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        for (name, ink, hex) in [
+            ("git.added", theme.color.git_added, added),
+            ("git.modified", theme.color.git_modified, modified),
+            ("git.deleted", theme.color.git_deleted, deleted),
+        ] {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for background in ["surface.editor", "editor.current-line"] {
+                assert!(pairs.iter().any(|p| {
+                    p.foreground == name
+                        && p.background == background
+                        && p.minimum == 3.
+                        && p.ratio >= 3.
+                }));
+            }
+        }
+        for (name, fill, hex) in [
+            (
+                "diff.added-background",
+                theme.color.diff_added_background,
+                added_fill,
+            ),
+            (
+                "diff.removed-background",
+                theme.color.diff_removed_background,
+                removed_fill,
+            ),
+        ] {
+            assert_eq!(fill, Color::parse(hex).unwrap());
+            let has = |foreground, background, minimum| {
+                pairs.iter().any(|p| {
+                    p.foreground == foreground
+                        && p.background == background
+                        && p.minimum == minimum
+                        && p.ratio >= minimum
+                })
+            };
+            assert!(has("text.primary", name, 4.5));
+            for background in ["surface.editor", "surface.overlay"] {
+                assert!(has(name, background, 1.05));
+            }
+        }
+    }
+    let scale = Scales::load().unwrap();
+    assert_eq!(scale.metric.gutter_change_lane, 6.);
+    assert_eq!(scale.metric.gutter_change_bar, 3.);
+    assert_eq!(scale.metric.hunk_popup_max_rows, 12.);
+    assert_eq!(scale.metric.diff_header_height, 28.);
+    assert_eq!(scale.metric.diff_number_pad_x, 8.);
+    assert_eq!(scale.metric.merge_connector_width, 28.);
+    for (appearance, filler) in [
+        (Appearance::Dark, "#1D2129"),
+        (Appearance::Light, "#EFF0F3"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            theme.color.diff_filler_background,
+            Color::parse(filler).unwrap()
+        );
+        assert!(theme.contrast_pairs().iter().any(|pair| {
+            pair.foreground == "diff.filler-background"
+                && pair.background == "surface.editor"
+                && pair.minimum == 1.05
+                && pair.ratio >= pair.minimum
+        }));
+    }
+    for (appearance, conflict, resolved) in [
+        (Appearance::Dark, "#382F2A", "#1E2B2B"),
+        (Appearance::Light, "#EDE1D5", "#E4EEEA"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        let has = |foreground, background, minimum| {
+            pairs.iter().any(|p| {
+                p.foreground == foreground
+                    && p.background == background
+                    && p.minimum == minimum
+                    && p.ratio >= minimum
+            })
+        };
+        for (name, color, hex) in [
+            (
+                "merge.conflict-background",
+                theme.color.merge_conflict_background,
+                conflict,
+            ),
+            (
+                "merge.resolved-background",
+                theme.color.merge_resolved_background,
+                resolved,
+            ),
+        ] {
+            assert_eq!(color, Color::parse(hex).unwrap());
+            assert!(has("text.primary", name, 4.5));
+            assert!(has("editor.line-number-active", name, 4.5));
+            assert!(has(name, "surface.editor", 1.05));
+        }
+        assert!(has("focus.ring", "fill.selected", 3.));
+        for fill in ["merge.conflict-background", "fill.hover", "fill.selected"] {
+            assert!(has("text.primary", fill, 4.5));
+            assert!(has("diag.error", fill, 3.));
+        }
+        for name in ["git.added", "git.modified", "git.deleted"] {
+            assert!(has(name, "fill.selected", 3.));
+        }
+    }
+}

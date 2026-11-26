@@ -56,6 +56,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-lsp"
                 || scene == "perf-completion"
                 || scene == "perf-fold"
+                || scene == "perf-git"
             {
                 let path = if matches!(
                     scene,
@@ -66,6 +67,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-lsp"
                         | "perf-completion"
                         | "perf-fold"
+                        | "perf-git"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -115,6 +117,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-fold" {
                     run_fold(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-git" {
+                    run_git(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -2921,4 +2927,161 @@ mod language_tests {
         }
         assert_eq!(line, 0);
     }
+}
+
+async fn run_git(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    const SAMPLES: usize = 100;
+    let (document, pin) = cx
+        .update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.focus_editor(window, cx);
+                let pin = view
+                    .begin_perf_git(cx)
+                    .unwrap_or_else(|| fail("the Git marker fixture"));
+                view.select_at(pin, false, false, cx);
+                (view.perf_git_probe().unwrap().document, pin)
+            })
+        })
+        .expect("Git perf window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(10),
+        |view| {
+            view.perf_git_probe()
+                .is_some_and(|probe| probe.fresh && probe.count >= 1000)
+        },
+        "at least 1000 classified Git markers",
+    )
+    .await;
+    cx.update(|_, cx| view.read(cx).begin_perf_git_typing())
+        .expect("Git typing window")
+        .expect("Git typing measurement");
+    for sample in 0..SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let before = owner.read(cx).perf_git_probe().expect("Git typing probe");
+                let offset = sample % 2;
+                assert_eq!((before.document, before.head), (document, pin + offset));
+                let stroke = if offset == 0 { "x" } else { "backspace" };
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                let after = owner.read(cx).perf_git_probe().expect("Git typing probe");
+                assert_eq!(
+                    (after.document, after.version, after.head),
+                    (document, before.version + 1, pin + 1 - offset)
+                );
+            });
+        })
+        .expect("Git input frame");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| measurement::record(|m| m.git_keystrokes() > sample).unwrap_or_default(),
+            "a submitted Git marker keystroke",
+        )
+        .await;
+    }
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(10),
+        |view| {
+            view.perf_git_probe()
+                .is_some_and(|probe| probe.fresh && probe.count >= 1000)
+        },
+        "the final background marker recompute",
+    )
+    .await;
+    use tempest_ui::state::git_view::DiffMode;
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_git_typing()
+            .unwrap_or_else(|error| fail(error));
+        view.update(cx, |view, cx| view.begin_perf_git_diff(cx))
+            .expect("Git diff fixture");
+    })
+    .expect("Git diff window");
+    for mode in [DiffMode::SideBySide, DiffMode::Unified] {
+        if mode == DiffMode::Unified {
+            cx.update(|_, cx| view.update(cx, |view, cx| view.toggle_perf_git_diff(cx)))
+                .expect("Git diff layout toggle");
+        }
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |view| view.perf_git_diff_ready(mode),
+            "a diff with 1000 hunks and 50000 rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_git_diff(window, view.clone(), mode, 0))
+            .expect("Git diff scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(20),
+            |_| measurement::record(|m| m.git_diff_scroll_samples(mode) >= 300).unwrap_or(false),
+            "300 submitted Git diff scroll frames",
+        )
+        .await;
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_perf_merge_view(cx))
+            .expect("Git merge fixture");
+        scroll_git_merge(window, view.clone(), 0);
+    })
+    .expect("Git merge scroll window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(20),
+        |_| measurement::record(|m| m.git_merge_scroll_samples() >= 300).unwrap_or(false),
+        "300 submitted Git merge scroll frames",
+    )
+    .await;
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        if let Err(error) = view.read(cx).finish_perf_git() {
+            eprintln!("tempest-perf-failed: perf-git {error}");
+            std::process::exit(1);
+        }
+        cx.quit();
+    })
+    .expect("Git perf shutdown");
+}
+
+fn scroll_git_merge(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| m.git_merge_scroll_samples() >= 300).unwrap_or(false) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_git_merge(step, cx));
+        scroll_git_merge(window, view, (step + 1) % 380);
+        window.refresh();
+    });
+}
+
+fn scroll_git_diff(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    mode: tempest_ui::state::git_view::DiffMode,
+    step: usize,
+) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| m.git_diff_scroll_samples(mode) >= 300).unwrap_or(false) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_git_diff(step, cx));
+        scroll_git_diff(window, view, mode, (step + 1) % 600);
+        window.refresh();
+    });
 }

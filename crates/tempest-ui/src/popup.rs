@@ -43,6 +43,7 @@ pub(crate) struct Session {
     pub tabs: Option<TabSession>,
     pub symbols: Option<crate::state::symbols::SymbolSession>,
     pub typescript: Option<Vec<crate::state::typescript::Row>>,
+    pub branches: Option<crate::state::vcs::BranchSession>,
     scroll: UniformListScrollHandle,
     pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
@@ -85,6 +86,7 @@ impl Foundation {
             tabs: None,
             symbols: None,
             typescript: Some(Vec::new()),
+            branches: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
@@ -126,6 +128,7 @@ impl Foundation {
             tabs: None,
             symbols: Some(symbols),
             typescript: None,
+            branches: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
@@ -168,6 +171,7 @@ impl Foundation {
             tabs: None,
             symbols: Some(symbols),
             typescript: None,
+            branches: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
@@ -223,6 +227,7 @@ impl Foundation {
             tabs: None,
             symbols: None,
             typescript: None,
+            branches: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -266,12 +271,12 @@ impl Foundation {
         let items = documents
             .iter()
             .map(|doc| Item {
-                text: doc
-                    .path
-                    .strip_prefix(root)
-                    .unwrap_or(&doc.path)
-                    .to_string_lossy()
-                    .into_owned(),
+                text: doc.tab_label(
+                    &doc.path
+                        .strip_prefix(root)
+                        .unwrap_or(&doc.path)
+                        .to_string_lossy(),
+                ),
                 enabled: true,
             })
             .collect();
@@ -292,6 +297,7 @@ impl Foundation {
             files: None,
             symbols: None,
             typescript: None,
+            branches: None,
             tabs: Some(TabSession {
                 ids,
                 control_held: window.modifiers().control,
@@ -346,6 +352,7 @@ impl Foundation {
             tabs: None,
             symbols: None,
             typescript: None,
+            branches: None,
             files: Some(FileSession {
                 recent: true,
                 root,
@@ -372,6 +379,7 @@ impl Foundation {
             tabs: None,
             symbols: None,
             typescript: None,
+            branches: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -386,6 +394,14 @@ impl Foundation {
         LineColumn::parse(&self.line_input.as_ref()?.text(), line)
     }
     fn accept_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.branches.is_some())
+        {
+            self.accept_branch_name(window, cx);
+            return;
+        }
         let Some(target) = self.line_target() else {
             return;
         };
@@ -418,6 +434,38 @@ impl Foundation {
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
     }
+    pub(crate) fn show_branch_popup(
+        &mut self,
+        branches: crate::state::vcs::BranchSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::vcs::Page;
+        let max_rows = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        let state = match branches.page {
+            Page::Branches => Popup::new(branches.items(), max_rows),
+            Page::Actions(_) => Popup::list_only(branches.items(), max_rows),
+            Page::Name(_) => Popup::input_only(),
+        };
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.begin_popup(state.mode != Mode::ListOnly, window, cx);
+        self.popup = Some(Session {
+            state,
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: None,
+            typescript: None,
+            branches: Some(branches),
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+        });
+        self.sync_popup(cx);
+        cx.notify();
+    }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_generation += 1;
         self.popup = None;
@@ -447,6 +495,7 @@ impl Foundation {
             tabs: None,
             symbols: None,
             typescript: None,
+            branches: None,
             files: Some(FileSession {
                 recent: false,
                 root: root.clone(),
@@ -528,11 +577,16 @@ impl Foundation {
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
         self.sync_symbol_query(cx);
+        self.request_branch_catalog(cx);
+        let sync = self.vcs_sync_operation();
         let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) else {
             return;
         };
         let query = input.text();
-        if let Some(files) = &mut popup.files {
+        if let Some(branches) = &mut popup.branches {
+            branches.set_sync(&mut popup.state, sync);
+            branches.filter(&mut popup.state, &query);
+        } else if let Some(files) = &mut popup.files {
             if files.requested_query.as_ref() != Some(&query)
                 && let Some(index) = files.index.clone()
             {
@@ -685,7 +739,9 @@ impl Foundation {
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
                 let popup = self.popup.as_ref().unwrap();
-                if let Some(symbols) = &popup.symbols {
+                if popup.branches.is_some() {
+                    self.accept_branch_row(index, window, cx);
+                } else if let Some(symbols) = &popup.symbols {
                     if symbols.kind != crate::state::symbols::SymbolList::Targets {
                         self.accept_symbol(index, window, cx);
                         return;
@@ -878,7 +934,10 @@ impl Foundation {
         let c = &a.theme.color;
         let input_only = popup.state.mode == Mode::InputOnly;
         let list_only = popup.state.mode == Mode::ListOnly;
-        let width = if input_only {
+        let size = window.viewport_size();
+        let width = if popup.branches.is_some() {
+            s.metric.vcs_popup_width.min(size.width.into())
+        } else if input_only {
             s.metric.go_to_line_width
         } else if list_only && popup.typescript.is_none() {
             s.metric.switcher_width
@@ -887,15 +946,24 @@ impl Foundation {
         };
         let count = popup.state.filtered.len();
         let rows = count.max(1).min(s.metric.picker_max_rows as usize);
-        let size = window.viewport_size();
+        let anchor = self.vcs.bounds.get();
+        let (left, top) = if popup.branches.is_some() && anchor.width > 0. {
+            (
+                length(anchor.x.min(f32::from(size.width) - width)),
+                length(anchor.y + anchor.height),
+            )
+        } else {
+            (
+                (size.width - length(width)) / 2.,
+                length((f32::from(size.height) * s.metric.picker_top_fraction).round()),
+            )
+        };
         let panel = div()
             .id("picker-panel")
             .debug_selector(|| "picker-panel".into())
             .absolute()
-            .left((size.width - length(width)) / 2.)
-            .top(length(
-                (f32::from(size.height) * s.metric.picker_top_fraction).round(),
-            ))
+            .left(left)
+            .top(top)
             .w(length(width))
             .rounded(length(s.radius.md))
             .bg(color(c.surface_raised))
@@ -1054,26 +1122,39 @@ impl Foundation {
                                             .flex()
                                             .items_center()
                                             .text_color(color(c.text_muted))
-                                            .child(state_text(if input_only {
-                                                self.line_target().map_or_else(
-                                                    || {
-                                                        "Type a line number, or line:column"
+                                            .child(state_text(
+                                                if let Some(branches) = &popup.branches {
+                                                    if input_only {
+                                                        branches
+                                                            .name_message(popup.state.query())
+                                                            .unwrap_or(
+                                                                "Press Enter to create the branch",
+                                                            )
                                                             .to_owned()
-                                                    },
-                                                    |target| {
-                                                        format!(
-                                                            "Go to line {}, column {}",
-                                                            target.line, target.column
-                                                        )
-                                                    },
-                                                )
-                                            } else if let Some(symbols) = &popup.symbols {
-                                                symbols.state_row().to_owned()
-                                            } else if popup.files.is_some() {
-                                                "No matching files".to_owned()
-                                            } else {
-                                                "No matching commands".to_owned()
-                                            })),
+                                                    } else {
+                                                        "No matching branches".to_owned()
+                                                    }
+                                                } else if input_only {
+                                                    self.line_target().map_or_else(
+                                                        || {
+                                                            "Type a line number, or line:column"
+                                                                .to_owned()
+                                                        },
+                                                        |target| {
+                                                            format!(
+                                                                "Go to line {}, column {}",
+                                                                target.line, target.column
+                                                            )
+                                                        },
+                                                    )
+                                                } else if let Some(symbols) = &popup.symbols {
+                                                    symbols.state_row().to_owned()
+                                                } else if popup.files.is_some() {
+                                                    "No matching files".to_owned()
+                                                } else {
+                                                    "No matching commands".to_owned()
+                                                },
+                                            )),
                                     )
                                 },
                             ),

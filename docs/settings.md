@@ -336,6 +336,27 @@ expanded when recent projects are available.
 | `SaveConfiguration` | Save Configuration | `Unbound` | Built |
 | `OpenInBrowser` | Open in Browser | `Unbound` | Built |
 | `Services` | Services | `cmd-8` | Built |
+| `ShowChangeAtCaret` | Show Change at Caret | `Unbound` | Built |
+| `RollbackHunk` | Rollback Hunk | `Unbound` | Built |
+| `StageHunk` | Stage Hunk | `Unbound` | Built |
+| `ShowDiff` | Show Diff | `Unbound` | Built |
+| `ToggleDiffLayout` | Toggle Diff Layout | `Unbound` | Built |
+| `NextChange` | Next Change | `f7` | Built |
+| `PreviousChange` | Previous Change | `shift-f7` | Built |
+| `ResolveConflicts` | Resolve Conflicts… | `Unbound` | Built |
+| `AcceptLeft` | Accept Left | `Unbound` | Built |
+| `AcceptRight` | Accept Right | `Unbound` | Built |
+| `AcceptBoth` | Accept Both | `Unbound` | Built |
+| `MarkResolved` | Mark Resolved | `Unbound` | Built |
+| `Branches` | Branches… | `Unbound` | Built |
+| `NewBranch` | New Branch… | `Unbound` | Built |
+| `UpdateProject` | Update Project | `Unbound` | Built |
+| `Push` | Push | `Unbound` | Built |
+| `Fetch` | Fetch | `Unbound` | Built |
+| `CancelGitOperation` | Cancel Git Operation | `Unbound` | Built |
+| `CloneRepository` | Clone Repository… | `Unbound` | Built |
+| `Commit` | Commit | `cmd-k` | Built |
+| `StageSelection` | Stage Selection | `alt-cmd-a` | Built |
 
 <!-- /actions -->
 

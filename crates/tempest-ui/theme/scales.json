@@ -225,6 +225,20 @@
     "run-dialog.list.width": 212,
     "toolbar.selector.max-width": 240,
     "services.list.width": 336,
-    "toolbar.selector.min-width": 56
+    "toolbar.selector.min-width": 56,
+    "gutter.change-lane": 6,
+    "gutter.change-bar": 3,
+    "hunk-popup.max-rows": 12,
+    "diff.header.height": 28,
+    "diff.number-pad-x": 8,
+    "merge.connector.width": 28,
+    "vcs.popup.width": 360,
+    "clone-dialog.width": 520,
+    "clone-dialog.label.width": 88,
+    "form.field.height": 28,
+    "commit.list.width": 320,
+    "commit.message.min-height": 72,
+    "commit.checkbox.size": 14,
+    "commit.preview.min-width": 360
   }
 }

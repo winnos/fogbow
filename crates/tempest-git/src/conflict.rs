@@ -1,6 +1,13 @@
-use std::{env, ffi::OsString, fs, io, path::Path};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
 
+use tempest_history::HistoryStore;
 use tempest_process::ProcessError;
+use tempest_project::atomic;
 
 use crate::{ConflictKind, Entry, GitError, Repository, invoke::Mode};
 
@@ -24,6 +31,13 @@ pub enum ThreeWay {
         ours: Option<Vec<u8>>,
         theirs: Option<Vec<u8>>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictSides {
+    pub base: Option<Vec<u8>>,
+    pub ours: Option<Vec<u8>>,
+    pub theirs: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +136,15 @@ pub fn parse_conflict_markers(bytes: &[u8], marker_size: usize) -> Vec<Region> {
 impl Repository {
     /// Parse the remaining conflict blocks in a worktree-relative or absolute file.
     pub fn conflict_regions(&self, path: &Path) -> Result<Vec<Region>, GitError> {
+        let file = self.worktree.join(path).canonicalize().map_err(io_error)?;
+        if !file.starts_with(&self.worktree) {
+            return Err(GitError::OutsideProject);
+        }
+        let bytes = fs::read(file).map_err(io_error)?;
+        self.working_regions(path, &bytes)
+    }
+
+    fn working_regions(&self, path: &Path, bytes: &[u8]) -> Result<Vec<Region>, GitError> {
         let attrs = self.git.invoke(
             &[
                 "check-attr".into(),
@@ -155,40 +178,158 @@ impl Repository {
                 ));
             }
         };
-        let file = self.worktree.join(path).canonicalize().map_err(io_error)?;
-        if !file.starts_with(&self.worktree) {
-            return Err(GitError::OutsideProject);
-        }
-        let bytes = fs::read(file).map_err(io_error)?;
-        Ok(parse_conflict_markers(&bytes, marker_size))
+        Ok(parse_conflict_markers(bytes, marker_size))
     }
 
     /// Build a three-way view from the base, ours and theirs blobs in a conflicted status entry.
     /// For paths without a three-way text merge, return the available whole-file sides.
     pub fn conflict_three_way(&self, entry: &Entry) -> Result<ThreeWay, GitError> {
-        let Entry::Conflicted { kind, stages, .. } = entry else {
+        if !matches!(entry, Entry::Conflicted { .. }) {
             return Err(GitError::Failed {
                 code: None,
                 stderr: "Expected a conflicted status entry".into(),
             });
-        };
+        }
+        self.three_way(entry, None)
+    }
 
+    /// Read the exact working bytes and seed the view from them if they differ
+    /// from Git's staged three-way preview.
+    pub fn conflict_worktree_preview(
+        &self,
+        entry: &Entry,
+    ) -> Result<(ThreeWay, Vec<u8>), GitError> {
+        let (path, _) = conflict_entry(entry)?;
+        let file = self.conflict_file(path)?;
+        let bytes = fs::read(file).map_err(io_error)?;
+        let view = self.three_way(entry, Some(&bytes))?;
+        Ok((view, bytes))
+    }
+
+    fn three_way(&self, entry: &Entry, worktree: Option<&[u8]>) -> Result<ThreeWay, GitError> {
+        let (path, _) = conflict_entry(entry)?;
+        let ConflictSides { base, ours, theirs } = self.conflict_sides(entry)?;
+        if matches!(
+            entry,
+            Entry::Conflicted {
+                kind: ConflictKind::BothModified,
+                ..
+            }
+        ) && let (Some(base), Some(ours), Some(theirs)) = (&base, &ours, &theirs)
+            && [base, ours, theirs].iter().all(|bytes| !bytes.contains(&0))
+        {
+            let merged = self.merge_stage_blobs(ours, base, theirs)?;
+            let regions = match worktree {
+                Some(bytes) if bytes != merged => self.working_regions(path, bytes)?,
+                _ => parse_conflict_markers(&merged, DEFAULT_MARKER_SIZE),
+            };
+            return Ok(ThreeWay::Regions(regions));
+        }
+        Ok(ThreeWay::Sides { base, ours, theirs })
+    }
+
+    /// Read the optional blobs at index stages 1 (base), 2 (ours) and 3 (theirs).
+    pub fn conflict_sides(&self, entry: &Entry) -> Result<ConflictSides, GitError> {
+        let (_, stages) = conflict_entry(entry)?;
         let read = |oid: &Option<String>| {
             oid.as_deref()
                 .map(|oid| self.read_stage_blob(oid))
                 .transpose()
         };
         let [base, ours, theirs] = stages;
-        let (base, ours, theirs) = (read(base)?, read(ours)?, read(theirs)?);
-        if *kind == ConflictKind::BothModified
-            && let (Some(base), Some(ours), Some(theirs)) = (&base, &ours, &theirs)
-            && [base, ours, theirs].iter().all(|bytes| !bytes.contains(&0))
-        {
-            return self
-                .merge_stage_blobs(ours, base, theirs)
-                .map(ThreeWay::Regions);
+        Ok(ConflictSides {
+            base: read(base)?,
+            ours: read(ours)?,
+            theirs: read(theirs)?,
+        })
+    }
+
+    /// Snapshot, replace and stage a regular file while its conflict stages and
+    /// working bytes still match the supplied preview.
+    pub fn resolve_conflict(
+        &self,
+        entry: &Entry,
+        history: &HistoryStore,
+        expected: &[u8],
+        result: &[u8],
+    ) -> Result<(), GitError> {
+        let (path, _) = conflict_entry(entry)?;
+        let file = self.conflict_file(path)?;
+        self.check_conflict(entry, &file, expected)?;
+        let lock = self.git_dir()?.join("index.lock");
+        if lock.exists() {
+            return Err(GitError::Locked { path: lock });
         }
-        Ok(ThreeWay::Sides { base, ours, theirs })
+        let recorded = history
+            .record(&file, expected)
+            .map_err(GitError::ConflictHistory)?;
+        if recorded.is_none() {
+            let revisions = history
+                .revisions(&file)
+                .map_err(GitError::ConflictHistory)?;
+            let latest = revisions.first().ok_or(GitError::ConflictNotSnapshotted)?;
+            if history
+                .content(&file, latest.id)
+                .map_err(GitError::ConflictHistory)?
+                != expected
+            {
+                return Err(GitError::ConflictNotSnapshotted);
+            }
+        }
+        self.check_conflict(entry, &file, expected)?;
+        atomic::write(&file, result).map_err(io_error)?;
+        if let Err(error) = self.stage(&[path]) {
+            if self
+                .conflict_file(path)
+                .is_ok_and(|current| current == file)
+                && fs::read(&file).is_ok_and(|current| current == result)
+                && let Err(restore_error) = atomic::write(&file, expected)
+            {
+                let (code, stderr) = match error {
+                    GitError::Failed { code, stderr } => (code, stderr),
+                    error => (None, error.to_string()),
+                };
+                return Err(GitError::Failed {
+                    code,
+                    stderr: format!(
+                        "{stderr}. Could not restore conflicted bytes: {restore_error}"
+                    ),
+                });
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn check_conflict(&self, entry: &Entry, file: &Path, expected: &[u8]) -> Result<(), GitError> {
+        let (path, stages) = conflict_entry(entry)?;
+        if !self.status_for(Some(file))?.entries.iter().any(|current| {
+            matches!(current, Entry::Conflicted { path: current_path, stages: current_stages, .. }
+                if current_path == path && current_stages == stages)
+        }) || self.conflict_file(path)? != file
+            || fs::read(file).map_err(io_error)? != expected
+        {
+            return Err(GitError::StalePatch);
+        }
+        Ok(())
+    }
+
+    fn conflict_file(&self, path: &Path) -> Result<PathBuf, GitError> {
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(GitError::OutsideProject);
+        }
+        let file = self.worktree.join(path);
+        let parent = file.parent().ok_or(GitError::OutsideProject)?;
+        if parent.canonicalize().map_err(io_error)? != parent
+            || !fs::symlink_metadata(&file).map_err(io_error)?.is_file()
+        {
+            return Err(GitError::OutsideProject);
+        }
+        Ok(file)
     }
 
     fn read_stage_blob(&self, oid: &str) -> Result<Vec<u8>, GitError> {
@@ -208,7 +349,7 @@ impl Repository {
         ours: &[u8],
         base: &[u8],
         theirs: &[u8],
-    ) -> Result<Vec<Region>, GitError> {
+    ) -> Result<Vec<u8>, GitError> {
         let temp_root = env::temp_dir().canonicalize().map_err(io_error)?;
         if temp_root.starts_with(&self.worktree) {
             return Err(io_error(io::Error::other(
@@ -228,12 +369,19 @@ impl Repository {
         let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
         match output.code {
             // merge-file caps its conflict count at 127. Error exits are separate.
-            Some(0..=127) => Ok(parse_conflict_markers(&output.stdout, DEFAULT_MARKER_SIZE)),
+            Some(0..=127) => Ok(output.stdout),
             code => Err(GitError::Failed {
                 code,
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             }),
         }
+    }
+}
+
+fn conflict_entry(entry: &Entry) -> Result<(&Path, &[Option<String>; 3]), GitError> {
+    match entry {
+        Entry::Conflicted { path, stages, .. } => Ok((path, stages)),
+        _ => Err(GitError::StalePatch),
     }
 }
 

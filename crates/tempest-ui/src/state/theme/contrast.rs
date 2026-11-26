@@ -485,6 +485,120 @@ impl Theme {
                 minimum,
             );
         }
+        for (foreground, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.modified", self.color.git_modified),
+            ("git.deleted", self.color.git_deleted),
+        ] {
+            for surface in ["surface.editor", "editor.current-line"] {
+                add(foreground, ink, surface, color(surface), 3.);
+            }
+        }
+        for (name, fill) in [
+            ("diff.added-background", self.color.diff_added_background),
+            (
+                "diff.removed-background",
+                self.color.diff_removed_background,
+            ),
+        ] {
+            add("text.primary", self.color.text_primary, name, fill, 4.5);
+            for background in ["surface.editor", "surface.overlay"] {
+                add(name, fill, background, color(background), 1.05);
+            }
+        }
+        add(
+            "diff.filler-background",
+            self.color.diff_filler_background,
+            "surface.editor",
+            self.color.surface_editor,
+            1.05,
+        );
+        for (background, fill) in [
+            ("diff.added-background", self.color.diff_added_background),
+            (
+                "diff.removed-background",
+                self.color.diff_removed_background,
+            ),
+        ] {
+            add(
+                "editor.line-number-active",
+                self.color.editor_line_number_active,
+                background,
+                fill,
+                4.5,
+            );
+        }
+        for (name, fill) in [
+            (
+                "merge.conflict-background",
+                self.color.merge_conflict_background,
+            ),
+            (
+                "merge.resolved-background",
+                self.color.merge_resolved_background,
+            ),
+        ] {
+            add("text.primary", self.color.text_primary, name, fill, 4.5);
+            add(
+                "editor.line-number-active",
+                self.color.editor_line_number_active,
+                name,
+                fill,
+                4.5,
+            );
+            add(
+                name,
+                fill,
+                "surface.editor",
+                self.color.surface_editor,
+                1.05,
+            );
+        }
+        for (name, fill) in [
+            ("fill.selected", self.color.fill_selected),
+            ("fill.hover", self.color.fill_hover),
+        ] {
+            add("text.primary", self.color.text_primary, name, fill, 4.5);
+            add("diag.error", self.color.diag_error, name, fill, 3.);
+        }
+        add(
+            "diag.error",
+            self.color.diag_error,
+            "merge.conflict-background",
+            self.color.merge_conflict_background,
+            3.,
+        );
+        for (name, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.modified", self.color.git_modified),
+            ("git.deleted", self.color.git_deleted),
+        ] {
+            add(name, ink, "fill.selected", self.color.fill_selected, 3.);
+        }
+        add(
+            "focus.ring",
+            self.color.focus_ring,
+            "fill.selected",
+            self.color.fill_selected,
+            3.,
+        );
+        add(
+            "diag.error",
+            self.color.diag_error,
+            "surface.overlay",
+            self.color.surface_overlay,
+            4.5,
+        );
+        for (name, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.modified", self.color.git_modified),
+            ("git.deleted", self.color.git_deleted),
+            ("diag.error", self.color.diag_error),
+            ("text.muted", self.color.text_muted),
+        ] {
+            add(name, ink, "surface.chrome", self.color.surface_chrome, 3.);
+            add(name, ink, "fill.selected", self.color.fill_selected, 3.);
+        }
         pairs
     }
 }

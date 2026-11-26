@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -153,38 +153,59 @@ impl Git {
     }
 
     fn spec(&self, args: &[OsString], mode: Mode, extra: &[(&str, &OsStr)]) -> Spec {
-        let mut env: Vec<_> = FIXED_ENV
-            .iter()
-            .map(|&(name, value)| (OsString::from(name), OsString::from(value)))
-            .collect();
-        env.push(("PATH".into(), self.path_env.clone()));
-        if matches!(mode, Mode::Read) {
-            env.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
-        }
-        #[cfg(test)]
-        env.extend(self.extra_env.iter().cloned());
-        env.extend(
-            extra
-                .iter()
-                .map(|&(name, value)| (name.into(), value.into())),
-        );
+        spec(
+            &self.program,
+            &self.cwd,
+            &self.path_env,
+            args,
+            mode,
+            extra,
+            #[cfg(test)]
+            &self.extra_env,
+        )
+    }
+}
 
-        let env_remove = env::vars_os()
-            .map(|(name, _)| name)
-            .filter(|name| scrubbed(name) && !env.iter().any(|(set, _)| set == name))
-            .collect();
-        Spec {
-            program: self.program.clone(),
-            args: FIXED_ARGS
-                .iter()
-                .copied()
-                .map(OsString::from)
-                .chain(args.iter().cloned())
-                .collect(),
-            cwd: self.cwd.clone(),
-            env,
-            env_remove,
-        }
+pub(crate) fn spec(
+    program: &Path,
+    cwd: &Path,
+    path_env: &OsStr,
+    args: &[OsString],
+    mode: Mode,
+    extra: &[(&str, &OsStr)],
+    #[cfg(test)] test_env: &[(OsString, OsString)],
+) -> Spec {
+    let mut env: Vec<_> = FIXED_ENV
+        .iter()
+        .map(|&(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+    env.push(("PATH".into(), path_env.to_owned()));
+    if matches!(mode, Mode::Read) {
+        env.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
+    }
+    #[cfg(test)]
+    env.extend(test_env.iter().cloned());
+    env.extend(
+        extra
+            .iter()
+            .map(|&(name, value)| (name.into(), value.into())),
+    );
+
+    let env_remove = env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| scrubbed(name) && !env.iter().any(|(set, _)| set == name))
+        .collect();
+    Spec {
+        program: program.to_owned(),
+        args: FIXED_ARGS
+            .iter()
+            .copied()
+            .map(OsString::from)
+            .chain(args.iter().cloned())
+            .collect(),
+        cwd: cwd.to_owned(),
+        env,
+        env_remove,
     }
 }
 

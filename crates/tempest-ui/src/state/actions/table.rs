@@ -147,6 +147,27 @@ macro_rules! action_table {
             SaveConfiguration, "SaveConfiguration", "Save Configuration", None, None, 4, Some(temporary_selected), true;
             OpenInBrowser, "OpenInBrowser", "Open in Browser", None, None, 4, Some(run_url), true;
             Services, "Services", "Services", None, key("8", CMD), 4, Some(always), true;
+            ShowChangeAtCaret, "ShowChangeAtCaret", "Show Change at Caret", None, None, 4, Some(git_change_at_caret), true;
+            RollbackHunk, "RollbackHunk", "Rollback Hunk", None, None, 4, Some(git_change_at_caret), true;
+            StageHunk, "StageHunk", "Stage Hunk", None, None, 4, Some(git_change_at_caret), true;
+            ShowDiff, "ShowDiff", "Show Diff", None, None, 4, Some(git_file), true;
+            ToggleDiffLayout, "ToggleDiffLayout", "Toggle Diff Layout", None, None, 4, Some(git_diff_view), true;
+            NextChange, "NextChange", "Next Change", None, key("f7", 0), 4, Some(git_view), true;
+            PreviousChange, "PreviousChange", "Previous Change", None, key("f7", SHIFT), 4, Some(git_view), true;
+            ResolveConflicts, "ResolveConflicts", "Resolve Conflicts…", None, None, 4, Some(git_conflicts), true;
+            AcceptLeft, "AcceptLeft", "Accept Left", None, None, 4, Some(git_merge_chunk), true;
+            AcceptRight, "AcceptRight", "Accept Right", None, None, 4, Some(git_merge_chunk), true;
+            AcceptBoth, "AcceptBoth", "Accept Both", None, None, 4, Some(git_merge_both), true;
+            MarkResolved, "MarkResolved", "Mark Resolved", None, None, 4, Some(git_merge_view), true;
+            Branches, "Branches", "Branches…", None, None, 4, Some(git_repo), true;
+            NewBranch, "NewBranch", "New Branch…", None, None, 4, Some(git_repo), true;
+            UpdateProject, "UpdateProject", "Update Project", None, None, 4, Some(git_idle), true;
+            Push, "Push", "Push", None, None, 4, Some(git_idle), true;
+            Fetch, "Fetch", "Fetch", None, None, 4, Some(git_idle), true;
+            CancelGitOperation, "CancelGitOperation", "Cancel Git Operation", None, None, 4, Some(git_busy), true;
+            CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
+            Commit, "Commit", "Commit", None, key("k", CMD), 4, Some(git_repo), true;
+            StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
         }
     };
 }

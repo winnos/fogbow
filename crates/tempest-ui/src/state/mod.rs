@@ -82,3 +82,16 @@ pub mod run_configs;
 pub mod run_dialog;
 pub(crate) mod services;
 pub(crate) mod url_scan;
+
+pub mod git;
+pub mod git_markers;
+
+pub mod diff_view;
+pub mod git_view;
+pub mod merge;
+
+pub mod vcs;
+
+pub mod clone_dialog;
+
+pub mod commit;

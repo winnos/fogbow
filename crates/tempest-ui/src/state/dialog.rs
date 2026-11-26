@@ -10,6 +10,15 @@ pub enum Choice {
     Reload,
     Overwrite,
     SaveAll,
+    TrustRepository,
+    DontTrustRepository,
+    Rollback,
+    MarkResolved,
+    DeleteBranch,
+    ForceDeleteBranch,
+    UpdateProject,
+    ResolveConflicts,
+    OpenCloned,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -45,7 +54,7 @@ impl Dialog {
             glyph: "icons/shield-check.svg",
             title: "Trust this folder?".into(),
             path: Some(path),
-            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
+            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself. Trusting it also lets Git run this repository's hooks and configuration when you use Git features.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
             buttons: vec![
                 Button { choice: Choice::DontTrust, title: "Don't Trust", primary: false },
                 Button { choice: Choice::Trust, title: "Trust", primary: true },
@@ -54,10 +63,63 @@ impl Dialog {
             document: None,
         }
     }
+    pub fn trust_repository(path: String) -> Self {
+        Self {
+            kind: Kind::Standard,
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/shield-check.svg",
+            title: "Trust this repository?".into(),
+            body: format!(
+                "This repository contains the folder you opened. Trusting it lets Git run its hooks and use its configuration. This also trusts {path} as a project folder."
+            ),
+            path: Some(path),
+            buttons: vec![
+                Button {
+                    choice: Choice::DontTrustRepository,
+                    title: "Don't Trust",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::TrustRepository,
+                    title: "Trust",
+                    primary: true,
+                },
+            ],
+            focused: 0,
+            document: None,
+        }
+    }
+    pub fn is_repository_trust(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::DontTrustRepository)
+    }
     pub fn is_trust(&self) -> bool {
         self.buttons
             .first()
             .is_some_and(|b| b.choice == Choice::DontTrust)
+    }
+    pub fn is_branch_delete(&self) -> bool {
+        self.buttons.iter().any(|button| {
+            matches!(
+                button.choice,
+                Choice::DeleteBranch | Choice::ForceDeleteBranch
+            )
+        })
+    }
+    fn has_sync_action(&self) -> bool {
+        self.buttons.iter().any(|button| {
+            matches!(
+                button.choice,
+                Choice::UpdateProject | Choice::ResolveConflicts
+            )
+        })
+    }
+    fn is_mark_resolved(&self) -> bool {
+        self.buttons
+            .iter()
+            .any(|button| button.choice == Choice::MarkResolved)
     }
     pub fn notice(title: String, body: String) -> Self {
         Self {
@@ -187,7 +249,9 @@ impl Dialog {
         match key {
             "escape" => Some(if self.is_trust() {
                 Choice::DontTrust
-            } else if self.document.is_some() || self.is_unsaved() {
+            } else if self.is_repository_trust() {
+                Choice::DontTrustRepository
+            } else if self.document.is_some() || self.is_unsaved() || self.is_branch_delete() {
                 Choice::Cancel
             } else {
                 Choice::Ok
@@ -196,7 +260,13 @@ impl Dialog {
                 Choice::SaveAll
             } else if self.is_conflict() {
                 Choice::Overwrite
-            } else if self.is_trust() {
+            } else if self.is_trust()
+                || self.is_repository_trust()
+                || self.is_branch_delete()
+                || self.has_sync_action()
+                || self.is_clone_result()
+                || self.is_mark_resolved()
+            {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
                 Choice::Save
@@ -206,7 +276,8 @@ impl Dialog {
             "space" => Some(self.buttons[self.focused].choice),
             "d" if command
                 && (self.document.is_some() || self.is_unsaved())
-                && !self.is_conflict() =>
+                && !self.is_conflict()
+                && !self.is_mark_resolved() =>
             {
                 Some(Choice::DontSave)
             }
@@ -219,6 +290,35 @@ impl Dialog {
             }
             _ => None,
         }
+    }
+
+    pub fn open_cloned(path: &std::path::Path) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let mut dialog = Self::notice(format!("Open {name} now?"), String::new());
+        dialog.path = Some(path.display().to_string());
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Not Now",
+                primary: false,
+            },
+            Button {
+                choice: Choice::OpenCloned,
+                title: "Open",
+                primary: true,
+            },
+        ];
+        dialog.focused = 1;
+        dialog
+    }
+
+    pub fn is_clone_result(&self) -> bool {
+        self.buttons
+            .last()
+            .is_some_and(|button| button.choice == Choice::OpenCloned)
     }
 }
 #[cfg(test)]
@@ -254,6 +354,31 @@ mod tests {
         dialog.busy = true;
         assert_eq!(dialog.key("enter", false, false), None);
         assert_eq!(dialog.key("escape", false, false), None);
+    }
+    #[test]
+    fn mark_resolved_prompt_keys_never_discard() {
+        let mut dialog = Dialog::notice("Mark resolved?".into(), String::new());
+        dialog.document = Some(7);
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Cancel",
+                primary: false,
+            },
+            Button {
+                choice: Choice::MarkResolved,
+                title: "Mark Resolved",
+                primary: true,
+            },
+        ];
+        assert_eq!(dialog.key("d", true, false), None);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Cancel));
+        dialog.key("tab", false, false);
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::MarkResolved)
+        );
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
     }
     #[test]
     fn trust_dialog_initial_focus_is_dont_trust() {
@@ -296,5 +421,39 @@ mod tests {
         assert_eq!(dialog.key("space", false, false), Some(Choice::DontSave));
         dialog.busy = true;
         assert_eq!(dialog.key("escape", false, false), None);
+    }
+
+    #[test]
+    fn the_trust_body_mentions_git_hooks() {
+        let dialog = Dialog::trust("/project".into());
+        assert!(dialog.body.split("\n\n").next().unwrap().contains(
+            "Trusting it also lets Git run this repository's hooks and configuration when you use Git features."
+        ));
+    }
+
+    #[test]
+    fn the_repository_prompt_is_not_the_folder_trust_dialog() {
+        let mut dialog = Dialog::trust_repository("/repo".into());
+        assert!(dialog.is_repository_trust());
+        assert!(!dialog.is_trust());
+        assert_eq!(dialog.path.as_deref(), Some("/repo"));
+        assert!(
+            dialog
+                .body
+                .contains("This also trusts /repo as a project folder")
+        );
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::DontTrustRepository)
+        );
+        dialog.key("tab", false, false);
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::TrustRepository)
+        );
+        assert_eq!(
+            dialog.key("escape", false, false),
+            Some(Choice::DontTrustRepository)
+        );
     }
 }

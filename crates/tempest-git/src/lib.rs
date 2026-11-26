@@ -1,6 +1,7 @@
 //! Git repository services for Tempest.
 
 mod blame;
+mod blob;
 mod branch;
 mod cherry_pick;
 mod commit;
@@ -23,6 +24,13 @@ mod stage;
 mod stash;
 mod status;
 mod sync;
+mod watch;
+
+mod clone;
+
+#[doc(hidden)]
+#[path = "../tests/support/ui_fixture.rs"]
+pub mod fixture;
 
 #[cfg(test)]
 extern crate self as tempest_git;
@@ -43,8 +51,9 @@ fn lock_hook_fixture() -> std::sync::MutexGuard<'static, ()> {
 use std::{fmt, path::PathBuf};
 
 pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
-pub use branch::Branch;
-pub use conflict::{Region, ThreeWay, parse_conflict_markers};
+pub use blob::Revision;
+pub use branch::{Branch, DeleteOutcome, RemoteBranch};
+pub use conflict::{ConflictSides, Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
@@ -68,6 +77,9 @@ pub use sync::{
     SyncError, Tags, UpdateOutcome, Upstream,
 };
 use tempest_process::ProcessError;
+pub use watch::{GitChange, GitWatcher};
+
+pub use clone::{clone, clone_url_has_password};
 
 #[derive(Debug)]
 pub enum GitError {
@@ -96,6 +108,8 @@ pub enum GitError {
         stderr: String,
     },
     StalePatch,
+    ConflictHistory(tempest_history::HistoryError),
+    ConflictNotSnapshotted,
     StaleStash {
         restored: bool,
         dropped: Option<String>,
@@ -138,6 +152,10 @@ impl fmt::Display for GitError {
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),
+            Self::ConflictHistory(error) => write!(f, "Could not snapshot the conflict: {error}"),
+            Self::ConflictNotSnapshotted => {
+                f.write_str("Could not snapshot the conflict in Local History")
+            }
             Self::StaleStash { restored, dropped } => {
                 f.write_str("The stash stack changed before the entry could be dropped")?;
                 if let Some(oid) = dropped {
@@ -160,6 +178,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Process(error) => Some(error),
+            Self::ConflictHistory(error) => Some(error),
             Self::InvalidRebasePlan(error) => Some(error.as_ref()),
             _ => None,
         }

@@ -989,9 +989,218 @@ mod snippet_measurement_tests {
 }
 
 #[derive(Debug, Default, Serialize)]
+pub struct GitReadings {
+    pub complete: bool,
+    pub initial_marker_count: usize,
+    pub final_marker_count: usize,
+    pub keystroke_ms: Vec<f64>,
+    pub recompute_ms: Vec<f64>,
+    pub diff_open_ms: Option<f64>,
+    pub diff_hunk_count: usize,
+    pub diff_split_rows: usize,
+    pub diff_unified_rows: usize,
+    pub diff_split_scroll_ms: Vec<f64>,
+    pub diff_unified_scroll_ms: Vec<f64>,
+    pub merge_chunk_count: usize,
+    pub merge_scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    merge_painted: Option<MergePaint>,
+    #[serde(skip)]
+    merge_scrolled: Option<f32>,
+    #[serde(skip)]
+    diff_requested: Option<f64>,
+    #[serde(skip)]
+    diff_painted: Option<DiffPaint>,
+    #[serde(skip)]
+    diff_scrolled: Option<(super::git_view::DiffMode, f32)>,
+    #[serde(skip)]
+    pub(crate) sample_start: Option<usize>,
+}
+
+#[derive(Debug)]
+struct DiffPaint {
+    mode: super::git_view::DiffMode,
+    y: f32,
+    rows: usize,
+    hunks: usize,
+    at: f64,
+}
+
+#[derive(Debug)]
+struct MergePaint {
+    y: f32,
+    chunks: usize,
+    at: f64,
+}
+
+impl Measurement {
+    pub(crate) fn git_merge_painted(&mut self, y: f32, chunks: usize, at: f64) {
+        if let Some(git) = &mut self.git {
+            git.merge_painted = Some(MergePaint { y, chunks, at });
+        }
+    }
+
+    pub fn git_merge_scroll_samples(&self) -> usize {
+        self.git.as_ref().map_or(0, |git| git.merge_scroll_ms.len())
+    }
+
+    fn git_merge_submitted(&mut self, started: f64, submitted: f64) {
+        let Some(git) = &mut self.git else { return };
+        let Some(frame) = git.merge_painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            git.merge_painted = Some(frame);
+            return;
+        }
+        if frame.at < started {
+            return;
+        }
+        git.merge_chunk_count = frame.chunks;
+        if git.merge_scrolled.is_some_and(|y| y != frame.y) {
+            git.merge_scroll_ms.push(submitted - started);
+        }
+        git.merge_scrolled = Some(frame.y);
+    }
+
+    pub(crate) fn git_diff_requested(&mut self, at: f64) {
+        if let Some(git) = &mut self.git {
+            git.diff_requested = Some(at);
+        }
+    }
+
+    pub(crate) fn git_diff_painted(
+        &mut self,
+        mode: super::git_view::DiffMode,
+        y: f32,
+        rows: usize,
+        hunks: usize,
+        at: f64,
+    ) {
+        if let Some(git) = &mut self.git {
+            git.diff_painted = Some(DiffPaint {
+                mode,
+                y,
+                rows,
+                hunks,
+                at,
+            });
+        }
+    }
+
+    pub fn git_diff_scroll_samples(&self, mode: super::git_view::DiffMode) -> usize {
+        use super::git_view::DiffMode;
+        self.git.as_ref().map_or(0, |git| match mode {
+            DiffMode::SideBySide => git.diff_split_scroll_ms.len(),
+            DiffMode::Unified => git.diff_unified_scroll_ms.len(),
+        })
+    }
+
+    fn git_diff_submitted(&mut self, started: f64, submitted: f64) {
+        use super::git_view::DiffMode;
+        let Some(git) = &mut self.git else { return };
+        let Some(frame) = git.diff_painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            git.diff_painted = Some(frame);
+            return;
+        }
+        if frame.at < started {
+            return;
+        }
+        let Some(requested) = git.diff_requested else {
+            return;
+        };
+        git.diff_open_ms.get_or_insert(submitted - requested);
+        git.diff_hunk_count = frame.hunks;
+        let samples = match frame.mode {
+            DiffMode::SideBySide => {
+                git.diff_split_rows = frame.rows;
+                &mut git.diff_split_scroll_ms
+            }
+            DiffMode::Unified => {
+                git.diff_unified_rows = frame.rows;
+                &mut git.diff_unified_scroll_ms
+            }
+        };
+        if git
+            .diff_scrolled
+            .is_some_and(|(mode, y)| mode == frame.mode && y != frame.y)
+        {
+            samples.push(submitted - started);
+        }
+        git.diff_scrolled = Some((frame.mode, frame.y));
+    }
+
+    pub(crate) fn git_recomputed(&mut self, ms: f64) {
+        if let Some(git) = self.git.as_mut().filter(|git| git.sample_start.is_some()) {
+            git.recompute_ms.push(ms);
+        }
+    }
+
+    pub fn git_keystrokes(&self) -> usize {
+        self.git
+            .as_ref()
+            .and_then(|git| git.sample_start)
+            .map_or(0, |start| self.keystroke_samples.len() - start)
+    }
+}
+
+#[test]
+fn diff_perf_samples_require_submitted_scroll_frames_in_the_same_layout() {
+    use super::git_view::DiffMode::{SideBySide, Unified};
+    let mut measurement = Measurement {
+        git: Some(GitReadings::default()),
+        ..Default::default()
+    };
+    measurement.git_diff_requested(3.);
+    measurement.git_diff_painted(SideBySide, 0., 50_000, 1_000, 12.);
+    measurement.submitted(10., 11., None, None);
+    assert!(measurement.git.as_ref().unwrap().diff_open_ms.is_none());
+    measurement.submitted(11., 13., None, None);
+    assert_eq!(measurement.git.as_ref().unwrap().diff_open_ms, Some(10.));
+    measurement.git_diff_painted(SideBySide, 0., 50_000, 1_000, 14.);
+    measurement.submitted(13., 15., None, None);
+    assert_eq!(measurement.git_diff_scroll_samples(SideBySide), 0);
+    measurement.git_diff_painted(SideBySide, 400., 50_000, 1_000, 18.);
+    measurement.submitted(16., 19., None, None);
+    measurement.git_diff_painted(Unified, 420., 51_000, 1_000, 20.);
+    measurement.submitted(19., 21., None, None);
+    assert_eq!(measurement.git_diff_scroll_samples(Unified), 0);
+    measurement.git_diff_painted(Unified, 440., 51_000, 1_000, 22.);
+    measurement.submitted(21., 24., None, None);
+    let git = measurement.git.as_ref().unwrap();
+    assert_eq!(git.diff_split_scroll_ms, [3.]);
+    assert_eq!(git.diff_unified_scroll_ms, [3.]);
+}
+
+#[test]
+fn merge_perf_samples_require_a_submitted_frame_with_a_new_scroll_position() {
+    let mut measurement = Measurement {
+        git: Some(GitReadings::default()),
+        ..Default::default()
+    };
+    measurement.git_merge_painted(0., 250, 12.);
+    measurement.submitted(10., 11., None, None);
+    assert_eq!(measurement.git.as_ref().unwrap().merge_chunk_count, 0);
+    measurement.submitted(11., 13., None, None);
+    measurement.git_merge_painted(0., 250, 14.);
+    measurement.submitted(13., 15., None, None);
+    assert_eq!(measurement.git_merge_scroll_samples(), 0);
+    measurement.git_merge_painted(400., 250, 18.);
+    measurement.submitted(16., 19., None, None);
+    let git = measurement.git.as_ref().unwrap();
+    assert_eq!(git.merge_chunk_count, 250);
+    assert_eq!(git.merge_scroll_ms, [3.]);
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fold: Option<FoldReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitReadings>,
     #[serde(skip)]
     fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1553,6 +1762,8 @@ impl Measurement {
             self.hover_sweep_frames.push(submitted - draw_start);
             self.hover_sweep_last_draw = draw_start;
         }
+        self.git_diff_submitted(draw_start, submitted);
+        self.git_merge_submitted(draw_start, submitted);
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {

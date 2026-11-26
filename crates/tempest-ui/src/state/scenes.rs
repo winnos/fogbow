@@ -71,6 +71,7 @@ pub enum Step {
     RunSelectorMenu,
     RunDevServer,
     Services,
+    Git(GitScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -84,6 +85,28 @@ pub enum FoldScene {
     Telex,
     CaretPlaceholder,
     Zoom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitScene {
+    WorktreeTrust,
+    GutterMarkers,
+    HunkPopup,
+    DiffSideBySide,
+    DiffUnified,
+    MergeView,
+    MergeResolved,
+    BranchesPopup,
+    BranchActions,
+    BranchNew,
+    WidgetOff,
+    SyncProgress,
+    SyncError,
+    CloneDialog,
+    CloneProgress,
+    CloneInvalid,
+    CommitWindow,
+    CommitComposing,
+    CommitAmend,
 }
 
 #[derive(Debug)]
@@ -1031,6 +1054,126 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::Services],
     },
+    Scene {
+        name: "git-worktree-trust",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::WorktreeTrust)],
+    },
+    Scene {
+        name: "git-gutter-markers",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)],
+    },
+    Scene {
+        name: "git-hunk-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HunkPopup)],
+    },
+    Scene {
+        name: "perf-git",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "git-diff-side-by-side",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::DiffSideBySide)],
+    },
+    Scene {
+        name: "git-diff-unified",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::DiffUnified)],
+    },
+    Scene {
+        name: "git-merge-view",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::MergeView)],
+    },
+    Scene {
+        name: "git-merge-resolved",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::MergeResolved)],
+    },
+    Scene {
+        name: "git-branches-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchesPopup)],
+    },
+    Scene {
+        name: "git-branch-actions",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchActions)],
+    },
+    Scene {
+        name: "git-branch-new",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::BranchNew)],
+    },
+    Scene {
+        name: "git-widget-off",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::WidgetOff)],
+    },
+    Scene {
+        name: "git-sync-progress",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::SyncProgress)],
+    },
+    Scene {
+        name: "git-sync-error",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::SyncError)],
+    },
+    Scene {
+        name: "git-clone-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneDialog)],
+    },
+    Scene {
+        name: "git-clone-progress",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneProgress)],
+    },
+    Scene {
+        name: "git-clone-invalid",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CloneInvalid)],
+    },
+    Scene {
+        name: "git-commit-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitWindow)],
+    },
+    Scene {
+        name: "git-commit-composing",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitComposing)],
+    },
+    Scene {
+        name: "git-commit-amend",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::CommitAmend)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1135,6 +1278,98 @@ mod tests {
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);
+        }
+    }
+
+    #[test]
+    fn git_scenes_are_registered_with_steps() {
+        let scene = find("git-worktree-trust").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::Git(GitScene::WorktreeTrust)]
+        );
+        assert_eq!(
+            names().iter().filter(|&&name| name == scene.name).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn git_gutter_scene_is_registered() {
+        assert_eq!(
+            find("git-gutter-markers").unwrap().steps,
+            &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)]
+        );
+    }
+
+    #[test]
+    fn hunk_popup_scene_is_registered() {
+        assert_eq!(
+            find("git-hunk-popup").unwrap().steps,
+            &[Step::ShowShell, Step::Git(GitScene::HunkPopup)]
+        );
+    }
+
+    #[test]
+    fn perf_git_is_registered() {
+        assert_eq!(find("perf-git").unwrap().steps, &[Step::ShowShell]);
+    }
+    #[test]
+    fn diff_scenes_are_registered_with_their_layouts() {
+        for (name, mode) in [
+            ("git-diff-side-by-side", GitScene::DiffSideBySide),
+            ("git-diff-unified", GitScene::DiffUnified),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(mode)]
+            );
+        }
+    }
+
+    #[test]
+    fn merge_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-merge-view", GitScene::MergeView),
+            ("git-merge-resolved", GitScene::MergeResolved),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
+            );
+        }
+    }
+    #[test]
+    fn vcs_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-branches-popup", GitScene::BranchesPopup),
+            ("git-branch-actions", GitScene::BranchActions),
+            ("git-branch-new", GitScene::BranchNew),
+            ("git-widget-off", GitScene::WidgetOff),
+            ("git-sync-progress", GitScene::SyncProgress),
+            ("git-sync-error", GitScene::SyncError),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn clone_dialog_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-clone-dialog", GitScene::CloneDialog),
+            ("git-clone-progress", GitScene::CloneProgress),
+            ("git-clone-invalid", GitScene::CloneInvalid),
+            ("git-commit-window", GitScene::CommitWindow),
+            ("git-commit-composing", GitScene::CommitComposing),
+            ("git-commit-amend", GitScene::CommitAmend),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
+            );
         }
     }
 }

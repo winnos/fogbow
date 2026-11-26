@@ -311,7 +311,7 @@ impl EntityInputHandler for Foundation {
             return;
         }
         let now = self.input_now();
-        if self.text_target().is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
         let had_composition = self.input_composition().is_some();
@@ -405,7 +405,7 @@ impl EntityInputHandler for Foundation {
         if !self.accepts_text_input(window, cx) {
             return;
         }
-        if self.text_target().is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
         let Some(composition) = self.replacement(range, text, selected) else {
@@ -444,9 +444,23 @@ impl EntityInputHandler for Foundation {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         log(format_args!("character_index_for_point {point:?}"));
-        if self.text_target().is_some() {
+        if let Some(input) = self.text_target() {
             let bounds = self.input.line_bounds?;
             let (buffer, _) = self.input_snapshot()?;
+            if input.multiline {
+                let line = crate::theme_adapter::length(
+                    cx.global::<crate::theme_adapter::ThemeAdapter>()
+                        .scales
+                        .typography
+                        .ui_md
+                        .line,
+                );
+                let row = ((f32::from(point.y - bounds.origin.y) / f32::from(line)) as usize)
+                    .min(buffer.line_count() - 1);
+                let shaped = shape_field_row(&buffer, row, window, cx);
+                let byte = shaped.closest_index_for_x(point.x - bounds.origin.x);
+                return Some(buffer.byte_to_utf16_offset(buffer.line_to_byte(row) + byte));
+            }
             let shaped = self.shape_line_input(window, cx)?;
             let byte = shaped.closest_index_for_x(point.x - bounds.origin.x);
             Some(buffer.byte_to_utf16_offset(byte))
@@ -458,23 +472,14 @@ impl EntityInputHandler for Foundation {
 
 impl Foundation {
     fn shape_line_input(&self, window: &Window, cx: &gpui::App) -> Option<gpui::ShapedLine> {
-        use crate::theme_adapter::{ThemeAdapter, color, length};
+        use crate::theme_adapter::{ThemeAdapter, color};
         let input = self.text_target()?;
-        let text = input.text();
         let a = cx.global::<ThemeAdapter>();
-        let run = gpui::TextRun {
-            len: text.len(),
-            font: gpui::font(a.ui_family()),
-            color: color(a.theme.color.text_primary),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        Some(window.text_system().shape_line(
-            text.into(),
-            length(a.scales.typography.ui_md.size),
-            &[run],
-            None,
+        Some(shape_field_text(
+            input.text().into(),
+            color(a.theme.color.text_primary),
+            window,
+            cx,
         ))
     }
     fn target_range_bounds(
@@ -484,23 +489,70 @@ impl Foundation {
         window: &Window,
         cx: &gpui::App,
     ) -> Option<Bounds<Pixels>> {
-        if self.text_target().is_none() {
+        let Some(input) = self.text_target() else {
             return self.input_range_bounds(range, bounds, window, cx);
-        }
+        };
         use crate::theme_adapter::{ThemeAdapter, length};
         let (buffer, _) = self.input_snapshot()?;
-        let shaped = self.shape_line_input(window, cx)?;
-        let start = shaped.x_for_index(buffer.utf16_offset_to_byte(range.start));
-        let end = shaped.x_for_index(buffer.utf16_offset_to_byte(range.end));
+        let start_byte = buffer.utf16_offset_to_byte(range.start);
+        let end_byte = buffer.utf16_offset_to_byte(range.end);
+        let row = if input.multiline {
+            buffer.byte_to_line(start_byte)
+        } else {
+            0
+        };
+        let row_start = buffer.line_to_byte(row);
+        let shaped = if input.multiline {
+            shape_field_row(&buffer, row, window, cx)
+        } else {
+            self.shape_line_input(window, cx)?
+        };
+        let start = shaped.x_for_index(start_byte - row_start);
+        let end = shaped.x_for_index((end_byte - row_start).min(shaped.text.len()));
         let s = &cx.global::<ThemeAdapter>().scales;
+        let line = length(s.typography.ui_md.line);
         Some(Bounds::new(
-            bounds.origin + gpui::point(start, length(s.space.step_0)),
-            gpui::size(
-                (end - start).max(length(s.border.hairline)),
-                length(s.typography.ui_md.line),
-            ),
+            bounds.origin + gpui::point(start, line * row as f32),
+            gpui::size((end - start).max(length(s.border.hairline)), line),
         ))
     }
+}
+
+pub(crate) fn shape_field_row(
+    buffer: &Buffer,
+    row: usize,
+    window: &Window,
+    cx: &gpui::App,
+) -> gpui::ShapedLine {
+    let a = cx.global::<crate::theme_adapter::ThemeAdapter>();
+    let text = buffer.line(row).unwrap().to_string();
+    shape_field_text(
+        text.trim_end_matches('\n').into(),
+        crate::theme_adapter::color(a.theme.color.text_primary),
+        window,
+        cx,
+    )
+}
+
+pub(crate) fn shape_field_text(
+    text: gpui::SharedString,
+    ink: gpui::Hsla,
+    window: &Window,
+    cx: &gpui::App,
+) -> gpui::ShapedLine {
+    use crate::theme_adapter::{ThemeAdapter, length};
+    let a = cx.global::<ThemeAdapter>();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font(a.ui_family()),
+        color: ink,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, length(a.scales.typography.ui_md.size), &[run], None)
 }
 
 #[cfg(test)]

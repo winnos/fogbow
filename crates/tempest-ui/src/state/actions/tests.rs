@@ -373,6 +373,7 @@ fn enabled_rule_table() {
         EditConfigurations,
         RunConfigurations,
         Services,
+        CloneRepository,
     ]
     .into_iter()
     .collect();
@@ -408,6 +409,7 @@ fn enabled_rule_table() {
         EditConfigurations,
         RunConfigurations,
         Services,
+        CloneRepository,
     ]
     .into_iter()
     .collect();
@@ -682,6 +684,94 @@ fn enabled_rule_table() {
             },
             live.clone(),
         ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_change_at_caret: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    ShowChangeAtCaret,
+                    RollbackHunk,
+                    StageHunk,
+                    Branches,
+                    NewBranch,
+                    UpdateProject,
+                    Push,
+                    Fetch,
+                    Commit,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_file: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    ShowDiff,
+                    Branches,
+                    NewBranch,
+                    UpdateProject,
+                    Push,
+                    Fetch,
+                    Commit,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                git_view: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ToggleDiffLayout, NextChange, PreviousChange])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                git_conflicts: true,
+                git_merge_view: true,
+                git_merge_chunk: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    NextChange,
+                    PreviousChange,
+                    ResolveConflicts,
+                    AcceptLeft,
+                    AcceptRight,
+                    AcceptBoth,
+                    MarkResolved,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_busy: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([Branches, NewBranch, CancelGitOperation, Commit])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                commit_focus: true,
+                ..ready()
+            },
+            live.iter().copied().chain([StageSelection]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -706,6 +796,26 @@ fn enabled_rule_table() {
             RunSelected,
             SaveConfiguration,
             OpenInBrowser,
+            ShowChangeAtCaret,
+            RollbackHunk,
+            StageHunk,
+            ShowDiff,
+            ToggleDiffLayout,
+            NextChange,
+            PreviousChange,
+            ResolveConflicts,
+            AcceptLeft,
+            AcceptRight,
+            AcceptBoth,
+            MarkResolved,
+            Branches,
+            NewBranch,
+            UpdateProject,
+            Push,
+            Fetch,
+            CancelGitOperation,
+            Commit,
+            StageSelection,
         ]))
         .copied()
         .collect()
@@ -934,6 +1044,27 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SaveConfiguration,
         OpenInBrowser,
         Services,
+        ShowChangeAtCaret,
+        RollbackHunk,
+        StageHunk,
+        ShowDiff,
+        ToggleDiffLayout,
+        NextChange,
+        PreviousChange,
+        ResolveConflicts,
+        AcceptLeft,
+        AcceptRight,
+        AcceptBoth,
+        MarkResolved,
+        Branches,
+        NewBranch,
+        UpdateProject,
+        Push,
+        Fetch,
+        CancelGitOperation,
+        CloneRepository,
+        Commit,
+        StageSelection,
     ]
     .into_iter()
     .collect();

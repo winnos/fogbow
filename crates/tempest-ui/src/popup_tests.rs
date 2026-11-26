@@ -115,7 +115,10 @@ fn palette_opens_filters_and_runs_toggle_project(cx: &mut TestAppContext) {
     let before = v.debug_bounds("project-region");
     palette(&mut v);
     v.simulate_input("project");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
     v.simulate_keystrokes("enter");
     v.run_until_parked();
     v.update(|window, app| {
@@ -135,10 +138,14 @@ fn typing_into_palette_with_no_tab_open_filters(cx: &mut TestAppContext) {
     palette(&mut v);
     v.simulate_input("project");
     assert_eq!(query(&owner, &v), "project");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
     owner.read_with(&v, |view, _| {
         let palette = &view.popup.as_ref().unwrap().state;
         assert!(!palette.items[palette.filtered[1].index].enabled);
+        assert!(!palette.items[palette.filtered[2].index].enabled);
     });
 }
 #[gpui::test]
@@ -155,7 +162,10 @@ fn palette_backspace_reconstruction_filters_on_the_final_word(cx: &mut TestAppCo
     v.simulate_keystrokes("p r o j e c t backspace backspace backspace");
     v.simulate_input("ếct");
     assert_eq!(query(&owner, &v), "projếct");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
 }
 #[gpui::test]
 fn palette_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
@@ -170,7 +180,10 @@ fn palette_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
     });
     v.run_until_parked();
     assert_eq!(query(&owner, &v), "projếct");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
     owner.read_with(&v, |view, _| {
         assert!(view.line_input.as_ref().unwrap().composition().is_some())
     });
@@ -227,7 +240,10 @@ fn palette_run_copy_copies_the_editor_selection(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-a");
     palette(&mut v);
     v.simulate_input("copy");
-    assert_eq!(names(&owner, &v), ["Copy", "Copy Reference"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Copy", "Copy Reference", "Clone Repository…"]
+    );
     v.simulate_keystrokes("enter");
     v.run_until_parked();
     v.update(|window, app| {
@@ -298,7 +314,10 @@ fn paste_into_palette_with_no_tab_open(cx: &mut TestAppContext) {
     v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("project".into())));
     v.simulate_keystrokes("cmd-v");
     assert_eq!(query(&owner, &v), "project");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
 }
 #[gpui::test]
 fn paste_into_palette_over_a_read_only_document(cx: &mut TestAppContext) {
@@ -551,7 +570,10 @@ fn cmd_shift_p_in_quick_open_switches_to_the_palette(cx: &mut TestAppContext) {
         assert!(view.popup.as_ref().unwrap().files.is_none())
     });
     v.simulate_input("project");
-    assert_eq!(names(&owner, &v), ["Project", "Reveal in Project Tree"]);
+    assert_eq!(
+        names(&owner, &v),
+        ["Project", "Reveal in Project Tree", "Update Project"]
+    );
     v.simulate_keystrokes("cmd-p");
     v.simulate_input("view");
     assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);

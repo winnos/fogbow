@@ -80,7 +80,15 @@
     "terminal.ansi.bright-blue": "#A0C7FF",
     "terminal.ansi.bright-magenta": "#DDB4F4",
     "terminal.ansi.bright-cyan": "#8CDBD9",
-    "terminal.ansi.bright-white": "#EEF2F7"
+    "terminal.ansi.bright-white": "#EEF2F7",
+    "git.added": "#6FD08F",
+    "git.modified": "#6DB6F5",
+    "git.deleted": "#F47C86",
+    "diff.added-background": "#233632",
+    "diff.removed-background": "#392930",
+    "diff.filler-background": "#1D2129",
+    "merge.conflict-background": "#382F2A",
+    "merge.resolved-background": "#1E2B2B"
   },
   "syntax": {
     "keyword": {

@@ -1,3 +1,4 @@
+mod git_fixture;
 mod menus;
 mod perf_driver;
 mod scene_driver;
@@ -131,13 +132,13 @@ fn main() {
                     cx,
                     project,
                     Some(project_tree),
-                    trust_directory,
+                    trust_directory.clone(),
                     settings,
                 );
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
-                    scene_driver::start(window, view.clone(), scene, cx);
+                    scene_driver::start(window, view.clone(), scene, trust_directory, cx);
                 }
                 if let Some(scene) = scene.filter(|scene| scene.name.starts_with("perf-")) {
                     perf_driver::start(scene.name, window, view.clone(), cx);
