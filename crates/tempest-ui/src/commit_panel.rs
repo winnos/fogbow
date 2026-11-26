@@ -2,6 +2,7 @@
 use std::sync::{Arc, Weak};
 
 use gpui::{prelude::*, *};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use tempest_diff::{FileChange, FileDiff};
 use tempest_git::{
     Cancel, Change, DiffTarget, GitError, LogQuery, LogRefs, Progress, PushOptions, Repository,
@@ -22,7 +23,7 @@ use crate::{
         line_input::LineInput,
         vcs::{Feedback, NextStep, SyncOperation},
     },
-    theme_adapter::{ThemeAdapter, color, length},
+    theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -46,6 +47,7 @@ pub(crate) struct Host {
     update_project: bool,
     scroll: Point<Pixels>,
     message_bounds: Option<Bounds<Pixels>>,
+    files_scroll: ScrollHandle,
     preview_request: Option<(FileRow, u64)>,
     preview_scroll: UniformListScrollHandle,
     preview_cursor: usize,
@@ -570,9 +572,9 @@ impl Foundation {
                     c.border_subtle
                 },
             ))
-            .min_h(length(s.metric.toolbar_button_height))
-            .flex_1()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.commit.files_scroll)
             .children(groups.into_iter().filter_map(|(group, name)| {
                 let mut rows = model
                     .rows
@@ -611,7 +613,36 @@ impl Foundation {
                     .gap(length(s.space.step_2))
                     .border_r(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
-                    .child(tree)
+                    .child(
+                        div()
+                            .relative()
+                            .min_h(length(s.metric.toolbar_button_height))
+                            .flex_1()
+                            .child(tree)
+                            .child(
+                                Scrollbar::vertical(&self.commit.files_scroll)
+                                    .mode(ScrollbarMode::Always)
+                                    .styles(|style| {
+                                        style
+                                            .track(|style| {
+                                                style
+                                                    .width(length(s.metric.scrollbar_width))
+                                                    .bg(no_fill())
+                                                    .border_color(no_fill())
+                                            })
+                                            .thumb(|style| {
+                                                style
+                                                    .width(length(
+                                                        s.metric.scrollbar_width
+                                                            - s.metric.scrollbar_inset,
+                                                    ))
+                                                    .inset(length(s.metric.scrollbar_inset))
+                                                    .radius(length(s.radius.full))
+                                                    .bg(color(c.scrollbar_thumb))
+                                            })
+                                    }),
+                            ),
+                    )
                     .child(self.commit_message(a, cx))
                     .child(self.commit_buttons(a, cx)),
             )
@@ -660,7 +691,7 @@ impl Foundation {
             .items_center()
             .gap(length(s.space.step_2))
             .px(length(s.space.step_2))
-            .h(length(s.metric.dock_tabstrip_height))
+            .h(length(s.metric.tree_row_height))
             .cursor_pointer()
             .when(selected, |el| el.bg(color(c.fill_selected)))
             .when(!selected, |el| {

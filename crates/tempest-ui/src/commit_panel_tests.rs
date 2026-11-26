@@ -281,10 +281,16 @@ fn files_are_grouped(cx: &mut TestAppContext) {
     let fixture = staged();
     fs::write(fixture.root.join(FILE), "after\nalso unstaged\n").unwrap();
     fs::write(fixture.root.join("notes.txt"), "new\n").unwrap();
-    let work = Workbench::open(cx, fixture);
+    let mut work = Workbench::open(cx, fixture);
     assert_eq!(work.row(Group::Staged, FILE), 0);
     assert_eq!(work.row(Group::Unstaged, FILE), 1);
     assert_eq!(work.row(Group::Unversioned, "notes.txt"), 2);
+    let list = work.visual.debug_bounds("commit-files").unwrap();
+    let notes = work.visual.debug_bounds("commit-file-2").unwrap();
+    assert!(
+        notes.bottom() < list.bottom(),
+        "unversioned row is clipped: {notes:?} in {list:?}"
+    );
 }
 
 #[gpui::test]
