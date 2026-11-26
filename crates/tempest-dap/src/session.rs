@@ -18,6 +18,14 @@ use tempest_project::TrustStore;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 type Breakpoints = BTreeMap<PathBuf, Vec<SourceBreakpoint>>;
 
+/// The UI surface making a DAP `evaluate` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvaluateContext {
+    Repl,
+    Watch,
+    Hover,
+}
+
 #[derive(Debug)]
 pub enum SessionError {
     Untrusted,
@@ -301,7 +309,22 @@ impl Session {
         frame_id: Option<i64>,
         expression: &str,
     ) -> Pending<EvaluateResult> {
-        let mut arguments = json!({"expression": expression, "context": "repl"});
+        self.evaluate_in(session, frame_id, expression, EvaluateContext::Repl)
+    }
+
+    pub fn evaluate_in(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        expression: &str,
+        context: EvaluateContext,
+    ) -> Pending<EvaluateResult> {
+        let context = match context {
+            EvaluateContext::Repl => "repl",
+            EvaluateContext::Watch => "watch",
+            EvaluateContext::Hover => "hover",
+        };
+        let mut arguments = json!({"expression": expression, "context": context});
         if let Some(frame_id) = frame_id {
             arguments["frameId"] = json!(frame_id);
         }
@@ -1442,7 +1465,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_decodes_a_result() {
+    fn evaluate_still_sends_the_repl_context() {
         let (_project, fake, session, _events) = launch();
         let result = session.evaluate(ROOT, Some(0), "a + b").wait(WAIT).unwrap();
         assert_eq!(
@@ -1460,6 +1483,32 @@ mod tests {
                 json!({"expression": "a + b", "frameId": 0, "context": "repl"}),
                 json!({"expression": "1", "context": "repl"}),
             ]
+        );
+    }
+
+    #[test]
+    fn evaluate_in_sends_the_watch_context() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .evaluate_in(ROOT, Some(0), "a + b", EvaluateContext::Watch)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("evaluate"),
+            [json!({"expression": "a + b", "frameId": 0, "context": "watch"})]
+        );
+    }
+
+    #[test]
+    fn evaluate_in_sends_the_hover_context() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .evaluate_in(ROOT, Some(0), "a + b", EvaluateContext::Hover)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("evaluate"),
+            [json!({"expression": "a + b", "frameId": 0, "context": "hover"})]
         );
     }
 

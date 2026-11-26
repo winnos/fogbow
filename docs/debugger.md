@@ -92,8 +92,13 @@ unverified and become verified through a `BreakpointChanged` event when
 js-debug resolves it.
 
 `continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
-`scopes`, `variables`, `evaluate` and `terminate` each return a `Pending`.
+`scopes`, `variables`, `evaluate`, `evaluate_in` and `terminate` each return a `Pending`.
 Call `Pending::wait(timeout)` for the result.
+
+`evaluate` sends the DAP `repl` context. Use `evaluate_in` with
+`EvaluateContext::Watch` for a watch expression or `EvaluateContext::Hover`
+for a hover preview. These contexts let the adapter apply its evaluation
+rules for each surface.
 [Session requests](../crates/tempest-dap/src/session.rs)
 
 ## State model
