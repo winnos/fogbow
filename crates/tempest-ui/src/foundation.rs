@@ -1619,6 +1619,10 @@ impl Foundation {
             && !self.lsp_shutdown_started
             && self.lsp_session.is_some()
             && !self.lsp_restart_running;
+        context.server_starting = matches!(
+            self.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Starting)
+        );
         self.run_action_context(&mut context);
         self.find_window_action_context(&mut context);
         crate::state::find::line_action_context(&mut context, self.text_target());
@@ -1808,6 +1812,7 @@ impl Render for Foundation {
             .map(|el| crate::vcs_sync::register(el, &context, cx))
             .map(|el| crate::find_window::register(el, &context, cx))
             .map(|el| crate::find_usages::register(el, &context, cx))
+            .map(|el| crate::usages_popup::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))

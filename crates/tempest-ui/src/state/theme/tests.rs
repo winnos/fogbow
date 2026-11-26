@@ -656,6 +656,7 @@ fn search_tokens_match_the_approved_delta() {
     assert_eq!(scales.metric.find_window_tree_width, 480.);
     assert_eq!(scales.metric.find_window_preview_min_width, 320.);
     assert_eq!(scales.metric.find_window_preview_context_rows, 10.);
+    assert_eq!(scales.metric.usages_popup_width, 560.);
     assert_eq!(scales.motion.find_window_search_delay_ms, 250.);
     assert_eq!(scales.motion.find_window_drain_ms, 32.);
     for (appearance, ink) in [
@@ -670,6 +671,7 @@ fn search_tokens_match_the_approved_delta() {
             "fill.selected",
             "fill.selected-inactive",
             "fill.hover",
+            "surface.overlay",
         ] {
             assert!(
                 pairs.iter().any(|p| {

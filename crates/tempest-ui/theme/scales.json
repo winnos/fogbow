@@ -247,6 +247,7 @@
     "find-window.tab.max-width": 220,
     "find-window.tree.width": 480,
     "find-window.preview.min-width": 320,
-    "find-window.preview.context-rows": 10
+    "find-window.preview.context-rows": 10,
+    "usages-popup.width": 560
   }
 }

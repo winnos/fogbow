@@ -134,6 +134,7 @@ pub struct ActionContext {
     pub find_replace_ready: bool,
     pub find_replace_selected: bool,
     pub can_references: bool,
+    pub server_starting: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -456,4 +457,8 @@ fn replace_in_files_selected(c: &ActionContext) -> bool {
 
 fn find_usages(c: &ActionContext) -> bool {
     definition(c) && c.can_references
+}
+
+fn show_usages(c: &ActionContext) -> bool {
+    caret_command(c) && !c.large_file && (c.server_ready && c.can_references || c.server_starting)
 }

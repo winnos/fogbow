@@ -205,3 +205,10 @@ Press ⌘R in Find to rerun from the original symbol. The tab follows edits
 above the symbol. If the symbol changed or its file closed, press ⌥F7 again
 at its current location. Requests time out after 10 seconds. Find reports
 when the server returns more than the 20,000 usage limit.
+
+
+Press ⌘⌥F7 for **Show Usages** at the caret. Each row shows the source line,
+file path and line number, with a badge when the usage kind is known. Use
+↑, ↓, Page Up and Page Down to move. Enter opens the selected usage and
+Escape returns focus to the editor. The popup adds 100 rows at a time.
+Select **Show N more** and press Enter to load the next page.

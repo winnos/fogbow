@@ -2131,7 +2131,7 @@ fn find_occurrence_label(occurrence: &Occurrence, excluded: bool, a: &ThemeAdapt
     )
 }
 
-fn result_label(
+pub(crate) fn result_label(
     text: &Arc<str>,
     matched: Option<Range<usize>>,
     excluded: bool,

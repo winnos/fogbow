@@ -174,5 +174,9 @@ mod find_replace;
 mod find_usages;
 #[cfg(test)]
 mod find_usages_tests;
+
 mod find_window;
 mod search_scenes;
+mod usages_popup;
+#[cfg(test)]
+mod usages_popup_tests;

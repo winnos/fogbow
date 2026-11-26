@@ -44,9 +44,10 @@ pub(crate) struct Session {
     pub symbols: Option<crate::state::symbols::SymbolSession>,
     pub typescript: Option<Vec<crate::state::typescript::Row>>,
     pub branches: Option<crate::state::vcs::BranchSession>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
+    pub usages: Option<crate::usages_popup::Session>,
 }
 pub(crate) struct TabSession {
     pub ids: Vec<crate::state::documents::DocumentId>,
@@ -90,6 +91,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -132,6 +134,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -175,6 +178,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -232,6 +236,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -305,6 +310,7 @@ impl Foundation {
             scroll,
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -365,6 +371,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -384,6 +391,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
     }
@@ -424,7 +432,12 @@ impl Foundation {
         self.close_popup(window, cx);
         self.place_navigation(id, byte, cx);
     }
-    fn begin_popup(&mut self, with_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn begin_popup(
+        &mut self,
+        with_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_menu(cx);
         self.diagnostic_hover.hide();
         self.tooltips.hide_on_input();
@@ -462,6 +475,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         self.sync_popup(cx);
         cx.notify();
@@ -508,6 +522,7 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
         });
         cx.notify();
         let walk = (cx.entity_id(), root.clone());
@@ -688,6 +703,13 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.usages.is_some())
+        {
+            return self.usages_popup_key(event, window, cx);
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -790,8 +812,11 @@ impl Foundation {
         }
         cx.notify();
     }
-    fn popup_row(&self, row: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn popup_row(&self, row: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let popup = self.popup.as_ref().unwrap();
+        if let Some(usages) = &popup.usages {
+            return self.usages_popup_row(usages, row, a, cx);
+        }
         let matched = &popup.state.filtered[row];
         let item = &popup.state.items[matched.index];
         let selected = popup.state.selected == Some(row);
@@ -930,6 +955,9 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
+        if popup.usages.is_some() {
+            return self.render_usages_popup(popup, a, window, cx);
+        }
         let s = &a.scales;
         let c = &a.theme.color;
         let input_only = popup.state.mode == Mode::InputOnly;

@@ -640,6 +640,20 @@ impl Theme {
                 add(name, ink, background, fill, 3.);
             }
         }
+        for (name, ink) in [
+            ("text.primary", self.color.text_primary),
+            ("text.secondary", self.color.text_secondary),
+            ("text.muted", self.color.text_muted),
+            ("picker.match", self.color.picker_match),
+        ] {
+            add(
+                name,
+                ink,
+                "surface.overlay",
+                self.color.surface_overlay,
+                4.5,
+            );
+        }
         pairs
     }
 }

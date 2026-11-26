@@ -341,6 +341,7 @@ tokens!(Metric {
     find_window_tree_width: f32 => "find-window.tree.width",
     find_window_preview_min_width: f32 => "find-window.preview.min-width",
     find_window_preview_context_rows: f32 => "find-window.preview.context-rows",
+    usages_popup_width: f32 => "usages-popup.width",
 
 });
 

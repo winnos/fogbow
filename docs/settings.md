@@ -370,6 +370,7 @@ expanded when recent projects are available.
 | `ReplaceSelectedInFiles` | Replace Selected in Files | Unbound | Built |
 | `ReplaceAllInFiles` | Replace All in Files | Unbound | Built |
 | `FindUsages` | Find Usages | `alt-f7` | Built |
+| `ShowUsages` | Show Usages | `alt-cmd-f7` | Built |
 
 <!-- /actions -->
 
@@ -418,3 +419,4 @@ and return focus to the editor.
 - In the Find results context, ⌘= and ⌘- expand and collapse all results. ⌘⌥↓ and ⌘⌥↑ select the next and previous match. Outside Find, these shortcuts keep their editor behavior.
 - With focus in Find, ⌘R reruns the active search and ⌘W closes its tab. These shortcuts shadow Rerun and Close Tab inside the Find dock.
 - ⌥F7 opens Find Usages for the symbol at the caret when the language server supports references.
+- ⌘⌥F7 opens Show Usages at the caret.

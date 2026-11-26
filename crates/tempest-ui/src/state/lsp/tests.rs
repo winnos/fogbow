@@ -1681,3 +1681,101 @@ mod completion_tests {
         });
     }
 }
+
+/// Drives reference commands through the real request decoder and RPC router,
+/// with the test owning the peer's replies on the other end of an in-memory pipe.
+pub(crate) struct ReferencePeer {
+    pub connection: Connection,
+    pub messages: std::sync::mpsc::Receiver<serde_json::Value>,
+    pub replies: mpsc::UnboundedSender<serde_json::Value>,
+}
+
+impl ReferencePeer {
+    pub(crate) fn start(buffer: Buffer) -> (Self, Session) {
+        let (commands, mut incoming) = mpsc::unbounded_channel();
+        let (shutdown, quit) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        let (setup, setup_result) = std::sync::mpsc::sync_channel(1);
+        let (messages, message_rx) = std::sync::mpsc::channel();
+        let (replies, mut reply_rx) = mpsc::unbounded_channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            runtime().block_on(async move {
+                use tempest_lsp::framing::{FrameReader, write_frame};
+                let (client, peer) = tokio::io::duplex(4096);
+                let (reader, writer) = tokio::io::split(client);
+                let (router, _events) = tempest_lsp::rpc::Router::start(reader, writer, None);
+                let (reader, mut writer) = tokio::io::split(peer);
+                let mut reader = FrameReader::new(reader);
+                tokio::spawn(async move {
+                    while let Ok(Some(frame)) = reader.read_frame().await {
+                        let message = serde_json::from_slice(&frame).unwrap();
+                        if messages.send(message).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some(reply) = reply_rx.recv().await {
+                        let bytes = serde_json::to_vec(&reply).unwrap();
+                        if write_frame(&mut writer, &bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let connection = Connection {
+                    router,
+                    encoding: Encoding::Utf16,
+                    capabilities: Arc::new(tempest_lsp::capabilities::ServerCapabilities::parse(
+                        &serde_json::json!({"referencesProvider":true}),
+                    )),
+                    generation: 1,
+                    process_id: 0,
+                };
+                setup.send(connection.clone()).unwrap();
+                let serve = async {
+                    while let Some(command) = incoming.recv().await {
+                        if let Command::Request {
+                            key,
+                            version,
+                            query,
+                            mut reply,
+                            ..
+                        } = command
+                        {
+                            let request = request_at_version(
+                                connection.clone(),
+                                key,
+                                Some(buffer.snapshot()),
+                                query,
+                                version,
+                            );
+                            tokio::spawn(async move {
+                                let result =
+                                    match select(Box::pin(request), Box::pin(reply.closed())).await
+                                    {
+                                        Either::Left((result, _)) => result,
+                                        Either::Right(_) => return,
+                                    };
+                                let _ = reply.send(result);
+                            });
+                        }
+                    }
+                };
+                futures::future::select(Box::pin(serve), quit).await;
+            });
+            let _ = done.send(());
+        });
+        (
+            Self {
+                connection: setup_result.recv_timeout(Duration::from_secs(5)).unwrap(),
+                messages: message_rx,
+                replies,
+            },
+            Session {
+                commands,
+                finished,
+                shutdown,
+            },
+        )
+    }
+}

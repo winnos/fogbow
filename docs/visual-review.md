@@ -1035,6 +1035,7 @@ Approve, Fix or pending-user.
 | `replace-in-files-outcome` | pending-manager | pending-manager | The outcome counts two changed files and one stale file. The stale results stay in the tree and Save All is available. |
 | `find-usages-results` | pending-manager | pending-manager | Read, Write and Import badges and counts, one collapsed group, and a selected write with its source preview. |
 | `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
+| `usages-popup` | pending-manager | pending-manager | Eight uses from three files, with the second row selected below the caret. Check the path, usage kind and highlighted symbol in each row. |
 
 ### Search bar sheet
 

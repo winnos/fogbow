@@ -376,3 +376,55 @@ mod tests {
         assert_eq!(&preview[matched], "count");
     }
 }
+
+pub(crate) struct PopupSession {
+    pub query: UsageQuery,
+    pub status: PopupStatus,
+    pub files: Arc<[UsageFile]>,
+    pub shown: usize,
+    pub capped: bool,
+}
+
+pub(crate) enum PopupStatus {
+    Analysing,
+    Loading,
+    Ready,
+    Empty,
+    Unsupported,
+    Failed(String),
+}
+
+impl PopupStatus {
+    pub(crate) fn message(&self) -> Option<&str> {
+        match self {
+            Self::Analysing => Some("Analysing…"),
+            Self::Loading => Some("Finding usages…"),
+            Self::Ready => None,
+            Self::Empty => Some("No usages found"),
+            Self::Unsupported => Some("Find usages is not supported by this server"),
+            Self::Failed(message) => Some(message),
+        }
+    }
+}
+
+pub(crate) enum PopupRow {
+    Usage { file: usize, occurrence: usize },
+    More(usize),
+}
+
+pub(crate) fn popup_rows(session: &PopupSession) -> Vec<PopupRow> {
+    let mut rows = Vec::new();
+    let mut remaining = 0;
+    for (file, entry) in session.files.iter().enumerate() {
+        if session.query.scope == Scope::Project && !entry.in_project {
+            continue;
+        }
+        let count = entry.usages.len().min(session.shown - rows.len());
+        rows.extend((0..count).map(|occurrence| PopupRow::Usage { file, occurrence }));
+        remaining += entry.usages.len() - count;
+    }
+    if remaining > 0 {
+        rows.push(PopupRow::More(remaining));
+    }
+    rows
+}

@@ -1,4 +1,5 @@
 use crate::{
+    find_usages::ClassifiedUsages,
     find_window::result_file,
     foundation::Foundation,
     state::{
@@ -45,6 +46,10 @@ impl Foundation {
         if self.trust_dialog_visible() || !self.documents_ready() {
             return;
         }
+        if kind == SearchScene::UsagesPopup {
+            self.advance_usages_popup_scene(window, cx);
+            return;
+        }
         if matches!(kind, SearchScene::UsagesResults | SearchScene::UsagesEmpty) {
             self.advance_find_usages_scene(kind, window, cx);
             return;
@@ -58,7 +63,9 @@ impl Foundation {
                 SearchScene::PinnedTabs => "session",
                 SearchScene::Preview => "sessionKey",
                 SearchScene::ReplacePreview | SearchScene::ReplaceOutcome => "session(Cache|Key)",
-                SearchScene::UsagesResults | SearchScene::UsagesEmpty => unreachable!(),
+                SearchScene::UsagesResults
+                | SearchScene::UsagesEmpty
+                | SearchScene::UsagesPopup => unreachable!(),
             };
             let replacing = matches!(
                 kind,
@@ -192,6 +199,13 @@ impl Foundation {
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
+        if kind == SearchScene::UsagesPopup {
+            return self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.usages.as_ref())
+                .is_some_and(|popup| popup.rows.len() == 8 && popup.bounds.get().height > 0.);
+        }
         let Some(session) = self.find_window.window.active() else {
             return false;
         };
@@ -226,6 +240,7 @@ impl Foundation {
                 .source
                 .as_ref()
                 .is_some_and(Result::is_ok),
+            SearchScene::UsagesPopup => unreachable!(),
             SearchScene::UsagesEmpty => {
                 matches!(&session.run.status, Status::Done(summary) if summary.matches == 0)
             }
@@ -303,6 +318,72 @@ impl Foundation {
                 self.select_find_row(index + 2, cx);
             }
         }
+    }
+
+    fn advance_usages_popup_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use tempest_lsp::{
+            lifecycle::Encoding,
+            sync::{Position, Range},
+        };
+        use tempest_project::DocumentKey;
+        if self.find_window_scene_started {
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        self.find_window_scene_started = true;
+        let symbol = "sessionCount";
+        let origin = DocumentKey::new(root.join("src/router.ts")).unwrap();
+        self.select_at(9, false, false, cx);
+        self.begin_usages_popup(
+            UsageQuery {
+                origin,
+                byte: 9,
+                symbol: symbol.into(),
+                scope: Scope::Project,
+            },
+            window,
+            cx,
+        );
+        let targets = [
+            ("router.ts", 0, 9),
+            ("router.ts", 1, 5),
+            ("router.ts", 2, 5),
+            ("reader.ts", 0, 27),
+            ("reader.ts", 1, 5),
+            ("reader.ts", 2, 5),
+            ("writer.ts", 0, 0),
+            ("writer.ts", 1, 0),
+        ]
+        .into_iter()
+        .map(|(name, line, character)| UsageTarget {
+            key: DocumentKey::new(root.join("src").join(name)).unwrap(),
+            encoding: Encoding::Utf16,
+            range: Range {
+                start: Position { line, character },
+                end: Position {
+                    line,
+                    character: character + symbol.len(),
+                },
+            },
+        })
+        .collect();
+        let files = crate::state::find_usages::classify(
+            targets,
+            &Default::default(),
+            &root,
+            &AtomicBool::new(false),
+        );
+        self.finish_usages_popup(
+            Ok(ClassifiedUsages {
+                files,
+                capped: false,
+                timing: None,
+            }),
+            cx,
+        );
+        self.popup.as_mut().unwrap().state.select(1);
     }
 
     fn hold_search_scene(&mut self, cx: &mut Context<Self>) {

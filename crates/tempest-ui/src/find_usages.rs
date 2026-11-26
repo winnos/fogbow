@@ -22,7 +22,7 @@ use tempest_lsp::rpc::Error;
 use tempest_text::{Buffer, Movement, Selection, move_selection};
 
 const STALE: &str = "The file changed — press ⌘R to search again";
-const UNSUPPORTED: &str = "Find usages is not supported by this server";
+pub(crate) const UNSUPPORTED: &str = "Find usages is not supported by this server";
 const SYMBOL_MOVED: &str = "The symbol moved — press ⌥F7 on it again";
 
 pub(crate) fn register(
@@ -44,10 +44,25 @@ pub(crate) struct UsageRequest {
     server_epoch: u64,
 }
 
+impl UsageRequest {
+    pub(crate) fn is_current(
+        &self,
+        documents: &Documents,
+        generation: Option<u64>,
+        server_epoch: u64,
+    ) -> bool {
+        self.server_epoch == server_epoch
+            && Some(self.generation) == generation
+            && documents
+                .get(self.document)
+                .is_some_and(|doc| doc.version == self.version)
+    }
+}
+
 pub(crate) struct ClassifiedUsages {
     pub files: Vec<UsageFile>,
     pub capped: bool,
-    timing: Option<(Instant, Instant)>,
+    pub(crate) timing: Option<(Instant, Instant)>,
 }
 
 pub(crate) struct UsageDelivery {
@@ -63,13 +78,10 @@ impl UsageDelivery {
         generation: Option<u64>,
         server_epoch: u64,
     ) -> Result<(Vec<(GroupKind, FileNode)>, Summary), String> {
-        if self.request.is_some_and(|request| {
-            request.server_epoch != server_epoch
-                || Some(request.generation) != generation
-                || documents
-                    .get(request.document)
-                    .is_none_or(|doc| doc.version != request.version)
-        }) {
+        if self
+            .request
+            .is_some_and(|request| !request.is_current(documents, generation, server_epoch))
+        {
             return Err(STALE.into());
         }
         self.result

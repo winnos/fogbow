@@ -789,7 +789,10 @@ fn enabled_rule_table() {
                 can_references: true,
                 ..ready()
             },
-            live.iter().copied().chain([FindUsages]).collect(),
+            live.iter()
+                .copied()
+                .chain([FindUsages, ShowUsages])
+                .collect(),
         ),
         (
             ActionContext {
@@ -891,6 +894,7 @@ fn enabled_rule_table() {
             ReplaceSelectedInFiles,
             ReplaceAllInFiles,
             FindUsages,
+            ShowUsages,
         ]))
         .copied()
         .collect()
@@ -1153,6 +1157,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ReplaceSelectedInFiles,
         ReplaceAllInFiles,
         FindUsages,
+        ShowUsages,
     ]
     .into_iter()
     .collect();

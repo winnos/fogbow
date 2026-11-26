@@ -56,5 +56,20 @@ pub fn build(directory: &Path, kind: SearchScene) -> io::Result<PathBuf> {
             fs::write(root.join("src").join(name), text)?;
         }
     }
+    if kind == SearchScene::UsagesPopup {
+        for (name, text) in [
+            (
+                "router.ts",
+                "import { sessionCount } from './session';\nvoid sessionCount;\nvoid sessionCount;\n",
+            ),
+            (
+                "reader.ts",
+                "export const count = () => sessionCount;\nvoid sessionCount;\nvoid sessionCount;\n",
+            ),
+            ("writer.ts", "sessionCount += 1;\nsessionCount -= 1;\n"),
+        ] {
+            fs::write(root.join("src").join(name), text)?;
+        }
+    }
     Ok(root)
 }
