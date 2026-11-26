@@ -647,6 +647,133 @@ impl crate::foundation::Foundation {
     }
 }
 
+const DEBUG_VARS_OBJECTS: usize = 50;
+const DEBUG_VARS_FIELDS: usize = 99;
+
+fn debug_vars_object(index: usize) -> String {
+    format!("object{index}")
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_vars(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{debug::VariableRow, dock::ToolWindowId, virtual_tree::Node};
+
+        record(|m| m.debug_vars = Some(Default::default()))?;
+        let tree = &mut self.debug.controller.variables;
+        tree.set_roots(
+            (0..DEBUG_VARS_OBJECTS)
+                .map(|object| {
+                    let object_name = debug_vars_object(object);
+                    Node {
+                        part: object_name.clone(),
+                        value: VariableRow {
+                            name: object_name,
+                            value: "{…}".into(),
+                            type_name: Some("Object".into()),
+                            reference: 1,
+                        },
+                        expandable: true,
+                        children: Some(
+                            (0..DEBUG_VARS_FIELDS)
+                                .map(|field| {
+                                    let name = format!("field{field}");
+                                    Node {
+                                        part: name.clone(),
+                                        value: VariableRow {
+                                            name,
+                                            value: (object * DEBUG_VARS_FIELDS + field).to_string(),
+                                            type_name: Some("number".into()),
+                                            reference: 0,
+                                        },
+                                        expandable: false,
+                                        children: None,
+                                    }
+                                })
+                                .collect(),
+                        ),
+                    }
+                })
+                .collect(),
+        );
+        for index in 0..DEBUG_VARS_OBJECTS {
+            tree.toggle(&vec![debug_vars_object(index)]);
+        }
+        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+            self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        } else {
+            cx.notify();
+        }
+        Some(())
+    }
+
+    pub fn scroll_perf_debug_vars(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugVarsReadings;
+        let index = (step * 17) % (DebugVarsReadings::ROW_COUNT - DEBUG_VARS_FIELDS);
+        self.debug.variables_scroll.scroll_to_item_strict(
+            self.debug_variable_list_index(index),
+            gpui::ScrollStrategy::Top,
+        );
+        cx.notify();
+    }
+
+    pub fn prepare_perf_debug_vars_expansions(&mut self, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugVarsReadings;
+        for index in 0..DebugVarsReadings::EXPAND_SAMPLES {
+            self.debug
+                .controller
+                .variables
+                .toggle(&vec![debug_vars_object(index)]);
+        }
+        cx.notify();
+    }
+
+    pub fn expand_perf_debug_vars(&mut self, index: usize, cx: &mut gpui::Context<Self>) {
+        let key = vec![debug_vars_object(index)];
+        let tree = &self.debug.controller.variables;
+        let rows = tree.rows();
+        let row_index = rows
+            .iter()
+            .position(|row| row.key == key && !row.expanded)
+            .expect("collapsed object in Variables");
+        let requested = now();
+        record(|m| {
+            m.debug_vars
+                .as_mut()
+                .expect("debug variables measurements")
+                .expanding = Some((rows.len() + DEBUG_VARS_FIELDS, requested));
+        });
+        self.debug.variables_scroll.scroll_to_item_strict(
+            self.debug_variable_list_index(row_index),
+            gpui::ScrollStrategy::Top,
+        );
+        self.debug.controller.variables.toggle(&key);
+        cx.notify();
+    }
+
+    pub fn finish_perf_debug_vars(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugVarsReadings;
+        record(|m| {
+            let readings = m
+                .debug_vars
+                .as_mut()
+                .ok_or("missing debug variables measurements")?;
+            if readings.row_count < DebugVarsReadings::ROW_COUNT
+                || readings.scroll_ms.len() < DebugVarsReadings::SCROLL_SAMPLES
+                || readings.expand_ms.len() < DebugVarsReadings::EXPAND_SAMPLES
+            {
+                return Err("insufficient variables or submitted scroll and expansion frames");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};
@@ -669,6 +796,42 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+
+    #[gpui::test]
+    fn debug_vars_workload_scrolls_and_expands_the_painted_variables_list(cx: &mut TestAppContext) {
+        use crate::state::measurement::DebugVarsReadings;
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let mut frame = |update: &mut dyn FnMut(
+            &mut crate::foundation::Foundation,
+            &mut gpui::Window,
+            &mut gpui::Context<crate::foundation::Foundation>,
+        )| {
+            let started = super::now();
+            visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+            visual.run_until_parked();
+            let submitted = super::now();
+            record(|m| m.submitted(started, submitted, None, None));
+        };
+        frame(&mut |view, window, cx| view.begin_perf_debug_vars(window, cx).unwrap());
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().row_count),
+            Some(DebugVarsReadings::ROW_COUNT)
+        );
+        frame(&mut |view, _, cx| view.scroll_perf_debug_vars(30, cx));
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().scroll_ms.len()),
+            Some(1)
+        );
+        frame(&mut |view, _, cx| view.prepare_perf_debug_vars_expansions(cx));
+        frame(&mut |view, _, cx| view.expand_perf_debug_vars(0, cx));
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().expand_ms.len()),
+            Some(1)
+        );
     }
 
     #[gpui::test]

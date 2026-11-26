@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-debug-vars]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1335,3 +1335,23 @@ submitted frames with a new result scroll position and matching side panes.
 | `merge_scroll_frame_p95` | Draw start to submission while scrolling the real result editor and both side panes | Report above 10 ms |
 
 All six readings are informational.
+
+## Debug variables tree
+
+Run `scripts/perf.sh <label> perf-debug-vars` on the frozen release. The
+scenario scrolls the Debug dock's Variables list with 50 expanded objects and
+99 fields per object, for 5,000 visible rows. It builds the objects in memory
+and runs without a debug adapter.
+
+The driver records 300 submitted frames with a changed scroll position.
+It then collapses 20 objects and reopens each one using the cached children.
+Each expansion sample ends at the first submitted frame with the expanded
+rows. The harness requires a complete record with at least 5,000 rows,
+300 scroll samples and 20 expansion samples.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `debug_vars_scroll_frame_p95` | Draw start to submission during Variables scrolling | Report above 10 ms |
+| `debug_vars_expand_p95` | Cached expansion request to submission with the expanded rows | Report above 16 ms |
+
+Both readings are informational.

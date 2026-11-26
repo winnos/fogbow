@@ -1235,6 +1235,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::WatchTelex)],
     },
+    Scene {
+        name: "perf-debug-vars",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1439,5 +1445,12 @@ mod tests {
             find("gutter-breakpoints").unwrap().steps,
             &[Step::ShowShell, Step::Debug(DebugScene::GutterBreakpoints)]
         );
+    }
+
+    #[test]
+    fn perf_debug_vars_is_registered() {
+        let scene = find("perf-debug-vars").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
     }
 }

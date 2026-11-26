@@ -766,6 +766,7 @@ GIT_INFORMATIONAL_ROWS = {
     'diff_scroll_frame_p95': 10, 'diff_unified_scroll_frame_p95': 10,
     'merge_scroll_frame_p95': 10,
 }
+DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 
 
 def fold_readings(record):
@@ -821,6 +822,28 @@ def git_readings(record):
                                  ('diff_unified_scroll_frame_p95', 'diff_unified_scroll_ms', 300),
                                  ('merge_scroll_frame_p95', 'merge_scroll_ms', 300)]:
         samples = git.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def debug_vars_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_VARS_INFORMATIONAL_ROWS)
+    debug_vars = record.get('debug_vars') if isinstance(record, dict) else None
+    if not isinstance(debug_vars, dict) or debug_vars.get('complete') is not True:
+        raise RuntimeError('perf-debug-vars requires a completed workload record')
+    row_count = debug_vars.get('row_count')
+    if type(row_count) is not int or row_count < 5000:
+        raise RuntimeError('perf-debug-vars requires at least 5000 rows')
+    values = {}
+    for name, field, minimum in [('debug_vars_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('debug_vars_expand_p95', 'expand_ms', 20)]:
+        samples = debug_vars.get(field)
         if not isinstance(samples, list) or len(samples) < minimum:
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
@@ -1155,7 +1178,7 @@ def compare(limits, values, snippet=None):
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
-                            *GIT_INFORMATIONAL_ROWS.items()]:
+                            *GIT_INFORMATIONAL_ROWS.items(), *DEBUG_VARS_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1165,7 +1188,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
-        elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS) and name in values:
+        elif name in values and (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
+                                 or name in DEBUG_VARS_INFORMATIONAL_ROWS):
             rows.append(f'{name} | informational | n/a | NOT MEASURED')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
@@ -1218,7 +1242,7 @@ def arguments():
     for label in (options.label, options.window or options.label):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
-    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git'}:
+    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-debug-vars'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1347,7 +1371,7 @@ def run_set(destination, scenarios, identity, window, options):
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
             raise RuntimeError('large fixture changed during scenario')
         return result
-    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = None
+    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = debug_vars = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1387,6 +1411,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-completion': completion = result
                 elif scenario == 'perf-fold': fold = result
                 elif scenario == 'perf-git': git = result
+                elif scenario == 'perf-debug-vars': debug_vars = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1396,6 +1421,7 @@ def run_set(destination, scenarios, identity, window, options):
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
     values.update(fold_readings(fold))
     values.update(git_readings(git))
+    values.update(debug_vars_readings(debug_vars))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

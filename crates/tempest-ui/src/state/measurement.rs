@@ -1196,11 +1196,71 @@ fn merge_perf_samples_require_a_submitted_frame_with_a_new_scroll_position() {
 }
 
 #[derive(Debug, Default, Serialize)]
+pub struct DebugVarsReadings {
+    pub complete: bool,
+    pub row_count: usize,
+    pub scroll_ms: Vec<f64>,
+    pub expand_ms: Vec<f64>,
+    #[serde(skip)]
+    painted: Option<DebugVarsPaint>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+    #[serde(skip)]
+    pub(crate) expanding: Option<(usize, f64)>,
+}
+
+#[derive(Debug)]
+struct DebugVarsPaint {
+    y: f32,
+    rows: usize,
+    at: f64,
+}
+
+impl DebugVarsReadings {
+    pub const ROW_COUNT: usize = 5_000;
+    pub const SCROLL_SAMPLES: usize = 300;
+    pub const EXPAND_SAMPLES: usize = 20;
+
+    pub(crate) fn painted(&mut self, y: f32, rows: usize, at: f64) {
+        self.painted = Some(DebugVarsPaint { y, rows, at });
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some(frame) = self.painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            self.painted = Some(frame);
+            return;
+        }
+        if frame.at < started {
+            return;
+        }
+        self.row_count = self.row_count.max(frame.rows);
+        if self.scroll_ms.len() < Self::SCROLL_SAMPLES && frame.rows >= Self::ROW_COUNT {
+            if self.last_scroll_y.is_some_and(|y| y != frame.y) {
+                self.scroll_ms.push(submitted - started);
+            }
+            self.last_scroll_y = Some(frame.y);
+        }
+        if let Some((expected_rows, requested)) = self.expanding
+            && frame.rows == expected_rows
+            && requested <= frame.at
+        {
+            self.expand_ms.push(submitted - requested);
+            self.expanding = None;
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fold: Option<FoldReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug_vars: Option<DebugVarsReadings>,
     #[serde(skip)]
     fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1764,6 +1824,9 @@ impl Measurement {
         }
         self.git_diff_submitted(draw_start, submitted);
         self.git_merge_submitted(draw_start, submitted);
+        if let Some(debug_vars) = &mut self.debug_vars {
+            debug_vars.submitted(draw_start, submitted);
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -2291,5 +2354,32 @@ mod language_tests {
         }
         assert!(m.keystroke_samples.is_empty());
         assert!(m.language_phases.iter().all(|p| p.samples == [2.]));
+    }
+
+    #[test]
+    fn debug_vars_samples_require_the_workload_paint_in_the_submitted_frame() {
+        let mut m = Measurement {
+            debug_vars: Some(Default::default()),
+            ..Default::default()
+        };
+        m.debug_vars.as_mut().unwrap().painted(0., 5_000, 2.);
+        m.submitted(1., 3., None, None);
+        m.debug_vars.as_mut().unwrap().painted(-40., 5_000, 6.);
+        m.submitted(4., 5., None, None);
+        assert!(m.debug_vars.as_ref().unwrap().scroll_ms.is_empty());
+        m.submitted(5., 8., None, None);
+        assert_eq!(m.debug_vars.as_ref().unwrap().scroll_ms, [3.]);
+
+        let vars = m.debug_vars.as_mut().unwrap();
+        vars.expanding = Some((3_119, 9.));
+        vars.painted(-40., 3_020, 10.);
+        m.submitted(9.5, 12., None, None);
+        assert!(m.debug_vars.as_ref().unwrap().expand_ms.is_empty());
+        m.debug_vars.as_mut().unwrap().painted(-40., 3_119, 14.);
+        m.submitted(13., 15., None, None);
+        m.submitted(16., 17., None, None);
+        let vars = m.debug_vars.unwrap();
+        assert_eq!(vars.row_count, 5_000);
+        assert_eq!(vars.expand_ms, [6.]);
     }
 }

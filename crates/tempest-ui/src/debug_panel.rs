@@ -188,7 +188,7 @@ impl Foundation {
             )
             .child(
                 if !self.debug.controller.live()
-                    && self.debug.controller.watches().is_empty()
+                    && self.debug.controller.variables.is_empty()
                     && self.debug.watch_editor.is_none()
                 {
                     div()
@@ -364,12 +364,14 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let controller = &self.debug.controller;
+        let rows = controller.variables.len();
         let add_at = controller
             .variables
             .rows()
             .iter()
             .take_while(|row| watch_id(&row.key).is_some())
             .count();
+        let measuring = crate::measurement::record(|m| m.debug_vars.is_some()).unwrap_or(false);
         div()
             .id("debug-variables")
             .debug_selector(|| "debug-variables".into())
@@ -396,7 +398,7 @@ impl Foundation {
             .child(
                 uniform_list(
                     "debug-variable-list",
-                    controller.variables.len() + 1,
+                    rows + 1,
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
                             .map(|index| {
@@ -414,6 +416,25 @@ impl Foundation {
                 .w_full()
                 .track_scroll(&self.debug.variables_scroll),
             )
+            .when(measuring, |el| {
+                let scroll = self.debug.variables_scroll.clone();
+                el.relative().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, _, _| {
+                            let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                            let at = crate::measurement::now();
+                            crate::measurement::record(|m| {
+                                if let Some(readings) = &mut m.debug_vars {
+                                    readings.painted(y, rows, at);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.watch_editor_focused() {
                     if this.watch_editor_key(event, window, cx) {
