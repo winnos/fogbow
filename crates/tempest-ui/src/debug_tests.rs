@@ -318,6 +318,91 @@ fn real_quitting_ends_a_live_debug_session(cx: &mut TestAppContext) {
     assert!(exit.now_or_never().is_some(), "debug worker survived quit");
 }
 
+struct SilentAdapter(libc::pid_t);
+
+impl SilentAdapter {
+    fn assert_stopped(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while unsafe { libc::kill(self.0, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "adapter survived shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for SilentAdapter {
+    fn drop(&mut self) {
+        if unsafe { libc::kill(self.0, 0) } == 0 {
+            unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        }
+    }
+}
+
+fn start_silent_adapter(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = node_fixture(cx, true);
+    let adapter = fixture.project.join("fake-adapter");
+    fs::create_dir_all(adapter.join("src")).unwrap();
+    fs::write(adapter.join("src/dapDebugServer.js"), "").unwrap();
+    let node = adapter.join("node");
+    fs::write(
+        &node,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec /bin/sleep 60\n",
+    )
+    .unwrap();
+    fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+    let owner = fixture.view(cx);
+    owner.update(cx, |view, _| {
+        view.debug.spawn_worker = true;
+        view.debug.adapter_env = Some(adapter.clone().into());
+        view.run_environment = Some(adapter.into());
+    });
+    launch(&fixture, cx);
+    let marker = fixture.project.join("adapter.pid");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let pid = loop {
+        if let Ok(pid) = fs::read_to_string(&marker) {
+            break pid.trim().parse().unwrap();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "adapter did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(pid > 1);
+    (fixture, SilentAdapter(pid))
+}
+
+#[gpui::test]
+fn stop_during_adapter_startup_ends_the_silent_adapter(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_silent_adapter(cx);
+    let view = fixture.view(cx);
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        Duration::from_secs(3),
+    );
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn quit_during_adapter_startup_ends_the_silent_adapter(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_silent_adapter(cx);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    cx.quit();
+    assert!(exit.now_or_never().is_some(), "debug worker survived quit");
+    adapter.assert_stopped();
+}
+
 #[gpui::test]
 fn real_js_debug_expands_a_variable_and_evaluates_a_watch(cx: &mut TestAppContext) {
     let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();

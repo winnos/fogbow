@@ -16,6 +16,7 @@ use tempest_process::{Event as ProcessEvent, ExitStatus, Killer, ProcessError, R
 use tempest_project::TrustStore;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CANCELLATION_POLL: Duration = Duration::from_millis(20);
 type Breakpoints = BTreeMap<PathBuf, Vec<SourceBreakpoint>>;
 
 /// The UI surface making a DAP `evaluate` request.
@@ -34,6 +35,7 @@ pub enum SessionError {
     SocketPath,
     Adapter(String),
     AdapterTimeout,
+    Cancelled,
     Process(ProcessError),
     Io(io::Error),
     Request(RequestError),
@@ -48,6 +50,7 @@ impl fmt::Display for SessionError {
             Self::SocketPath => f.write_str("Debug adapter socket path is too long"),
             Self::Adapter(message) => write!(f, "Debug adapter failed: {message}"),
             Self::AdapterTimeout => f.write_str("Debug adapter did not start listening in time"),
+            Self::Cancelled => f.write_str("Debug adapter startup cancelled"),
             Self::Process(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
             Self::Request(error) => error.fmt(f),
@@ -63,6 +66,14 @@ impl std::error::Error for SessionError {
             Self::Request(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+pub(crate) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), SessionError> {
+    if cancelled() {
+        Err(SessionError::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -134,14 +145,28 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn start(
+        transport: Transport,
+        start: Start,
+    ) -> Result<(Self, mpsc::Receiver<SessionEvent>), SessionError> {
+        Self::start_cancellable(transport, start, None)
+    }
+
+    pub(crate) fn start_cancellable(
         mut transport: Transport,
         start: Start,
+        cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Self, mpsc::Receiver<SessionEvent>), SessionError> {
         let (incoming, receiver) = mpsc::channel();
         let root = (transport.connect)().map_err(SessionError::Io)?;
         let root =
             Connection::start(SessionId::ROOT, root, incoming.clone()).map_err(SessionError::Io)?;
+        if cancelled.is_some() {
+            // Keep a stalled handshake write inside the UI shutdown budget too.
+            root.set_write_timeout(Duration::from_secs(1))
+                .map_err(SessionError::Io)?;
+        }
         let killer = transport.process.as_ref().map(Running::killer);
         if let Some(running) = transport.process.take() {
             let incoming = incoming.clone();
@@ -201,10 +226,16 @@ impl Session {
             start.arguments,
             &shared.breakpoints.lock().unwrap(),
             &shared,
-        );
+            cancelled,
+        )
+        .and_then(|()| {
+            root.set_write_timeout(REQUEST_TIMEOUT)
+                .map_err(SessionError::Io)
+        });
         if let Err(error) = result {
             let reason = match error {
                 SessionError::Untrusted => EndReason::Untrusted,
+                SessionError::Cancelled => EndReason::Disconnected,
                 _ => EndReason::StartFailed(error.to_string()),
             };
             let _ = incoming.send(Incoming::End(reason));
@@ -540,6 +571,7 @@ impl Supervisor {
                         configuration,
                         &breakpoints,
                         &shared,
+                        None,
                     ) {
                         Ok(()) => return,
                         Err(SessionError::Untrusted) => Incoming::End(EndReason::Untrusted),
@@ -593,36 +625,62 @@ fn handshake(
     arguments: Value,
     breakpoints: &Breakpoints,
     shared: &Shared,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
-    connection
-        .request(
-            "initialize",
-            json!({
-                "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
-                "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-                "supportsStartDebuggingRequest": true,
-            }),
-            Ok,
-        )
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
+    let check = || cancelled.map_or(Ok(()), check_cancelled);
+    let wait = |pending: Pending<Value>| wait_for_startup(pending, cancelled);
+    check()?;
+    wait(connection.request(
+        "initialize",
+        json!({
+            "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
+            "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
+            "supportsStartDebuggingRequest": true,
+        }),
+        Ok,
+    ))?;
     for (source, list) in breakpoints {
-        send_breakpoints(connection, id, source, list, &shared.emitter)
-            .map_err(SessionError::Request)?;
+        check()?;
+        let breakpoints =
+            wait_for_startup(breakpoint_request(connection, source, list), cancelled)?;
+        shared.emitter.emit(SessionEvent::Breakpoints {
+            session: id,
+            source: source.clone(),
+            breakpoints,
+        });
     }
-    connection
-        .request("setExceptionBreakpoints", json!({"filters": []}), Ok)
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
-    connection
-        .request("configurationDone", Value::Null, Ok)
-        .wait(REQUEST_TIMEOUT)
-        .map_err(SessionError::Request)?;
+    check()?;
+    wait(connection.request("setExceptionBreakpoints", json!({"filters": []}), Ok))?;
+    check()?;
+    wait(connection.request("configurationDone", Value::Null, Ok))?;
     if !shared.is_trusted() {
         return Err(SessionError::Untrusted);
     }
+    check()?;
     connection.request_forwarded(request, arguments);
     Ok(())
+}
+
+fn wait_for_startup<T>(
+    pending: Pending<T>,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<T, SessionError> {
+    match cancelled {
+        Some(cancelled) => pending.wait_cancellable(cancelled),
+        None => pending.wait(REQUEST_TIMEOUT).map_err(SessionError::Request),
+    }
+}
+
+fn breakpoint_request(
+    connection: &Connection,
+    source: &Path,
+    breakpoints: &[SourceBreakpoint],
+) -> Pending<Vec<crate::protocol::Breakpoint>> {
+    let source_path = source.to_string_lossy();
+    let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
+    connection.request("setBreakpoints", arguments, |body| {
+        decode_field(body, "breakpoints")
+    })
 }
 
 fn send_breakpoints(
@@ -632,13 +690,7 @@ fn send_breakpoints(
     breakpoints: &[SourceBreakpoint],
     emitter: &Emitter,
 ) -> Result<(), RequestError> {
-    let source_path = source.to_string_lossy();
-    let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
-    let breakpoints = connection
-        .request("setBreakpoints", arguments, |body| {
-            decode_field(body, "breakpoints")
-        })
-        .wait(REQUEST_TIMEOUT)?;
+    let breakpoints = breakpoint_request(connection, source, breakpoints).wait(REQUEST_TIMEOUT)?;
     emitter.emit(SessionEvent::Breakpoints {
         session,
         source: source.to_owned(),
@@ -1154,6 +1206,43 @@ mod tests {
         assert_eq!(end_reason(&events), EndReason::Untrusted);
         assert_events_closed(&events);
         assert!(fake.connection(1).received("launch").is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_stalled_root_handshake_prevents_launch() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let hold = fake.hold(0, "configurationDone");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let (finished, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let cancelled = || signal.load(Ordering::Acquire);
+            let started = Session::start_cancellable(
+                Transport {
+                    connect,
+                    process: None,
+                    socket_dir: None,
+                },
+                Start {
+                    request: "launch",
+                    arguments: json!({}),
+                    breakpoints: Vec::new(),
+                    project_root: project.root.path().canonicalize().unwrap(),
+                    trust_directory: project.support.path().to_owned(),
+                },
+                Some(&cancelled),
+            );
+            finished
+                .send(matches!(started, Err(SessionError::Cancelled)))
+                .unwrap();
+        });
+        hold.wait_for_request();
+        cancelled.store(true, Ordering::Release);
+        assert!(result.recv_timeout(WAIT).unwrap());
+        worker.join().unwrap();
+        hold.release();
+        assert!(fake.connection(0).received("launch").is_empty());
     }
 
     #[test]

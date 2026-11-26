@@ -2,7 +2,11 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::mpsc as worker_channel,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc as worker_channel,
+    },
     thread,
     time::Duration,
 };
@@ -69,16 +73,20 @@ enum Work {
 struct Worker {
     commands: worker_channel::Sender<Work>,
     cancel_launch: Option<oneshot::Sender<()>>,
+    startup_cancelled: Arc<AtomicBool>,
     exit: Exit,
 }
 
 impl Worker {
     fn send(&mut self, command: DebugCommand) {
         let disconnect = matches!(command, DebugCommand::Disconnect);
-        let _ = self.commands.send(Work::Command(command));
-        if disconnect && let Some(cancel) = self.cancel_launch.take() {
-            let _ = cancel.send(());
+        if disconnect {
+            self.startup_cancelled.store(true, Ordering::Release);
+            if let Some(cancel) = self.cancel_launch.take() {
+                let _ = cancel.send(());
+            }
         }
+        let _ = self.commands.send(Work::Command(command));
     }
 }
 
@@ -473,9 +481,11 @@ impl Foundation {
             #[cfg(test)]
             wake,
         };
+        let startup_cancelled = Arc::new(AtomicBool::new(false));
         self.debug.worker = Some(Worker {
             commands: commands.clone(),
             cancel_launch: Some(cancel),
+            startup_cancelled: startup_cancelled.clone(),
             exit: exit.map(|_| ()).boxed().shared(),
         });
         thread::spawn(move || {
@@ -484,11 +494,23 @@ impl Foundation {
                     reason: EndReason::Disconnected,
                 })),
                 Either::Right((resolution, _)) => {
-                    match launch_session(request, trust_dir, adapter_env, resolution.path) {
+                    let cancelled = || startup_cancelled.load(Ordering::Acquire);
+                    match launch_session(
+                        request,
+                        trust_dir,
+                        adapter_env,
+                        resolution.path,
+                        &cancelled,
+                    ) {
                         Ok((session, events)) => {
                             outgoing.reply(DebugReply::Started);
                             let reason = run_session(session, events, commands, inbox, &outgoing);
                             outgoing.post(Payload::Event(SessionEvent::Ended { reason }));
+                        }
+                        Err(_) if cancelled() => {
+                            outgoing.post(Payload::Event(SessionEvent::Ended {
+                                reason: EndReason::Disconnected,
+                            }))
                         }
                         Err(message) => outgoing.reply(DebugReply::StartFailed(message)),
                     }
@@ -597,6 +619,7 @@ fn launch_session(
     trust_dir: PathBuf,
     adapter_env: Option<OsString>,
     path_env: OsString,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(Session, worker_channel::Receiver<SessionEvent>), String> {
     let adapter =
         locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string())?;
@@ -605,7 +628,7 @@ fn launch_session(
         LaunchKind::Program(program) => LaunchTarget::Program(program),
         LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
     };
-    Session::launch(
+    Session::launch_cancellable(
         &adapter,
         LaunchConfig {
             project_root: &request.root,
@@ -621,6 +644,7 @@ fn launch_session(
                 .collect(),
         },
         &trust,
+        cancelled,
     )
     .map_err(|error| error.to_string())
 }

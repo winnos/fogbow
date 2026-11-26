@@ -1,5 +1,5 @@
 use crate::protocol::SourceBreakpoint;
-use crate::session::{Start, Transport};
+use crate::session::{CANCELLATION_POLL, Start, Transport, check_cancelled};
 use crate::{JsDebug, Session, SessionError, SessionEvent};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -48,6 +48,25 @@ impl Session {
         config: LaunchConfig<'_>,
         trust: &TrustStore,
     ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::launch_with_cancellation(js_debug, config, trust, None)
+    }
+
+    /// Launch a session, polling the signal until the launch request is sent.
+    pub fn launch_cancellable(
+        js_debug: &JsDebug,
+        config: LaunchConfig<'_>,
+        trust: &TrustStore,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::launch_with_cancellation(js_debug, config, trust, Some(cancelled))
+    }
+
+    fn launch_with_cancellation(
+        js_debug: &JsDebug,
+        config: LaunchConfig<'_>,
+        trust: &TrustStore,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
         let project_root = trusted_root(config.project_root, trust)?;
         let cwd = project_path(config.cwd, &project_root)?;
         let target = match config.target {
@@ -74,6 +93,7 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            cancelled,
         )
     }
 
@@ -100,6 +120,7 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            None,
         )
     }
 }
@@ -172,6 +193,7 @@ fn start_adapter(
     node: PathBuf,
     path_env: &OsStr,
     start: Start,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(Session, Receiver<SessionEvent>), SessionError> {
     let (directory, socket) = socket_directory()?;
     let spec = Spec {
@@ -187,28 +209,39 @@ fn start_adapter(
     if !TrustStore::load(&start.trust_directory).is_trusted(&start.project_root) {
         return Err(SessionError::Untrusted);
     }
+    if let Some(cancelled) = cancelled {
+        check_cancelled(cancelled)?;
+    }
     let running = spawn(&spec).map_err(SessionError::Process)?;
-    wait_until_listening(&running, Duration::from_secs(10))?;
-    Session::start(
+    wait_until_listening(&running, Duration::from_secs(10), cancelled)?;
+    Session::start_cancellable(
         Transport {
             connect: Box::new(move || UnixStream::connect(&socket)),
             process: Some(running),
             socket_dir: Some(directory),
         },
         start,
+        cancelled,
     )
 }
 
-pub(crate) fn wait_until_listening(
+fn wait_until_listening(
     running: &Running,
     timeout: Duration,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
     let deadline = Instant::now() + timeout;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
 
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match running.events().recv_timeout(remaining) {
+        let receive_timeout = if let Some(cancelled) = cancelled {
+            check_cancelled(cancelled)?;
+            remaining.min(CANCELLATION_POLL)
+        } else {
+            remaining
+        };
+        match running.events().recv_timeout(receive_timeout) {
             Ok(Event::Stdout(bytes)) => {
                 stdout.extend(bytes);
                 if stdout
@@ -228,7 +261,7 @@ pub(crate) fn wait_until_listening(
                     String::from_utf8_lossy(&stderr).trim().to_owned(),
                 ));
             }
-            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
     running.killer().kill();
@@ -437,7 +470,7 @@ mod tests {
         let adapter = Adapter::new("exec /bin/sleep 30");
         let process = adapter.spawn();
         assert!(matches!(
-            wait_until_listening(&process, Duration::from_millis(300)),
+            wait_until_listening(&process, Duration::from_millis(300), None),
             Err(SessionError::AdapterTimeout)
         ));
         assert!(matches!(
