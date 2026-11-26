@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub(crate) const DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(150);
+const TEST_DEBUG_RETRY: Duration = Duration::from_secs(1);
 type Exit = Shared<BoxFuture<'static, ()>>;
 
 #[derive(Default)]
@@ -570,6 +571,11 @@ impl Foundation {
         })
     }
 
+    pub(crate) fn invalidate_test_debug_availability(&mut self, cx: &mut Context<Self>) {
+        self.tests.debug_availability.clear();
+        cx.notify();
+    }
+
     pub(crate) fn sync_test_debug_availability(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self
             .project_root
@@ -604,24 +610,35 @@ impl Foundation {
             }
             let lookup = key.clone();
             let task = cx.spawn(async move |this, cx| {
-                let (key, result) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result = debug_test_target(&lookup, &[], None, None).map(|_| ());
-                        (lookup, result)
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(cached) = this
-                        .tests
-                        .debug_availability
-                        .iter_mut()
-                        .find(|cached| cached.key == key)
-                    {
-                        cached.result = Some(result);
-                        cx.notify();
+                let executor = cx.background_executor().clone();
+                loop {
+                    let key = lookup.clone();
+                    let result = executor
+                        .spawn(async move { debug_test_target(&key, &[], None, None).map(|_| ()) })
+                        .await;
+                    let current = this
+                        .update(cx, |this, cx| {
+                            let Some(cached) = this
+                                .tests
+                                .debug_availability
+                                .iter_mut()
+                                .find(|cached| cached.key == lookup)
+                            else {
+                                return false;
+                            };
+                            if cached.result != Some(result) {
+                                cached.result = Some(result);
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !current || result.is_ok() {
+                        break;
                     }
-                });
+                    // The project watcher excludes installed packages under node_modules.
+                    executor.timer(TEST_DEBUG_RETRY).await;
+                }
             });
             self.tests.debug_availability.push(Availability {
                 key,
@@ -683,13 +700,10 @@ impl Foundation {
                 if !this.debug.is_current_lookup(ticket) {
                     return;
                 }
-                if let Some(cached) = this
-                    .tests
-                    .debug_availability
-                    .iter_mut()
-                    .find(|cached| cached.key == key)
-                {
-                    cached.result = Some(result.as_ref().map(|_| ()).map_err(|error| *error));
+                if result.is_err() {
+                    this.tests
+                        .debug_availability
+                        .retain(|cached| cached.key != key);
                 }
                 if this.project_root.as_ref() == Some(&key.root)
                     && this.debug_start_disabled_reason().is_none()

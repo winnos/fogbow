@@ -675,6 +675,70 @@ fn the_tests_toolbar_debugs_the_second_same_named_suite(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn installing_a_runner_enables_debug_for_the_existing_selection(cx: &mut TestAppContext) {
+    runner_installation_enables_debug(cx, false);
+}
+
+#[gpui::test]
+fn a_package_manifest_change_refreshes_debug_for_the_existing_selection(cx: &mut TestAppContext) {
+    runner_installation_enables_debug(cx, true);
+}
+
+fn runner_installation_enables_debug(cx: &mut TestAppContext, manifest_changed: bool) {
+    let fixture = Fixture::new(cx, true);
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"jest":"30"}}"#,
+    )
+    .unwrap();
+    let (owner, mut visual) = arrange(&fixture, TestScene::WindowFailedOutput, cx);
+    owner.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(tempest_test::RunnerKind::Jest);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    click(&mut visual, "tests-row-3");
+    let file = fixture.project.join(RESULTS_FILE);
+    let reason = |visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            view.test_debug_disabled_reason(&file, view.tests.last_runner)
+        })
+    };
+    assert_eq!(
+        reason(&visual),
+        Some("The runner entry is missing or the runner is outside the project"),
+    );
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    if manifest_changed {
+        owner.update(&mut visual, |view, cx| {
+            view.project.as_ref().unwrap().update(cx, |tree, cx| {
+                tree.handle_watch_event(
+                    Ok(tempest_project::ProjectEvent::Changes(vec![
+                        tempest_project::ProjectChange {
+                            path: "package.json".into(),
+                            kind: tempest_project::ChangeKind::Changed,
+                        },
+                    ])),
+                    cx,
+                );
+            });
+        });
+    } else {
+        owner.update(&mut visual, |_, cx| cx.notify());
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+    }
+    visual.run_until_parked();
+    assert_eq!(reason(&visual), None);
+    click(&mut visual, "tests-debug");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.debug_commands().len(), 1)
+    });
+}
+
+#[gpui::test]
 fn test_debug_revalidates_the_cached_runner_entry_at_launch(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     let (owner, mut visual) = debug_results(&fixture, cx);

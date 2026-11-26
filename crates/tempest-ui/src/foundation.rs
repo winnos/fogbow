@@ -744,6 +744,15 @@ impl Foundation {
             },
         )
         .detach();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::tree::PackageManifestChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.invalidate_test_debug_availability(cx);
+                }
+            },
+        )
+        .detach();
         self.reset_git_project();
         self.project = Some(project);
         cx.notify();
