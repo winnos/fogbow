@@ -141,6 +141,17 @@ pub struct ActionContext {
     pub can_references: bool,
     pub server_starting: bool,
     pub multiple_find_tabs: bool,
+    pub can_toggle_breakpoint: bool,
+    pub breakpoint_at_caret: bool,
+    pub can_debug_selected: bool,
+    pub debug_live: bool,
+    pub debug_stopped: bool,
+    pub debug_running: bool,
+    pub can_quick_evaluate: bool,
+    pub can_run_tests_in_file: bool,
+    pub tests_can_rerun: bool,
+    pub tests_have_failures: bool,
+    pub can_go_to_test_or_subject: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -471,4 +482,48 @@ fn find_usages(c: &ActionContext) -> bool {
 
 fn show_usages(c: &ActionContext) -> bool {
     caret_command(c) && !c.large_file && (c.server_ready && c.can_references || c.server_starting)
+}
+
+fn breakpoint_toggle(c: &ActionContext) -> bool {
+    c.can_toggle_breakpoint && !c.dock_focused
+}
+
+fn breakpoint_enabled(c: &ActionContext) -> bool {
+    breakpoint_toggle(c) && c.breakpoint_at_caret
+}
+
+fn debug_selected(c: &ActionContext) -> bool {
+    c.can_debug_selected
+}
+
+fn debug_live(c: &ActionContext) -> bool {
+    c.debug_live
+}
+
+fn debug_stopped(c: &ActionContext) -> bool {
+    c.debug_stopped
+}
+
+fn debug_running(c: &ActionContext) -> bool {
+    c.debug_running
+}
+
+fn quick_evaluate(c: &ActionContext) -> bool {
+    c.can_quick_evaluate
+}
+
+fn tests_in_file(c: &ActionContext) -> bool {
+    c.can_run_tests_in_file
+}
+
+fn tests_rerun(c: &ActionContext) -> bool {
+    c.tests_can_rerun
+}
+
+fn tests_rerun_failed(c: &ActionContext) -> bool {
+    c.tests_can_rerun && c.tests_have_failures
+}
+
+fn test_or_subject(c: &ActionContext) -> bool {
+    c.can_go_to_test_or_subject
 }

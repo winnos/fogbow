@@ -184,3 +184,36 @@ mod usages_popup_tests;
 mod search_everywhere;
 #[cfg(test)]
 mod search_everywhere_tests;
+
+#[cfg(test)]
+mod breakpoint_gutter_tests;
+mod debug_scenes;
+
+mod debug;
+#[cfg(test)]
+mod debug_tests;
+
+mod debug_panel;
+
+#[cfg(test)]
+mod debug_panel_tests;
+
+mod evaluate_panel;
+#[cfg(test)]
+mod evaluate_tests;
+
+mod test_runs;
+#[cfg(test)]
+mod test_runs_tests;
+
+#[cfg(test)]
+mod run_lane_tests;
+
+pub mod test_scenes;
+mod tests_panel;
+#[cfg(test)]
+mod tests_panel_tests;
+
+mod test_subject;
+#[cfg(test)]
+mod test_subject_tests;

@@ -279,7 +279,7 @@ expanded when recent projects are available.
 | `Problems` | Problems | `cmd-6` | Not built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |
-| `Debug` | Debug | `cmd-5` | Not built |
+| `Debug` | Debug | `cmd-5` | Built |
 | `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
 | `ZoomIn` | Zoom In | `cmd-=` | Built |
 | `ZoomOut` | Zoom Out | `cmd--` | Built |
@@ -375,6 +375,23 @@ expanded when recent projects are available.
 | `SearchEverywhere` | Search Everywhere… | `shift shift` | Built |
 | `NextFindTab` | Next Find Tab | Unbound | Built |
 | `PreviousFindTab` | Previous Find Tab | Unbound | Built |
+| `ToggleLineBreakpoint` | Toggle Line Breakpoint | `cmd-f8` | Built |
+| `ToggleBreakpointEnabled` | Toggle Breakpoint Enabled | `Unbound` | Built |
+| `DebugSelected` | Debug Configuration | `shift-f9` | Built |
+| `DebugResume` | Resume Program | Unbound | Built |
+| `DebugPause` | Pause Program | Unbound | Built |
+| `DebugStepOver` | Step Over | Unbound | Built |
+| `DebugStepInto` | Step Into | Unbound | Built |
+| `DebugStepOut` | Step Out | Unbound | Built |
+| `DebugRestart` | Restart Debug Session | Unbound | Built |
+| `DebugStop` | Stop Debugging | Unbound | Built |
+| `EvaluateExpression` | Evaluate Expression… | `alt-f8` | Built |
+| `QuickEvaluate` | Quick Evaluate Expression | `alt-cmd-f8` | Built |
+| `RunTestsInFile` | Run Tests in File | Unbound | Built |
+| `Tests` | Tests | Unbound | Built |
+| `RerunTests` | Rerun Tests | Unbound | Built |
+| `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
+| `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
 
 <!-- /actions -->
 
@@ -428,3 +445,24 @@ and return focus to the editor.
 - ⌘⌥F7 opens Show Usages at the caret.
 - In Show Usages, ⌘⌥F7 changes scope and ⌥F7 opens the results in Find.
 - Tap Shift twice within one second with no intervening key to open Search Everywhere. In the terminal the gesture has no effect. To remove it, add `{"key":"shift shift","action":null}` to `keymap.json`.
+
+## Debugger and test bindings
+
+Click the line-number gutter to toggle a breakpoint on that line. Press ⌘F8
+to toggle one at the primary caret. Option-click to disable or re-enable it, or
+run Toggle Breakpoint Enabled from the command palette.
+
+Press ⇧F9 or click Debug in the title bar to launch the selected Node command
+configuration in a trusted project.
+
+Press ⌘5 to toggle the Debug tool window. While a debug session is live, F8
+steps over, F7 steps into, ⇧F8 steps out, and F9 resumes the program. The
+terminal continues to receive these keys when it has focus. Outside a debug
+session, F8 and ⇧F8 navigate problems, and F7 navigates changes in Git views.
+
+Click a test's gutter icon and choose Run, or use Run Tests in File from the
+command palette. Running tests requires a trusted project and an installed
+runner for the active test file.
+
+Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
+jump between an open JavaScript or TypeScript file and its counterpart.

@@ -3,7 +3,6 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::{Document, DocumentId},
-        editor::gutter_width,
         git_markers::{ChangeKind, Marker, Markers},
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
@@ -45,11 +44,6 @@ pub(super) fn change_lane_rect(strip: Bounds<Pixels>, lane: f32) -> Bounds<Pixel
         point(strip.origin.x - length(lane), strip.origin.y),
         size(length(lane), strip.size.height),
     )
-}
-
-pub(super) fn change_hit_rect(strip: Bounds<Pixels>, lane: f32) -> Bounds<Pixels> {
-    // Enlarge toward the line numbers. The fold strip takes the entire space to the right.
-    change_lane_rect(strip, lane + f32::from(strip.size.width))
 }
 
 pub(super) fn paint_change(
@@ -154,19 +148,10 @@ impl Foundation {
         let buffer = doc.buffer.as_ref()?;
         let map = self.visible_display_map(None)?;
         let a = cx.global::<ThemeAdapter>();
-        let lane = self.change_lane_width(doc, a);
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-        let gutter = gutter_width(
-            buffer.line_count(),
-            cell,
-            s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left
-                + s.metric.gutter_marker_lane
-                + s.metric.gutter_pad_right
-                + lane,
-        );
+        let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
         let mut viewport = doc.viewport.borrow_mut();
         self.settle_input_viewport(
             buffer,
@@ -180,17 +165,18 @@ impl Foundation {
         );
         let line = s.typography.code_md.line;
         let y = f32::from(press.y - bounds.origin.y) - s.space.step_1 + viewport.y;
-        if lane == 0. || y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
+        if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
             return None;
         }
         let display = (y / line).floor() as usize;
         let row = map.to_buffer(display);
         let strip = chevron_strip(
-            bounds.origin.x + length(gutter),
+            bounds.origin.x + length(lanes.width),
             bounds.origin.y + length(s.space.step_1 + display as f32 * line - viewport.y),
             a,
         );
-        if !change_hit_rect(strip, lane).contains(&press) {
+        let gutter_x = f32::from(press.x - bounds.origin.x);
+        if !lanes.hits(true).change.contains(&gutter_x) {
             return None;
         }
         let change = row_change(
@@ -203,7 +189,7 @@ impl Foundation {
             row,
             marker: change.marker,
             represented_rows: change.represented_rows,
-            anchor: change_lane_rect(strip, lane),
+            anchor: change_lane_rect(strip, lanes.change.end - lanes.change.start),
         })
     }
 }

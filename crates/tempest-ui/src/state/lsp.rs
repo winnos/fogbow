@@ -516,14 +516,9 @@ impl Session {
                 .enable_all()
                 .build();
             match result {
-                Ok(runtime) => runtime.block_on(async move {
-                    let run = Box::pin(run(root, trusted, environment, tsdk, rx, events));
-                    if let Either::Right((_, run)) = select(run, quit).await {
-                        // Let queued notifications and the lifecycle's three two-second
-                        // shutdown stages finish; a non-reading peer cannot hold the owner.
-                        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), run).await;
-                    }
-                }),
+                Ok(runtime) => {
+                    runtime.block_on(run(root, trusted, environment, tsdk, rx, events, quit))
+                }
                 Err(error) => {
                     let _ = events.send(Event::Error(error.to_string()));
                 }
@@ -575,8 +570,9 @@ async fn run(
     trusted: bool,
     environment: Environment,
     tsdk: Option<PathBuf>,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
+    quit: oneshot::Receiver<()>,
 ) {
     let uri = match tempest_lsp::sync::path_to_uri(&root) {
         Ok(uri) => uri,
@@ -603,7 +599,29 @@ async fn run(
     if let Some(warning) = warning {
         let _ = events.send(Event::TsdkWarning(warning));
     }
-    let (mut server, mut incoming) = Server::start(discovery, options);
+    let (mut server, incoming) = Server::start(discovery, options);
+    let session = Box::pin(sync_documents(
+        &server,
+        commands,
+        incoming,
+        events,
+        environment.request_timeout,
+    ));
+    if let Either::Right((_, session)) = select(session, quit).await {
+        // Give queued save notifications time to reach the server. Keep most
+        // of the quit deadline available for the process group's teardown.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), session).await;
+    }
+    server.shutdown().await;
+}
+
+async fn sync_documents(
+    server: &Server,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut incoming: mpsc::UnboundedReceiver<ServerEvent>,
+    events: mpsc::UnboundedSender<Event>,
+    request_timeout: std::time::Duration,
+) {
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
     let acknowledge = |documents: &Documents, key: &DocumentKey, local| {
@@ -668,7 +686,7 @@ async fn run(
                             && let Some(buffer) = documents.buffer(&key)
                         {
                             let position = connection.encoding.position(buffer, byte);
-                            let timeout = environment.request_timeout;
+                            let timeout = request_timeout;
                             tokio::spawn(async move {
                                 let request = async {
                                     let uri = tempest_lsp::sync::key_to_uri(&key)?;
@@ -730,7 +748,7 @@ async fn run(
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
                         {
-                            let timeout = environment.request_timeout;
+                            let timeout = request_timeout;
                             tokio::spawn(async move {
                                 let request =
                                     request_at_version(connection, key, snapshot, query, version);
@@ -846,7 +864,6 @@ async fn run(
             }
         }
     }
-    server.shutdown().await;
 }
 
 pub(crate) fn byte_range(

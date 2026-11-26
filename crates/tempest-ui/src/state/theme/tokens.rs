@@ -102,6 +102,20 @@ tokens!(Colors {
     usage_read: Color => "usage.read",
     usage_write: Color => "usage.write",
     usage_import: Color => "usage.import",
+    breakpoint_enabled: Color => "breakpoint.enabled",
+    breakpoint_unverified: Color => "breakpoint.unverified",
+    breakpoint_disabled: Color => "breakpoint.disabled",
+    editor_paused_line: Color => "editor.paused-line",
+    breakpoint_paused_arrow: Color => "breakpoint.paused-arrow",
+    debug_variable_name: Color => "debug.variable-name",
+    debug_variable_value: Color => "debug.variable-value",
+    debug_variable_type: Color => "debug.variable-type",
+    test_passed: Color => "test.passed",
+    test_failed: Color => "test.failed",
+    test_skipped: Color => "test.skipped",
+    test_running: Color => "test.running",
+    test_idle: Color => "test.idle",
+    test_duration: Color => "test.duration",
 });
 
 tokens!(Syntax {
@@ -345,6 +359,16 @@ tokens!(Metric {
     search_everywhere_width: f32 => "search-everywhere.width",
     search_everywhere_section_rows: f32 => "search-everywhere.section.rows",
     search_everywhere_tab_height: f32 => "search-everywhere.tab.height",
+    gutter_breakpoint_size: f32 => "gutter.breakpoint-size",
+    debug_toolbar_height: f32 => "debug.toolbar.height",
+    debug_frames_width: f32 => "debug.frames.width",
+    debug_tree_indent: f32 => "debug.tree.indent",
+    evaluate_panel_width: f32 => "evaluate.panel.width",
+    evaluate_result_max_rows: f32 => "evaluate.result.max-rows",
+    gutter_run_lane: f32 => "gutter.run-lane",
+    gutter_run_icon_size: f32 => "gutter.run-icon-size",
+    tests_tree_width: f32 => "tests.tree.width",
+    gutter_run_padding_left: f32 => "gutter.run-padding-left",
 
 });
 

@@ -89,7 +89,7 @@ macro_rules! action_table {
             Problems, "Problems", "Problems", None, key("6", CMD), 3, None, true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
             Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
-            Debug, "Debug", "Debug", None, key("5", CMD), 5, None, true;
+            Debug, "Debug", "Debug", None, key("5", CMD), 5, Some(always), true;
             CommandPalette, "CommandPalette", "Command Palette…", None, key("p", SHIFT | CMD), 2, Some(always), true;
             ZoomIn, "ZoomIn", "Zoom In", None, key("=", CMD), 2, Some(active), true;
             ZoomOut, "ZoomOut", "Zoom Out", None, key("-", CMD), 2, Some(active), true;
@@ -185,6 +185,23 @@ macro_rules! action_table {
             SearchEverywhere, "SearchEverywhere", "Search Everywhere…", None, None, 3, Some(always), true;
             NextFindTab, "NextFindTab", "Next Find Tab", None, None, 3, Some(find_tabs), true;
             PreviousFindTab, "PreviousFindTab", "Previous Find Tab", None, None, 3, Some(find_tabs), true;
+            ToggleLineBreakpoint, "ToggleLineBreakpoint", "Toggle Line Breakpoint", None, key("f8", CMD), 5, Some(breakpoint_toggle), true;
+            ToggleBreakpointEnabled, "ToggleBreakpointEnabled", "Toggle Breakpoint Enabled", None, None, 5, Some(breakpoint_enabled), true;
+            DebugSelected, "DebugSelected", "Debug Configuration", None, key("f9", SHIFT), 5, Some(debug_selected), true;
+            DebugResume, "DebugResume", "Resume Program", None, None, 5, Some(debug_stopped), true;
+            DebugPause, "DebugPause", "Pause Program", None, None, 5, Some(debug_running), true;
+            DebugStepOver, "DebugStepOver", "Step Over", None, None, 5, Some(debug_stopped), true;
+            DebugStepInto, "DebugStepInto", "Step Into", None, None, 5, Some(debug_stopped), true;
+            DebugStepOut, "DebugStepOut", "Step Out", None, None, 5, Some(debug_stopped), true;
+            DebugRestart, "DebugRestart", "Restart Debug Session", None, None, 5, Some(debug_live), true;
+            DebugStop, "DebugStop", "Stop Debugging", None, None, 5, Some(debug_live), true;
+            EvaluateExpression, "EvaluateExpression", "Evaluate Expression…", None, key("f8", ALT), 5, Some(debug_stopped), true;
+            QuickEvaluate, "QuickEvaluate", "Quick Evaluate Expression", None, key("f8", ALT | CMD), 5, Some(quick_evaluate), true;
+            RunTestsInFile, "RunTestsInFile", "Run Tests in File", None, None, 5, Some(tests_in_file), true;
+            Tests, "Tests", "Tests", None, None, 5, Some(always), true;
+            RerunTests, "RerunTests", "Rerun Tests", None, None, 5, Some(tests_rerun), true;
+            RerunFailedTests, "RerunFailedTests", "Rerun Failed Tests", None, None, 5, Some(tests_rerun_failed), true;
+            GoToTestOrSubject, "GoToTestOrSubject", "Go to Test or Subject", None, key("t", SHIFT | CMD), 5, Some(test_or_subject), true;
         }
     };
 }

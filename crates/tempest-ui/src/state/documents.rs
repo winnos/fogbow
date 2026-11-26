@@ -64,6 +64,7 @@ pub struct Document {
     pub(crate) editorconfig: Option<EditorConfig>,
     pub changes: super::git_markers::Markers,
     pub view: Option<super::git_view::GitView>,
+    pub breakpoints: super::breakpoints::Lines,
 }
 pub struct Indentation {
     pub size: usize,
@@ -122,6 +123,9 @@ impl Document {
     }
     pub(crate) fn is_diff(&self) -> bool {
         matches!(self.view, Some(super::git_view::GitView::Diff(_)))
+    }
+    pub(crate) fn supports_breakpoints(&self) -> bool {
+        self.key().is_some() && self.buffer.is_some() && !self.is_diff()
     }
     pub(crate) fn diff(&self) -> Option<&super::git_view::DiffTab> {
         match &self.view {
@@ -215,6 +219,7 @@ impl Document {
             self.folds.edited(&records);
             self.find.edited(&records);
             self.changes.edited(&records);
+            self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
             if self
@@ -295,7 +300,14 @@ impl Document {
 
     pub(crate) fn finish_merge_reload(&mut self, opened: OpenedFile) -> Result<(), String> {
         let view = self.view.take();
-        if let Err(error) = self.replace_merge_buffer(opened.buffer) {
+        let mut breakpoints = std::mem::take(&mut self.breakpoints);
+        let line_count = opened.buffer.line_count();
+        let result = self.replace_merge_buffer(opened.buffer);
+        if result.is_ok() {
+            breakpoints.clamp(line_count);
+        }
+        self.breakpoints = breakpoints;
+        if let Err(error) = result {
             self.view = view;
             return Err(error);
         }
@@ -345,6 +357,7 @@ pub struct Documents {
     next: DocumentId,
     activation: u64,
     pub recent: super::recent::Recent,
+    pub(crate) breakpoints: super::breakpoints::Breakpoints,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -379,7 +392,13 @@ impl Documents {
         }
         if let Some(id) = remove {
             self.prepare_document(id);
-            self.tabs.retain(|doc| doc.id != id);
+            if let Some(index) = self.index_of(id) {
+                let doc = self.tabs.remove(index);
+                if let Some(key) = doc.key().filter(|_| doc.supports_breakpoints()) {
+                    self.breakpoints
+                        .park(key.path().to_owned(), doc.breakpoints);
+                }
+            }
             debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         }
         self.active = active;
@@ -455,6 +474,7 @@ impl Documents {
             editorconfig: None,
             changes: Default::default(),
             view,
+            breakpoints: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -497,6 +517,8 @@ impl Documents {
                 doc.valid_utf8 = opened.disk.read_only_reason().is_none();
                 doc.file = Some(opened.disk);
                 doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
+                doc.breakpoints = self.breakpoints.adopt(&doc.path);
+                doc.breakpoints.clamp(opened.buffer.line_count());
                 doc.buffer = Some(opened.buffer);
                 self.recent
                     .record(doc.canonical.as_ref().unwrap().clone(), doc.last_activation);
@@ -676,7 +698,13 @@ impl Documents {
             SelectionSet::caret(0),
         );
         doc.history.break_group();
-        doc.apply(&tx, EditKind::Isolated, Duration::ZERO)?;
+        let mut breakpoints = std::mem::take(&mut doc.breakpoints);
+        let result = doc.apply(&tx, EditKind::Isolated, Duration::ZERO);
+        if result.is_ok() {
+            breakpoints.clamp(opened.buffer.line_count());
+        }
+        doc.breakpoints = breakpoints;
+        result?;
         doc.buffer
             .as_mut()
             .unwrap()

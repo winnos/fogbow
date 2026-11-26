@@ -100,3 +100,12 @@ pub mod find_masks;
 pub mod find_results;
 pub mod find_usages;
 pub mod search_everywhere;
+
+pub mod debug;
+pub mod virtual_tree;
+
+pub(crate) mod evaluate;
+pub mod test_runs;
+pub mod test_subject;
+
+pub mod breakpoints;

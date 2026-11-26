@@ -782,6 +782,8 @@ SEARCH_INFORMATIONAL_ROWS = {
     'search_everywhere_files_keystroke_p95': 16,
     'search_everywhere_all_keystroke_p95': 16,
 }
+DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
+TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
 
 def fold_readings(record):
     if record is None:
@@ -936,6 +938,51 @@ def search_everywhere_readings(record):
         samples = search.get(field)
         if not isinstance(samples, list) or len(samples) < 18 or not all(map(search_timing, samples)):
             raise RuntimeError(f'perf-search-everywhere requires at least 18 valid {field} samples')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def debug_vars_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_VARS_INFORMATIONAL_ROWS)
+    debug_vars = record.get('debug_vars') if isinstance(record, dict) else None
+    if not isinstance(debug_vars, dict) or debug_vars.get('complete') is not True:
+        raise RuntimeError('perf-debug-vars requires a completed workload record')
+    row_count = debug_vars.get('row_count')
+    if type(row_count) is not int or row_count < 5000:
+        raise RuntimeError('perf-debug-vars requires at least 5000 rows')
+    values = {}
+    for name, field, minimum in [('debug_vars_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('debug_vars_expand_p95', 'expand_ms', 20)]:
+        samples = debug_vars.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def test_tree_readings(record):
+    if record is None:
+        return dict.fromkeys(TEST_TREE_INFORMATIONAL_ROWS)
+    test_tree = record.get('test_tree') if isinstance(record, dict) else None
+    if not isinstance(test_tree, dict) or test_tree.get('complete') is not True:
+        raise RuntimeError('perf-test-tree requires a completed workload record')
+    for field, minimum, label in [('test_count', 5000, 'tests'), ('file_count', 200, 'files')]:
+        count = test_tree.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-test-tree requires at least {minimum} {label}')
+    values = {}
+    for name, field, minimum in [('test_tree_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('test_tree_apply_p95', 'apply_ms', 50)]:
+        samples = test_tree.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
@@ -1265,7 +1312,8 @@ def compare(limits, values, snippet=None):
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
-                            *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items()]:
+                            *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1276,7 +1324,8 @@ def compare(limits, values, snippet=None):
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
-              or name in SEARCH_INFORMATIONAL_ROWS) and name in values:
+              or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
+              or name in TEST_TREE_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1332,7 +1381,8 @@ def arguments():
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
-                                      'perf-replace-preview', 'perf-usages', 'perf-search-everywhere'}:
+                                      'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
+                                      'perf-debug-vars', 'perf-test-tree'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1471,6 +1521,7 @@ def run_set(destination, scenarios, identity, window, options):
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
+    debug_vars = test_tree = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1514,6 +1565,8 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-replace-preview': replace_preview = result
                 elif scenario == 'perf-usages': usages = result
                 elif scenario == 'perf-search-everywhere': everywhere = result
+                elif scenario == 'perf-debug-vars': debug_vars = result
+                elif scenario == 'perf-test-tree': test_tree = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1527,6 +1580,8 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(replace_preview_readings(replace_preview))
     values.update(usages_readings(usages))
     values.update(search_everywhere_readings(everywhere))
+    values.update(debug_vars_readings(debug_vars))
+    values.update(test_tree_readings(test_tree))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

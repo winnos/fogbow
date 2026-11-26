@@ -1,7 +1,7 @@
 use crate::SessionId;
 use crate::framing::{FrameReader, write_frame};
 use crate::protocol::{Message, Request, Response};
-use crate::session::REQUEST_TIMEOUT;
+use crate::session::{CANCELLATION_POLL, REQUEST_TIMEOUT, SessionError, check_cancelled};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -10,7 +10,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 pub enum RequestError {
@@ -69,6 +69,26 @@ impl<T> Pending<T> {
                 mpsc::RecvTimeoutError::Disconnected => RequestError::Closed,
             })??;
         (self.decode)(value).map_err(RequestError::Decode)
+    }
+    pub(crate) fn wait_cancellable(self, cancelled: &dyn Fn() -> bool) -> Result<T, SessionError> {
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            check_cancelled(cancelled)?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(SessionError::Request(RequestError::Timeout))?;
+            match self.result.recv_timeout(remaining.min(CANCELLATION_POLL)) {
+                Ok(value) => {
+                    let value = value.map_err(SessionError::Request)?;
+                    return (self.decode)(value)
+                        .map_err(|error| SessionError::Request(RequestError::Decode(error)));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(SessionError::Request(RequestError::Closed));
+                }
+            }
+        }
     }
 }
 
@@ -129,6 +149,10 @@ impl Connection {
             next_seq: Mutex::new(1),
             waiters,
         }))
+    }
+
+    pub(crate) fn set_write_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.stream.set_write_timeout(Some(timeout))
     }
 
     pub(crate) fn request<T>(

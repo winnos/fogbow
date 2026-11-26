@@ -528,6 +528,7 @@ impl Foundation {
     }
 
     pub(crate) fn kill_child_processes(&mut self, cx: &mut App) -> Vec<BoxFuture<'static, ()>> {
+        let debug_exit = self.shutdown_debug();
         let mut exits = self.runs.kill_all();
         exits.extend(self.terminal.as_ref().map_or_else(Vec::new, |panel| {
             panel.update(cx, |panel, cx| {
@@ -536,6 +537,8 @@ impl Foundation {
                 exits
             })
         }));
+        exits.extend(debug_exit);
+        exits.extend(self.shutdown_test_runs());
         exits
     }
 

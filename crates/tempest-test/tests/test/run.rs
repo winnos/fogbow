@@ -192,6 +192,7 @@ impl Fixture {
             scope,
             runner: None,
             coverage: false,
+            invocation_events: false,
             path_env: &self.path,
         }
     }
@@ -790,6 +791,65 @@ fn passes_other_stdout_and_stderr_through_as_output() {
     };
     assert_eq!(collect(false), b"out\ntrailing");
     assert_eq!(collect(true), b"err\n");
+}
+
+#[test]
+fn invocation_events_bracket_output_from_each_sequential_jest_process() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "").unwrap();
+    fixture.write(
+        "body",
+        r#"for arg do
+    case "$arg" in /*.test.js) file=$arg ;; esac
+done
+printf 'out %s\n' "${file##*/}"
+printf 'err %s\n' "${file##*/}" >&2
+printf 'trailing %s' "${file##*/}"
+"#,
+    );
+    let request = TestRequest {
+        invocation_events: true,
+        ..fixture.request(Scope::Failed(vec![
+            (fixture.file.clone(), vec!["selected".into()]),
+            (other.clone(), vec!["selected".into()]),
+        ]))
+    };
+    let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    let mut events = events.split(|event| matches!(event, TestEvent::InvocationEnded));
+    for file in [&fixture.file, &other] {
+        let (start, output) = events.next().unwrap().split_first().unwrap();
+        assert_eq!(
+            start,
+            &TestEvent::InvocationStarted {
+                files: vec![file.clone()]
+            }
+        );
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        for event in output {
+            match event {
+                TestEvent::Output {
+                    stderr: false,
+                    bytes,
+                } => stdout.extend_from_slice(bytes),
+                TestEvent::Output {
+                    stderr: true,
+                    bytes,
+                } => stderr.extend_from_slice(bytes),
+                _ => panic!("unexpected invocation event: {event:?}"),
+            }
+        }
+        let name = file.file_name().unwrap().to_str().unwrap();
+        assert_eq!(stdout, format!("out {name}\ntrailing {name}").as_bytes());
+        assert_eq!(stderr, format!("err {name}\n").as_bytes());
+    }
+    assert!(matches!(
+        events.next().unwrap(),
+        [TestEvent::Completed { .. }]
+    ));
+    assert!(events.next().is_none());
 }
 
 #[test]

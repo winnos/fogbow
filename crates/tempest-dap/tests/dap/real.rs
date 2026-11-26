@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tempest_dap::protocol::{SourceBreakpoint, StackFrame};
 use tempest_dap::{
-    AttachConfig, DebugState, EndReason, JS_DEBUG_ENV, JsDebug, LaunchConfig, Session,
-    SessionEvent, SessionId, locate,
+    AttachConfig, DebugState, EndReason, JS_DEBUG_ENV, JsDebug, LaunchConfig, LaunchTarget,
+    Session, SessionEvent, SessionId, locate,
 };
 use tempest_process::{Event, ExitStatus, Running, Spec, find_executable, spawn};
 use tempest_project::TrustStore;
@@ -17,8 +17,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const ADAPTER_HELP: &str = "run scripts/prepare-js-debug.sh and export TEMPEST_JS_DEBUG";
 
 fn prerequisites(test: &str) -> Option<(JsDebug, OsString)> {
-    let support = tempfile::tempdir().unwrap();
-    let js_debug = match locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), support.path()) {
+    let support = env::home_dir()
+        .map(|home| home.join("Library/Application Support/Tempest"))
+        .unwrap_or_default();
+    let js_debug = match locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), &support) {
         Ok(js_debug) => js_debug,
         Err(error) => {
             writeln!(
@@ -74,7 +76,7 @@ impl Project {
             js_debug,
             LaunchConfig {
                 project_root: &self.root,
-                program,
+                target: LaunchTarget::Program(program),
                 args: &[],
                 cwd: &self.root,
                 stop_on_entry: false,
@@ -650,4 +652,82 @@ fn killing_the_adapter_mid_session_ends_the_session_and_fails_requests() {
             .wait(REQUEST_TIMEOUT)
             .is_err()
     );
+}
+
+#[test]
+fn real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process() {
+    const NAME: &str = "real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process";
+    let Some((js_debug, path)) = prerequisites(NAME) else {
+        return;
+    };
+    if find_executable(OsStr::new("npm"), &path).is_none() {
+        eprintln!("skipped: {NAME}: npm is not on PATH");
+        return;
+    }
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let program = root.join("app.js");
+    std::fs::write(
+        &program,
+        include_str!("../../../../fixtures/node-debuggee/app.js"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"tempest-debug-npm","scripts":{"start":"node app.js"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(".npmrc"), "update-notifier=false\nfund=false\n").unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+
+    let line = 2;
+    let (session, events) = Session::launch(
+        &js_debug,
+        LaunchConfig {
+            project_root: &root,
+            target: LaunchTarget::Runtime {
+                executable: "npm",
+                args: &["run".into(), "start".into()],
+            },
+            args: &[],
+            cwd: &root,
+            stop_on_entry: false,
+            path_env: &path,
+            breakpoints: vec![(program.clone(), vec![line_breakpoint(line)])],
+        },
+        &trust,
+    )
+    .unwrap();
+    let mut trace = EventTrace::new(events);
+    let stopped = trace.wait_for(EVENT_TIMEOUT, "npm script child breakpoint", |event, _| {
+        matches!(event, SessionEvent::Stopped { reason, .. } if reason == "breakpoint")
+            || matches!(event, SessionEvent::Ended { .. })
+    });
+    let SessionEvent::Stopped {
+        session: child,
+        thread_id: Some(thread),
+        ..
+    } = stopped
+    else {
+        panic!("npm script did not stop: {:#?}", trace.seen);
+    };
+    assert!(
+        trace.seen.iter().any(|event| {
+            matches!(event, SessionEvent::ChildStarted { session, .. } if *session == child)
+        }),
+        "{:#?}",
+        trace.seen
+    );
+    let frame = top_frame(&session, child, thread, &mut trace);
+    assert_eq!(frame.line, line, "{frame:?}; events: {:#?}", trace.seen);
+    assert_eq!(
+        frame.source.and_then(|source| source.path).as_deref(),
+        program.to_str()
+    );
+    eprintln!("{NAME}: child {child:?} stopped at app.js:{line}");
+    session.disconnect().unwrap();
+    trace.ended(EndReason::Disconnected);
 }

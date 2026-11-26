@@ -2,6 +2,8 @@
 use crate::{
     foundation::Foundation,
     state::{
+        debug::{EvaluatePurpose, member_chain},
+        evaluate::ValueResult,
         hover::{Documentation, WordKey},
         lsp::{Answer, Command, Query},
         markdown::{self, Block, Paragraph},
@@ -12,7 +14,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 #[cfg(test)]
 thread_local! {
@@ -62,7 +64,78 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
+pub(crate) struct ValueHover {
+    pub(crate) key: WordKey,
+    pub(crate) result: ValueResult,
+}
+
+impl ValueHover {
+    fn quick(&self) -> bool {
+        matches!(self.result.evaluation.purpose, EvaluatePurpose::Quick(_))
+    }
+
+    fn shows_value(&self) -> bool {
+        self.quick() || !self.result.tree.is_empty()
+    }
+}
+
 impl Foundation {
+    pub(crate) fn show_quick_value(
+        &mut self,
+        key: WordKey,
+        result: ValueResult,
+        cx: &mut Context<Self>,
+    ) {
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.hover_scroll.set_offset(point(length(0.), length(0.)));
+        self.diagnostic_hover.show_at_caret(
+            None,
+            Some(key.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        self.debug.value_hover = Some(ValueHover { key, result });
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    fn value_hover_key_current(&self, card: &ValueHover) -> bool {
+        self.diagnostic_hover.shown()
+            && self.diagnostic_hover.word() == Some(&card.key)
+            && (card.quick() || self.settings.hover_enabled)
+            && self.composition().is_none()
+            && self.hover_current(&card.key).is_some()
+    }
+
+    pub(crate) fn visible_value_hover(&self) -> Option<&ValueResult> {
+        let card = self.debug.value_hover.as_ref()?;
+        (card.shows_value()
+            && self.value_hover_key_current(card)
+            && card.result.evaluation.is_current(&self.debug.controller))
+        .then_some(&card.result)
+    }
+
+    pub(crate) fn value_hover_mut(&mut self) -> Option<&mut ValueResult> {
+        let card = self.debug.value_hover.as_ref()?;
+        if !self.value_hover_key_current(card) {
+            return None;
+        }
+        self.debug.value_hover.as_mut().map(|card| &mut card.result)
+    }
+
+    pub(crate) fn sync_value_hover(&mut self) {
+        if let Some(card) = &self.debug.value_hover {
+            if !self.value_hover_key_current(card) {
+                self.debug.value_hover = None;
+            } else if !card.result.evaluation.is_current(&self.debug.controller) {
+                if card.shows_value() {
+                    self.diagnostic_hover.hide();
+                }
+                self.debug.value_hover = None;
+            }
+        }
+    }
+
     pub(crate) fn hide_caret_hover_for_completion(&mut self) {
         if self.diagnostic_hover.caret_anchored() {
             self.diagnostic_hover.hide();
@@ -346,6 +419,15 @@ impl Foundation {
                 self.diagnostic_hover.hide();
             }
         }
+        self.sync_value_hover();
+        if self
+            .debug
+            .value_hover
+            .as_ref()
+            .is_some_and(ValueHover::quick)
+        {
+            return;
+        }
         let word = self.diagnostic_hover.word().cloned();
         if self.hover_documentation.requested != word {
             self.hover_request = None;
@@ -376,12 +458,18 @@ impl Foundation {
         }
         if !self.diagnostic_hover.shown()
             || (!self.settings.hover_enabled && !self.diagnostic_hover.caret_anchored())
-            || self.hover_documentation.requested.as_ref() == Some(&key)
             || self.composition().is_some()
             || self
                 .documents
                 .active()
                 .is_some_and(|doc| doc.syntax.pending_command.is_some())
+        {
+            return;
+        }
+        if !self.diagnostic_hover.caret_anchored() && self.sync_paused_value(&key, cx) {
+            return;
+        }
+        if self.hover_documentation.requested.as_ref() == Some(&key)
             || !self.lsp_attached.contains_key(&key.document)
             || !self
                 .lsp_status
@@ -392,6 +480,60 @@ impl Foundation {
             return;
         }
         self.request_hover(key, false, cx);
+    }
+
+    fn sync_paused_value(&mut self, key: &WordKey, cx: &mut Context<Self>) -> bool {
+        if let Some(card) = &self.debug.value_hover {
+            // A failed Evaluate is remembered for this pointer target while documentation loads.
+            return card.result.pending || card.shows_value();
+        }
+        let Some(expression) = self.paused_hover_expression(key) else {
+            return false;
+        };
+        let purpose = EvaluatePurpose::Hover(self.debug.next_evaluation());
+        let Some(result) =
+            self.evaluate_value(expression, purpose, tempest_dap::EvaluateContext::Hover, cx)
+        else {
+            return false;
+        };
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.hover_scroll.set_offset(point(length(0.), length(0.)));
+        self.debug.value_hover = Some(ValueHover {
+            key: key.clone(),
+            result,
+        });
+        true
+    }
+
+    fn paused_hover_expression(&self, key: &WordKey) -> Option<String> {
+        self.hover_current(key)?;
+        let controller = &self.debug.controller;
+        let (_, selected) = controller.evaluation_frame()?;
+        let frame = controller
+            .frames()
+            .iter()
+            .find(|frame| frame.id == selected.id)?;
+        let source = Path::new(frame.source.as_ref()?.path.as_deref()?);
+        let doc = self.documents.active()?;
+        let matches_source = doc.matches_file_path(source)
+            || (controller.frames().first() == Some(frame) && self.paused_row(doc).is_some());
+        if !matches_source {
+            return None;
+        }
+        let buffer = doc.buffer.as_ref()?;
+        let start = buffer.line_to_byte(buffer.byte_to_line(key.range.start));
+        let line = buffer.slice(start..key.range.end).ok()?.to_string();
+        let word = key.range.start - start..key.range.end - start;
+        let identifier = line.get(word.clone())?;
+        if !identifier
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        {
+            return None;
+        }
+        Some(line[member_chain(&line, word)].to_owned())
     }
 
     pub(crate) fn request_hover(&mut self, key: WordKey, invoked: bool, cx: &mut Context<Self>) {

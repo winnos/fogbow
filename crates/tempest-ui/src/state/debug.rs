@@ -1,0 +1,2024 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
+    path::{Path, PathBuf},
+};
+use tempest_dap::{
+    DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
+    SessionId, SessionState,
+    protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable},
+};
+
+use super::{
+    breakpoints::BreakpointRows,
+    virtual_tree::{Key, Node, VirtualTree},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Starting,
+    Running,
+    Stopped,
+    Ending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub launch: u64,
+    pub session: SessionId,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSelection {
+    pub id: i64,
+    revision: u64,
+}
+
+#[derive(Clone)]
+pub struct VariableRow {
+    pub name: String,
+    pub value: String,
+    pub type_name: Option<String>,
+    pub reference: i64,
+}
+
+pub struct Watch {
+    pub id: u64,
+    pub expression: String,
+    pub result: Option<Result<VariableRow, String>>,
+    revision: u64,
+}
+
+impl Watch {
+    pub fn key(&self) -> Key {
+        vec![format!("watch:{}", self.id)]
+    }
+
+    fn node(&self, preserve_expansion: bool) -> Node<VariableRow> {
+        let value = match &self.result {
+            Some(Ok(row)) => row.clone(),
+            _ => VariableRow {
+                name: self.expression.clone(),
+                value: String::new(),
+                type_name: None,
+                reference: 0,
+            },
+        };
+        let mut node = value.node(format!("watch:{}", self.id));
+        node.expandable |= self.result.is_none() && preserve_expansion;
+        node
+    }
+}
+
+pub fn watch_id(key: &Key) -> Option<u64> {
+    key.first()?.strip_prefix("watch:")?.parse().ok()
+}
+
+/// Extend a hovered identifier over plain member access on its left.
+pub fn member_chain(line: &str, word: Range<usize>) -> Range<usize> {
+    let mut start = word.start;
+    while let Some(prefix) = line
+        .get(..start)
+        .and_then(|prefix| prefix.strip_suffix('.'))
+    {
+        let name =
+            prefix.trim_end_matches(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'));
+        let member = &prefix[name.len()..];
+        if !member
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '$'))
+        {
+            break;
+        }
+        start = name.len();
+    }
+    start..word.end
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvaluatePurpose {
+    Watch(u64, u64),
+    Panel(u64),
+    Quick(u64),
+    Hover(u64),
+}
+
+impl VariableRow {
+    fn node(self, part: String) -> Node<Self> {
+        Node {
+            part,
+            expandable: self.reference > 0,
+            value: self,
+            children: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchKind {
+    Program(PathBuf),
+    Runtime {
+        executable: &'static str,
+        args: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchRequest {
+    pub name: String,
+    pub root: PathBuf,
+    pub target: LaunchKind,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub breakpoints: Vec<(PathBuf, Vec<u32>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugCommand {
+    Launch(LaunchRequest),
+    SetBreakpoints {
+        path: PathBuf,
+        lines: Vec<u32>,
+        revision: u64,
+    },
+    Resume {
+        ticket: Ticket,
+        thread: i64,
+    },
+    Pause {
+        ticket: Ticket,
+        thread: i64,
+    },
+    StepOver {
+        ticket: Ticket,
+        thread: i64,
+    },
+    StepInto {
+        ticket: Ticket,
+        thread: i64,
+    },
+    StepOut {
+        ticket: Ticket,
+        thread: i64,
+    },
+    Threads {
+        ticket: Ticket,
+    },
+    StackTrace {
+        ticket: Ticket,
+        thread: i64,
+    },
+    Disconnect,
+    Scopes {
+        ticket: Ticket,
+        frame: FrameSelection,
+    },
+    Variables {
+        ticket: Ticket,
+        frame: FrameSelection,
+        key: Key,
+        reference: i64,
+        watch_revision: Option<u64>,
+    },
+    Evaluate {
+        ticket: Ticket,
+        purpose: EvaluatePurpose,
+        frame: FrameSelection,
+        expression: String,
+        context: EvaluateContext,
+    },
+    EvaluateChildren {
+        ticket: Ticket,
+        frame: FrameSelection,
+        purpose: EvaluatePurpose,
+        key: Key,
+        reference: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugReply {
+    Started,
+    StartFailed(String),
+    Threads {
+        ticket: Ticket,
+        result: Result<Vec<Thread>, String>,
+    },
+    Frames {
+        ticket: Ticket,
+        thread: i64,
+        result: Result<Vec<StackFrame>, String>,
+    },
+    BreakpointsFailed {
+        path: PathBuf,
+        revision: u64,
+        message: String,
+    },
+    Control {
+        ticket: Ticket,
+        thread: i64,
+        action: DebugAction,
+        result: Result<(), String>,
+    },
+    Scopes {
+        ticket: Ticket,
+        frame: FrameSelection,
+        result: Result<Vec<Scope>, String>,
+    },
+    Variables {
+        ticket: Ticket,
+        frame: FrameSelection,
+        key: Key,
+        result: Result<Vec<Variable>, String>,
+        watch_revision: Option<u64>,
+    },
+    Evaluate {
+        ticket: Ticket,
+        purpose: EvaluatePurpose,
+        frame: FrameSelection,
+        result: Result<EvaluateResult, String>,
+    },
+    EvaluateChildren {
+        ticket: Ticket,
+        frame: FrameSelection,
+        purpose: EvaluatePurpose,
+        key: Key,
+        result: Result<Vec<Variable>, String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugAction {
+    Resume,
+    Pause,
+    StepOver,
+    StepInto,
+    StepOut,
+    Restart,
+    Stop,
+}
+
+#[derive(Default)]
+pub struct DebugController {
+    pub state: DebugState,
+    pub phase: Phase,
+    pub selected: Option<SessionId>,
+    pub failure: Option<String>,
+    launch: Option<LaunchRequest>,
+    launch_id: u64,
+    restart_pending: bool,
+    dirty_paths: BTreeSet<PathBuf>,
+    sources: BTreeMap<PathBuf, Vec<u32>>,
+    source_rows: BTreeMap<PathBuf, BreakpointRows>,
+    source_revisions: BTreeMap<PathBuf, u64>,
+    confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
+    console: VecDeque<OutputEntry>,
+    selected_thread: Option<i64>,
+    // Entries represent all-threads stops, with any subsequently resumed threads excluded.
+    all_stopped: BTreeMap<SessionId, BTreeSet<i64>>,
+    frame: Option<FrameSelection>,
+    frame_revision: u64,
+    pub scopes_pending: bool,
+    pub variables: VirtualTree<VariableRow>,
+    watches: Vec<Watch>,
+    next_watch: u64,
+}
+
+impl DebugController {
+    pub fn launch_id(&self) -> u64 {
+        self.launch_id
+    }
+
+    pub fn launch(&mut self, request: LaunchRequest) -> Vec<DebugCommand> {
+        if self.live() {
+            return Vec::new();
+        }
+        self.launch_id += 1;
+        self.state = DebugState::new();
+        self.console.clear();
+        self.selected_thread = None;
+        self.all_stopped.clear();
+        self.reset_frame();
+        self.variables.prune();
+        self.phase = Phase::Starting;
+        self.selected = Some(SessionId::ROOT);
+        self.failure = None;
+        self.dirty_paths.clear();
+        self.source_revisions.clear();
+        self.source_rows.clear();
+        self.confirmed_lines.clear();
+        self.sources = request.breakpoints.iter().cloned().collect();
+        self.launch = Some(request.clone());
+        vec![DebugCommand::Launch(request)]
+    }
+
+    pub fn event(&mut self, event: &SessionEvent) -> Vec<DebugCommand> {
+        if !self.live() {
+            return Vec::new();
+        }
+        let reply = match event {
+            SessionEvent::Breakpoints {
+                session, source, ..
+            } => Some((*session, source, 0)),
+            SessionEvent::BreakpointsRevision {
+                session,
+                source,
+                revision,
+                ..
+            } => Some((*session, source, *revision)),
+            _ => None,
+        };
+        if let Some((session, source, revision)) = reply {
+            if revision != self.source_revision(source) {
+                return Vec::new();
+            }
+            let lines = self
+                .sources
+                .get(source)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(index, line)| (*line, index))
+                .collect();
+            self.confirmed_lines
+                .entry(source.clone())
+                .or_default()
+                .insert(session, lines);
+        }
+        let previous_thread = self.active_thread();
+        self.state.apply(event);
+        if let SessionEvent::Ended { reason } = event {
+            self.phase = Phase::Idle;
+            self.selected = None;
+            self.reset_frame();
+            self.failure = match reason {
+                EndReason::StartFailed(message) => Some(message.clone()),
+                EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
+                _ => None,
+            };
+            if std::mem::take(&mut self.restart_pending)
+                && let Some(mut request) = self.launch.take()
+            {
+                request.breakpoints = std::mem::take(&mut self.sources).into_iter().collect();
+                return self.launch(request);
+            }
+            return Vec::new();
+        }
+        if let SessionEvent::Output {
+            category,
+            text,
+            source,
+            line,
+            ..
+        } = event
+        {
+            self.console.push_back(OutputEntry {
+                category: category.clone(),
+                text: text.clone(),
+                source: source.clone(),
+                line: *line,
+            });
+            if self.console.len() > MAX_OUTPUT_ENTRIES {
+                self.console.pop_front();
+            }
+        }
+        if self.phase == Phase::Ending {
+            return Vec::new();
+        }
+        match event {
+            SessionEvent::Stopped {
+                session,
+                all_threads_stopped,
+                ..
+            } => {
+                if let Some(stopped) = self.state.session(*session).filter(|s| !s.ended) {
+                    let ticket = self.ticket(stopped);
+                    if *all_threads_stopped {
+                        self.all_stopped.insert(*session, BTreeSet::new());
+                    } else {
+                        self.all_stopped.remove(session);
+                    }
+                    self.selected = Some(*session);
+                    self.selected_thread = None;
+                    self.reset_frame();
+                    self.phase = Phase::Stopped;
+                    return vec![DebugCommand::Threads { ticket }];
+                }
+            }
+            SessionEvent::Continued {
+                session,
+                thread_id,
+                all_threads_continued,
+            } => {
+                if *all_threads_continued {
+                    self.all_stopped.remove(session);
+                } else if let Some(resumed) = self.all_stopped.get_mut(session) {
+                    resumed.insert(*thread_id);
+                }
+                if self.phase != Phase::Starting {
+                    return self.sync_inspection(previous_thread);
+                }
+            }
+            SessionEvent::Thread { started: false, .. } | SessionEvent::ChildEnded { .. }
+                if self.phase != Phase::Starting =>
+            {
+                return self.sync_inspection(previous_thread);
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    pub fn reply(&mut self, reply: DebugReply) -> Vec<DebugCommand> {
+        match reply {
+            DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
+            DebugReply::StartFailed(message) => {
+                return self.event(&SessionEvent::Ended {
+                    reason: EndReason::StartFailed(message),
+                });
+            }
+            DebugReply::Threads { ticket, result } if self.current_stop(ticket) => {
+                let previous = self.active_thread();
+                if let Ok(threads) = result {
+                    self.state.set_threads(ticket.session, threads);
+                }
+                if previous.is_some_and(|(session, _)| session == ticket.session)
+                    && self.active_thread() != previous
+                {
+                    self.reset_frame();
+                    self.selected_thread = None;
+                }
+                if let Some(thread) = self.thread_for(ticket.session) {
+                    return vec![DebugCommand::StackTrace { ticket, thread }];
+                }
+            }
+            DebugReply::Frames {
+                ticket,
+                thread,
+                result: Ok(frames),
+            } if self.current_stop(ticket) => {
+                self.state
+                    .set_frames(ticket.session, ticket.generation, thread, frames);
+                if self.frame.is_none() && self.active_thread() == Some((ticket.session, thread)) {
+                    return self.inspect_top_frame();
+                }
+            }
+            DebugReply::Scopes {
+                ticket,
+                frame,
+                result,
+            } if self.accepts_frame(ticket, frame) && self.scopes_pending => {
+                self.scopes_pending = false;
+                match result {
+                    Ok(scopes) => {
+                        self.variables.replace_roots_from(
+                            self.watches.len(),
+                            scopes
+                                .into_iter()
+                                .map(|scope| {
+                                    let part = format!("scope:{}", scope.name);
+                                    VariableRow {
+                                        name: scope.name,
+                                        value: String::new(),
+                                        type_name: None,
+                                        reference: scope.variables_reference,
+                                    }
+                                    .node(part)
+                                })
+                                .collect(),
+                        );
+                        return self.restore_expansions();
+                    }
+                    Err(message) => {
+                        self.failure = Some(format!("Scopes: {message}"));
+                        return self.restore_expansions();
+                    }
+                }
+            }
+            DebugReply::Variables {
+                ticket,
+                frame,
+                key,
+                result,
+                watch_revision,
+            } if self.accepts_frame(ticket, frame)
+                && self.watch_revision(&key) == watch_revision =>
+            {
+                match result {
+                    Ok(variables) => {
+                        self.variables.set_children(
+                            &key,
+                            variables
+                                .into_iter()
+                                .map(|variable| {
+                                    let part = variable.name.clone();
+                                    VariableRow {
+                                        name: variable.name,
+                                        value: variable.value,
+                                        type_name: variable.type_name,
+                                        reference: variable.variables_reference,
+                                    }
+                                    .node(part)
+                                })
+                                .collect(),
+                        );
+                        return self.restore_expansions();
+                    }
+                    Err(message) => {
+                        self.variables.load_failed(&key);
+                        self.failure = Some(format!("Variables: {message}"));
+                    }
+                }
+            }
+            DebugReply::Evaluate {
+                ticket,
+                purpose: EvaluatePurpose::Watch(id, revision),
+                frame,
+                result,
+            } if self.accepts_frame(ticket, frame) => {
+                if let Some((index, watch)) = self
+                    .watches
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, watch)| watch.id == id && watch.revision == revision)
+                {
+                    watch.result = Some(result.map(|result| VariableRow {
+                        name: watch.expression.clone(),
+                        value: result.result,
+                        type_name: result.type_name,
+                        reference: result.variables_reference,
+                    }));
+                    self.variables.remove_root(index, false);
+                    self.variables.insert_root(index, watch.node(false));
+                    return self.restore_expansions();
+                }
+            }
+            DebugReply::BreakpointsFailed {
+                path,
+                revision,
+                message,
+            } if self.live() && revision == self.source_revision(&path) => {
+                self.failure = Some(format!("{}: {message}", path.display()));
+            }
+            DebugReply::Control {
+                ticket,
+                thread,
+                action,
+                result,
+            } if self.phase == Phase::Running || self.phase == Phase::Stopped => {
+                if self
+                    .state
+                    .session(ticket.session)
+                    .is_some_and(|s| !s.ended && self.ticket(s) == ticket)
+                {
+                    match result {
+                        Err(message) => self.failure = Some(message),
+                        Ok(()) if action != DebugAction::Pause => {
+                            return self.event(&SessionEvent::Continued {
+                                session: ticket.session,
+                                thread_id: thread,
+                                all_threads_continued: false,
+                            });
+                        }
+                        Ok(()) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    pub fn act(&mut self, action: DebugAction) -> Vec<DebugCommand> {
+        if action == DebugAction::Stop {
+            self.restart_pending = false;
+        }
+        if !self.can(action) {
+            return Vec::new();
+        }
+        if matches!(action, DebugAction::Restart | DebugAction::Stop) {
+            self.restart_pending = action == DebugAction::Restart;
+            self.phase = Phase::Ending;
+            self.reset_frame();
+            return vec![DebugCommand::Disconnect];
+        }
+        let (ticket, thread) = if action == DebugAction::Pause {
+            self.running_thread()
+        } else {
+            self.selected_session().and_then(|session| {
+                self.thread_for(session.id)
+                    .map(|thread| (self.ticket(session), thread))
+            })
+        }
+        .expect("enabled debug action has a thread");
+        vec![match action {
+            DebugAction::Resume => DebugCommand::Resume { ticket, thread },
+            DebugAction::Pause => DebugCommand::Pause { ticket, thread },
+            DebugAction::StepOver => DebugCommand::StepOver { ticket, thread },
+            DebugAction::StepInto => DebugCommand::StepInto { ticket, thread },
+            DebugAction::StepOut => DebugCommand::StepOut { ticket, thread },
+            DebugAction::Restart | DebugAction::Stop => unreachable!(),
+        }]
+    }
+
+    pub fn breakpoints_changed(&mut self, path: PathBuf, lines: Vec<u32>) -> Vec<DebugCommand> {
+        self.update_source(path, lines, None);
+        Vec::new()
+    }
+
+    fn update_source(&mut self, path: PathBuf, lines: Vec<u32>, rows: Option<BreakpointRows>) {
+        let tracked = self.source_rows.get(&path).zip(rows.as_ref());
+        if self.live()
+            && (self
+                .sources
+                .get(&path)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                != lines
+                || tracked.is_some_and(|(old, new)| old != new))
+        {
+            self.dirty_paths.insert(path.clone());
+            *self.source_revisions.entry(path.clone()).or_default() += 1;
+            if let Some(confirmed) = self.confirmed_lines.get_mut(&path) {
+                if let Some((old, new)) = tracked {
+                    // Keep each adapter's reply index attached to the breakpoint that requested it.
+                    let old_lines: BTreeMap<_, _> =
+                        old.iter().map(|&(line, id)| (id, line)).collect();
+                    for request in confirmed.values_mut() {
+                        *request = new
+                            .iter()
+                            .filter_map(|(line, id)| {
+                                Some((*line, *request.get(old_lines.get(id)?)?))
+                            })
+                            .collect();
+                    }
+                } else {
+                    for request in confirmed.values_mut() {
+                        request.retain(|line, _| lines.contains(line));
+                    }
+                }
+            }
+            if lines.is_empty() {
+                self.sources.remove(&path);
+            } else {
+                self.sources.insert(path.clone(), lines);
+            }
+        }
+        if let Some(rows) = rows {
+            self.source_rows.insert(path, rows);
+        } else {
+            self.source_rows.remove(&path);
+        }
+    }
+
+    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRows)>) {
+        // The editor supplies the sources in path order, including parked files.
+        let removed: Vec<_> = self
+            .sources
+            .keys()
+            .filter(|path| {
+                sources
+                    .binary_search_by(|(candidate, _)| candidate.cmp(path))
+                    .is_err()
+            })
+            .cloned()
+            .collect();
+        for path in removed {
+            self.breakpoints_changed(path, Vec::new());
+        }
+        for (path, rows) in sources {
+            let lines = rows.iter().map(|(line, _)| *line).collect();
+            self.update_source(path, lines, Some(rows));
+        }
+    }
+
+    pub fn flush(&mut self) -> Vec<DebugCommand> {
+        if !matches!(self.phase, Phase::Running | Phase::Stopped) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.dirty_paths)
+            .into_iter()
+            .map(|path| {
+                let lines = self.sources.get(&path).cloned().unwrap_or_default();
+                let revision = self.source_revision(&path);
+                DebugCommand::SetBreakpoints {
+                    path,
+                    lines,
+                    revision,
+                }
+            })
+            .collect()
+    }
+
+    pub fn live(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    pub fn can(&self, action: DebugAction) -> bool {
+        match action {
+            DebugAction::Restart | DebugAction::Stop => self.live() && self.phase != Phase::Ending,
+            DebugAction::Pause => self.phase == Phase::Running && self.running_thread().is_some(),
+            _ => {
+                self.phase == Phase::Stopped
+                    && self
+                        .selected
+                        .and_then(|id| self.stopped_thread(id))
+                        .is_some()
+            }
+        }
+    }
+
+    pub fn paused_location(&self) -> Option<(PathBuf, u32)> {
+        let frame = self.frames().first()?;
+        Some((
+            PathBuf::from(frame.source.as_ref()?.path.as_ref()?),
+            frame.line,
+        ))
+    }
+
+    pub fn frames(&self) -> &[StackFrame] {
+        self.active_thread()
+            .and_then(|(session, thread)| self.state.session(session)?.frames.get(&thread))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn active_thread(&self) -> Option<(SessionId, i64)> {
+        let session = self.selected.filter(|_| self.phase == Phase::Stopped)?;
+        Some((session, self.thread_for(session)?))
+    }
+
+    pub fn stopped_threads(&self) -> Vec<(SessionId, Thread)> {
+        let mut threads = Vec::new();
+        for session in &self.state.sessions {
+            let Some(thread) = self.stopped_thread(session.id) else {
+                continue;
+            };
+            let resumed = self.all_stopped.get(&session.id);
+            threads.extend(
+                session
+                    .threads
+                    .iter()
+                    .filter(|t| t.id == thread || resumed.is_some_and(|ids| !ids.contains(&t.id)))
+                    .cloned()
+                    .map(|thread| (session.id, thread)),
+            );
+            if !session.threads.iter().any(|t| t.id == thread) {
+                threads.push((
+                    session.id,
+                    Thread {
+                        id: thread,
+                        name: String::new(),
+                    },
+                ));
+            }
+        }
+        threads
+    }
+
+    pub fn select_thread(&mut self, session: SessionId, thread: i64) -> Vec<DebugCommand> {
+        if self.phase != Phase::Stopped
+            || self.active_thread() == Some((session, thread))
+            || !self.thread_is_stopped(session, thread)
+        {
+            return Vec::new();
+        }
+        self.selected = Some(session);
+        self.selected_thread = Some(thread);
+        self.reset_frame();
+        let ticket = self.ticket(self.selected_session().unwrap());
+        vec![DebugCommand::StackTrace { ticket, thread }]
+    }
+
+    pub fn selected_frame(&self) -> Option<FrameSelection> {
+        self.frame
+    }
+
+    pub fn select_frame(&mut self, id: i64) -> Vec<DebugCommand> {
+        if self.frame.is_some_and(|frame| frame.id == id)
+            || !self.frames().iter().any(|frame| frame.id == id)
+        {
+            return Vec::new();
+        }
+        let ticket = self.ticket(self.selected_session().unwrap());
+        self.reset_frame();
+        self.frame_revision += 1;
+        let frame = FrameSelection {
+            id,
+            revision: self.frame_revision,
+        };
+        self.frame = Some(frame);
+        self.scopes_pending = true;
+        let mut commands = vec![DebugCommand::Scopes { ticket, frame }];
+        commands.extend(
+            self.watches
+                .iter()
+                .filter_map(|watch| self.evaluate_watch(watch)),
+        );
+        commands
+    }
+
+    pub(crate) fn evaluation_frame(&self) -> Option<(Ticket, FrameSelection)> {
+        let ticket = self.ticket(self.selected_session()?);
+        let frame = self.frame?;
+        self.accepts_frame(ticket, frame).then_some((ticket, frame))
+    }
+
+    pub fn accepts_frame(&self, ticket: Ticket, frame: FrameSelection) -> bool {
+        self.accepts_stop(ticket) && self.frame == Some(frame)
+    }
+
+    pub fn toggle_variable(&mut self, key: &Key) -> Vec<DebugCommand> {
+        if self.frame.is_none() || !self.variables.get(key).is_some_and(|row| row.reference > 0) {
+            return Vec::new();
+        }
+        let fetch = self.variables.toggle(key);
+        let mut commands: Vec<_> = fetch
+            .and_then(|key| self.variable_request(key))
+            .into_iter()
+            .collect();
+        commands.extend(self.restore_expansions());
+        commands
+    }
+
+    fn reset_frame(&mut self) {
+        self.frame = None;
+        self.scopes_pending = false;
+        let nodes = self
+            .watches
+            .iter_mut()
+            .map(|watch| {
+                watch.result = None;
+                watch.node(self.variables.expanded().contains(&watch.key()))
+            })
+            .collect();
+        self.variables.replace_roots_from(0, nodes);
+        self.variables.select(None);
+    }
+
+    fn inspect_top_frame(&mut self) -> Vec<DebugCommand> {
+        self.frames()
+            .first()
+            .map(|frame| frame.id)
+            .map_or_else(Vec::new, |id| self.select_frame(id))
+    }
+
+    fn restore_expansions(&mut self) -> Vec<DebugCommand> {
+        if !self.scopes_pending {
+            self.variables.prune();
+        }
+        self.variables
+            .load_expanded_where(|row| row.reference > 0)
+            .into_iter()
+            .filter_map(|key| self.variable_request(key))
+            .collect()
+    }
+
+    fn variable_request(&self, key: Key) -> Option<DebugCommand> {
+        let reference = self.variables.get(&key)?.reference;
+        Some(DebugCommand::Variables {
+            ticket: self.ticket(self.selected_session()?),
+            frame: self.frame?,
+            watch_revision: self.watch_revision(&key),
+            key,
+            reference,
+        })
+    }
+
+    pub fn watches(&self) -> &[Watch] {
+        &self.watches
+    }
+
+    pub fn watch(&self, id: u64) -> Option<&Watch> {
+        self.watches.iter().find(|watch| watch.id == id)
+    }
+
+    pub fn add_watch(&mut self, expression: String) -> (u64, Vec<DebugCommand>) {
+        let id = self.next_watch;
+        self.next_watch += 1;
+        let watch = Watch {
+            id,
+            expression,
+            result: None,
+            revision: 0,
+        };
+        let commands = self.evaluate_watch(&watch).into_iter().collect();
+        self.variables
+            .insert_root(self.watches.len(), watch.node(false));
+        self.watches.push(watch);
+        (id, commands)
+    }
+
+    pub fn edit_watch(&mut self, id: u64, expression: String) -> Vec<DebugCommand> {
+        let Some((index, watch)) = self
+            .watches
+            .iter_mut()
+            .enumerate()
+            .find(|(_, watch)| watch.id == id)
+        else {
+            return Vec::new();
+        };
+        if watch.expression == expression {
+            return Vec::new();
+        }
+        watch.expression = expression;
+        watch.revision += 1;
+        watch.result = None;
+        self.variables.remove_root(index, true);
+        self.variables.insert_root(index, watch.node(false));
+        self.evaluate_watch(&self.watches[index])
+            .into_iter()
+            .collect()
+    }
+
+    pub fn remove_watch(&mut self, id: u64) {
+        if let Some(index) = self.watches.iter().position(|watch| watch.id == id) {
+            self.watches.remove(index);
+            self.variables.remove_root(index, true);
+        }
+    }
+
+    fn watch_revision(&self, key: &Key) -> Option<u64> {
+        self.watch(watch_id(key)?).map(|watch| watch.revision)
+    }
+
+    fn evaluate_watch(&self, watch: &Watch) -> Option<DebugCommand> {
+        let ticket = self.ticket(self.selected_session()?);
+        let frame = self.frame?;
+        self.accepts_frame(ticket, frame)
+            .then(|| DebugCommand::Evaluate {
+                ticket,
+                frame,
+                purpose: EvaluatePurpose::Watch(watch.id, watch.revision),
+                expression: watch.expression.clone(),
+                context: EvaluateContext::Watch,
+            })
+    }
+
+    pub fn verified(&self, path: &Path, enabled_index: usize) -> Option<bool> {
+        self.breakpoint(path, enabled_index).map(|row| row.verified)
+    }
+
+    pub fn resolved_line(&self, path: &Path, enabled_index: usize) -> Option<u32> {
+        self.breakpoint(path, enabled_index)?.line
+    }
+
+    pub fn console(&self) -> impl Iterator<Item = &OutputEntry> {
+        self.console.iter()
+    }
+
+    pub fn selected_session(&self) -> Option<&SessionState> {
+        self.state.session(self.selected?).filter(|s| !s.ended)
+    }
+
+    pub fn ticket(&self, session: &SessionState) -> Ticket {
+        Ticket {
+            launch: self.launch_id,
+            session: session.id,
+            generation: session.stop_generation,
+        }
+    }
+
+    pub fn accepts_stop(&self, ticket: Ticket) -> bool {
+        self.selected == Some(ticket.session) && self.current_stop(ticket)
+    }
+
+    fn current_stop(&self, ticket: Ticket) -> bool {
+        self.phase == Phase::Stopped
+            && self
+                .state
+                .session(ticket.session)
+                .is_some_and(|s| self.ticket(s) == ticket && s.stopped.is_some())
+    }
+
+    fn stopped_thread(&self, id: SessionId) -> Option<i64> {
+        let session = self.state.session(id)?;
+        let stopped = session.stopped.as_ref()?;
+        stopped
+            .thread_id
+            .or_else(|| session.threads.first().map(|t| t.id))
+    }
+
+    fn thread_is_stopped(&self, session: SessionId, thread: i64) -> bool {
+        self.stopped_thread(session).is_some_and(|first| {
+            first == thread || {
+                self.all_stopped
+                    .get(&session)
+                    .is_some_and(|resumed| !resumed.contains(&thread))
+                    && self
+                        .state
+                        .session(session)
+                        .is_some_and(|s| s.threads.iter().any(|t| t.id == thread))
+            }
+        })
+    }
+
+    fn thread_for(&self, session: SessionId) -> Option<i64> {
+        self.selected_thread
+            .filter(|thread| {
+                self.selected == Some(session) && self.thread_is_stopped(session, *thread)
+            })
+            .or_else(|| self.stopped_thread(session))
+    }
+
+    fn sync_inspection(&mut self, previous: Option<(SessionId, i64)>) -> Vec<DebugCommand> {
+        let selected = self.selected;
+        self.sync_phase();
+        if selected != self.selected {
+            self.selected_thread = None;
+        }
+        let current = self.active_thread();
+        if current == previous {
+            return Vec::new();
+        }
+        self.reset_frame();
+        let Some((session, thread)) = current else {
+            return Vec::new();
+        };
+        self.selected_thread = Some(thread);
+        if self.frames().is_empty() {
+            let ticket = self.ticket(self.selected_session().unwrap());
+            debug_assert_eq!(ticket.session, session);
+            vec![DebugCommand::StackTrace { ticket, thread }]
+        } else {
+            self.inspect_top_frame()
+        }
+    }
+
+    fn running_thread(&self) -> Option<(Ticket, i64)> {
+        self.selected_session()
+            .into_iter()
+            .chain(self.state.sessions.iter().filter(|s| !s.ended))
+            .find_map(|session| {
+                session
+                    .threads
+                    .first()
+                    .map(|thread| (self.ticket(session), thread.id))
+            })
+    }
+
+    fn sync_phase(&mut self) {
+        let stopped = self
+            .selected_session()
+            .filter(|s| s.stopped.is_some())
+            .or_else(|| {
+                self.state
+                    .sessions
+                    .iter()
+                    .find(|s| !s.ended && s.stopped.is_some())
+            });
+        if let Some(session) = stopped {
+            self.selected = Some(session.id);
+            self.phase = Phase::Stopped;
+        } else {
+            if self.selected_session().is_none() {
+                self.selected = Some(SessionId::ROOT);
+            }
+            self.phase = Phase::Running;
+        }
+    }
+
+    fn source_revision(&self, path: &Path) -> u64 {
+        self.source_revisions.get(path).copied().unwrap_or_default()
+    }
+
+    fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
+        if !self.live() {
+            return None;
+        }
+        let line = *self.sources.get(path)?.get(index)?;
+        let confirmed = self.confirmed_lines.get(path)?;
+        self.state
+            .sessions
+            .iter()
+            .filter(|session| !session.ended)
+            .filter_map(|session| {
+                let position = confirmed.get(&session.id)?.get(&line)?;
+                session.breakpoints.get(path)?.get(*position)
+            })
+            .min_by_key(|row| !row.verified)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempest_dap::{OutputCategory, protocol::Source};
+
+    const ROOT: SessionId = SessionId::ROOT;
+    const CHILD: SessionId = SessionId(1);
+
+    fn request() -> LaunchRequest {
+        LaunchRequest {
+            name: "Node".into(),
+            root: "/project".into(),
+            target: LaunchKind::Program("/project/app.js".into()),
+            args: vec!["arg".into()],
+            cwd: "/project".into(),
+            breakpoints: vec![
+                ("/project/app.js".into(), vec![2, 4]),
+                ("/project/lib.js".into(), vec![6]),
+            ],
+        }
+    }
+
+    fn running() -> DebugController {
+        let mut controller = DebugController::default();
+        controller.launch(request());
+        controller.reply(DebugReply::Started);
+        controller
+    }
+
+    fn stop(controller: &mut DebugController, session: SessionId) -> Ticket {
+        let commands = controller.event(&SessionEvent::Stopped {
+            session,
+            thread_id: Some(7),
+            reason: "breakpoint".into(),
+            description: None,
+            hit_breakpoint_ids: vec![1],
+            all_threads_stopped: true,
+        });
+        let [DebugCommand::Threads { ticket }] = commands.as_slice() else {
+            panic!("expected one threads request, got {commands:?}");
+        };
+        assert_eq!(ticket.session, session);
+        *ticket
+    }
+
+    fn end() -> SessionEvent {
+        SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        }
+    }
+
+    fn frames(ticket: Ticket) -> DebugReply {
+        DebugReply::Frames {
+            ticket,
+            thread: 7,
+            result: Ok(vec![StackFrame {
+                id: 13,
+                name: "main".into(),
+                line: 4,
+                column: 1,
+                source: Some(Source {
+                    name: None,
+                    path: Some("/project/app.js".into()),
+                }),
+            }]),
+        }
+    }
+
+    fn breakpoint(line: u32, verified: bool) -> Breakpoint {
+        Breakpoint {
+            id: Some(i64::from(line)),
+            verified,
+            line: Some(line),
+            message: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn launch_carries_every_enabled_breakpoint_path() {
+        let mut controller = DebugController::default();
+        assert_eq!(
+            controller.launch(request()),
+            vec![DebugCommand::Launch(request())]
+        );
+        assert_eq!(controller.phase, Phase::Starting);
+    }
+
+    #[test]
+    fn a_stop_requests_threads_then_the_stopped_threads_frames() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let threads = vec![
+            Thread {
+                id: 2,
+                name: "A different thread".into(),
+            },
+            Thread {
+                id: 7,
+                name: "main".into(),
+            },
+        ];
+        assert_eq!(
+            controller.reply(DebugReply::Threads {
+                ticket,
+                result: Ok(threads.clone())
+            }),
+            vec![DebugCommand::StackTrace { ticket, thread: 7 }]
+        );
+        assert_eq!(controller.selected_session().unwrap().threads, threads);
+        controller.reply(frames(ticket));
+        assert_eq!(
+            controller.paused_location(),
+            Some(("/project/app.js".into(), 4))
+        );
+    }
+
+    #[test]
+    fn a_reply_from_an_old_stop_is_dropped() {
+        let mut controller = running();
+        let old = stop(&mut controller, ROOT);
+        let new = stop(&mut controller, ROOT);
+        assert_ne!(old.generation, new.generation);
+        assert!(
+            controller
+                .reply(DebugReply::Threads {
+                    ticket: old,
+                    result: Ok(vec![])
+                })
+                .is_empty()
+        );
+        controller.reply(frames(old));
+        assert_eq!(controller.paused_location(), None);
+        controller.reply(frames(new));
+        assert!(controller.paused_location().is_some());
+    }
+
+    #[test]
+    fn a_reply_from_the_previous_launch_is_dropped_after_restart() {
+        let mut controller = running();
+        let old = stop(&mut controller, ROOT);
+        controller.act(DebugAction::Restart);
+        controller.event(&end());
+        assert_eq!(controller.state.ended, None);
+        controller.reply(DebugReply::Started);
+        let new = stop(&mut controller, ROOT);
+        assert_eq!((old.session, old.generation), (new.session, new.generation));
+        assert_ne!(old.launch, new.launch);
+        assert!(
+            controller
+                .reply(DebugReply::Threads {
+                    ticket: old,
+                    result: Ok(vec![])
+                })
+                .is_empty()
+        );
+        controller.reply(frames(old));
+        assert_eq!(controller.paused_location(), None);
+        controller.reply(frames(new));
+        assert!(controller.paused_location().is_some());
+    }
+
+    #[test]
+    fn resume_clears_the_paused_location() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        assert!(controller.paused_location().is_some());
+        assert_eq!(
+            controller.act(DebugAction::Resume),
+            vec![DebugCommand::Resume { ticket, thread: 7 }]
+        );
+        controller.reply(DebugReply::Control {
+            ticket,
+            thread: 7,
+            action: DebugAction::Resume,
+            result: Ok(()),
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        assert_eq!(controller.paused_location(), None);
+    }
+
+    #[test]
+    fn step_commands_target_the_stopped_session_and_thread() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        let ticket = stop(&mut controller, CHILD);
+        for (action, command) in [
+            (
+                DebugAction::StepOver,
+                DebugCommand::StepOver { ticket, thread: 7 },
+            ),
+            (
+                DebugAction::StepInto,
+                DebugCommand::StepInto { ticket, thread: 7 },
+            ),
+            (
+                DebugAction::StepOut,
+                DebugCommand::StepOut { ticket, thread: 7 },
+            ),
+        ] {
+            assert_eq!(controller.act(action), vec![command]);
+        }
+    }
+
+    #[test]
+    fn pause_targets_a_running_thread() {
+        let mut controller = running();
+        controller.event(&SessionEvent::Thread {
+            session: ROOT,
+            thread_id: 3,
+            started: true,
+        });
+        let ticket = controller.ticket(controller.selected_session().unwrap());
+        assert_eq!(
+            controller.act(DebugAction::Pause),
+            vec![DebugCommand::Pause { ticket, thread: 3 }]
+        );
+    }
+
+    #[test]
+    fn stop_disconnects_and_the_end_returns_to_idle() {
+        let mut controller = running();
+        assert_eq!(
+            controller.act(DebugAction::Stop),
+            vec![DebugCommand::Disconnect]
+        );
+        assert_eq!(controller.phase, Phase::Ending);
+        assert!(controller.event(&end()).is_empty());
+        assert_eq!(controller.phase, Phase::Idle);
+        assert_eq!(controller.state.ended, Some(EndReason::Disconnected));
+    }
+
+    #[test]
+    fn restart_waits_for_the_end_then_relaunches_with_current_breakpoints() {
+        let mut controller = running();
+        controller.breakpoints_changed("/project/app.js".into(), vec![]);
+        assert_eq!(
+            controller.act(DebugAction::Restart),
+            vec![DebugCommand::Disconnect]
+        );
+        assert_eq!(controller.phase, Phase::Ending);
+        controller.breakpoints_changed("/project/lib.js".into(), vec![9]);
+        let mut expected = request();
+        expected.breakpoints = vec![("/project/lib.js".into(), vec![9])];
+        assert_eq!(
+            controller.event(&end()),
+            vec![DebugCommand::Launch(expected)]
+        );
+        assert_eq!(controller.phase, Phase::Starting);
+    }
+
+    #[test]
+    fn breakpoint_replies_map_to_enabled_rows_in_request_order() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: source.clone(),
+            breakpoints: vec![breakpoint(4, false), breakpoint(3, true)],
+        });
+        assert_eq!(controller.verified(&source, 0), Some(false));
+        assert_eq!(controller.resolved_line(&source, 0), Some(4));
+        assert_eq!(controller.verified(&source, 1), Some(true));
+        assert_eq!(controller.resolved_line(&source, 1), Some(3));
+        assert_eq!(controller.verified(&source, 2), None);
+    }
+
+    #[test]
+    fn a_late_breakpoint_list_cannot_verify_a_different_line() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.breakpoints_changed(source.clone(), vec![4]);
+        controller.flush();
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: source.clone(),
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, false)],
+        });
+        assert_eq!(controller.verified(&source, 0), None);
+        controller.breakpoints_changed(source.clone(), vec![8]);
+        controller.flush();
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: source.clone(),
+            revision: 1,
+            breakpoints: vec![breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&source, 0), None);
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: source.clone(),
+            revision: 2,
+            breakpoints: vec![breakpoint(8, true)],
+        });
+        assert_eq!(controller.resolved_line(&source, 0), Some(8));
+    }
+
+    #[test]
+    fn a_breakpoint_list_edit_keeps_the_look_of_unchanged_lines() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: source.clone(),
+            breakpoints: vec![breakpoint(2, false), breakpoint(5, true)],
+        });
+        controller.breakpoints_changed(source.clone(), vec![4, 8]);
+        assert_eq!(controller.verified(&source, 0), Some(true));
+        assert_eq!(controller.resolved_line(&source, 0), Some(5));
+        assert_eq!(controller.verified(&source, 1), None);
+    }
+
+    #[test]
+    fn a_breakpoint_verified_only_in_a_child_session_shows_a_disc() {
+        let mut controller = running();
+        let source = PathBuf::from("/project/app.js");
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        for (session, row) in [(ROOT, breakpoint(2, false)), (CHILD, breakpoint(3, true))] {
+            controller.event(&SessionEvent::Breakpoints {
+                session,
+                source: source.clone(),
+                breakpoints: vec![row],
+            });
+        }
+        assert_eq!(controller.verified(&source, 0), Some(true));
+        assert_eq!(controller.resolved_line(&source, 0), Some(3));
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert_eq!(controller.verified(&source, 0), Some(false));
+    }
+
+    #[test]
+    fn a_breakpoint_edit_while_live_is_sent_once_per_flush_and_path() {
+        let mut controller = running();
+        let path = PathBuf::from("/project/app.js");
+        assert!(
+            controller
+                .breakpoints_changed(path.clone(), vec![3])
+                .is_empty()
+        );
+        controller.breakpoints_changed(path.clone(), vec![]);
+        controller.breakpoints_changed("/project/lib.js".into(), vec![8]);
+        assert_eq!(
+            controller.flush(),
+            vec![
+                DebugCommand::SetBreakpoints {
+                    path,
+                    lines: vec![],
+                    revision: 2,
+                },
+                DebugCommand::SetBreakpoints {
+                    path: "/project/lib.js".into(),
+                    lines: vec![8],
+                    revision: 1,
+                },
+            ]
+        );
+        assert!(controller.flush().is_empty());
+    }
+
+    #[test]
+    fn a_child_session_stop_selects_the_child() {
+        let mut controller = running();
+        let root = stop(&mut controller, ROOT);
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        stop(&mut controller, CHILD);
+        assert_eq!(controller.selected, Some(CHILD));
+        controller.reply(frames(root));
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert_eq!(controller.phase, Phase::Stopped);
+        assert_eq!(controller.selected, Some(ROOT));
+        assert!(controller.paused_location().is_some());
+    }
+
+    #[test]
+    fn output_events_reach_the_console_in_order() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        for (session, text) in [(ROOT, "first"), (CHILD, "second"), (ROOT, "third")] {
+            controller.event(&SessionEvent::Output {
+                session,
+                category: OutputCategory::Stdout,
+                text: text.into(),
+                source: None,
+                line: None,
+            });
+        }
+        assert_eq!(
+            controller
+                .console()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "second", "third"]
+        );
+    }
+
+    #[test]
+    fn a_start_failure_keeps_the_reason_and_returns_to_idle() {
+        let mut controller = DebugController::default();
+        controller.launch(request());
+        controller.reply(DebugReply::StartFailed("adapter not found".into()));
+        assert_eq!(controller.phase, Phase::Idle);
+        assert_eq!(controller.failure.as_deref(), Some("adapter not found"));
+    }
+
+    #[test]
+    fn can_follows_the_phase() {
+        use DebugAction::*;
+        let mut controller = DebugController::default();
+        let actions = [Resume, Pause, StepOver, StepInto, StepOut, Restart, Stop];
+        let enabled = |controller: &DebugController| actions.map(|action| controller.can(action));
+        assert_eq!(enabled(&controller), [false; 7]);
+        controller.launch(request());
+        assert_eq!(
+            enabled(&controller),
+            [false, false, false, false, false, true, true]
+        );
+        controller.reply(DebugReply::Started);
+        assert_eq!(
+            enabled(&controller),
+            [false, false, false, false, false, true, true]
+        );
+        stop(&mut controller, ROOT);
+        assert_eq!(
+            enabled(&controller),
+            [true, false, true, true, true, true, true]
+        );
+        controller.act(Stop);
+        assert_eq!(enabled(&controller), [false; 7]);
+    }
+
+    fn two_frames(ticket: Ticket) -> DebugReply {
+        let DebugReply::Frames {
+            ticket,
+            thread,
+            result: Ok(mut frames),
+        } = frames(ticket)
+        else {
+            unreachable!();
+        };
+        frames.push(StackFrame {
+            id: 14,
+            ..frames[0].clone()
+        });
+        DebugReply::Frames {
+            ticket,
+            thread,
+            result: Ok(frames),
+        }
+    }
+
+    fn scopes(ticket: Ticket, frame: FrameSelection, entries: &[(&str, i64)]) -> DebugReply {
+        DebugReply::Scopes {
+            ticket,
+            frame,
+            result: Ok(entries
+                .iter()
+                .map(|&(name, reference)| Scope {
+                    name: name.into(),
+                    variables_reference: reference,
+                    expensive: false,
+                })
+                .collect()),
+        }
+    }
+
+    fn variables(
+        ticket: Ticket,
+        frame: FrameSelection,
+        key: &Key,
+        children: &[(&str, i64)],
+    ) -> DebugReply {
+        DebugReply::Variables {
+            ticket,
+            frame,
+            key: key.clone(),
+            watch_revision: None,
+            result: Ok(children
+                .iter()
+                .map(|&(name, reference)| Variable {
+                    name: name.into(),
+                    value: String::new(),
+                    type_name: None,
+                    variables_reference: reference,
+                })
+                .collect()),
+        }
+    }
+
+    #[test]
+    fn selecting_a_frame_requests_its_scopes_once() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let commands = controller.reply(two_frames(ticket));
+        let top = controller.selected_frame().unwrap();
+        assert_eq!(commands, [DebugCommand::Scopes { ticket, frame: top }]);
+        assert_eq!(top.id, 13);
+        assert!(controller.select_frame(99).is_empty());
+        let commands = controller.select_frame(14);
+        let frame = controller.selected_frame().unwrap();
+        assert_eq!(frame.id, 14);
+        assert_eq!(commands, [DebugCommand::Scopes { ticket, frame }]);
+        assert!(controller.select_frame(14).is_empty());
+    }
+
+    #[test]
+    fn expanding_a_variable_sends_exactly_one_variables_request() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let key = vec!["scope:Local".into()];
+        assert!(
+            controller
+                .reply(scopes(ticket, frame, &[("Local", 10)]))
+                .is_empty()
+        );
+        assert_eq!(
+            controller.toggle_variable(&key),
+            [DebugCommand::Variables {
+                ticket,
+                frame,
+                key: key.clone(),
+                reference: 10,
+                watch_revision: None,
+            }]
+        );
+        assert!(controller.toggle_variable(&key).is_empty());
+        assert!(controller.toggle_variable(&key).is_empty());
+        assert!(
+            controller
+                .reply(variables(ticket, frame, &key, &[("primitive", 0)]))
+                .is_empty()
+        );
+        assert_eq!(controller.variables.len(), 2);
+        assert!(
+            controller
+                .toggle_variable(&vec!["scope:Local".into(), "primitive".into()])
+                .is_empty()
+        );
+        assert!(controller.toggle_variable(&key).is_empty());
+        assert!(controller.toggle_variable(&key).is_empty());
+    }
+
+    #[test]
+    fn a_new_stop_reexpands_surviving_keys_once_and_prunes_the_rest() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let root = vec!["scope:Local".into()];
+        let keep = vec!["scope:Local".into(), "keep".into()];
+        let removed = vec!["scope:Local".into(), "removed".into()];
+        controller.reply(scopes(ticket, frame, &[("Local", 10)]));
+        controller.toggle_variable(&root);
+        controller.reply(variables(
+            ticket,
+            frame,
+            &root,
+            &[("keep", 11), ("removed", 12)],
+        ));
+        controller.toggle_variable(&keep);
+        controller.toggle_variable(&removed);
+
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let commands = controller.reply(scopes(ticket, frame, &[("Local", 20)]));
+        assert_eq!(
+            commands,
+            [DebugCommand::Variables {
+                ticket,
+                frame,
+                key: root.clone(),
+                reference: 20,
+                watch_revision: None,
+            }]
+        );
+        assert!(controller.variables.expanded().contains(&removed));
+        let commands = controller.reply(variables(ticket, frame, &root, &[("keep", 21)]));
+        assert_eq!(
+            commands,
+            [DebugCommand::Variables {
+                ticket,
+                frame,
+                key: keep.clone(),
+                reference: 21,
+                watch_revision: None,
+            }]
+        );
+        assert_eq!(
+            controller.variables.expanded(),
+            &BTreeSet::from([root, keep.clone()])
+        );
+        assert!(
+            controller
+                .reply(variables(ticket, frame, &keep, &[("value", 0)]))
+                .is_empty()
+        );
+        assert_eq!(controller.variables.len(), 3);
+    }
+
+    #[test]
+    fn a_variables_reply_from_an_old_stop_is_dropped() {
+        let mut controller = running();
+        let old_ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(old_ticket));
+        let old_frame = controller.selected_frame().unwrap();
+        let root = vec!["scope:Local".into()];
+        controller.reply(scopes(old_ticket, old_frame, &[("Local", 10)]));
+        controller.toggle_variable(&root);
+
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        controller.reply(scopes(ticket, frame, &[("Local", 20)]));
+        assert!(
+            controller
+                .reply(variables(old_ticket, old_frame, &root, &[("stale", 0)]))
+                .is_empty()
+        );
+        assert_eq!(controller.variables.len(), 1);
+        assert!(controller.variables.rows()[0].loading);
+        controller.reply(variables(ticket, frame, &root, &[("fresh", 0)]));
+        assert_eq!(controller.variables.rows()[1].key[1], "fresh");
+    }
+
+    #[test]
+    fn a_scopes_reply_for_a_deselected_frame_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let old_frame = controller.selected_frame().unwrap();
+        controller.select_frame(14);
+        controller.reply(scopes(ticket, old_frame, &[("Old", 1)]));
+        assert!(controller.scopes_pending);
+        assert!(controller.variables.is_empty());
+        controller.select_frame(13);
+        controller.reply(scopes(ticket, old_frame, &[("Old", 1)]));
+        assert!(controller.scopes_pending);
+        assert!(controller.variables.is_empty());
+        let new_frame = controller.selected_frame().unwrap();
+        controller.reply(scopes(ticket, new_frame, &[("Current", 2)]));
+        assert_eq!(controller.variables.rows()[0].key, ["scope:Current"]);
+    }
+
+    #[test]
+    fn a_variables_reply_for_a_deselected_frame_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let old_frame = controller.selected_frame().unwrap();
+        let root = vec!["scope:Local".into()];
+        controller.reply(scopes(ticket, old_frame, &[("Local", 10)]));
+        controller.toggle_variable(&root);
+
+        controller.select_frame(14);
+        let frame = controller.selected_frame().unwrap();
+        controller.reply(scopes(ticket, frame, &[("Local", 20)]));
+        controller.reply(variables(ticket, old_frame, &root, &[("stale", 0)]));
+        assert!(controller.variables.rows()[0].loading);
+        assert_eq!(controller.variables.len(), 1);
+    }
+
+    #[test]
+    fn each_stop_selects_the_top_frame() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        controller.select_frame(14);
+        let new_ticket = stop(&mut controller, ROOT);
+        assert_eq!(controller.selected_frame(), None);
+        assert!(controller.reply(two_frames(ticket)).is_empty());
+        let commands = controller.reply(two_frames(new_ticket));
+        let top = controller.selected_frame().unwrap();
+        assert_eq!(top.id, 13);
+        assert_eq!(
+            commands,
+            [DebugCommand::Scopes {
+                ticket: new_ticket,
+                frame: top
+            }]
+        );
+    }
+
+    fn watch_reply(command: &DebugCommand, result: Result<(&str, i64), &str>) -> DebugReply {
+        let DebugCommand::Evaluate {
+            ticket,
+            purpose,
+            frame,
+            ..
+        } = command
+        else {
+            panic!("expected a watch evaluation, got {command:?}");
+        };
+        DebugReply::Evaluate {
+            ticket: *ticket,
+            purpose: *purpose,
+            frame: *frame,
+            result: result
+                .map(|(value, reference)| EvaluateResult {
+                    result: value.into(),
+                    type_name: None,
+                    variables_reference: reference,
+                })
+                .map_err(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn watches_reevaluate_after_each_stop_with_the_watch_context() {
+        let mut controller = running();
+        let (id, commands) = controller.add_watch("a + b".into());
+        assert!(commands.is_empty());
+        let ticket = stop(&mut controller, ROOT);
+        for (ticket, frame_id) in [(ticket, 13), (ticket, 14)] {
+            let commands = if frame_id == 13 {
+                controller.reply(two_frames(ticket))
+            } else {
+                controller.select_frame(frame_id)
+            };
+            let frame = controller.selected_frame().unwrap();
+            assert_eq!(frame.id, frame_id);
+            assert_eq!(
+                commands[1],
+                DebugCommand::Evaluate {
+                    ticket,
+                    purpose: EvaluatePurpose::Watch(id, 0),
+                    frame,
+                    expression: "a + b".into(),
+                    context: EvaluateContext::Watch,
+                }
+            );
+            controller.reply(watch_reply(&commands[1], Ok(("5", 0))));
+        }
+        let next = stop(&mut controller, ROOT);
+        assert!(controller.watch(id).unwrap().result.is_none());
+        assert!(matches!(
+            controller.reply(two_frames(next)).last(),
+            Some(DebugCommand::Evaluate { ticket, frame, context: EvaluateContext::Watch, .. })
+                if *ticket == next && frame.id == 13
+        ));
+    }
+
+    #[test]
+    fn a_stale_watch_reply_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("a".into());
+        let old_reply = watch_reply(&commands[0], Ok(("old", 0)));
+        controller.select_frame(14);
+        controller.select_frame(13);
+        controller.reply(old_reply.clone());
+        assert!(controller.watch(id).unwrap().result.is_none());
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        controller.reply(old_reply);
+        assert!(controller.watch(id).unwrap().result.is_none());
+    }
+
+    #[test]
+    fn a_watch_reply_for_an_edited_expression_is_dropped() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("before".into());
+        let old = watch_reply(&commands[0], Ok(("old value", 0)));
+        let updated = controller.edit_watch(id, "after".into());
+        controller.reply(old);
+        assert!(controller.watch(id).unwrap().result.is_none());
+        controller.reply(watch_reply(&updated[0], Ok(("new value", 0))));
+        let row = controller
+            .watch(id)
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!((&*row.name, &*row.value), ("after", "new value"));
+    }
+
+    #[test]
+    fn a_watch_error_keeps_its_message() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let (id, commands) = controller.add_watch("missing".into());
+        controller.reply(watch_reply(&commands[0], Err("missing is not defined")));
+        let watch = controller.watch(id).unwrap();
+        assert!(matches!(&watch.result, Some(Err(error)) if error == "missing is not defined"));
+        assert!(controller.failure.is_none());
+    }
+
+    #[test]
+    fn removing_a_watch_drops_its_rows_and_expansion() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(two_frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let (id, commands) = controller.add_watch("config".into());
+        controller.reply(watch_reply(&commands[0], Ok(("{…}", 10))));
+        let key = controller.watch(id).unwrap().key();
+        assert!(matches!(
+            controller.toggle_variable(&key).as_slice(),
+            [DebugCommand::Variables {
+                reference: 10,
+                watch_revision: Some(0),
+                ..
+            }]
+        ));
+        let DebugReply::Variables { result, .. } = variables(ticket, frame, &key, &[("child", 11)])
+        else {
+            unreachable!();
+        };
+        controller.reply(DebugReply::Variables {
+            ticket,
+            frame,
+            key: key.clone(),
+            watch_revision: Some(0),
+            result,
+        });
+        assert_eq!(controller.variables.len(), 2);
+        controller.variables.select(Some(key.clone()));
+        controller.remove_watch(id);
+        assert!(controller.variables.is_empty());
+        assert!(controller.variables.expanded().is_empty());
+        assert!(controller.variables.selected().is_none());
+    }
+
+    #[test]
+    fn member_chain_extends_left_over_dots_only() {
+        let line = "return cấu_hình.server.port + retries";
+        let start = line.find("port").unwrap();
+        let range = member_chain(line, start..start + "port".len());
+        assert_eq!(&line[range], "cấu_hình.server.port");
+        let line = "a + port";
+        assert_eq!(member_chain(line, 4..8), 4..8);
+    }
+
+    #[test]
+    fn member_chain_stops_at_calls_and_brackets() {
+        for line in [
+            "make().server.port",
+            "items[0].server.port",
+            "proxy?.server.port",
+        ] {
+            let start = line.find("port").unwrap();
+            assert_eq!(&line[member_chain(line, start..line.len())], "server.port");
+        }
+    }
+
+    #[test]
+    fn inspection_replies_from_the_previous_launch_are_dropped_and_watches_survive_restart() {
+        let mut controller = running();
+        let (id, _) = controller.add_watch("a".into());
+        let old = stop(&mut controller, ROOT);
+        let commands = controller.reply(frames(old));
+        let old_watch = watch_reply(&commands[1], Ok(("old", 0)));
+        controller.act(DebugAction::Restart);
+        controller.event(&end());
+        controller.reply(DebugReply::Started);
+        let new = stop(&mut controller, ROOT);
+        assert_eq!((old.session, old.generation), (new.session, new.generation));
+        let commands = controller.reply(frames(new));
+        let frame = controller.selected_frame().unwrap();
+        assert!(matches!(
+            commands.as_slice(),
+            [
+                DebugCommand::Scopes { ticket, .. },
+                DebugCommand::Evaluate { ticket: watch_ticket, purpose: EvaluatePurpose::Watch(watch, 0), .. },
+            ] if *ticket == new && *watch_ticket == new && *watch == id
+        ));
+        let key = vec!["scope:Local".into()];
+        // Only the launch id tells these apart from replies to the current stop.
+        for reply in [
+            scopes(old, frame, &[("Local", 10)]),
+            variables(old, frame, &key, &[("stale", 0)]),
+            DebugReply::Evaluate {
+                ticket: old,
+                purpose: EvaluatePurpose::Watch(id, 0),
+                frame,
+                result: Ok(EvaluateResult {
+                    result: "old frame".into(),
+                    type_name: None,
+                    variables_reference: 0,
+                }),
+            },
+            old_watch,
+        ] {
+            assert!(controller.reply(reply).is_empty());
+        }
+        assert!(controller.scopes_pending);
+        assert!(controller.variables.get(&key).is_none());
+        assert!(controller.watch(id).unwrap().result.is_none());
+        controller.reply(watch_reply(&commands[1], Ok(("new", 0))));
+        let Some(Ok(row)) = &controller.watch(id).unwrap().result else {
+            panic!("the current watch reply applies");
+        };
+        assert_eq!(row.value, "new");
+    }
+}

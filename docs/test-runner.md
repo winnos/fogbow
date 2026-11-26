@@ -132,11 +132,22 @@ and `complete` is false.
 Ordinary stdout and stderr are delivered as output events.
 [Execution implementation](../crates/tempest-test/src/run.rs)
 
+Jest and Vitest supply optional per-test durations in their streamed
+results and final JSON reports. Tempest rounds them to whole milliseconds
+and exposes them as `duration_ms` on the report and result tree.
+Vitest's `onUserConsoleLog` hook attributes console output to individual
+tests by task id. Tempest streams it as `TestOutput` with a stdout or
+stderr flag and keeps the text on the test node, including after the
+final report arrives. Starting that test again clears its prior output.
+
 With the Tempest reporter, non-verbose Jest buffers the test console messages
 and supplies them at the end of each file. Tempest writes those messages to
 stderr. In verbose mode, which Jest can select automatically for a single
 test file, Jest writes the messages to stderr directly. Tempest leaves the
 buffer alone in that mode, so each message is printed once.
+For a selected Jest test, the available details are its failure messages
+and locations plus the file invocation's stdout and stderr. An all-files
+invocation supplies the run's stdout and stderr as the fallback.
 
 The Mocha reporter turns per-test hook failures into test results and
 suite-level hook failures into file failures. Playwright forwards test
@@ -191,6 +202,12 @@ completion event. Cancellation stops the current invocation and prevents
 the remaining invocations from starting. Jest's
 `--onlyFailures` is unused.
 
+`debug_command` resolves the Jest or Vitest Node entry from the installed
+package's manifest within the project, including packages hoisted within that
+root. It uses the same exact name filter as a normal run. Jest runs in-band
+with a one-day test timeout. Vitest disables its test timeout. Neither command
+adds the Tempest reporter.
+
 ## Coverage
 
 Set `TestRequest.coverage` to request per-file line and branch hit counts.
@@ -230,8 +247,6 @@ result incomplete while valid records are retained. [Coverage implementation](..
 - A scanned `.each` template or computed name needs a file run to resolve
   concrete names before a single test can be selected.
 - Jest's `it.skip` results appear in the final report only.
-- Vitest's Tempest and JSON reporters leave test `console.log` messages
-  unforwarded.
 - Duplicate full name chains share a leaf, and Jest's space-joined names can be ambiguous. Jest's `-t` is case-insensitive, so extra matches can affect the exit code even when their results are filtered out.
 - Mocha appends the selected file to the configured `spec` list. Extra
   tests can make the invocation slower or change its exit code. Mocha's
@@ -304,3 +319,69 @@ case prints a `skipped:` line if a prerequisite is missing.
 Watch mode, snapshot updates, saved coverage suites,
 cross-run coverage merging and navigation from a test to its subject
 are outside the scope of this backend.
+
+## Test UI
+
+### Gutter run icons
+
+Open a test file in a trusted project with Vitest or Jest installed. Click the
+gutter icon beside a `describe`, `it` or `test` and choose its Run command.
+A describe command selects its statically named descendant tests. If a
+descendant has a dynamic name, the command runs the file. To run the entire
+active file directly, choose **Run Tests in File** from the command palette.
+
+Gutter icons show the latest result. Play means the test has yet to report.
+A check marks a pass, a cross marks a failure, a circle marks a skipped or
+todo test, and an open ring marks a running test. The gutter reserves its
+space as soon as a test file opens, so test discovery leaves the text column
+in place.
+
+Jest file output is the stdout and stderr captured during the runner
+invocation that selected that file. For an all-files run, Jest uses one
+invocation and the file output is the run output. A client can opt in to
+invocation boundaries with `TestRequest::invocation_events`. The start
+event lists the selected files, with an empty list for an unscoped invocation.
+
+### Test results window
+
+A run opens the **Tests** tab in the bottom dock. Use the **Tests** command
+from the command palette to toggle it. The tree shows each test's status and
+duration. Select a row to read its output, and press Enter or double-click
+to open its declaration. A failure location opens the exact source line.
+
+The root and file rows show the run's output. A Vitest test shows its own
+console lines and failures. A Jest test shows its failures and the output of
+the invocation that selected its file. When Jest runs all files in one
+invocation, each selected test shows that run's output.
+
+### Rerun and search
+
+**Rerun** repeats the last request, even with a different editor tab active.
+**Rerun Failed** selects the failed results. **Stop** cancels the active run.
+The search field filters names as you type and keeps the ancestors of every
+match. Enter commits marked text while a composition is active. Escape
+cancels the mark and keeps the previous query.
+
+### Test and subject
+
+Press ⇧⌘T in a JavaScript or TypeScript file to open its test or subject.
+Tempest looks for sibling `.test` and `.spec` files and matching names in
+`__tests__`. It checks the current extension before the other JavaScript
+and TypeScript extensions. One match opens directly. With several matches,
+use the arrow keys and Enter or click a row. When no file matches, the status
+bar shows a message.
+
+### Debugging a test
+
+Choose **Debug** under the gutter's run icon or select a result and click
+**Debug** in the Tests toolbar. A suite selects its named descendant tests. A
+dynamic descendant requires debugging the whole file. Debugging leaves the
+Tests tree and its recorded results unchanged. The Debug window's Console tab
+shows messages captured by the debugger.
+
+#### Vitest file selection
+
+Vitest 5.1 matches positional file filters by prefix or substring. Debugging
+`a.test.ts` can also execute tests named the same way in
+`a.test.ts.extra.test.ts`. The whole-file fallback can also execute that second
+file.

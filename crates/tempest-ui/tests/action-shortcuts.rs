@@ -30,8 +30,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .count()
                 + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
                 + tempest_ui::state::keymap::CONTEXT_DEFAULTS.len()
-                + tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
-                + tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
+                + 3 * tempest_ui::state::keymap::COMMIT_MESSAGE_ACTIONS.len()
                 + tempest_ui::state::keymap::CHORD_DEFAULTS.len()
         );
         assert_eq!(
@@ -98,6 +97,15 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
             let binding = message.next().expect("commit-message editing shortcut");
             assert_eq!(binding.keystrokes(), default.keystrokes(), "{id:?}");
             assert!(message.next().is_none(), "{id:?} has a duplicate message binding");
+            let mut dock_text = matching().filter(|binding| {
+                matches!(
+                    binding.predicate().as_deref(),
+                    Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "DockText"
+                )
+            });
+            let binding = dock_text.next().expect("dock text editing shortcut");
+            assert_eq!(binding.keystrokes(), default.keystrokes(), "{id:?}");
+            assert!(dock_text.next().is_none(), "{id:?} has a duplicate dock text binding");
         }
         app.bind_keys(bindings);
         let calls = calls.clone();

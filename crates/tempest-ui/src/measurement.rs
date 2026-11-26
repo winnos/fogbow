@@ -935,6 +935,267 @@ impl crate::foundation::Foundation {
     }
 }
 
+const DEBUG_VARS_OBJECTS: usize = 50;
+const DEBUG_VARS_FIELDS: usize = 99;
+
+fn debug_vars_object(index: usize) -> String {
+    format!("object{index}")
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_vars(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{debug::VariableRow, dock::ToolWindowId, virtual_tree::Node};
+
+        record(|m| m.debug_vars = Some(Default::default()))?;
+        let tree = &mut self.debug.controller.variables;
+        tree.set_roots(
+            (0..DEBUG_VARS_OBJECTS)
+                .map(|object| {
+                    let object_name = debug_vars_object(object);
+                    Node {
+                        part: object_name.clone(),
+                        value: VariableRow {
+                            name: object_name,
+                            value: "{…}".into(),
+                            type_name: Some("Object".into()),
+                            reference: 1,
+                        },
+                        expandable: true,
+                        children: Some(
+                            (0..DEBUG_VARS_FIELDS)
+                                .map(|field| {
+                                    let name = format!("field{field}");
+                                    Node {
+                                        part: name.clone(),
+                                        value: VariableRow {
+                                            name,
+                                            value: (object * DEBUG_VARS_FIELDS + field).to_string(),
+                                            type_name: Some("number".into()),
+                                            reference: 0,
+                                        },
+                                        expandable: false,
+                                        children: None,
+                                    }
+                                })
+                                .collect(),
+                        ),
+                    }
+                })
+                .collect(),
+        );
+        for index in 0..DEBUG_VARS_OBJECTS {
+            tree.toggle(&vec![debug_vars_object(index)]);
+        }
+        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+            self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        } else {
+            cx.notify();
+        }
+        Some(())
+    }
+
+    pub fn scroll_perf_debug_vars(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugVarsReadings;
+        let index = (step * 17) % (DebugVarsReadings::ROW_COUNT - DEBUG_VARS_FIELDS);
+        self.debug.variables_scroll.scroll_to_item_strict(
+            self.debug_variable_list_index(index),
+            gpui::ScrollStrategy::Top,
+        );
+        cx.notify();
+    }
+
+    pub fn prepare_perf_debug_vars_expansions(&mut self, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugVarsReadings;
+        for index in 0..DebugVarsReadings::EXPAND_SAMPLES {
+            self.debug
+                .controller
+                .variables
+                .toggle(&vec![debug_vars_object(index)]);
+        }
+        cx.notify();
+    }
+
+    pub fn expand_perf_debug_vars(&mut self, index: usize, cx: &mut gpui::Context<Self>) {
+        let key = vec![debug_vars_object(index)];
+        let tree = &self.debug.controller.variables;
+        let rows = tree.rows();
+        let row_index = rows
+            .iter()
+            .position(|row| row.key == key && !row.expanded)
+            .expect("collapsed object in Variables");
+        let requested = now();
+        record(|m| {
+            m.debug_vars
+                .as_mut()
+                .expect("debug variables measurements")
+                .expanding = Some((rows.len() + DEBUG_VARS_FIELDS, requested));
+        });
+        self.debug.variables_scroll.scroll_to_item_strict(
+            self.debug_variable_list_index(row_index),
+            gpui::ScrollStrategy::Top,
+        );
+        self.debug.controller.variables.toggle(&key);
+        cx.notify();
+    }
+
+    pub fn finish_perf_debug_vars(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugVarsReadings;
+        record(|m| {
+            let readings = m
+                .debug_vars
+                .as_mut()
+                .ok_or("missing debug variables measurements")?;
+            if readings.row_count < DebugVarsReadings::ROW_COUNT
+                || readings.scroll_ms.len() < DebugVarsReadings::SCROLL_SAMPLES
+                || readings.expand_ms.len() < DebugVarsReadings::EXPAND_SAMPLES
+            {
+                return Err("insufficient variables or submitted scroll and expansion frames");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
+const PERF_TESTS_PER_FILE: usize = crate::state::measurement::TestTreeReadings::TEST_COUNT
+    / crate::state::measurement::TestTreeReadings::FILE_COUNT;
+
+fn perf_test_name(index: usize) -> String {
+    format!("case {index:02}")
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_test_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{dock::ToolWindowId, measurement::TestTreeReadings, test_runs::LastRun};
+        use tempest_test::{NodeKind, Scope, TestNode};
+
+        let root = self.project_root.clone()?;
+        record(|m| m.test_tree = Some(TestTreeReadings::default()))?;
+        self.stop_tests(cx);
+        let state = &mut self.tests.state;
+        *state = Default::default();
+        for file in 0..TestTreeReadings::FILE_COUNT {
+            let path = root.join(format!("suite-{file:03}.test.js"));
+            state.expect_listing(&path, 0);
+            state.set_listed(
+                &path,
+                0,
+                (0..PERF_TESTS_PER_FILE)
+                    .map(|index| TestNode {
+                        kind: NodeKind::Test,
+                        name: Some(perf_test_name(index)),
+                        dynamic: false,
+                        modifier: None,
+                        line: index as u32 + 1,
+                        children: Vec::new(),
+                    })
+                    .collect(),
+            );
+        }
+        let epoch = state.begin(LastRun {
+            package_dir: root,
+            scope: Scope::All,
+        });
+        let file_count = state.tree.files.len();
+        let test_count = state
+            .tree
+            .files
+            .iter()
+            .map(|file| file.children.len())
+            .sum();
+        record(|m| {
+            let readings = m
+                .test_tree
+                .as_mut()
+                .expect("initialized TestTree measurements");
+            readings.epoch = epoch;
+            readings.file_count = file_count;
+            readings.test_count = test_count;
+        });
+        if !self.dock.visible || self.dock.active != ToolWindowId::Tests {
+            self.toggle_tool_window(ToolWindowId::Tests, window, cx);
+        } else {
+            cx.notify();
+        }
+        Some(())
+    }
+
+    pub fn scroll_perf_test_tree(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::TestTreeReadings;
+        let index = (step * 17) % (TestTreeReadings::ROW_COUNT - PERF_TESTS_PER_FILE);
+        self.tests_panel
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn stream_perf_test_tree(&mut self, batch: usize, cx: &mut gpui::Context<Self>) {
+        use tempest_test::{Status, TestEvent, TestReport};
+
+        let requested = now();
+        let revision = self.tests.state.rows.rebuilds() + 1;
+        let Some(epoch) = record(|m| {
+            let readings = m.test_tree.as_mut().expect("test tree measurements");
+            readings.applying = Some((revision, requested));
+            readings.epoch
+        }) else {
+            return;
+        };
+        let file = self.tests.state.tree.files[0].path.clone();
+        for index in 0..PERF_TESTS_PER_FILE {
+            let names = vec![perf_test_name(index)];
+            let event = if batch.is_multiple_of(2) {
+                TestEvent::Started {
+                    file: file.clone(),
+                    names,
+                }
+            } else {
+                TestEvent::Finished {
+                    file: file.clone(),
+                    test: TestReport {
+                        names,
+                        status: Status::Passed,
+                        line: None,
+                        duration_ms: Some((batch + index) as u64),
+                        failures: Vec::new(),
+                    },
+                }
+            };
+            self.update_test_run(epoch, Ok(event), cx);
+        }
+    }
+
+    pub fn finish_perf_test_tree(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::TestTreeReadings;
+        record(|m| {
+            let readings = m
+                .test_tree
+                .as_mut()
+                .ok_or("missing test tree measurements")?;
+            if readings.file_count < TestTreeReadings::FILE_COUNT
+                || readings.test_count < TestTreeReadings::TEST_COUNT
+                || readings.row_count < TestTreeReadings::ROW_COUNT
+                || readings.scroll_ms.len() < TestTreeReadings::SCROLL_SAMPLES
+                || readings.apply_ms.len() < TestTreeReadings::APPLY_SAMPLES
+            {
+                return Err("insufficient tests, files or submitted scroll and apply samples");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};
@@ -957,6 +1218,97 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+
+    #[gpui::test]
+    fn debug_vars_workload_scrolls_and_expands_the_painted_variables_list(cx: &mut TestAppContext) {
+        use crate::state::measurement::DebugVarsReadings;
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let mut frame = |update: &mut dyn FnMut(
+            &mut crate::foundation::Foundation,
+            &mut gpui::Window,
+            &mut gpui::Context<crate::foundation::Foundation>,
+        )| {
+            let started = super::now();
+            visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+            visual.run_until_parked();
+            let submitted = super::now();
+            record(|m| m.submitted(started, submitted, None, None));
+        };
+        frame(&mut |view, window, cx| view.begin_perf_debug_vars(window, cx).unwrap());
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().row_count),
+            Some(DebugVarsReadings::ROW_COUNT)
+        );
+        frame(&mut |view, _, cx| view.scroll_perf_debug_vars(30, cx));
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().scroll_ms.len()),
+            Some(1)
+        );
+        frame(&mut |view, _, cx| view.prepare_perf_debug_vars_expansions(cx));
+        frame(&mut |view, _, cx| view.expand_perf_debug_vars(0, cx));
+        assert_eq!(
+            record(|m| m.debug_vars.as_ref().unwrap().expand_ms.len()),
+            Some(1)
+        );
+    }
+
+    #[gpui::test]
+    fn test_tree_workload_scrolls_and_streams_statuses_into_the_painted_list(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::state::measurement::TestTreeReadings;
+
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let mut frame = |update: &mut dyn FnMut(
+            &mut crate::foundation::Foundation,
+            &mut gpui::Window,
+            &mut gpui::Context<crate::foundation::Foundation>,
+        )| {
+            let started = super::now();
+            visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+            visual.run_until_parked();
+            let submitted = super::now();
+            record(|m| m.submitted(started, submitted, None, None));
+        };
+        frame(&mut |view, window, cx| view.begin_perf_test_tree(window, cx).unwrap());
+        assert_eq!(
+            record(|m| {
+                let tree = m.test_tree.as_ref().unwrap();
+                (tree.file_count, tree.test_count, tree.row_count)
+            }),
+            Some((200, 5_000, TestTreeReadings::ROW_COUNT))
+        );
+        frame(&mut |view, _, cx| view.scroll_perf_test_tree(30, cx));
+        assert_eq!(
+            record(|m| m.test_tree.as_ref().unwrap().scroll_ms.len()),
+            Some(1)
+        );
+        frame(&mut |view, _, cx| view.stream_perf_test_tree(0, cx));
+        assert_eq!(
+            record(|m| m.test_tree.as_ref().unwrap().apply_ms.len()),
+            Some(1)
+        );
+        frame(&mut |view, _, cx| view.stream_perf_test_tree(1, cx));
+        assert_eq!(
+            record(|m| m.test_tree.as_ref().unwrap().apply_ms.len()),
+            Some(2)
+        );
+        owner.read_with(&visual, |view, _| {
+            let tree = &view.tests.state;
+            assert_eq!(
+                tree.tree.files[0].children[0].status,
+                tempest_test::Status::Passed
+            );
+            assert_eq!(tree.tree.files[0].children[0].duration_ms, Some(1));
+            assert!(view.finish_perf_test_tree().is_err());
+        });
     }
 
     #[gpui::test]

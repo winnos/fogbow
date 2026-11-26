@@ -48,6 +48,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 startup.check("root rows / submitted root frame / handled input");
             }
             measurement::memory("interactive");
+            if let Some(run) = in_memory_workload(scene) {
+                run(&view, cx).await;
+                return;
+            }
             if scene == "perf-file"
                 || scene == "perf-busy"
                 || scene == "perf-palette"
@@ -3457,4 +3461,223 @@ async fn run_search_everywhere(view: &Entity<Foundation>, cx: &mut gpui::AsyncWi
         cx.quit();
     })
     .expect("Search Everywhere shutdown");
+}
+
+type InMemoryWorkload = for<'a> fn(
+    &'a Entity<Foundation>,
+    &'a mut gpui::AsyncWindowContext,
+)
+    -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+
+fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
+    match scene {
+        "perf-debug-vars" => Some(run_debug_vars),
+        "perf-test-tree" => Some(run_test_tree),
+        _ => None,
+    }
+}
+
+fn run_debug_vars<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::DebugVarsReadings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_debug_vars(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Variables fixture"));
+        })
+        .expect("Variables perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| {
+                measurement::record(|m| {
+                    m.debug_vars.as_ref().unwrap().row_count >= DebugVarsReadings::ROW_COUNT
+                })
+                .unwrap_or(false)
+            },
+            "5,000 submitted Variables rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_debug_vars(window, view.clone(), 1))
+            .expect("Variables scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| {
+                measurement::record(|m| {
+                    m.debug_vars.as_ref().unwrap().scroll_ms.len()
+                        >= DebugVarsReadings::SCROLL_SAMPLES
+                })
+                .unwrap_or(false)
+            },
+            "300 submitted Variables scroll frames",
+        )
+        .await;
+        cx.update(|_, cx| view.update(cx, |view, cx| view.prepare_perf_debug_vars_expansions(cx)))
+            .expect("Variables expansion window");
+        for index in 0..DebugVarsReadings::EXPAND_SAMPLES {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner.update(cx, |view, cx| view.expand_perf_debug_vars(index, cx));
+                });
+            })
+            .expect("Variables expansion frame");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(2),
+                |_| {
+                    measurement::record(|m| m.debug_vars.as_ref().unwrap().expand_ms.len() > index)
+                        .unwrap_or(false)
+                },
+                "a submitted Variables expansion",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_debug_vars()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Variables perf shutdown");
+    })
+}
+
+fn scroll_debug_vars(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::DebugVarsReadings;
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| {
+            m.debug_vars.as_ref().unwrap().scroll_ms.len() >= DebugVarsReadings::SCROLL_SAMPLES
+        })
+        .unwrap_or(false)
+        {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_debug_vars(step, cx));
+        scroll_debug_vars(window, view, step + 1);
+        window.refresh();
+    });
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_debug_vars_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-debug-vars").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Variables driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_debug_vars as InMemoryWorkload
+    ));
+    assert!(in_memory_workload("perf-git").is_none());
+}
+
+fn run_test_tree<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::TestTreeReadings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_test_tree(window, cx))
+                .unwrap_or_else(|| fail("the in-memory test tree fixture"));
+        })
+        .expect("test tree perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| {
+                measurement::record(|m| {
+                    m.test_tree.as_ref().unwrap().row_count >= TestTreeReadings::ROW_COUNT
+                })
+                .unwrap_or(false)
+            },
+            "5,000 tests in 200 files painted in the Tests tree",
+        )
+        .await;
+        cx.update(|window, _| scroll_test_tree(window, view.clone(), 1))
+            .expect("test tree scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| {
+                measurement::record(|m| {
+                    m.test_tree.as_ref().unwrap().scroll_ms.len()
+                        >= TestTreeReadings::SCROLL_SAMPLES
+                })
+                .unwrap_or(false)
+            },
+            "300 submitted Tests scroll frames",
+        )
+        .await;
+        cx.update(|_, cx| view.update(cx, |view, cx| view.scroll_perf_test_tree(0, cx)))
+            .expect("test tree scroll to start");
+        for batch in 0..TestTreeReadings::APPLY_SAMPLES {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner.update(cx, |view, cx| view.stream_perf_test_tree(batch, cx));
+                });
+            })
+            .expect("test tree apply frame");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(2),
+                |_| {
+                    measurement::record(|m| m.test_tree.as_ref().unwrap().apply_ms.len() > batch)
+                        .unwrap_or(false)
+                },
+                "a submitted test status batch",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_test_tree()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("test tree perf shutdown");
+    })
+}
+
+fn scroll_test_tree(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::TestTreeReadings;
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| {
+            m.test_tree.as_ref().unwrap().scroll_ms.len() >= TestTreeReadings::SCROLL_SAMPLES
+        })
+        .unwrap_or(false)
+        {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_test_tree(step, cx));
+        scroll_test_tree(window, view, step + 1);
+        window.refresh();
+    });
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_test_tree_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-test-tree").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Tests driver");
+    assert!(std::ptr::fn_addr_eq(run, run_test_tree as InMemoryWorkload));
+    assert!(in_memory_workload("perf-tree").is_none());
 }

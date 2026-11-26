@@ -95,6 +95,52 @@ pub fn start(
         });
         let mut search_arranged = false;
         let mut search_ready_frame = None;
+        let debug_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Debug(kind) => Some(*kind),
+            _ => None,
+        });
+        let debug_fixture = if let Some(kind) = debug_scene {
+            Some(executor.spawn(async move { crate::debug_fixture::build(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: debug fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut debug_ready_frame = None;
+        let test_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Tests(kind) => Some(*kind),
+            _ => None,
+        });
+        let test_fixture = if test_scene.is_some() {
+            Some(executor.spawn(async { test_gutter_fixture() }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: test fixture: {error}");
+                std::process::exit(1)
+            }))
+        } else {
+            None
+        };
+        let mut test_ready_frame = None;
+        if test_scene == Some(tempest_ui::state::scenes::TestScene::SubjectChooser)
+            && let Some((_, root)) = &test_fixture
+        {
+            let root = root.clone();
+            if let Err(error) = executor.spawn(async move { test_subject_fixture(&root) }).await {
+                eprintln!("tempest-scene-failed: test subject fixture: {error}");
+                std::process::exit(1);
+            }
+        }
+        if test_scene == Some(tempest_ui::state::scenes::TestScene::GutterMenuDebug)
+            && let Some((_, root)) = &test_fixture
+        {
+            let root = root.clone();
+            if let Err(error) = executor.spawn(async move {
+                tempest_ui::test_scenes::prepare_test_debug_menu_fixture(&root)
+            }).await {
+                eprintln!("tempest-scene-failed: test debug menu fixture: {error}");
+                std::process::exit(1);
+            }
+        }
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -322,10 +368,54 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let debug_ready = debug_scene.zip(debug_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.debug_scene_ready(kind) {
+                        view.arrange_debug_scene(kind, root, window, cx);
+                    }
+                    view.debug_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    debug_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *debug_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
+            let arranged = arranged && debug_ready;
+            let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.test_scene_ready(kind) {
+                        view.arrange_test_scene(kind, root, window, cx);
+                    }
+                    view.test_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    test_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *test_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && test_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -339,6 +429,18 @@ pub fn start(
                 }
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
+                }
+                let mut project_fixtures = [debug_fixture, test_fixture]
+                    .map(|fixture| fixture.map(|(temporary, _)| temporary));
+                if project_fixtures.iter().any(Option::is_some)
+                    && cx.update(|_, cx| {
+                        // The open projects still need their roots after the driver returns.
+                        cx.on_app_quit(move |_| {
+                            let fixtures = std::mem::take(&mut project_fixtures);
+                            async move { drop(fixtures) }
+                        }).detach();
+                    }).is_err() {
+                    break;
                 }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;
@@ -453,8 +555,32 @@ fn arrange(
             Step::Fold(_) => {}
             Step::Git(_) => {}
             Step::Search(_) => {}
+            Step::Debug(_) => {}
+            Step::Tests(_) => {}
         }
     }
+}
+
+fn test_gutter_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    use tempest_ui::test_scenes::{GUTTER_FILE, GUTTER_SOURCE};
+    use tempest_ui::test_scenes::{RESULTS_FILE, RESULTS_SOURCE};
+
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-test-scene-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    std::fs::write(root.join(GUTTER_FILE), GUTTER_SOURCE)?;
+    std::fs::write(root.join(RESULTS_FILE), RESULTS_SOURCE)?;
+    Ok((temporary, root))
+}
+
+fn test_subject_fixture(root: &std::path::Path) -> std::io::Result<()> {
+    use tempest_ui::test_scenes::{
+        SUBJECT_FILE, SUBJECT_SOURCE, SUBJECT_SPEC_FILE, SUBJECT_SPEC_SOURCE,
+    };
+
+    std::fs::write(root.join(SUBJECT_FILE), SUBJECT_SOURCE)?;
+    std::fs::write(root.join(SUBJECT_SPEC_FILE), SUBJECT_SPEC_SOURCE)
 }
 
 fn fold_fixture(kind: FoldScene) -> (Option<tempfile::TempDir>, std::path::PathBuf) {
@@ -1066,5 +1192,131 @@ mod tests {
         for step in [Step::MainDocuments, Step::MainTree, Step::FocusEditor] {
             assert!(base_step(&step));
         }
+    }
+
+    #[test]
+    fn debugger_surfaces_use_the_driver_fixture() {
+        use tempest_ui::state::scenes::{DebugScene, find};
+
+        for (name, kind) in [
+            ("debug-window-paused", DebugScene::WindowPaused),
+            ("debug-console", DebugScene::Console),
+            ("debug-window-empty", DebugScene::WindowEmpty),
+            ("debug-paused-line", DebugScene::PausedLine),
+            ("debug-variables", DebugScene::Variables),
+            ("debug-watches", DebugScene::Watches),
+            ("debug-watch-telex", DebugScene::WatchTelex),
+            ("debug-evaluate", DebugScene::Evaluate),
+            ("debug-evaluate-telex", DebugScene::EvaluateTelex),
+            ("debug-quick-evaluate", DebugScene::QuickEvaluate),
+            ("debug-hover-value", DebugScene::HoverValue),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Debug(kind)]);
+            let (_temporary, root) = crate::debug_fixture::build(kind).unwrap();
+            assert!(
+                std::fs::read_to_string(root.join("server.js"))
+                    .unwrap()
+                    .contains("function start()"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_gutter_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            state::scenes::{TestScene, find},
+            test_scenes::{GUTTER_FILE, GUTTER_SOURCE},
+        };
+
+        for (name, kind) in [
+            ("tests-gutter-icons", TestScene::GutterIcons),
+            ("tests-gutter-menu", TestScene::GutterMenu),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Tests(kind)]);
+            let (_temporary, root) = test_gutter_fixture().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join(GUTTER_FILE)).unwrap(),
+                GUTTER_SOURCE
+            );
+        }
+    }
+
+    #[test]
+    fn test_window_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            state::scenes::{TestScene, find},
+            test_scenes::{RESULTS_FILE, RESULTS_SOURCE},
+        };
+
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(RESULTS_FILE)).unwrap(),
+            RESULTS_SOURCE
+        );
+        for (name, kind) in [
+            ("tests-window-results", TestScene::WindowResults),
+            ("tests-window-failed-output", TestScene::WindowFailedOutput),
+            ("tests-window-empty", TestScene::WindowEmpty),
+            ("tests-window-search-telex", TestScene::WindowSearchTelex),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Tests(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn test_subject_chooser_uses_the_driver_fixture() {
+        use tempest_ui::{
+            state::{
+                scenes::{TestScene, find},
+                test_subject::counterparts,
+            },
+            test_scenes::{RESULTS_FILE, SUBJECT_FILE, SUBJECT_SPEC_FILE},
+        };
+
+        assert_eq!(
+            find("tests-subject-chooser").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::SubjectChooser)]
+        );
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        test_subject_fixture(&root).unwrap();
+        assert_eq!(
+            counterparts(&root, &root.join(SUBJECT_FILE), |candidate| {
+                candidate.canonicalize().ok().filter(|path| path.is_file())
+            }),
+            [root.join(RESULTS_FILE), root.join(SUBJECT_SPEC_FILE)]
+        );
+    }
+
+    #[test]
+    fn single_test_debug_surfaces_use_temporary_fixtures() {
+        use tempest_ui::{
+            state::scenes::{DebugScene, TestScene, find},
+            test_scenes::{DEBUG_TEST_FILE, DEBUG_TEST_SOURCE, prepare_test_debug_menu_fixture},
+        };
+
+        assert_eq!(
+            find("tests-gutter-menu-debug").unwrap().steps,
+            &[Step::ShowShell, Step::Tests(TestScene::GutterMenuDebug)]
+        );
+        let (_temporary, root) = test_gutter_fixture().unwrap();
+        prepare_test_debug_menu_fixture(&root).unwrap();
+        assert!(root.join("node_modules/jest/cli.js").is_file());
+
+        let paused = DebugScene::TestPaused;
+        assert_eq!(
+            find("debug-test-paused").unwrap().steps,
+            &[Step::ShowShell, Step::Debug(paused)]
+        );
+        let (_temporary, root) = crate::debug_fixture::build(paused).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(DEBUG_TEST_FILE)).unwrap(),
+            DEBUG_TEST_SOURCE
+        );
     }
 }

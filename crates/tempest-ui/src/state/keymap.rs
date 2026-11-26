@@ -155,6 +155,15 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
         },
         "FindResults",
     ),
+    contextual_with(ActionId::DebugStepOver, "f8", 0, "Debugging && !Terminal"),
+    contextual_with(ActionId::DebugStepInto, "f7", 0, "Debugging && !Terminal"),
+    contextual_with(
+        ActionId::DebugStepOut,
+        "f8",
+        SHIFT,
+        "Debugging && !Terminal",
+    ),
+    contextual_with(ActionId::DebugResume, "f9", 0, "Debugging && !Terminal"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -179,6 +188,15 @@ const fn contextual(
         },
         context,
     )
+}
+
+const fn contextual_with(
+    id: ActionId,
+    key: &'static str,
+    modifiers: u8,
+    context: &'static str,
+) -> (ActionId, Shortcut<&'static str>, &'static str) {
+    (id, Shortcut { key, modifiers }, context)
 }
 
 impl Default for Keymap {
@@ -859,3 +877,34 @@ pub const CHORD_DEFAULTS: &[(ActionId, &[Shortcut<&str>])] = &[(
         modifiers: 0,
     }; 2],
 )];
+
+#[cfg(test)]
+#[test]
+fn debugging_defaults_carry_their_own_modifiers() {
+    let debugging = CONTEXT_DEFAULTS
+        .iter()
+        .filter(|(_, _, context)| context.contains("Debugging"))
+        .map(|(id, shortcut, context)| (*id, shortcut.keystroke(), *context))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        debugging,
+        [
+            (
+                ActionId::DebugStepOver,
+                "f8".into(),
+                "Debugging && !Terminal"
+            ),
+            (
+                ActionId::DebugStepInto,
+                "f7".into(),
+                "Debugging && !Terminal"
+            ),
+            (
+                ActionId::DebugStepOut,
+                "shift-f8".into(),
+                "Debugging && !Terminal"
+            ),
+            (ActionId::DebugResume, "f9".into(), "Debugging && !Terminal"),
+        ]
+    );
+}

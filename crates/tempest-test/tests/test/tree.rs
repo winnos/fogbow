@@ -33,6 +33,97 @@ fn test(name: &str, line: u32) -> TestNode {
     }
 }
 
+fn finished_with_duration(tree: &mut TestTree, chain: &[&str], duration_ms: u64) {
+    tree.apply(&TestEvent::Finished {
+        file: FILE.into(),
+        test: TestReport {
+            duration_ms: Some(duration_ms),
+            ..result(chain, Status::Passed, None)
+        },
+    });
+}
+
+fn output(tree: &mut TestTree, chain: &[&str], text: &str) {
+    tree.apply(&TestEvent::TestOutput {
+        file: FILE.into(),
+        names: names(chain),
+        stderr: false,
+        text: text.into(),
+    });
+}
+
+#[test]
+fn finished_stores_the_duration_on_the_node() {
+    let mut tree = listed();
+    let chain = &["suite", "first"];
+    finished_with_duration(&mut tree, chain, 42);
+    finished(&mut tree, chain, Status::Passed);
+    assert_eq!(file(&tree).children[0].children[0].duration_ms, Some(42));
+}
+
+#[test]
+fn relisting_keeps_durations() {
+    let mut tree = TestTree::new();
+    finished_with_duration(&mut tree, &["first"], 7);
+    output(&mut tree, &["first"], "hello");
+    tree.set_listed(Path::new(FILE), &[test("first", 12)]);
+    let first = &file(&tree).children[0];
+    assert_eq!(first.line, Some(12));
+    assert_eq!(first.duration_ms, Some(7));
+    assert_eq!(first.output, ["hello"]);
+}
+
+#[test]
+fn test_output_lands_on_its_test_node() {
+    let mut tree = listed();
+    output(&mut tree, &["suite", "second"], "one");
+    output(&mut tree, &["suite", "second"], "two");
+    let suite = &file(&tree).children[0];
+    assert!(suite.output.is_empty());
+    assert!(suite.children[0].output.is_empty());
+    assert_eq!(suite.children[1].output, ["one", "two"]);
+}
+
+#[test]
+fn a_new_start_clears_that_tests_output() {
+    let mut tree = listed();
+    let chain = &["suite", "first"];
+    output(&mut tree, chain, "old");
+    output(&mut tree, &["suite", "second"], "other");
+    started(&mut tree, chain);
+    let tests = &file(&tree).children[0].children;
+    assert!(tests[0].output.is_empty());
+    assert_eq!(tests[1].output, ["other"]);
+}
+
+#[test]
+fn a_completed_report_keeps_streamed_output_and_durations() {
+    let mut tree = listed();
+    let first = &["suite", "first"];
+    let second = &["suite", "second"];
+    finished_with_duration(&mut tree, first, 13);
+    finished_with_duration(&mut tree, second, 17);
+    output(&mut tree, first, "hello");
+    completed(
+        &mut tree,
+        Some(report(
+            vec![
+                result(first, Status::Passed, None),
+                TestReport {
+                    duration_ms: Some(22),
+                    ..result(second, Status::Passed, None)
+                },
+            ],
+            false,
+        )),
+    );
+    assert!(tree.complete);
+    let tests = &file(&tree).children[0].children;
+    assert_eq!(tests[0].duration_ms, Some(13));
+    assert_eq!(tests[0].output, ["hello"]);
+    assert_eq!(tests[1].duration_ms, Some(22));
+}
+
 fn listed() -> TestTree {
     let mut tree = TestTree::new();
     tree.set_listed(
@@ -63,6 +154,7 @@ fn result(parts: &[&str], status: Status, line: Option<u32>) -> TestReport {
         names: names(parts),
         status,
         line,
+        duration_ms: None,
         failures,
     }
 }

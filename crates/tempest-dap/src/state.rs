@@ -171,6 +171,7 @@ impl DebugState {
             | Stopped { session, .. }
             | Continued { session, .. }
             | Breakpoints { session, .. }
+            | BreakpointsRevision { session, .. }
             | BreakpointChanged { session, .. }
             | Output { session, .. }
             | Exited { session, .. } => *session,
@@ -223,6 +224,11 @@ impl DebugState {
                 }
             }
             Breakpoints {
+                source,
+                breakpoints,
+                ..
+            }
+            | BreakpointsRevision {
                 source,
                 breakpoints,
                 ..

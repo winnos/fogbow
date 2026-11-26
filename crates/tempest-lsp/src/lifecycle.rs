@@ -512,25 +512,16 @@ async fn supervise(
         }
         if matches!(end, End::Quit) {
             if was_ready {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    router.request("shutdown", Value::Null),
-                )
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    let _ = router.request("shutdown", Value::Null).await;
+                    let _ = router.notify("exit", Value::Null).await;
+                    let _ = child.wait().await;
+                })
                 .await;
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    router.notify("exit", Value::Null),
-                )
-                .await;
-                if tokio::time::timeout(Duration::from_secs(2), child.wait())
-                    .await
-                    .is_err()
-                {
-                    let _ = child.kill().await;
-                }
-            } else {
-                let _ = child.kill().await;
             }
+            let _ = child.kill().await;
+            #[cfg(unix)]
+            wait_for_group_exit(process_id).await;
             drop(transport);
             state(State::Stopped("shutdown".into()));
             return;
@@ -544,6 +535,21 @@ async fn supervise(
             state(State::Stopped(reason));
         }
     }
+}
+
+#[cfg(unix)]
+async fn wait_for_group_exit(pid: u32) {
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            if unsafe { libc::killpg(pid as libc::pid_t, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
 }
 
 pub(crate) fn notification_event(server: ServerId, method: String, params: Value) -> Event {

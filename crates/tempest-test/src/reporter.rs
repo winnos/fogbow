@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     RunnerKind, Status, TestEvent, TestReport, karma,
-    report::{parse_failure, parse_status},
+    report::{duration_ms, parse_failure, parse_status},
 };
 
 pub const MARKER_ENV: &str = "TEMPEST_TEST_MARKER";
@@ -172,7 +172,15 @@ enum Record {
         names: Vec<String>,
         status: String,
         line: Option<u32>,
+        #[serde(default)]
+        duration: Option<f64>,
         messages: Vec<String>,
+    },
+    Console {
+        file: PathBuf,
+        names: Vec<String>,
+        stderr: bool,
+        text: String,
     },
     File {
         file: PathBuf,
@@ -191,6 +199,7 @@ impl Record {
                 names,
                 status,
                 line,
+                duration,
                 messages,
             } => {
                 let file = file.or_else(|| karma.map(|index| index.file_for(&names)))?;
@@ -209,10 +218,22 @@ impl Record {
                         names,
                         status,
                         line,
+                        duration_ms: duration_ms(duration),
                         failures,
                     },
                 }
             }
+            Self::Console {
+                file,
+                names,
+                stderr,
+                text,
+            } => TestEvent::TestOutput {
+                file,
+                names,
+                stderr,
+                text,
+            },
             Self::File {
                 file,
                 failed,

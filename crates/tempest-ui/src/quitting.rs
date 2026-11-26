@@ -121,10 +121,12 @@ impl Foundation {
         }
         self.quit_started = true;
         self.child_exits = self.kill_child_processes(cx);
-        let session = self.take_language_server_for_shutdown();
+        let shutdown = self
+            .take_language_server_for_shutdown()
+            .map(|session| crate::project_switch::track_shutdown(session, cx));
         cx.spawn(async move |this, cx| {
-            if let Some(session) = session {
-                session.shutdown().await;
+            if let Some(shutdown) = shutdown {
+                shutdown.await;
             }
             let _ = this.update(cx, |_, cx| cx.quit());
         })

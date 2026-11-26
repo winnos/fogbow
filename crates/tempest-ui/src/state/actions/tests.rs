@@ -376,6 +376,8 @@ fn enabled_rule_table() {
         CloneRepository,
         FindToolWindow,
         SearchEverywhere,
+        Debug,
+        Tests,
     ]
     .into_iter()
     .collect();
@@ -414,6 +416,8 @@ fn enabled_rule_table() {
         CloneRepository,
         FindToolWindow,
         SearchEverywhere,
+        Debug,
+        Tests,
     ]
     .into_iter()
     .collect();
@@ -843,6 +847,100 @@ fn enabled_rule_table() {
                 .chain([ReplaceSelectedInFiles, ReplaceAllInFiles])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_toggle_breakpoint: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ToggleLineBreakpoint]).collect(),
+        ),
+        (
+            ActionContext {
+                can_toggle_breakpoint: true,
+                breakpoint_at_caret: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ToggleLineBreakpoint, ToggleBreakpointEnabled])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_debug_selected: true,
+                ..ready()
+            },
+            live.iter().copied().chain([DebugSelected]).collect(),
+        ),
+        (
+            ActionContext {
+                debug_live: true,
+                debug_stopped: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    DebugResume,
+                    DebugStepOver,
+                    DebugStepInto,
+                    DebugStepOut,
+                    DebugRestart,
+                    DebugStop,
+                    EvaluateExpression,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                debug_live: true,
+                debug_running: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([DebugPause, DebugRestart, DebugStop])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_quick_evaluate: true,
+                ..ready()
+            },
+            live.iter().copied().chain([QuickEvaluate]).collect(),
+        ),
+        (
+            ActionContext {
+                can_run_tests_in_file: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RunTestsInFile]).collect(),
+        ),
+        (
+            ActionContext {
+                tests_can_rerun: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RerunTests]).collect(),
+        ),
+        (
+            ActionContext {
+                tests_can_rerun: true,
+                tests_have_failures: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([RerunTests, RerunFailedTests])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_go_to_test_or_subject: true,
+                ..ready()
+            },
+            live.iter().copied().chain([GoToTestOrSubject]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -902,6 +1000,22 @@ fn enabled_rule_table() {
             ShowUsages,
             NextFindTab,
             PreviousFindTab,
+            ToggleLineBreakpoint,
+            ToggleBreakpointEnabled,
+            DebugSelected,
+            DebugResume,
+            DebugPause,
+            DebugStepOver,
+            DebugStepInto,
+            DebugStepOut,
+            DebugRestart,
+            DebugStop,
+            EvaluateExpression,
+            QuickEvaluate,
+            RunTestsInFile,
+            RerunTests,
+            RerunFailedTests,
+            GoToTestOrSubject,
         ]))
         .copied()
         .collect()
@@ -958,9 +1072,10 @@ fn shortcut_text_uses_glyphs_in_modifier_order() {
 #[test]
 fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
+    assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
     assert_eq!(
-        ActionId::Debug.spec().tooltip_lines(),
-        ["Debug (⌘5)", "Coming in milestone 5"]
+        ActionId::Problems.spec().tooltip_lines(),
+        ["Problems (⌘6)", "Coming in milestone 3"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -1168,6 +1283,23 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SearchEverywhere,
         NextFindTab,
         PreviousFindTab,
+        ToggleLineBreakpoint,
+        ToggleBreakpointEnabled,
+        DebugSelected,
+        DebugResume,
+        DebugPause,
+        DebugStepOver,
+        DebugStepInto,
+        DebugStepOut,
+        DebugRestart,
+        DebugStop,
+        EvaluateExpression,
+        QuickEvaluate,
+        RunTestsInFile,
+        Tests,
+        RerunTests,
+        RerunFailedTests,
+        GoToTestOrSubject,
     ]
     .into_iter()
     .collect();

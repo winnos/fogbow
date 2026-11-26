@@ -111,6 +111,7 @@ impl Foundation {
     pub fn diagnostic_hover_visible(&self) -> bool {
         self.diagnostic_hover.visible().is_some()
             || (self.diagnostic_hover.shown() && self.hover_documentation.documentation.is_some())
+            || self.visible_value_hover().is_some()
     }
     pub fn active_diagnostic_codes(&self) -> Vec<String> {
         self.documents
@@ -146,9 +147,16 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.diagnostic_hover.visible();
-        let documentation = self.documentation_section(a, cx);
-        if target.is_none() && documentation.is_none() {
+        let value = self.visible_value_hover();
+        let (target, documentation) = if value.is_some() {
+            (None, None)
+        } else {
+            (
+                self.diagnostic_hover.visible(),
+                self.documentation_section(a, cx),
+            )
+        };
+        if target.is_none() && documentation.is_none() && value.is_none() {
             return None;
         }
         let caret = self.diagnostic_hover.caret_anchored();
@@ -206,6 +214,9 @@ impl Foundation {
             .flex()
             .flex_col()
             .gap(length(s.space.step_1));
+        if let Some(value) = value {
+            panel = panel.child(self.render_value_result(value, a, cx));
+        }
         for d in target
             .into_iter()
             .flat_map(|target| std::iter::once(&target.diagnostic).chain(&target.related))
