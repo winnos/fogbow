@@ -606,6 +606,11 @@ pub enum GroupKind {
     Read,
     Write,
     Import,
+    Other,
+}
+
+impl GroupKind {
+    pub const OTHER_LABEL: &str = "Other";
 }
 
 /// A compact identity for the complete trimmed line and the match within it.

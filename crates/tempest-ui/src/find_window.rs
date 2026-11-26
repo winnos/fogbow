@@ -2042,6 +2042,7 @@ impl Foundation {
                     GroupKind::Read => ("Read", Some(("R", c.usage_read))),
                     GroupKind::Write => ("Write", Some(("W", c.usage_write))),
                     GroupKind::Import => ("Import", Some(("I", c.usage_import))),
+                    GroupKind::Other => (GroupKind::OTHER_LABEL, None),
                 };
                 el.child(chevron(index, expanded, a, cx))
                     .when_some(badge, |el, (letter, ink)| {
@@ -2095,7 +2096,13 @@ impl Foundation {
                 )
                 .when(
                     matches!(session.source, Source::Usages(_)) && occurrence.kind.is_none(),
-                    |el| el.child(div().text_color(color(c.text_muted)).child("usage")),
+                    |el| {
+                        el.child(
+                            div()
+                                .text_color(color(c.text_muted))
+                                .child(GroupKind::OTHER_LABEL),
+                        )
+                    },
                 )
                 .child(
                     div()

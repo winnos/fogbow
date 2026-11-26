@@ -204,17 +204,18 @@ fn floor_boundary(buffer: &Buffer, mut byte: usize) -> usize {
 }
 
 pub fn groups(files: &[UsageFile], scope: Scope) -> Vec<(GroupKind, FileNode)> {
-    let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+    let mut groups = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for file in files
         .iter()
         .filter(|file| scope == Scope::AllPlaces || file.in_project)
     {
-        let mut by_kind = [Vec::new(), Vec::new(), Vec::new()];
+        let mut by_kind = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for usage in &file.usages {
             let index = match usage.kind {
-                None | Some(UsageKind::Read) => 0,
+                Some(UsageKind::Read) => 0,
                 Some(UsageKind::Write) => 1,
                 Some(UsageKind::Import) => 2,
+                None => 3,
             };
             by_kind[index].push(usage.clone());
         }
@@ -233,11 +234,16 @@ pub fn groups(files: &[UsageFile], scope: Scope) -> Vec<(GroupKind, FileNode)> {
             }
         }
     }
-    [GroupKind::Read, GroupKind::Write, GroupKind::Import]
-        .into_iter()
-        .zip(groups)
-        .flat_map(|(kind, files)| files.into_iter().map(move |file| (kind, file)))
-        .collect()
+    [
+        GroupKind::Read,
+        GroupKind::Write,
+        GroupKind::Import,
+        GroupKind::Other,
+    ]
+    .into_iter()
+    .zip(groups)
+    .flat_map(|(kind, files)| files.into_iter().map(move |file| (kind, file)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -346,7 +352,7 @@ mod tests {
         let tree = groups(&files, Scope::AllPlaces);
         assert_eq!(tree.len(), 3);
         for (kind, file) in tree {
-            assert_eq!(kind, GroupKind::Read);
+            assert_eq!(kind, GroupKind::Other);
             assert_eq!(file.occurrences.len(), 2);
             assert_ne!(file.occurrences[0].range, file.occurrences[1].range);
             for usage in file.occurrences {

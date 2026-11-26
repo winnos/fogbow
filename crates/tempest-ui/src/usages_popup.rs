@@ -361,19 +361,21 @@ impl Foundation {
             PopupRow::Usage { file, occurrence } => {
                 let file = &session.model.files[file];
                 let usage = &file.usages[occurrence];
-                let badge = match usage.kind {
-                    Some(UsageKind::Read) => Some(("R", c.usage_read)),
-                    Some(UsageKind::Write) => Some(("W", c.usage_write)),
-                    Some(UsageKind::Import) => Some(("I", c.usage_import)),
-                    None => None,
+                let (badge, ink) = match usage.kind {
+                    Some(UsageKind::Read) => ("R", c.usage_read),
+                    Some(UsageKind::Write) => ("W", c.usage_write),
+                    Some(UsageKind::Import) => ("I", c.usage_import),
+                    None => (
+                        crate::state::find_results::GroupKind::OTHER_LABEL,
+                        c.text_muted,
+                    ),
                 };
                 el.child(
                     div()
-                        .size(length(s.metric.icon_sm))
+                        .min_w(length(s.metric.icon_sm))
                         .flex_shrink_0()
-                        .when_some(badge, |el, (letter, ink)| {
-                            el.text_color(color(ink)).child(letter)
-                        }),
+                        .text_color(color(ink))
+                        .child(badge),
                 )
                 .child(
                     div()
