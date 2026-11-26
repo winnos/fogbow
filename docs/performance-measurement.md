@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1383,3 +1383,21 @@ A valid run must show at least 100 references in the submitted Find tree.
 Both readings are informational. A warm-up or references timeout yields
 `NOT MEASURED` with the reason. Track the first-page cost for the usages
 popup if `usages_tree_ms` exceeds 100 ms on the pinned fixture.
+
+### Search Everywhere
+
+Run `scripts/perf.sh <label> perf-search-everywhere` with the frozen
+binary, pinned TypeScript v5.9.3 fixture and a main display with a known
+refresh rate. The driver dispatches Search Everywhere, then types
+`checke` one keystroke at a time in Files and All, clearing the query
+between tabs. Three rounds produce 18 samples per tab. A valid run
+requires a non-empty file index and a submitted frame for each result.
+The All sample includes the project text search once its section is eligible.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `search_everywhere_open_ms` | Action dispatch to the first submitted popup frame | 100 ms |
+| `search_everywhere_files_keystroke_p95` | Keystroke to the submitted Files results, p95 | 16 ms |
+| `search_everywhere_all_keystroke_p95` | Keystroke to the submitted All results, p95 | 16 ms |
+
+All three readings are informational.

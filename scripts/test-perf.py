@@ -1418,6 +1418,42 @@ class SearchTests(unittest.TestCase):
                     f'usages_tree_ms | informational | n/a | NOT MEASURED ({reason})',
                 ])
 
+    def test_search_everywhere_rows_use_search_samples(self):
+        values = perf.search_everywhere_readings({'search': {
+            'complete': True, 'everywhere_index_files': 700,
+            'everywhere_open_ms': 105, 'everywhere_files_ms': list(reversed(range(1, 21))),
+            'everywhere_all_ms': list(range(301, 321)),
+        }})
+        self.assertEqual(values, {
+            'search_everywhere_open_ms': 105,
+            'search_everywhere_files_keystroke_p95': 19,
+            'search_everywhere_all_keystroke_p95': 319,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('search_everywhere_open_ms | informational | 105.000 ms | '
+                      'informational; above report threshold 100 ms', rows)
+        self.assertIn('search_everywhere_all_keystroke_p95 | informational | 319.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+
+    def test_search_everywhere_with_too_few_samples_is_invalid(self):
+        for field, value in [('everywhere_files_ms', [2] * 17),
+                             ('everywhere_all_ms', [2] * 17),
+                             ('everywhere_files_ms', [2] * 17 + [float('inf')]),
+                             ('everywhere_open_ms', -1),
+                             ('everywhere_index_files', 0),
+                             ('everywhere_index_files', True),
+                             ('complete', False)]:
+            with self.subTest(field=field):
+                search = {
+                    'complete': True, 'everywhere_index_files': 700,
+                    'everywhere_open_ms': 10, 'everywhere_files_ms': [3] * 18,
+                    'everywhere_all_ms': [50] * 18,
+                }
+                search[field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-search-everywhere'):
+                    perf.search_everywhere_readings({'search': search})
+
 
 
 class SnippetTests(unittest.TestCase):

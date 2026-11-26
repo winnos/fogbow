@@ -60,6 +60,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-find-tree"
                 || scene == "perf-replace-preview"
                 || scene == "perf-usages"
+                || scene == "perf-search-everywhere"
             {
                 let path = if matches!(
                     scene,
@@ -74,6 +75,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-find-tree"
                         | "perf-replace-preview"
                         | "perf-usages"
+                        | "perf-search-everywhere"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -139,6 +141,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-usages" {
                     run_usages(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-search-everywhere" {
+                    run_search_everywhere(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3364,4 +3370,91 @@ async fn run_usages(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext
         cx.quit();
     })
     .expect("Find Usages shutdown");
+}
+
+async fn run_search_everywhere(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::{actions::SearchEverywhere, state::search_everywhere::Tab};
+    const STROKES: [&str; 6] = ["c", "h", "e", "c", "k", "e"];
+    let key = |window: &mut Window, cx: &mut App, stroke: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+    };
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.read(cx)
+            .begin_perf_search_everywhere()
+            .expect("Search Everywhere measurement");
+        window.dispatch_action(Box::new(SearchEverywhere), cx);
+    })
+    .expect("Search Everywhere window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |_| {
+            measurement::record(|m| m.search.as_ref().unwrap().everywhere_open_ms.is_some())
+                .unwrap_or(false)
+        },
+        "the submitted Search Everywhere popup",
+    )
+    .await;
+
+    for round in 0..3 {
+        for (tab, switch) in [(Tab::Files, "tab"), (Tab::All, "shift-tab")] {
+            cx.update(|window, cx| {
+                require_foreground(window);
+                for stroke in ["cmd-a", "backspace", switch, switch] {
+                    key(window, cx, stroke);
+                }
+            })
+            .expect("clear Search Everywhere and switch tabs");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(15),
+                |view| view.perf_search_everywhere_empty(tab),
+                "an empty query in the selected Search Everywhere tab",
+            )
+            .await;
+            for (index, stroke) in STROKES.into_iter().enumerate() {
+                let owner = view.clone();
+                cx.update(|window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        require_foreground(window);
+                        assert!(owner.read(cx).start_perf_search_everywhere_key(tab));
+                        key(window, cx, stroke);
+                    });
+                    window.refresh();
+                })
+                .expect("Search Everywhere input frame");
+                let expected = round * STROKES.len() + index + 1;
+                language_wait(
+                    view,
+                    cx,
+                    Instant::now() + Duration::from_secs(15),
+                    |_| {
+                        measurement::record(|m| {
+                            let search = m.search.as_ref().unwrap();
+                            let samples = if tab == Tab::All {
+                                &search.everywhere_all_ms
+                            } else {
+                                &search.everywhere_files_ms
+                            };
+                            samples.len() == expected
+                        })
+                        .unwrap_or(false)
+                    },
+                    "the submitted Search Everywhere results for the keystroke",
+                )
+                .await;
+            }
+        }
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_search_everywhere()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("Search Everywhere shutdown");
 }

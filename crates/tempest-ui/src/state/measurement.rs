@@ -1033,6 +1033,10 @@ pub struct SearchReadings {
     pub usages_response_ms: Option<f64>,
     pub usages_classify_ms: Option<f64>,
     pub usages_timeout: Option<&'static str>,
+    pub everywhere_open_ms: Option<f64>,
+    pub everywhere_files_ms: Vec<f64>,
+    pub everywhere_all_ms: Vec<f64>,
+    pub everywhere_index_files: usize,
     #[serde(skip)]
     query_at: f64,
     #[serde(skip)]
@@ -1045,6 +1049,24 @@ pub struct SearchReadings {
     measure_usages: bool,
     #[serde(skip)]
     usages_answer: Option<((SessionId, u64), f64)>,
+    #[serde(skip)]
+    everywhere: Option<EverywhereRun>,
+}
+
+#[derive(Debug, Default)]
+struct EverywhereRun {
+    painted: Vec<EverywherePaint>,
+    pending: Option<(u64, u64, super::search_everywhere::Tab, f64)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EverywherePaint {
+    pub at: f64,
+    pub popup: u64,
+    pub generation: u64,
+    pub tab: super::search_everywhere::Tab,
+    pub index_files: usize,
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1083,6 +1105,73 @@ impl SearchReadings {
         }
     }
 
+    pub(crate) fn begin_everywhere(at: f64) -> Self {
+        Self {
+            everywhere: Some(EverywhereRun::default()),
+            ..Self::begin(at)
+        }
+    }
+
+    pub(crate) fn everywhere_paint(&mut self, paint: EverywherePaint) {
+        if let Some(run) = &mut self.everywhere {
+            run.painted.push(paint);
+        }
+    }
+
+    pub(crate) fn start_everywhere_key(
+        &mut self,
+        popup: u64,
+        generation: u64,
+        tab: super::search_everywhere::Tab,
+        at: f64,
+    ) -> bool {
+        use super::search_everywhere::Tab;
+        let Some(run) = &mut self.everywhere else {
+            return false;
+        };
+        if run.pending.is_some() || !matches!(tab, Tab::Files | Tab::All) {
+            return false;
+        }
+        run.pending = Some((popup, generation, tab, at));
+        true
+    }
+
+    fn everywhere_submitted(&mut self, draw_start: f64, submitted: f64) {
+        use super::search_everywhere::Tab;
+        let Some(run) = &mut self.everywhere else {
+            return;
+        };
+        let mut frame = None;
+        run.painted.retain(|paint| {
+            if (draw_start.max(self.query_at)..=submitted).contains(&paint.at) {
+                frame = Some(*paint);
+            }
+            paint.at > submitted
+        });
+        let Some(frame) = frame else { return };
+        if frame.tab == Tab::All && frame.generation == 0 && draw_start >= self.query_at {
+            self.everywhere_open_ms
+                .get_or_insert(submitted - self.query_at);
+        }
+        self.everywhere_index_files = self.everywhere_index_files.max(frame.index_files);
+        if let Some((popup, generation, tab, at)) = run.pending
+            && draw_start >= at
+            && frame.popup == popup
+            && frame.generation > generation
+            && frame.tab == tab
+            && frame.index_files > 0
+            && frame.settled
+        {
+            let samples = if tab == Tab::All {
+                &mut self.everywhere_all_ms
+            } else {
+                &mut self.everywhere_files_ms
+            };
+            samples.push(submitted - at);
+            run.pending = None;
+        }
+    }
+
     pub(crate) fn usage_answer(&mut self, run: (SessionId, u64), started: f64, answered: f64) {
         if self.measure_usages && self.usages_response_ms.is_none() && started >= self.query_at {
             self.usages_response_ms = Some(answered - started);
@@ -1117,6 +1206,7 @@ impl SearchReadings {
     }
 
     fn submitted(&mut self, draw_start: f64, submitted: f64) {
+        self.everywhere_submitted(draw_start, submitted);
         let mut frame = None;
         self.painted.retain(|paint| {
             if (draw_start.max(self.query_at)..=submitted).contains(&paint.at) {
@@ -1171,6 +1261,69 @@ impl SearchReadings {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn search_everywhere_measures_only_a_submitted_current_answer_with_a_file_index() {
+    use super::search_everywhere::Tab;
+    let mut search = SearchReadings::begin_everywhere(2.);
+    let opened = EverywherePaint {
+        at: 3.,
+        popup: 4,
+        generation: 0,
+        tab: Tab::All,
+        index_files: 0,
+        settled: false,
+    };
+    search.everywhere_paint(opened);
+    search.submitted(2., 5.);
+    assert_eq!(search.everywhere_open_ms, Some(3.));
+    assert!(search.start_everywhere_key(4, 0, Tab::Files, 6.));
+    let ready = EverywherePaint {
+        at: 7.,
+        tab: Tab::Files,
+        generation: 1,
+        index_files: 200,
+        settled: true,
+        ..opened
+    };
+    for stale in [
+        EverywherePaint { popup: 5, ..ready },
+        EverywherePaint {
+            tab: Tab::All,
+            ..ready
+        },
+        EverywherePaint {
+            generation: 0,
+            ..ready
+        },
+        EverywherePaint {
+            index_files: 0,
+            ..ready
+        },
+        EverywherePaint {
+            settled: false,
+            ..ready
+        },
+    ] {
+        search.everywhere_paint(stale);
+        search.submitted(6., 8.);
+        assert!(search.everywhere_files_ms.is_empty());
+    }
+    search.everywhere_paint(ready);
+    search.submitted(6., 9.);
+    assert_eq!(search.everywhere_files_ms, [3.]);
+    assert!(search.start_everywhere_key(4, 1, Tab::All, 10.));
+    search.everywhere_paint(EverywherePaint {
+        at: 11.,
+        generation: 2,
+        tab: Tab::All,
+        ..ready
+    });
+    search.submitted(10., 13.);
+    assert_eq!(search.everywhere_all_ms, [3.]);
+    assert_eq!(search.everywhere_index_files, 200);
 }
 
 #[test]

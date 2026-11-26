@@ -1327,6 +1327,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Search(SearchScene::EverywhereTelex)],
     },
+    Scene {
+        name: "perf-search-everywhere",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1562,4 +1568,8 @@ fn perf_search_scenes_are_registered_with_steps() {
         &[Step::ShowShell]
     );
     assert_eq!(find("perf-usages").unwrap().steps, &[Step::ShowShell]);
+    assert_eq!(
+        find("perf-search-everywhere").unwrap().steps,
+        &[Step::ShowShell]
+    );
 }

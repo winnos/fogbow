@@ -819,6 +819,120 @@ impl crate::foundation::Foundation {
         })
         .ok_or("measurement disabled")?
     }
+
+    pub fn begin_perf_search_everywhere(&self) -> Option<()> {
+        record(|m| {
+            m.search = Some(crate::state::measurement::SearchReadings::begin_everywhere(
+                now(),
+            ));
+        })
+    }
+
+    pub fn perf_search_everywhere_empty(&self, tab: crate::state::search_everywhere::Tab) -> bool {
+        use crate::state::search_everywhere::Tab;
+        self.everywhere().is_some_and(|session| {
+            let model = &session.model;
+            model.tab == tab
+                && model.query.is_empty()
+                && (tab != Tab::Files
+                    || model
+                        .files
+                        .ready()
+                        .is_some_and(|files| !files.index.paths.is_empty()))
+        })
+    }
+
+    pub fn start_perf_search_everywhere_key(
+        &self,
+        tab: crate::state::search_everywhere::Tab,
+    ) -> bool {
+        let Some(session) = self.everywhere() else {
+            return false;
+        };
+        session.model.tab == tab
+            && record(|m| {
+                m.search.as_mut().is_some_and(|search| {
+                    search.start_everywhere_key(
+                        self.popup_generation,
+                        session.model.generation,
+                        tab,
+                        now(),
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn finish_perf_search_everywhere(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing Search Everywhere measurements")?;
+            if search.everywhere_open_ms.is_none() || search.everywhere_index_files == 0
+                || search.everywhere_files_ms.len() < 18 || search.everywhere_all_ms.len() < 18
+            {
+                return Err("Search Everywhere requires a submitted popup, file index and 18 frames per tab");
+            }
+            search.complete = true;
+            Ok(())
+        }).ok_or("measurement disabled")?
+    }
+
+    pub(crate) fn perf_search_everywhere_paint(
+        &self,
+        session: &crate::search_everywhere::Session,
+    ) -> Option<impl IntoElement + use<>> {
+        use crate::state::{
+            measurement::EverywherePaint,
+            search_everywhere::{SourceState, TEXT_MIN_CHARS, Tab},
+        };
+        use gpui::Styled as _;
+        if !enabled() {
+            return None;
+        }
+        let model = &session.model;
+        let index_files = model
+            .files
+            .ready()
+            .map_or(0, |files| files.index.paths.len());
+        let settled = match model.tab {
+            Tab::Files => index_files > 0,
+            Tab::All => {
+                index_files > 0
+                    && matches!(
+                        model.symbols,
+                        SourceState::Ready(_) | SourceState::Unavailable(_)
+                    )
+                    && (model.query.chars().count() < TEXT_MIN_CHARS
+                        || matches!(
+                            model.text,
+                            SourceState::Ready(_) | SourceState::Unavailable(_)
+                        ))
+            }
+            _ => false,
+        };
+        let paint = EverywherePaint {
+            at: 0.,
+            popup: self.popup_generation,
+            generation: model.generation,
+            tab: model.tab,
+            index_files,
+            settled,
+        };
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let at = now();
+                    record(|m| {
+                        if let Some(search) = &mut m.search {
+                            search.everywhere_paint(EverywherePaint { at, ..paint });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
 }
 
 #[cfg(test)]

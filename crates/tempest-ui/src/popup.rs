@@ -1117,6 +1117,7 @@ impl Foundation {
                     .child(self.line_input_element(cx))
             }))
             .children(everywhere.map(|session| self.search_everywhere_tabs(session, a, cx)))
+            .children(everywhere.and_then(|session| self.perf_search_everywhere_paint(session)))
             .child(
                 div()
                     .px(length(
