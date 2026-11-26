@@ -768,6 +768,32 @@ fn both_apply_actions_are_disabled_during_closed_file_writes(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn capped_results_disable_replace_all_but_keep_selected_replace(cx: &mut TestAppContext) {
+    let text = "hit\n".repeat(20_001);
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    let _history = work.with_history();
+    work.replace_search("hit", "new", false, "");
+    work.select_replace_row(1);
+    work.read(|view, _| {
+        use crate::state::actions::ActionId;
+        let context = view.action_context();
+        assert!(!ActionId::ReplaceAllInFiles.spec().enabled(&context, true));
+        assert!(
+            ActionId::ReplaceSelectedInFiles
+                .spec()
+                .enabled(&context, true)
+        );
+    });
+    work.click("find-replace-all");
+    assert!(
+        work.visual
+            .debug_bounds("find-replace-confirmation")
+            .is_none()
+    );
+    assert_eq!(work.disk("a.ts"), text);
+}
+
+#[gpui::test]
 fn a_file_opened_during_closed_replace_is_skipped_as_stale(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "hit")]);
     let _history = work.with_history();

@@ -155,6 +155,15 @@ impl Foundation {
             && host.text_query_current()
     }
 
+    pub(crate) fn find_replace_all_ready(&self) -> bool {
+        self.find_replace_ready()
+            && self
+                .find_window
+                .window
+                .active()
+                .is_some_and(|session| !session.results_capped())
+    }
+
     fn find_replace_plan(&self, scope: Option<&RowKey>) -> ReplacePlan {
         let host = &self.find_window;
         let root = host.root.as_ref().unwrap();
@@ -178,7 +187,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.commit_composition();
-        if !self.find_replace_ready() {
+        if !self.find_replace_ready() || (all && !self.find_replace_all_ready()) {
             return;
         }
         let session = self.find_window.window.active().unwrap();
@@ -216,6 +225,7 @@ impl Foundation {
         };
         self.focus_find_window(Focus::Tree, window, cx);
         if !self.find_replace_ready()
+            || (pending.scope.is_none() && !self.find_replace_all_ready())
             || !self.find_window.window.active().is_some_and(|session| {
                 session.id == pending.session && session.run.epoch == pending.epoch
             })

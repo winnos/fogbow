@@ -329,9 +329,10 @@ impl Foundation {
         context.has_project = self.canonical_file_operation_root.is_some();
         context.find_sessions = self.find_window.window.active().is_some();
         context.find_results_focus = self.find_window_focused();
-        context.find_replace_ready =
-            self.find_replace_ready() && self.find_window.replace.confirmation.is_none();
-        context.find_replace_selected = context.find_replace_ready
+        let unconfirmed = self.find_window.replace.confirmation.is_none();
+        context.find_replace_ready = unconfirmed && self.find_replace_all_ready();
+        context.find_replace_selected = unconfirmed
+            && self.find_replace_ready()
             && self
                 .find_window
                 .window
@@ -930,7 +931,7 @@ impl Foundation {
                         && session.can_replace_selected()
                 }
                 Focus::ReplaceAll => {
-                    self.find_window.replace.confirmation.is_none() && self.find_replace_ready()
+                    self.find_window.replace.confirmation.is_none() && self.find_replace_all_ready()
                 }
                 Focus::ConfirmReplace | Focus::CancelReplace => {
                     self.find_window.replace.confirmation.is_some()
@@ -1957,6 +1958,7 @@ impl Foundation {
                 ));
         }
         let ready = self.find_replace_ready();
+        let all_ready = ready && !session.results_capped();
         let busy = self.find_window.replacing(session.id);
         row.child(
             self.find_header_field(Focus::Replace, "Replace with", session, a, cx)
@@ -1975,7 +1977,16 @@ impl Foundation {
             }),
         )
         .child(
-            button(Focus::ReplaceAll, "Replace All", ready).when(ready, |el| {
+            button(
+                Focus::ReplaceAll,
+                if session.results_capped() {
+                    "Narrow the search to replace all"
+                } else {
+                    "Replace All"
+                },
+                all_ready,
+            )
+            .when(all_ready, |el| {
                 el.on_click(
                     cx.listener(|this, _, window, cx| this.request_find_replace(true, window, cx)),
                 )

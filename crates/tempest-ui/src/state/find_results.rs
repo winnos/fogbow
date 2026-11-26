@@ -390,6 +390,10 @@ impl FindSession {
             && matches!(&self.run.status, Status::Done(summary) if summary.matches > self.excluded.len())
     }
 
+    pub fn results_capped(&self) -> bool {
+        matches!(&self.run.status, Status::Done(summary) if summary.capped)
+    }
+
     pub fn can_replace_selected(&self) -> bool {
         let Some(row) = self.selected.as_ref() else {
             return false;
