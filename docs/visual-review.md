@@ -1018,3 +1018,48 @@ Approve, Fix or pending-user.
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
 | Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |
+
+## M3 Search and Usages review — 2026-11-26
+
+### Search scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `find-in-files-results` | pending-manager | pending-manager | File groups with one collapsed and a selected occurrence struck through after exclusion. |
+| `find-in-files-empty` | pending-manager | pending-manager | Query stays visible with the No matches status. |
+| `find-in-files-searching` | pending-manager | pending-manager | Searching… above partial results. |
+| `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |
+| `find-window-pinned-tabs` | pending-manager | pending-manager | Two pinned tabs show locks, the active tab has a read-only header, and an unpinned tab stays visible. |
+| `find-window-preview` | pending-manager | pending-manager | The selected match has an outline, and a nearby match shares the source context. |
+| `replace-in-files-preview` | pending-manager | pending-manager | Included rows show old → new. The excluded row alone is muted and struck through. The source pane shows the selected change in context. |
+| `replace-in-files-outcome` | pending-manager | pending-manager | The outcome counts two changed files and one stale file. The stale results stay in the tree and Save All is available. |
+| `find-usages-results` | pending-manager | pending-manager | Read, Write and Import badges and counts, one collapsed group, and a selected write with its source preview. |
+| `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
+| `usages-popup` | pending-manager | pending-manager | Eight uses from three files, with the second row selected below the caret. Check the path, usage kind and highlighted symbol in each row. |
+| `usages-popup-analysing` | pending-manager | pending-manager | The symbol and Project files scope stay visible while Analysing… fills the results area. |
+| `search-everywhere-all` | pending-manager | pending-manager | Check source order and More rows while scrolling through the fixed sections. |
+| `search-everywhere-classes` | pending-manager | pending-manager | Classes is active. Class, interface and enum glyphs identify the workspace symbol results. |
+| `search-everywhere-text` | pending-manager | pending-manager | Text is active. Highlighted snippets and file names with line numbers stay legible. |
+| `search-everywhere-telex` | pending-manager | pending-manager | The query shows tiếng with its composition underline. |
+
+### Search bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Find dock header and tree | The query, toggles, mask and directory scope share one row. At the normal dock minimum, two full result rows fit. The compact layout hides the status before clipping results. | pending-manager |
+| Find tabs | The active tab is distinct, long queries truncate, and the lock and three controls stay legible. | pending-manager |
+| Find preview | Code and line numbers line up, the current match outline is distinct, and the pane fills the height beside the tree. | pending-manager |
+| Find Usages | Kind letters remain distinct on selected rows, and each folder or package path stays legible beside the occurrence count. | pending-manager |
+| Search Everywhere | The active tab is distinct from the row selection, section labels stay readable as results scroll, and long text previews truncate beside their locations. | pending-manager |
+
+### Search live input checklist
+
+| Input | Action | State |
+|---|---|---|
+| Find query, mask, and directory | Compose tiếng using Gõ Nhanh / Telex. Confirm the candidate window sits below the active field. Enter and Tab commit the mark with focus unchanged. Escape cancels the mark and leaves Find open. | pending-user |
+| Find tabs | Pin a search, run a second query, and rerun after editing a matching file. With Find focused, ⌘W closes the search tab and keeps the editor tab open. | pending-user |
+| Find preview | Select a match and move with ⌘⌥↓ or ⌘⌥↑. Use Tab and the page keys to scroll, then Enter to open the source. Narrow the window until the tree fills the dock. | pending-user |
+| Replacement field | Compose tiếng using Gõ Nhanh / Telex. Check the candidate position. Enter and Tab commit in place. Escape cancels the mark and keeps the Find window open. | pending-user |
+| Project replace | Test the inline warning and cancel. Confirm a replace across an open unsaved file and a closed file, undo the open file, and check the outcome for an externally edited file. | pending-user |
+| Find Usages | Press ⌥F7 on a symbol in a TypeScript project and compare Read, Write and Import with the source. Use Enter or F4 to open the previewed usage, then rerun after inserting a line above the origin. | pending-user |
+| Search Everywhere query | Compose tiếng in each tab. Enter and Tab commit the mark in place. Escape clears the mark and keeps the popup open. | pending-user |

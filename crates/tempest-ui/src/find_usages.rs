@@ -1,0 +1,325 @@
+//! Reference requests live and cancel with their Find tab.
+use crate::{
+    actions,
+    find_window::Focus,
+    foundation::Foundation,
+    state::{
+        actions::{ActionContext, ActionId},
+        completion::{identifier_grapheme, word_start},
+        documents::{DocumentId, Documents},
+        find_results::{FileNode, GroupKind, Source, Summary},
+        find_usages::{Scope, UsageFile, UsageQuery, classify, groups},
+        lsp::{Answer, Command, Query},
+    },
+};
+use gpui::{Context, Div, Stateful, Task, Window, prelude::*};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+    time::Instant,
+};
+use tempest_lsp::rpc::Error;
+use tempest_text::{Buffer, Movement, Selection, move_selection};
+
+fn stale_message(cx: &gpui::App) -> String {
+    let keymap = actions::effective_keymap(cx);
+    let key = keymap
+        .effective_shortcut(ActionId::RerunFind)
+        .map(|binding| binding.text())
+        .or_else(|| {
+            crate::state::keymap::CONTEXT_DEFAULTS
+                .iter()
+                .find_map(|(id, key, _)| (*id == ActionId::RerunFind).then(|| key.text()))
+        });
+    key.map_or_else(
+        || "The file changed. Rerun the search.".into(),
+        |key| format!("The file changed — press {key} to search again"),
+    )
+}
+
+pub(crate) const UNSUPPORTED: &str = "Find usages is not supported by this server";
+const SYMBOL_MOVED: &str = "The symbol moved — press ⌥F7 on it again";
+
+pub(crate) fn register(
+    el: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    el.when(ActionId::FindUsages.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::FindUsages, window, cx| {
+            this.find_usages(window, cx);
+        }))
+    })
+}
+
+pub(crate) struct UsageRequest {
+    document: DocumentId,
+    version: u64,
+    generation: u64,
+    server_epoch: u64,
+}
+
+impl UsageRequest {
+    pub(crate) fn is_current(
+        &self,
+        documents: &Documents,
+        generation: Option<u64>,
+        server_epoch: u64,
+    ) -> bool {
+        self.server_epoch == server_epoch
+            && Some(self.generation) == generation
+            && documents
+                .get(self.document)
+                .is_some_and(|doc| doc.version == self.version)
+    }
+}
+
+pub(crate) struct ClassifiedUsages {
+    pub files: Vec<UsageFile>,
+    pub capped: bool,
+    pub(crate) timing: Option<(Instant, Instant)>,
+}
+
+pub(crate) struct UsageDelivery {
+    pub request: Option<UsageRequest>,
+    pub result: Result<(Vec<(GroupKind, FileNode)>, Summary), String>,
+    pub timing: Option<(Instant, Instant)>,
+}
+
+impl UsageDelivery {
+    pub fn into_result(
+        self,
+        documents: &Documents,
+        generation: Option<u64>,
+        server_epoch: u64,
+        cx: &gpui::App,
+    ) -> Result<(Vec<(GroupKind, FileNode)>, Summary), String> {
+        if self
+            .request
+            .is_some_and(|request| !request.is_current(documents, generation, server_epoch))
+        {
+            return Err(stale_message(cx));
+        }
+        self.result
+    }
+}
+
+pub(crate) fn grouped_usages(
+    files: &[UsageFile],
+    scope: Scope,
+    capped: bool,
+) -> (Vec<(GroupKind, FileNode)>, Summary) {
+    let groups = groups(files, scope);
+    let summary = Summary {
+        matches: groups.iter().map(|(_, node)| node.occurrences.len()).sum(),
+        capped,
+        ..Summary::default()
+    };
+    (groups, summary)
+}
+
+impl Foundation {
+    pub(crate) fn find_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::FindUsages
+            .spec()
+            .enabled(&self.action_context(), true)
+            || self.menu.is_some()
+        {
+            return;
+        }
+        self.commit_composition();
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        self.sync_navigation_history();
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let (Some(key), Some(buffer)) = (doc.key(), doc.buffer.as_ref()) else {
+            return;
+        };
+        let byte = doc.selections.selections[0].head;
+        let Some(symbol) = symbol_at(buffer, byte) else {
+            return;
+        };
+        self.tooltips.hide_on_input();
+        self.begin_find_session(
+            Source::Usages(UsageQuery {
+                symbol,
+                origin: key.clone(),
+                byte,
+                scope: Scope::AllPlaces,
+            }),
+            Focus::Tree,
+            window,
+            cx,
+        );
+        self.start_find_usages(cx);
+    }
+
+    pub(crate) fn start_find_usages(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.sync_navigation_history();
+        let Some(Source::Usages(query)) = self.find_window.window.active().map(|tab| &tab.source)
+        else {
+            return;
+        };
+        let query = query.clone();
+        let (id, inbox, cancelled) = self.attach_usage_drain(cx);
+        let request = self.request_usages(&query, cancelled, cx);
+        let (request, task) = match request {
+            Ok(request) => request,
+            Err(error) => {
+                inbox.lock().unwrap().usages = Some(UsageDelivery {
+                    request: None,
+                    result: Err(error),
+                    timing: None,
+                });
+                cx.notify();
+                return;
+            }
+        };
+        let task = cx.background_executor().spawn(async move {
+            let answer = task.await;
+            let timing = answer.as_ref().ok().and_then(|answer| answer.timing);
+            let result =
+                answer.map(|answer| grouped_usages(&answer.files, query.scope, answer.capped));
+            inbox.lock().unwrap().usages = Some(UsageDelivery {
+                request: Some(request),
+                result,
+                timing,
+            });
+        });
+        self.find_window.set_usage_task(id, task);
+        cx.notify();
+    }
+
+    pub(crate) fn request_usages(
+        &mut self,
+        query: &UsageQuery,
+        cancelled: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Result<(UsageRequest, Task<Result<ClassifiedUsages, String>>), String> {
+        self.sync_language_server(cx);
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .ok_or_else(|| stale_message(cx))?;
+        let doc = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.key() == Some(&query.origin))
+            .filter(|doc| {
+                doc.buffer
+                    .as_ref()
+                    .and_then(|buffer| symbol_at(buffer, query.byte))
+                    .as_ref()
+                    == Some(&query.symbol)
+            })
+            .ok_or_else(|| SYMBOL_MOVED.to_owned())?;
+        let connection = self
+            .lsp_status
+            .connection
+            .as_ref()
+            .ok_or_else(|| UNSUPPORTED.to_owned())?;
+        if !connection.capabilities.references {
+            return Err(UNSUPPORTED.into());
+        }
+        let session = self
+            .lsp_session
+            .as_ref()
+            .ok_or_else(|| UNSUPPORTED.to_owned())?;
+        let request = UsageRequest {
+            document: doc.id,
+            version: doc.version,
+            generation: connection.generation,
+            server_epoch: self.lsp_epoch,
+        };
+        let open = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.view.is_none() && doc.valid_utf8)
+            .filter_map(|doc| Some((doc.key()?.clone(), doc.buffer.as_ref()?.snapshot())))
+            .collect();
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        let started = Instant::now();
+        session.send(Command::Request {
+            key: Some(query.origin.clone()),
+            version: doc.version,
+            generation: request.generation,
+            query: Query::References { byte: query.byte },
+            reply,
+        });
+        let stale = stale_message(cx);
+        let symbol = query.symbol.clone();
+        let task = cx.background_executor().spawn(async move {
+            match incoming.await {
+                Ok(Ok(Answer::References {
+                    targets,
+                    capped,
+                    answered,
+                })) => Ok(ClassifiedUsages {
+                    files: classify(targets, &symbol, &open, &root, &cancelled),
+                    capped,
+                    timing: Some((started, answered)),
+                }),
+                Ok(Ok(Answer::Stale)) => Err(stale),
+                Ok(Err(Error::Unsupported)) => Err(UNSUPPORTED.into()),
+                Ok(Err(Error::Remote(error))) if error.code == -32601 => Err(UNSUPPORTED.into()),
+                Ok(Err(Error::Remote(error))) => Err(error.message),
+                Ok(Err(Error::Protocol(error))) => Err(error),
+                Ok(Err(error)) => Err(error.to_string()),
+                _ => Err("Find usages request closed".into()),
+            }
+        });
+        Ok((request, task))
+    }
+
+    pub(crate) fn arrange_usages_answer(
+        &mut self,
+        query: UsageQuery,
+        root: &Path,
+        targets: Vec<crate::state::lsp::UsageTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = query.scope;
+        let symbol = query.symbol.clone();
+        self.begin_find_session(Source::Usages(query), Focus::Tree, window, cx);
+        let (id, inbox, cancelled) = self.attach_usage_drain(cx);
+        let root = root.to_owned();
+        let task = cx.background_executor().spawn(async move {
+            let answer = ClassifiedUsages {
+                files: classify(targets, &symbol, &Default::default(), &root, &cancelled),
+                capped: false,
+                timing: None,
+            };
+            inbox.lock().unwrap().usages = Some(UsageDelivery {
+                request: None,
+                result: Ok(grouped_usages(&answer.files, scope, answer.capped)),
+                timing: None,
+            });
+        });
+        self.find_window.set_usage_task(id, task);
+    }
+}
+
+pub(crate) fn symbol_at(buffer: &Buffer, byte: usize) -> Option<String> {
+    let start = word_start(buffer, byte)?;
+    let mut end = byte;
+    while end < buffer.len_bytes() {
+        let next = move_selection(buffer, Selection::caret(end), Movement::Right, false, None)
+            .ok()?
+            .selection
+            .head;
+        if !identifier_grapheme(&buffer.slice(end..next).ok()?.to_string()) {
+            break;
+        }
+        if next <= end || next - start > 256 {
+            return None;
+        }
+        end = next;
+    }
+    (end > start).then(|| buffer.slice(start..end).unwrap().to_string())
+}

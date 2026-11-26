@@ -28,11 +28,21 @@ impl Binding {
     }
 
     pub fn text(&self) -> String {
-        self.keystrokes
-            .iter()
-            .map(Shortcut::text)
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut text = String::new();
+        let mut previous_bare = false;
+        for stroke in &self.keystrokes {
+            let bare = stroke.modifiers == 0
+                && matches!(
+                    stroke.key.as_str(),
+                    "shift" | "control" | "alt" | "platform" | "function"
+                );
+            if !text.is_empty() && !(previous_bare && bare) {
+                text.push(' ');
+            }
+            text.push_str(&stroke.text());
+            previous_bare = bare;
+        }
+        text
     }
 }
 
@@ -109,6 +119,42 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual(ActionId::ClearTerminal, "k", "Terminal"),
     contextual(ActionId::NewTerminalSession, "t", "Terminal"),
     contextual(ActionId::CloseTerminalSession, "w", "Terminal"),
+    contextual(ActionId::ExpandAllResults, "=", "FindResults"),
+    contextual(ActionId::CollapseAllResults, "-", "FindResults"),
+    (
+        ActionId::NextOccurrence,
+        Shortcut {
+            key: "down",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
+    (
+        ActionId::PreviousOccurrence,
+        Shortcut {
+            key: "up",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
+    contextual(ActionId::RerunFind, "r", "FindResults"),
+    contextual(ActionId::CloseFindTab, "w", "FindResults"),
+    (
+        ActionId::NextFindTab,
+        Shortcut {
+            key: "right",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
+    (
+        ActionId::PreviousFindTab,
+        Shortcut {
+            key: "left",
+            modifiers: ALT | CMD,
+        },
+        "FindResults",
+    ),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -155,6 +201,20 @@ impl Default for Keymap {
                     line: 1,
                     column: 1,
                 })
+                .chain(CHORD_DEFAULTS.iter().map(|&(action, strokes)| {
+                    Binding {
+                        keystrokes: strokes
+                            .iter()
+                            .map(|stroke| Shortcut {
+                                key: stroke.key.to_owned(),
+                                modifiers: stroke.modifiers,
+                            })
+                            .collect(),
+                        action,
+                        line: 1,
+                        column: 1,
+                    }
+                }))
                 .collect(),
         }
     }
@@ -705,3 +765,97 @@ fn effective_shortcut_of_an_action_with_an_extra_is_its_table_default() {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn find_results_defaults_carry_their_own_modifiers() {
+    for (id, key, modifiers) in [
+        (ActionId::ExpandAllResults, "=", CMD),
+        (ActionId::CollapseAllResults, "-", CMD),
+        (ActionId::NextOccurrence, "down", ALT | CMD),
+        (ActionId::PreviousOccurrence, "up", ALT | CMD),
+        (ActionId::RerunFind, "r", CMD),
+        (ActionId::CloseFindTab, "w", CMD),
+        (ActionId::NextFindTab, "right", ALT | CMD),
+        (ActionId::PreviousFindTab, "left", ALT | CMD),
+    ] {
+        assert_eq!(
+            CONTEXT_DEFAULTS.iter().find(|(action, _, _)| *action == id),
+            Some(&(id, Shortcut { key, modifiers }, "FindResults"))
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn find_tab_shortcuts_do_not_overlap_other_defaults() {
+    let keymap = Keymap::default();
+    for (action, shortcut, _) in CONTEXT_DEFAULTS.iter().filter(|(action, _, _)| {
+        matches!(action, ActionId::NextFindTab | ActionId::PreviousFindTab)
+    }) {
+        let key = shortcut.keystroke();
+        assert!(
+            !keymap
+                .bindings
+                .iter()
+                .any(|binding| binding.keystrokes[0].keystroke() == key)
+        );
+        assert!(
+            !CONTEXT_DEFAULTS
+                .iter()
+                .any(|(other, stroke, _)| { other != action && stroke.keystroke() == key })
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_default_keymap_binds_shift_shift_to_search_everywhere() {
+    let keymap = Keymap::default();
+    let binding = keymap
+        .effective_shortcut(ActionId::SearchEverywhere)
+        .unwrap();
+    assert_eq!(binding.keystroke(), "shift shift");
+    assert_eq!(binding.keystrokes, parse_keys("shift shift").unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn the_search_everywhere_chord_label_is_two_shift_glyphs() {
+    assert_eq!(
+        Keymap::default()
+            .effective_shortcut(ActionId::SearchEverywhere)
+            .unwrap()
+            .text(),
+        "⇧⇧"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_user_entry_can_remove_or_rebind_the_search_everywhere_chord() {
+    let defaults = Keymap::default();
+    let removed = load(&defaults, Some(r#"[{"key":"shift shift","action":null}]"#)).unwrap();
+    assert!(
+        removed
+            .effective_shortcut(ActionId::SearchEverywhere)
+            .is_none()
+    );
+    let rebound = load(
+        &defaults,
+        Some(r#"[{"key":"shift shift","action":null},{"key":"cmd-k cmd-e","action":"SearchEverywhere"}]"#),
+    ).unwrap();
+    let binding = rebound
+        .effective_shortcut(ActionId::SearchEverywhere)
+        .unwrap();
+    assert_eq!(binding.keystroke(), "cmd-k cmd-e");
+    assert_eq!(binding.text(), "⌘K ⌘E");
+}
+
+pub const CHORD_DEFAULTS: &[(ActionId, &[Shortcut<&str>])] = &[(
+    ActionId::SearchEverywhere,
+    &[Shortcut {
+        key: "shift",
+        modifiers: 0,
+    }; 2],
+)];

@@ -168,3 +168,19 @@ mod clone_dialog_tests;
 mod commit_panel;
 #[cfg(test)]
 mod commit_panel_tests;
+
+mod find_preview;
+mod find_replace;
+mod find_usages;
+#[cfg(test)]
+mod find_usages_tests;
+
+mod find_window;
+mod search_scenes;
+mod usages_popup;
+#[cfg(test)]
+mod usages_popup_tests;
+
+mod search_everywhere;
+#[cfg(test)]
+mod search_everywhere_tests;

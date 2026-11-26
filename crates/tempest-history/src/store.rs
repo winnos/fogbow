@@ -51,8 +51,12 @@ impl HistoryStore {
         Ok(store)
     }
 
+    pub fn accepts_size(size: usize) -> bool {
+        size as u64 <= MAX_FILE_BYTES
+    }
+
     pub fn record(&self, path: &Path, bytes: &[u8]) -> Result<Option<Revision>, HistoryError> {
-        if bytes.len() as u64 > MAX_FILE_BYTES {
+        if !Self::accepts_size(bytes.len()) {
             return Ok(None);
         }
         let index = self.index_path(path)?;

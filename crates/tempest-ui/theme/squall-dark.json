@@ -88,7 +88,10 @@
     "diff.removed-background": "#392930",
     "diff.filler-background": "#1D2129",
     "merge.conflict-background": "#382F2A",
-    "merge.resolved-background": "#1E2B2B"
+    "merge.resolved-background": "#1E2B2B",
+    "usage.read": "#6DB6F5",
+    "usage.write": "#F0A35E",
+    "usage.import": "#B49BF2"
   },
   "syntax": {
     "keyword": {

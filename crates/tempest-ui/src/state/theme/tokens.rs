@@ -99,6 +99,9 @@ tokens!(Colors {
     diff_filler_background: Color => "diff.filler-background",
     merge_conflict_background: Color => "merge.conflict-background",
     merge_resolved_background: Color => "merge.resolved-background",
+    usage_read: Color => "usage.read",
+    usage_write: Color => "usage.write",
+    usage_import: Color => "usage.import",
 });
 
 tokens!(Syntax {
@@ -208,6 +211,8 @@ tokens!(Motion {
     submenu_open_delay_ms: f32 => "submenu.open.delay.ms",
     menu_close_ms: f32 => "menu.close.ms",
     spinner_period_ms: f32 => "spinner.period.ms",
+    find_window_search_delay_ms: f32 => "find-window.search.delay.ms",
+    find_window_drain_ms: f32 => "find-window.drain.ms",
 });
 
 tokens!(Metric {
@@ -330,6 +335,16 @@ tokens!(Metric {
     commit_message_min_height: f32 => "commit.message.min-height",
     commit_checkbox_size: f32 => "commit.checkbox.size",
     commit_preview_min_width: f32 => "commit.preview.min-width",
+    find_window_session_height: f32 => "find-window.session.height",
+    find_window_mask_width: f32 => "find-window.mask.width",
+    find_window_tab_max_width: f32 => "find-window.tab.max-width",
+    find_window_tree_width: f32 => "find-window.tree.width",
+    find_window_preview_min_width: f32 => "find-window.preview.min-width",
+    find_window_preview_context_rows: f32 => "find-window.preview.context-rows",
+    usages_popup_width: f32 => "usages-popup.width",
+    search_everywhere_width: f32 => "search-everywhere.width",
+    search_everywhere_section_rows: f32 => "search-everywhere.section.rows",
+    search_everywhere_tab_height: f32 => "search-everywhere.tab.height",
 
 });
 

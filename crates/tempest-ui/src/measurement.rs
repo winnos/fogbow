@@ -647,6 +647,294 @@ impl crate::foundation::Foundation {
     }
 }
 
+impl crate::foundation::Foundation {
+    pub fn prepare_perf_find_tree(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        use crate::state::line_input::LineInput;
+        let session = self.find_window.window.active_mut()?;
+        session.header.query = LineInput::default();
+        session.header.masks = LineInput {
+            buffer: tempest_text::Buffer::new("tests/cases/conformance/**/*.ts"),
+            ..LineInput::default()
+        };
+        self.start_text_find(cx);
+        Some(())
+    }
+
+    pub fn perf_find_tree_field_ready(&self) -> bool {
+        self.find_window_text().is_some() && self.input.line_bounds.is_some()
+    }
+
+    pub fn begin_perf_find_tree(&self) -> Option<()> {
+        if !self.find_window_focused() {
+            return None;
+        }
+        record(|m| m.search = Some(crate::state::measurement::SearchReadings::begin(now())))
+    }
+
+    pub fn perf_find_tree_ready(&self) -> bool {
+        record(|m| {
+            m.search.as_ref().is_some_and(|search| {
+                search.first_result_ms.is_some()
+                    && search.search_ms.is_some()
+                    && search.tree_rows >= 5000
+                    && search.tree_files >= 300
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn start_perf_find_tree_operation(
+        &self,
+        op: crate::state::measurement::FindTreeOperation,
+    ) -> bool {
+        let Some(session) = self.find_window.window.active() else {
+            return false;
+        };
+        let rows = session.tree.len();
+        let y = self
+            .find_window
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+            .into();
+        record(|m| {
+            m.search
+                .as_mut()
+                .is_some_and(|search| search.start_operation(op, now(), y, rows))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn finish_perf_find_tree(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing Find tree measurements")?;
+            if search.first_result_ms.is_none()
+                || search.search_ms.is_none()
+                || search.tree_rows < 5000
+                || search.tree_files < 300
+                || search.scroll_ms.len() < 50
+                || search.expand_all_ms.is_empty()
+                || search.collapse_all_ms.is_empty()
+            {
+                return Err("insufficient results or submitted Find tree frames");
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub fn perf_replace_preview_epoch(&self) -> Option<u64> {
+        let session = self.find_window.window.active()?;
+        (self.find_window.focus == crate::find_window::Focus::Replace
+            && self.find_window.text_query_current()
+            && session.can_replace())
+        .then_some(session.run.epoch)
+    }
+
+    pub fn start_perf_replace_preview_keystroke(&self) -> bool {
+        let Some(epoch) = self.perf_replace_preview_epoch() else {
+            return false;
+        };
+        record(|m| {
+            m.search
+                .as_mut()
+                .is_some_and(|search| search.start_replace_preview(epoch, now()))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn finish_perf_replace_preview(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m
+                .search
+                .as_mut()
+                .ok_or("missing replacement preview measurements")?;
+            if search.tree_rows < 5000 || search.replace_preview_ms.len() < 20 {
+                return Err("insufficient matches or submitted replacement preview frames");
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub fn begin_perf_usages(&self) -> Option<()> {
+        record(|m| {
+            m.search = Some(crate::state::measurement::SearchReadings::begin_usages(
+                now(),
+            ))
+        })
+    }
+
+    pub fn perf_usages_finished(&self) -> bool {
+        use crate::state::find_results::{Source, Status};
+        let Some(tab) = self
+            .find_window
+            .window
+            .active()
+            .filter(|tab| matches!(tab.source, Source::Usages(_)))
+        else {
+            return false;
+        };
+        matches!(tab.run.status, Status::Failed(_))
+            || matches!(&tab.run.status, Status::Done(summary) if summary.matches == 0)
+            || record(|m| {
+                m.search
+                    .as_ref()
+                    .is_some_and(|search| search.usages_classify_ms.is_some())
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn finish_perf_usages(&self) -> Result<(), String> {
+        use crate::state::{find_results::Status, lsp::LANGUAGE_REQUEST_TIMEOUT};
+        let status = &self
+            .find_window
+            .window
+            .active()
+            .ok_or("missing Find Usages tab")?
+            .run
+            .status;
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing usages measurements")?;
+            if let Status::Failed(error) = status {
+                if error == LANGUAGE_REQUEST_TIMEOUT {
+                    search.usages_timeout = Some("references request timed out");
+                    return Ok(());
+                }
+                return Err(error.clone());
+            }
+            if search.usage_count < 100
+                || search.usages_response_ms.is_none()
+                || search.usages_classify_ms.is_none()
+            {
+                return Err("perf-usages requires at least 100 usages in a submitted tree".into());
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub fn begin_perf_search_everywhere(&self) -> Option<()> {
+        record(|m| {
+            m.search = Some(crate::state::measurement::SearchReadings::begin_everywhere(
+                now(),
+            ));
+        })
+    }
+
+    pub fn perf_search_everywhere_empty(&self, tab: crate::state::search_everywhere::Tab) -> bool {
+        use crate::state::search_everywhere::Tab;
+        self.everywhere().is_some_and(|session| {
+            let model = &session.model;
+            model.tab == tab
+                && model.query.is_empty()
+                && (tab != Tab::Files
+                    || model
+                        .files
+                        .ready()
+                        .is_some_and(|files| !files.index.paths.is_empty()))
+        })
+    }
+
+    pub fn start_perf_search_everywhere_key(
+        &self,
+        tab: crate::state::search_everywhere::Tab,
+    ) -> bool {
+        let Some(session) = self.everywhere() else {
+            return false;
+        };
+        session.model.tab == tab
+            && record(|m| {
+                m.search.as_mut().is_some_and(|search| {
+                    search.start_everywhere_key(
+                        self.popup_generation,
+                        session.model.generation,
+                        tab,
+                        now(),
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn finish_perf_search_everywhere(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m.search.as_mut().ok_or("missing Search Everywhere measurements")?;
+            if search.everywhere_open_ms.is_none() || search.everywhere_index_files == 0
+                || search.everywhere_files_ms.len() < 18 || search.everywhere_all_ms.len() < 18
+            {
+                return Err("Search Everywhere requires a submitted popup, file index and 18 frames per tab");
+            }
+            search.complete = true;
+            Ok(())
+        }).ok_or("measurement disabled")?
+    }
+
+    pub(crate) fn perf_search_everywhere_paint(
+        &self,
+        session: &crate::search_everywhere::Session,
+    ) -> Option<impl IntoElement + use<>> {
+        use crate::state::{
+            measurement::EverywherePaint,
+            search_everywhere::{SourceState, TEXT_MIN_CHARS, Tab},
+        };
+        use gpui::Styled as _;
+        if !enabled() {
+            return None;
+        }
+        let model = &session.model;
+        let index_files = model
+            .files
+            .ready()
+            .map_or(0, |files| files.index.paths.len());
+        let settled = match model.tab {
+            Tab::Files => index_files > 0,
+            Tab::All => {
+                index_files > 0
+                    && matches!(
+                        model.symbols,
+                        SourceState::Ready(_) | SourceState::Unavailable(_)
+                    )
+                    && (model.query.chars().count() < TEXT_MIN_CHARS
+                        || matches!(
+                            model.text,
+                            SourceState::Ready(_) | SourceState::Unavailable(_)
+                        ))
+            }
+            _ => false,
+        };
+        let paint = EverywherePaint {
+            at: 0.,
+            popup: self.popup_generation,
+            generation: model.generation,
+            tab: model.tab,
+            index_files,
+            settled,
+        };
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let at = now();
+                    record(|m| {
+                        if let Some(search) = &mut m.search {
+                            search.everywhere_paint(EverywherePaint { at, ..paint });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};

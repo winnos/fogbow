@@ -55,6 +55,15 @@ pub struct DefinitionTarget {
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
 }
+#[derive(Clone, Debug)]
+pub struct UsageTarget {
+    pub key: DocumentKey,
+    pub range: tempest_lsp::sync::Range,
+    pub encoding: Encoding,
+}
+
+pub use tempest_lsp::references::REFERENCE_LIMIT as USAGE_LIMIT;
+pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -379,6 +388,9 @@ pub enum Query {
     WorkspaceSymbols {
         text: String,
     },
+    References {
+        byte: usize,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -417,6 +429,11 @@ pub enum Answer {
     WorkspaceSymbols {
         rows: Vec<SymbolTarget>,
         truncated: bool,
+    },
+    References {
+        targets: Vec<UsageTarget>,
+        capped: bool,
+        answered: std::time::Instant,
     },
     Stale,
 }
@@ -726,7 +743,7 @@ async fn run(
                                     Either::Left((Ok(result), _)) => result,
                                     Either::Left((Err(_), _)) => {
                                         Err(tempest_lsp::rpc::Error::Protocol(
-                                            "Language request timed out".into(),
+                                            LANGUAGE_REQUEST_TIMEOUT.into(),
                                         ))
                                     }
                                     Either::Right(_) => return,
@@ -832,7 +849,7 @@ async fn run(
     server.shutdown().await;
 }
 
-fn byte_range(
+pub(crate) fn byte_range(
     buffer: &Buffer,
     encoding: Encoding,
     range: tempest_lsp::sync::Range,
@@ -849,7 +866,7 @@ thread_local! {
     static RANGE_SCALARS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn byte_ranges(
+pub(crate) fn byte_ranges(
     buffer: &Buffer,
     encoding: Encoding,
     ranges: &[tempest_lsp::sync::Range],
@@ -1066,6 +1083,26 @@ async fn request_at_version(
             }
         }
         Query::WorkspaceSymbols { .. } => unreachable!(),
+        Query::References { byte } => {
+            let locations =
+                tempest_lsp::references::request(connection, uri, position(byte)).await?;
+            let answered = std::time::Instant::now();
+            let capped = locations.len() > USAGE_LIMIT;
+            let targets = locations
+                .into_iter()
+                .take(USAGE_LIMIT)
+                .map(|target| UsageTarget {
+                    key: target.key,
+                    range: target.range,
+                    encoding,
+                })
+                .collect();
+            Answer::References {
+                targets,
+                capped,
+                answered,
+            }
+        }
     })
 }
 
@@ -1120,6 +1157,10 @@ impl Status {
             _ => (),
         }
     }
+    pub(crate) fn has_progress(&self) -> bool {
+        !self.progress.is_empty()
+    }
+
     pub fn presentation(&self, trust: Option<bool>) -> (Mark, String) {
         if trust.is_none() {
             return (
