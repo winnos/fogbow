@@ -225,7 +225,19 @@ impl Foundation {
             .flex()
             .items_center();
         let context = self.action_context();
-        for (index, control) in CONTROLS.iter().enumerate() {
+        for (index, action) in [
+            ActionId::RunConfigurations,
+            ActionId::RunSelected,
+            ActionId::DebugSelected,
+            ActionId::Settings,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let control = CONTROLS
+                .iter()
+                .find(|control| control.action == action)
+                .expect("registered toolbar control");
             let gap = match index {
                 1 => s.space.step_1,
                 2 => s.space.step_0_5,
@@ -233,7 +245,6 @@ impl Foundation {
                 _ => s.space.step_0,
             };
             right = right.child(div().w(length(gap)).flex_shrink_0());
-            let action = control.action;
             let handler = action != ActionId::RunConfigurations || self.can_edit_configurations();
             let enabled = action.spec().enabled(&context, handler);
             let tint = if enabled {

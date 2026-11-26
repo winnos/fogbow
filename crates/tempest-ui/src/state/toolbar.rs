@@ -94,14 +94,14 @@ pub const CONTROLS: &[ToolbarControl] = &[
         icon: Some("icons/play.svg"),
     },
     ToolbarControl {
-        action: ActionId::DebugSelected,
-        target: "toolbar-debug",
-        icon: Some("icons/bug.svg"),
-    },
-    ToolbarControl {
         action: ActionId::Settings,
         target: "toolbar-settings",
         icon: Some("icons/settings.svg"),
+    },
+    ToolbarControl {
+        action: ActionId::DebugSelected,
+        target: "toolbar-debug",
+        icon: Some("icons/bug.svg"),
     },
 ];
 #[cfg(test)]
@@ -181,8 +181,8 @@ mod tests {
             [
                 ActionId::RunConfigurations,
                 ActionId::RunSelected,
-                ActionId::DebugSelected,
-                ActionId::Settings
+                ActionId::Settings,
+                ActionId::DebugSelected
             ]
         );
         for control in CONTROLS {

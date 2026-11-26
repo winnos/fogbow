@@ -94,7 +94,6 @@ pub mod vcs;
 
 pub mod clone_dialog;
 
-pub mod breakpoints;
 pub mod commit;
 pub mod debug;
 pub mod virtual_tree;
@@ -102,3 +101,5 @@ pub mod virtual_tree;
 pub(crate) mod evaluate;
 pub mod test_runs;
 pub mod test_subject;
+
+pub mod breakpoints;
