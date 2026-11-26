@@ -168,6 +168,23 @@ macro_rules! action_table {
             CloneRepository, "CloneRepository", "Clone Repository…", None, None, 4, Some(always), true;
             Commit, "Commit", "Commit", None, key("k", CMD), 4, Some(git_repo), true;
             StageSelection, "StageSelection", "Stage Selection", None, key("a", ALT | CMD), 4, Some(commit_focus), true;
+            FindInFiles, "FindInFiles", "Find in Files…", None, key("f", SHIFT | CMD), 3, Some(find_in_files), true;
+            FindToolWindow, "FindToolWindow", "Find Tool Window", None, key("3", CMD), 3, Some(always), true;
+            NextOccurrence, "NextOccurrence", "Next Occurrence", None, None, 3, Some(find_tab), true;
+            PreviousOccurrence, "PreviousOccurrence", "Previous Occurrence", None, None, 3, Some(find_tab), true;
+            ExpandAllResults, "ExpandAllResults", "Expand All Results", None, None, 3, Some(find_results), true;
+            CollapseAllResults, "CollapseAllResults", "Collapse All Results", None, None, 3, Some(find_results), true;
+            RerunFind, "RerunFind", "Rerun Search", None, None, 3, Some(find_tab), true;
+            CloseFindTab, "CloseFindTab", "Close Search Tab", Some("Close"), None, 3, Some(find_tab), true;
+            PinFindTab, "PinFindTab", "Pin Search Tab", Some("Pin"), None, 3, Some(find_session), true;
+            ReplaceInFiles, "ReplaceInFiles", "Replace in Files…", None, key("r", SHIFT | CMD), 3, Some(find_in_files), true;
+            ReplaceSelectedInFiles, "ReplaceSelectedInFiles", "Replace Selected in Files", None, None, 3, Some(replace_in_files_selected), true;
+            ReplaceAllInFiles, "ReplaceAllInFiles", "Replace All in Files", None, None, 3, Some(replace_in_files_apply), true;
+            FindUsages, "FindUsages", "Find Usages", None, key("f7", ALT), 3, Some(find_usages), true;
+            ShowUsages, "ShowUsages", "Show Usages", None, key("f7", ALT | CMD), 3, Some(show_usages), true;
+            SearchEverywhere, "SearchEverywhere", "Search Everywhere…", None, None, 3, Some(always), true;
+            NextFindTab, "NextFindTab", "Next Find Tab", None, None, 3, Some(find_tabs), true;
+            PreviousFindTab, "PreviousFindTab", "Previous Find Tab", None, None, 3, Some(find_tabs), true;
             RefactorPreview, "RefactorPreview", "Refactor Preview", None, None, 3, Some(refactor_preview_open), true;
             ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(code_action), true;
         }

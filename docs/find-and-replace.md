@@ -132,3 +132,120 @@ so one Undo restores both text and carets. With no matches it adds no undo step.
 Above 100,000 matches it changes nothing and shows
 `Too many matches to replace (100000+)` until the query, options, scope or
 document changes. Narrow the search before trying again.
+
+## Find in Files
+
+Press ⌘⇧F or choose **Edit → Find → Find in Files** to search from the Find dock. The query starts with the single-line editor selection or the word at the caret when available. Match Case, Words, and Regex apply the same rules as editor Find. Queries update after a short pause while you type. Enter starts the search immediately and focuses the results. Down moves to the tree.
+
+Enter comma-separated file masks such as `*.ts,!*.spec.ts`. A leading `!` excludes a pattern. Braces can contain alternatives such as `*.{ts,tsx}`. Click **Project** to enter a project-relative directory. The search still applies the project's ignore rules, and it includes unsaved text in open buffers. Search reports when it reaches the 20,000-match cap or skips files.
+
+## The Find tool window
+
+Press ⌘3 to show or hide the Find tool window. Results stream into a tree grouped by file. Use ↑ and ↓ to move between rows. Enter, F4, and a double-click on a match select it in the editor. Escape returns keyboard focus to the editor.
+
+Find in Files raises a short dock toward its default height within the available window space. The status row disappears first as the dock gets shorter, leaving the query, file masks, directory scope, and room for results. At the 120 px clamped height, the header and at least one results row fit. The rest of the panel clips when the window is too small to display it.
+
+| Key in the results tree | Action |
+|---|---|
+| → / ← | Expand, collapse, or move between a file and its matches. |
+| ⌘= / ⌘- | Expand or collapse all files. |
+| ⌘⌥↓ / ⌘⌥↑ | Move to the next or previous match and expand its file. |
+| Page Down / Page Up | Move by a visible page. |
+| Home / End | Move to the first or last row. |
+| Backspace / Delete | Exclude or restore the selected match or file. Excluded rows are struck through. |
+
+Next Occurrence and Previous Occurrence are also available in the command palette. From the editor they open the selected match directly.
+
+Each search has a tab. A new search replaces the active unpinned tab or the most recent unpinned tab. If all tabs are pinned, it opens another tab. Use **Pin** in the toolbar or the tab’s context menu to keep a search. A pinned tab’s search fields are read-only. Each tab keeps its result selection and scroll position.
+
+Use **Rerun** or ⌘R in the Find dock to refresh the active tab. Exclusions follow matching lines when files change. The status reports exclusions that could no longer be matched. Use **Close** or ⌘W to close a search tab. Closing the last tab leaves the Find dock open on **No searches yet**.
+
+Select a match to see ten lines of source on either side of it in the read-only preview. The current match has an outline, and nearby matches in the file are highlighted. The preview includes unsaved text from open files. If the result is out of date, rerun the search. Press Tab from the tree to focus the preview, use the arrow or page keys to scroll, and press Enter to open the match in the editor. Find gives the tree the full width when the preview would be too narrow.
+
+## Replace in Project
+
+Press ⌘⇧R to open Replace in Files. Enter the search query and press Tab to
+enter the replacement. The tree previews each included change as old → new,
+and the source pane shows the selected change in context. An empty replacement
+previews a deletion. Press ⌘⇧F to return to Find in Files.
+
+In Regex mode, [replacement text](#replacement-text) supports numbered and
+named groups and case operators. Use a mask such as `*.ts,!*.spec.ts` to include
+TypeScript files and skip test files. Select a match or file row and press
+Backspace or Delete to toggle its exclusion.
+
+Select an occurrence or file row and choose **Replace** to apply the included
+matches in that selection. **Replace All** applies all included preview matches.
+When results are capped, you can replace individual occurrences. Narrow the
+search to replace a file, group, or all matches.
+Open files stay unsaved, including files with existing unsaved edits. One Undo
+in each affected editor tab reverts that file's replacements. **Save All** is
+available afterward.
+
+If any affected files are closed, the Find window asks for confirmation in the
+replacement row. The warning gives the number of closed files whose changes
+cannot be undone in Tempest. Each closed file receives one atomic write after
+Tempest records its previous bytes in [local history](local-history.md). Files
+above the history store's 8 MiB limit, or whose revision could not be recorded,
+are skipped. The outcome also reports read-only files and files that changed
+since the preview. Rerun the search to refresh stale matches.
+
+## Find Usages
+
+Press ⌥F7 on a symbol, or choose **Find Usages** in Edit › Find or the editor's
+context menu. The language server must support references. The tab searches
+**All Places**, including dependency and external references returned by the
+server. The request excludes the declaration.
+
+Results are grouped by **Read**, **Write**, and **Import**, then by file. The
+kinds come from syntax. An assignment through an alias can appear as a read
+of the original symbol. Files without a supported grammar appear under Read
+with a plain **usage** label. Select a usage to preview it, then press Enter
+or F4 to open it in the editor.
+
+Press ⌘R in Find to rerun from the original symbol. The tab follows edits
+above the symbol. If the symbol changed or its file closed, press ⌥F7 again
+at its current location. Requests time out after 10 seconds. Find reports
+when the server returns more than the 20,000 usage limit.
+
+The Find tree and usages popup mark a row stale when its source range cannot
+be checked or no longer matches the symbol. Rerun the search to locate it again.
+
+Press ⌘⌥F7 for **Show Usages** at the caret. Each row shows the source line,
+file path and line number, with a badge when the usage kind is known. Use
+↑, ↓, Page Up and Page Down to move. Enter opens the selected usage and
+Escape returns focus to the editor. The popup adds 100 rows at a time.
+Select **Show N more** and press Enter to load the next page.
+
+Show Usages starts with **Project files**. Press ⌘⌥F7 again to switch
+between that scope and **All places**, which includes dependency and
+external references returned by the server. The scope filters the same
+answer. **Analysing…** appears while the language server starts or reports
+work in progress before results arrive. The popup flags answers delivered
+during that progress because they may be incomplete.
+
+Press ⌥F7 or click **Open in Find Window** to move the current scope's
+full result set to a Find tab, including rows beyond the current popup page.
+The Find window applies its usual pin and tab reuse rules.
+
+## Search Everywhere
+
+Tap Shift twice or choose **Search Everywhere…** in Navigate or the command
+palette. **All**
+starts with recent files. After you type a query, it shows up to five results
+per source in tab order. Select **More** to open that source's tab with the
+same query.
+
+- **Classes** shows classes, interfaces, enums and structs from the workspace
+  symbol results. **Symbols** shows all kinds. Both tabs use the same language
+  server request. The server's first 500 symbols are available to filter.
+- **Files** matches file names and paths using the quick-open index.
+- **Actions** matches command palette entries and runs them in the context you
+  opened the popup from.
+- **Text** searches project files for literal text without regard to case. It
+  includes unsaved edits to open files and shows up to 200 matches. All adds
+  Text results once the query reaches three characters.
+
+Use Tab and Shift+Tab to cycle tabs, the arrow and page keys to move through
+results, Enter to open or run the selection, and Escape to close. While
+composing text, Enter and Tab commit the mark in place and Escape clears it.

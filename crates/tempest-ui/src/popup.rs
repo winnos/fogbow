@@ -44,10 +44,31 @@ pub(crate) struct Session {
     pub symbols: Option<crate::state::symbols::SymbolSession>,
     pub typescript: Option<Vec<crate::state::typescript::Row>>,
     pub branches: Option<crate::state::vcs::BranchSession>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
+    pub usages: Option<crate::usages_popup::Session>,
+    pub everywhere: Option<crate::search_everywhere::Session>,
 }
+impl Session {
+    pub(crate) fn empty(max: usize) -> Self {
+        Self {
+            state: Popup::new(Vec::new(), max),
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: None,
+            typescript: None,
+            branches: None,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+            usages: None,
+            everywhere: None,
+        }
+    }
+}
+
 pub(crate) struct TabSession {
     pub ids: Vec<crate::state::documents::DocumentId>,
     control_held: bool,
@@ -90,6 +111,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -132,6 +155,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -175,6 +200,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -232,6 +259,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -305,6 +334,8 @@ impl Foundation {
             scroll,
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -332,17 +363,7 @@ impl Foundation {
             self.close_popup(window, cx);
         }
         let root = self.project_root.clone().unwrap_or_default();
-        let paths = self
-            .documents
-            .recent
-            .keys()
-            .map(|key| {
-                key.path()
-                    .strip_prefix(&root)
-                    .unwrap_or(key.path())
-                    .to_owned()
-            })
-            .collect();
+        let paths = self.recent_file_paths(&root);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let index = Arc::new(Files::new(root.clone(), paths, max));
         self.begin_popup(true, window, cx);
@@ -365,8 +386,22 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
+    }
+    pub(crate) fn recent_file_paths(&self, root: &std::path::Path) -> Vec<PathBuf> {
+        self.documents
+            .recent
+            .keys()
+            .map(|key| {
+                key.path()
+                    .strip_prefix(root)
+                    .unwrap_or(key.path())
+                    .to_owned()
+            })
+            .collect()
     }
     pub(crate) fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_some() {
@@ -384,6 +419,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
     }
@@ -424,7 +461,12 @@ impl Foundation {
         self.close_popup(window, cx);
         self.place_navigation(id, byte, cx);
     }
-    fn begin_popup(&mut self, with_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn begin_popup(
+        &mut self,
+        with_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_menu(cx);
         self.diagnostic_hover.hide();
         self.tooltips.hide_on_input();
@@ -462,6 +504,8 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         self.sync_popup(cx);
         cx.notify();
@@ -508,8 +552,19 @@ impl Foundation {
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
+            usages: None,
+            everywhere: None,
         });
         cx.notify();
+        self.ensure_quick_open_index(root, index, cx);
+    }
+    pub(crate) fn ensure_quick_open_index(
+        &mut self,
+        root: PathBuf,
+        index: Option<Arc<Files>>,
+        cx: &mut Context<Self>,
+    ) {
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let walk = (cx.entity_id(), root.clone());
         if !cx.default_global::<IndexWalks>().0.insert(walk.clone()) {
             return;
@@ -541,7 +596,12 @@ impl Foundation {
                 }
                 match indexed {
                     Ok(index) => {
+                        let changed = this
+                            .quick_open_index
+                            .as_ref()
+                            .is_none_or(|previous| !Arc::ptr_eq(previous, &index));
                         this.quick_open_index = Some(index.clone());
+                        this.search_everywhere_indexed(changed, false);
                         if let Some(files) = this.popup.as_mut().and_then(|p| p.files.as_mut())
                             && !files.recent
                             && files.root == index.root
@@ -560,6 +620,7 @@ impl Foundation {
                     }
                     Err(error) => {
                         eprintln!("quick open index: {error}");
+                        this.search_everywhere_indexed(false, true);
                         if let Some(popup) = &mut this.popup
                             && popup.files.as_ref().is_some_and(|files| {
                                 !files.recent && files.root == walk.1 && files.index.is_none()
@@ -576,6 +637,18 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        if self.everywhere().is_some() {
+            self.sync_search_everywhere(cx);
+            return;
+        }
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.usages.is_some())
+        {
+            self.sync_usages_popup(cx);
+            return;
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -688,6 +761,16 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.everywhere().is_some() {
+            return self.search_everywhere_key(event, window, cx);
+        }
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.usages.is_some())
+        {
+            return self.usages_popup_key(event, window, cx);
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -790,8 +873,14 @@ impl Foundation {
         }
         cx.notify();
     }
-    fn popup_row(&self, row: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn popup_row(&self, row: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let popup = self.popup.as_ref().unwrap();
+        if let Some(everywhere) = &popup.everywhere {
+            return self.search_everywhere_row(everywhere, row, a, cx);
+        }
+        if let Some(usages) = &popup.usages {
+            return self.usages_popup_row(usages, row, a, cx);
+        }
         let matched = &popup.state.filtered[row];
         let item = &popup.state.items[matched.index];
         let selected = popup.state.selected == Some(row);
@@ -930,12 +1019,18 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
+        if popup.usages.is_some() {
+            return self.render_usages_popup(popup, a, window, cx);
+        }
         let s = &a.scales;
         let c = &a.theme.color;
         let input_only = popup.state.mode == Mode::InputOnly;
         let list_only = popup.state.mode == Mode::ListOnly;
+        let everywhere = popup.everywhere.as_ref();
         let size = window.viewport_size();
-        let width = if popup.branches.is_some() {
+        let width = if everywhere.is_some() {
+            s.metric.search_everywhere_width.min(size.width.into())
+        } else if popup.branches.is_some() {
             s.metric.vcs_popup_width.min(size.width.into())
         } else if input_only {
             s.metric.go_to_line_width
@@ -944,8 +1039,20 @@ impl Foundation {
         } else {
             s.metric.picker_width
         };
-        let count = popup.state.filtered.len();
-        let rows = count.max(1).min(s.metric.picker_max_rows as usize);
+        let (count, state) = everywhere.map_or_else(
+            || (popup.state.filtered.len(), popup.state.state()),
+            |session| {
+                let count = session.model.rows.len();
+                (
+                    count,
+                    if count == 0 {
+                        ListState::NoResults
+                    } else {
+                        ListState::Results
+                    },
+                )
+            },
+        );
         let anchor = self.vcs.bounds.get();
         let (left, top) = if popup.branches.is_some() && anchor.width > 0. {
             (
@@ -958,6 +1065,21 @@ impl Foundation {
                 length((f32::from(size.height) * s.metric.picker_top_fraction).round()),
             )
         };
+        let max_rows = if let Some(session) = everywhere {
+            let available = f32::from(size.height - top)
+                - s.metric.picker_input_height
+                - s.metric.search_everywhere_tab_height
+                - 2. * s.metric.menu_inset;
+            let fit = (available / s.metric.picker_row_height) as usize;
+            if session.model.tab == crate::state::search_everywhere::Tab::All {
+                fit
+            } else {
+                fit.min(s.metric.picker_max_rows as usize)
+            }
+        } else {
+            s.metric.picker_max_rows as usize
+        };
+        let rows = count.max(1).min(max_rows.max(1));
         let panel = div()
             .id("picker-panel")
             .debug_selector(|| "picker-panel".into())
@@ -1013,6 +1135,8 @@ impl Foundation {
                     )
                     .child(self.line_input_element(cx))
             }))
+            .children(everywhere.map(|session| self.search_everywhere_tabs(session, a, cx)))
+            .children(everywhere.and_then(|session| self.perf_search_everywhere_paint(session)))
             .child(
                 div()
                     .px(length(
@@ -1033,7 +1157,7 @@ impl Foundation {
                         div()
                             .relative()
                             .h(length(rows as f32 * s.metric.picker_row_height))
-                            .when(popup.state.state() == ListState::Results, |el| {
+                            .when(state == ListState::Results, |el| {
                                 el.child(
                                     uniform_list(
                                         "picker-list",
@@ -1076,7 +1200,7 @@ impl Foundation {
                                     )
                                 })
                             })
-                            .when(popup.state.state() == ListState::Indexing, |el| {
+                            .when(state == ListState::Indexing, |el| {
                                 el.child(
                                     div()
                                         .h_full()
@@ -1112,52 +1236,58 @@ impl Foundation {
                                         })),
                                 )
                             })
-                            .when(
-                                input_only || popup.state.state() == ListState::NoResults,
-                                |el| {
-                                    el.child(
-                                        div()
-                                            .h_full()
-                                            .px(length(s.metric.menu_row_padding_x))
-                                            .flex()
-                                            .items_center()
-                                            .text_color(color(c.text_muted))
-                                            .child(state_text(
-                                                if let Some(branches) = &popup.branches {
-                                                    if input_only {
-                                                        branches
-                                                            .name_message(popup.state.query())
-                                                            .unwrap_or(
-                                                                "Press Enter to create the branch",
-                                                            )
-                                                            .to_owned()
-                                                    } else {
-                                                        "No matching branches".to_owned()
-                                                    }
-                                                } else if input_only {
-                                                    self.line_target().map_or_else(
-                                                        || {
-                                                            "Type a line number, or line:column"
-                                                                .to_owned()
-                                                        },
-                                                        |target| {
-                                                            format!(
-                                                                "Go to line {}, column {}",
-                                                                target.line, target.column
-                                                            )
-                                                        },
+                            .when(input_only || state == ListState::NoResults, |el| {
+                                el.child(
+                                    div()
+                                        .h_full()
+                                        .px(length(s.metric.menu_row_padding_x))
+                                        .flex()
+                                        .items_center()
+                                        .text_color(color(c.text_muted))
+                                        .child(state_text(if let Some(session) = everywhere {
+                                            match (
+                                                session.model.tab,
+                                                session.model.query.is_empty(),
+                                            ) {
+                                                (
+                                                    crate::state::search_everywhere::Tab::All,
+                                                    true,
+                                                ) => "No recent files",
+                                                (
+                                                    crate::state::search_everywhere::Tab::Text,
+                                                    true,
+                                                ) => "Type text to search",
+                                                _ => "No results",
+                                            }
+                                            .to_owned()
+                                        } else if let Some(branches) = &popup.branches {
+                                            if input_only {
+                                                branches
+                                                    .name_message(popup.state.query())
+                                                    .unwrap_or("Press Enter to create the branch")
+                                                    .to_owned()
+                                            } else {
+                                                "No matching branches".to_owned()
+                                            }
+                                        } else if input_only {
+                                            self.line_target().map_or_else(
+                                                || "Type a line number, or line:column".to_owned(),
+                                                |target| {
+                                                    format!(
+                                                        "Go to line {}, column {}",
+                                                        target.line, target.column
                                                     )
-                                                } else if let Some(symbols) = &popup.symbols {
-                                                    symbols.state_row().to_owned()
-                                                } else if popup.files.is_some() {
-                                                    "No matching files".to_owned()
-                                                } else {
-                                                    "No matching commands".to_owned()
                                                 },
-                                            )),
-                                    )
-                                },
-                            ),
+                                            )
+                                        } else if let Some(symbols) = &popup.symbols {
+                                            symbols.state_row().to_owned()
+                                        } else if popup.files.is_some() {
+                                            "No matching files".to_owned()
+                                        } else {
+                                            "No matching commands".to_owned()
+                                        })),
+                                )
+                            }),
                     ),
             );
         let panel = panel.children(popup.files.as_ref().and_then(|files| {
@@ -1201,7 +1331,7 @@ impl Foundation {
         )
     }
 }
-fn symbol_label(
+pub(crate) fn symbol_label(
     row: &crate::state::symbols::Row,
     positions: &[std::ops::Range<usize>],
     unfiltered: bool,
@@ -1274,7 +1404,7 @@ fn symbol_label(
         )
         .into_any_element()
 }
-fn file_label(
+pub(crate) fn file_label(
     text: &str,
     path: &std::path::Path,
     positions: &[std::ops::Range<usize>],
@@ -1357,7 +1487,7 @@ fn file_label(
         .into_any_element()
 }
 
-fn highlight(
+pub(crate) fn highlight(
     text: &str,
     positions: &[std::ops::Range<usize>],
     enabled: bool,

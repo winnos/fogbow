@@ -22,3 +22,5 @@ pub mod workspace_edit;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+
+pub mod references;

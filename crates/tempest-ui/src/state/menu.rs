@@ -133,6 +133,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Cut, context, true),
         Row::action(Copy, context, true),
         Row::action(Paste, context, true),
+        Row::action(FindUsages, context, true),
     ]
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
@@ -336,37 +337,45 @@ mod tests {
             has_active_tab: true,
             has_selection: true,
             server_ready: true,
+            can_references: true,
             ..Default::default()
         };
         for (context, enabled) in [
-            (ready, [true, false, true, true, true]),
+            (ready, [true, false, true, true, true, true]),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false],
+                [true, false, false, true, false, true],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true],
+                [true, false, true, true, true, true],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true],
+                [false, false, true, true, true, false],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true],
+                [false, false, true, true, true, false],
+            ),
+            (
+                ActionContext {
+                    can_references: false,
+                    ..ready
+                },
+                [true, false, true, true, true, false],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -377,7 +386,8 @@ mod tests {
                     None,
                     Some(ActionId::Cut),
                     Some(ActionId::Copy),
-                    Some(ActionId::Paste)
+                    Some(ActionId::Paste),
+                    Some(ActionId::FindUsages),
                 ]
             );
             assert_eq!(

@@ -59,6 +59,16 @@ pub(crate) struct Host {
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
+
+impl Host {
+    pub(crate) fn trust_directory(&self) -> Option<&Path> {
+        self.trust_directory.as_deref()
+    }
+
+    pub(crate) fn history(&self) -> Option<Arc<HistoryStore>> {
+        self.session.as_ref().map(|session| session.history.clone())
+    }
+}
 type Job = Box<dyn FnOnce(&Repository, &mut dyn FnMut(Progress), &Cancel) -> Done + Send>;
 type ProgressBatch = Arc<Mutex<Vec<Progress>>>;
 

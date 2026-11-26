@@ -211,6 +211,8 @@ pub struct Foundation {
     pub(crate) clone_dialog: Option<crate::clone_dialog::Form>,
     pub(crate) commit: crate::commit_panel::Host,
     pub(crate) cloned_project: Option<PathBuf>,
+    pub(crate) find_window: crate::find_window::Host,
+    pub(crate) find_window_scene_started: bool,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
     pub(crate) refactor: crate::refactor::RefactorState,
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
@@ -248,6 +250,7 @@ impl Foundation {
             drop(this.kill_child_processes(cx));
         })
         .detach();
+        crate::search_everywhere::preserve_pending_shift_release(window, cx);
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,
@@ -384,6 +387,8 @@ impl Foundation {
             clone_dialog: None,
             commit: Default::default(),
             cloned_project: None,
+            find_window: Default::default(),
+            find_window_scene_started: false,
             workspace_history: Default::default(),
             refactor: Default::default(),
             intentions: None,
@@ -1209,6 +1214,9 @@ impl Foundation {
         if self.commit_message_focused() {
             return self.commit.model.as_ref().map(|model| &model.message);
         }
+        if let Some(input) = self.find_window_text() {
+            return Some(input);
+        }
         if self.clone_dialog.is_some() {
             return self.clone_text();
         }
@@ -1220,6 +1228,9 @@ impl Foundation {
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
+        }
+        if self.find_window_text().is_some() {
+            return self.find_window_text_mut();
         }
         if self.intentions_input_focused() {
             return self.intentions.as_mut().map(|popup| &mut popup.input);
@@ -1245,7 +1256,9 @@ impl Foundation {
                     let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
                         return bounds;
                     };
-                    let placeholder = if let Some(branches) = &popup.branches {
+                    let placeholder = if popup.everywhere.is_some() {
+                        "Search everywhere"
+                    } else if let Some(branches) = &popup.branches {
                         if matches!(branches.page, crate::state::vcs::Page::Name(_)) {
                             "Branch name"
                         } else {
@@ -1611,6 +1624,7 @@ impl Foundation {
             context.can_signature = capabilities.signature_help.is_some();
             context.can_type_definition = capabilities.type_definition;
             context.can_implementation = capabilities.implementation;
+            context.can_references = capabilities.references;
             context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
             context.can_code_action =
@@ -1626,7 +1640,12 @@ impl Foundation {
             && !self.lsp_shutdown_started
             && self.lsp_session.is_some()
             && !self.lsp_restart_running;
+        context.server_starting = matches!(
+            self.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Starting)
+        );
         self.run_action_context(&mut context);
+        self.find_window_action_context(&mut context);
         crate::state::find::line_action_context(&mut context, self.text_target());
         self.hunk_action_context(&mut context);
         self.diff_action_context(&mut context);
@@ -1733,6 +1752,8 @@ impl Render for Foundation {
         self.sync_clone_dialog();
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
+        self.sync_find_window(cx);
+        self.sync_find_preview(window.viewport_size().width, cx);
         self.sync_refactor_preview_dock(window, cx);
         self.sync_intentions(cx);
         if let Some(id) = self.popup_action.take() {
@@ -1796,6 +1817,10 @@ impl Render for Foundation {
                 "Tempest Dock Terminal"
             } else if self.commit_message_focused() {
                 "Tempest Dock CommitMessage"
+            } else if self.find_window_text().is_some() {
+                "Tempest Dock FindField FindResults"
+            } else if context.find_results_focus {
+                "Tempest Dock FindResults"
             } else if context.dock_focused {
                 "Tempest Dock"
             } else if self.find_focused() {
@@ -1811,6 +1836,10 @@ impl Render for Foundation {
             .map(|el| crate::merge_view::register(el, &context, cx))
             .map(|el| crate::vcs_widget::register(el, &context, cx))
             .map(|el| crate::vcs_sync::register(el, &context, cx))
+            .map(|el| crate::find_window::register(el, &context, cx))
+            .map(|el| crate::find_usages::register(el, &context, cx))
+            .map(|el| crate::usages_popup::register(el, &context, cx))
+            .map(|el| crate::search_everywhere::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| crate::intentions::register(el, &context, cx))
@@ -2417,6 +2446,7 @@ impl Render for Foundation {
                 if this.npm_scripts_key(event, window, cx)
                     || this.services_key(event, cx)
                     || this.commit_key(event, window, cx)
+                    || this.find_window_key(event, window, cx)
                     || this.refactor_preview_key(event, window, cx)
                     || this.intentions_key(event, window, cx)
                     || this.dock_key(event, window, cx)
@@ -2438,6 +2468,10 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.composition().is_none()
+                    && this
+                        .popup
+                        .as_ref()
+                        .is_none_or(|popup| popup.usages.is_none() && popup.everywhere.is_none())
                     && this.end_snippet(cx)
                 {
                     cx.stop_propagation();

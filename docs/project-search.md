@@ -14,7 +14,7 @@ Walker threads call the sink concurrently in traversal order, which can vary bet
 
 Set `replace_with` on the search request to get a display preview. A literal search uses the replacement verbatim. A regex replacement supports numbered groups such as `$1`, named groups such as `${name}`, and `$$` for a literal dollar sign. The search validates the template before walking. Matched and replacement strings each use the display bound below. Check `truncated` and `replacement_truncated` for their respective cuts.
 
-Build a `ReplaceRequest` with the query and replacement template, and pass selected ranges and the matching `FileFingerprint` in each `FileSelection`. Fingerprints identify raw bytes within the current process and are suitable for the current preview session. Call `replace_in_files` on a background executor. The function validates the selection against the current disk bytes and recomputes the replacement. A missing match or changed fingerprint gives a stale result.
+Build a `ReplaceRequest` with the query and replacement template, and pass selected ranges and the matching `FileFingerprint` in each `FileSelection`. Fingerprints identify raw bytes within the current process and are suitable for the current preview session. Use `FileFingerprint::matches` to compare freshly read raw bytes with a disk search result's fingerprint. Call `replace_in_files` on a background executor. The function validates the selection against the current disk bytes and recomputes the replacement. A missing match or changed fingerprint gives a stale result.
 
 A `FileReplaceResult` gives the `ReplaceOutcome` for each selection in request order. Each file is published independently by atomic rename. Paths must be relative to the root, and resolved targets must stay inside the canonical root. An in-project symbolic link is kept when its target is updated. Bytes outside selected spans keep their original line endings. Inserted newlines use the line-ending style chosen by the first newline in the file. Immediately before publishing, the write resolves the path again and compares the fingerprint of a fresh read. A concurrent write or path change can still occur between that check and the atomic rename.
 
@@ -28,3 +28,11 @@ See the public exports in [tempest-project](../crates/tempest-project/src/lib.rs
 - A file above 16 MiB is skipped. Search checks the open file's length and bounds the subsequent read so growth during the read also triggers the limit.
 - A NUL byte in the first 8 KiB marks a file as binary.
 - Line previews and matched text each use at most 256 UTF-8 bytes. The cut stays on a character boundary.
+
+## Open buffers
+
+Use `search_project_with_overlay` to provide open buffer snapshots alongside the files on disk. The walker applies the usual ignore rules and masks, then asks the overlay for each visited file using its root-relative path. A file deleted on disk falls outside that walk even when its buffer remains open.
+
+The overlay can return a `Buffer` or let the search read the file from disk. An overlaid result uses the buffer's byte offsets and is writable in the buffer. Its fingerprint marks it for buffer-only replacement. Apply replacements to the buffer using the snapshot version. Disk size and binary checks apply only to files read from disk.
+
+Search matches also carry a process-local hash of the complete trimmed first line. Find uses it with the match's ordinal on that line to restore exclusions after content moves.

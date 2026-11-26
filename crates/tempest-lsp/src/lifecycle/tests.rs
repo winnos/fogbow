@@ -100,6 +100,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 "implementation":{"linkSupport":true},
                 "documentHighlight":{},
                 "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+                "references":{},
                 "codeAction":{
                     "codeActionLiteralSupport":{"codeActionKind":{"valueSet":[
                         "", "quickfix", "refactor", "refactor.extract", "refactor.inline",

@@ -393,3 +393,15 @@ fn symlinked_directory_escaping_the_root_is_refused() {
         "needle"
     );
 }
+
+#[test]
+fn a_fingerprint_matches_only_the_bytes_it_was_taken_from() {
+    let dir = TestDirectory::new();
+    let original = b"needle\r\n";
+    fs::write(dir.0.join("source.txt"), original).unwrap();
+    let events = preview(&request(&dir.0, "needle", Some("new"), false)).unwrap();
+    let fingerprint = events[0].fingerprint;
+    assert!(fingerprint.matches(original));
+    assert!(!fingerprint.matches(b"Needle\r\n"));
+    assert!(!fingerprint.matches(b"needle\n"));
+}

@@ -532,7 +532,7 @@ fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixtur
     fixture.environment.log = None;
     let command = fixture.server.clone();
     let capabilities = if capable {
-        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}})
+        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true})
     } else {
         serde_json::json!({})
     };
@@ -540,7 +540,7 @@ fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixtur
     std::fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
     let source = std::fs::read_to_string(&command).unwrap()
         .replace("result=dict(capabilities={})", &format!("result=dict(capabilities=json.loads({:?}))", capabilities.to_string()))
-        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
+        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition','textDocument/references'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
     std::fs::write(command, source).unwrap();
     fixture
 }
@@ -700,6 +700,83 @@ fn two_server_exits_end_in_a_terminal_stop() {
 
 fn protocol_range(start: usize, end: usize) -> serde_json::Value {
     serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
+}
+
+#[test]
+fn references_are_sent_at_the_caret_and_keep_their_ranges_and_files() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let target = fixture.root.join("target.ts");
+        std::fs::write(&target, "let value = 1;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&target).unwrap();
+        let range = protocol_range(4, 9);
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::json!([{"uri":uri,"range":range}]).to_string(),
+        )
+        .unwrap();
+        let (session, key, generation) = open_request_session(&fixture, "ếvalue").await;
+        let Answer::References {
+            targets, capped, ..
+        } = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::References { byte: 3 },
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected references");
+        };
+        assert!(!capped);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key, DocumentKey::new(target).unwrap());
+        assert_eq!(serde_json::to_value(targets[0].range).unwrap(), range);
+        session.shutdown().await;
+        let messages = fixture.messages();
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "textDocument/references")
+            .unwrap();
+        assert_eq!(
+            request["params"]["position"],
+            serde_json::json!({"line":0,"character":1})
+        );
+        assert_eq!(request["params"]["context"]["includeDeclaration"], false);
+    });
+}
+
+#[test]
+fn references_for_an_old_version_or_an_unsupported_server_send_no_request() {
+    runtime().block_on(async {
+        for capable in [true, false] {
+            let fixture = request_fixture(capable, Some(serde_json::json!([])));
+            let (session, key, generation) = open_request_session(&fixture, "value").await;
+            let version = if capable { 6 } else { 7 };
+            let answer = query(
+                &session,
+                Some(key),
+                version,
+                generation,
+                Query::References { byte: 0 },
+            )
+            .await;
+            if capable {
+                assert!(matches!(answer, Ok(Answer::Stale)));
+            } else {
+                assert!(matches!(answer, Err(tempest_lsp::rpc::Error::Unsupported)));
+            }
+            session.shutdown().await;
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|m| m["method"] == "textDocument/references")
+            );
+        }
+    });
 }
 
 #[test]
@@ -1602,5 +1679,111 @@ mod completion_tests {
                 ItemIdentity { list: 42, index: 9 }
             );
         });
+    }
+}
+
+/// Drives reference commands through the real request decoder and RPC router,
+/// with the test owning the peer's replies on the other end of an in-memory pipe.
+pub(crate) struct ReferencePeer {
+    pub connection: Connection,
+    pub messages: std::sync::mpsc::Receiver<serde_json::Value>,
+    pub replies: mpsc::UnboundedSender<serde_json::Value>,
+}
+
+impl ReferencePeer {
+    pub(crate) fn start(buffer: Buffer) -> (Self, Session) {
+        Self::start_with_capabilities(buffer, serde_json::json!({"referencesProvider":true}))
+    }
+
+    pub(crate) fn start_with_capabilities(
+        buffer: Buffer,
+        capabilities: serde_json::Value,
+    ) -> (Self, Session) {
+        let (commands, mut incoming) = mpsc::unbounded_channel();
+        let (shutdown, quit) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        let (setup, setup_result) = std::sync::mpsc::sync_channel(1);
+        let (messages, message_rx) = std::sync::mpsc::channel();
+        let (replies, mut reply_rx) = mpsc::unbounded_channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            runtime().block_on(async move {
+                use tempest_lsp::framing::{FrameReader, write_frame};
+                let (client, peer) = tokio::io::duplex(4096);
+                let (reader, writer) = tokio::io::split(client);
+                let (router, _events) = tempest_lsp::rpc::Router::start(reader, writer, None);
+                let (reader, mut writer) = tokio::io::split(peer);
+                let mut reader = FrameReader::new(reader);
+                tokio::spawn(async move {
+                    while let Ok(Some(frame)) = reader.read_frame().await {
+                        let message = serde_json::from_slice(&frame).unwrap();
+                        if messages.send(message).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some(reply) = reply_rx.recv().await {
+                        let bytes = serde_json::to_vec(&reply).unwrap();
+                        if write_frame(&mut writer, &bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let connection = Connection {
+                    router,
+                    encoding: Encoding::Utf16,
+                    capabilities: Arc::new(tempest_lsp::capabilities::ServerCapabilities::parse(
+                        &capabilities,
+                    )),
+                    generation: 1,
+                    process_id: 0,
+                };
+                setup.send(connection.clone()).unwrap();
+                let serve = async {
+                    while let Some(command) = incoming.recv().await {
+                        if let Command::Request {
+                            key,
+                            version,
+                            query,
+                            mut reply,
+                            ..
+                        } = command
+                        {
+                            let request = request_at_version(
+                                connection.clone(),
+                                key,
+                                Some(buffer.snapshot()),
+                                query,
+                                version,
+                                &[],
+                            );
+                            tokio::spawn(async move {
+                                let result =
+                                    match select(Box::pin(request), Box::pin(reply.closed())).await
+                                    {
+                                        Either::Left((result, _)) => result,
+                                        Either::Right(_) => return,
+                                    };
+                                let _ = reply.send(result);
+                            });
+                        }
+                    }
+                };
+                futures::future::select(Box::pin(serve), quit).await;
+            });
+            let _ = done.send(());
+        });
+        (
+            Self {
+                connection: setup_result.recv_timeout(Duration::from_secs(5)).unwrap(),
+                messages: message_rx,
+                replies,
+            },
+            Session {
+                commands,
+                finished,
+                shutdown,
+            },
+        )
     }
 }

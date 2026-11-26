@@ -27,10 +27,11 @@ mod search;
 
 pub use replace::{
     FileReplaceResult, FileSelection, ReplaceOutcome, ReplaceRequest, replace_in_files,
+    replace_in_files_with_publish,
 };
 pub use search::{
-    FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
-    search_project,
+    FileFingerprint, FileMatches, PROJECT_MATCH_LIMIT, SearchError, SearchMatch, SearchRequest,
+    SearchSummary, search_project, search_project_with_overlay, search_project_within,
 };
 
 pub use file::{

@@ -12,6 +12,7 @@ pub struct ServerCapabilities {
     pub workspace_symbol: bool,
     pub signature_help: Option<SignatureOptions>,
     pub completion: Option<CompletionOptions>,
+    pub references: bool,
     pub code_action: Option<CodeActionOptions>,
     pub rename: Option<RenameOptions>,
     pub execute_commands: Vec<String>,
@@ -77,6 +78,7 @@ impl ServerCapabilities {
             workspace_symbol: supported("workspaceSymbolProvider"),
             signature_help,
             completion,
+            references: supported("referencesProvider"),
             code_action: supported("codeActionProvider").then(|| CodeActionOptions {
                 resolve: value["codeActionProvider"]["resolveProvider"] == true,
             }),
@@ -125,6 +127,7 @@ pub fn client() -> Value {
             "implementation":{"linkSupport":true},
             "documentHighlight":{},
             "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+            "references":{},
             "codeAction":{
                 "codeActionLiteralSupport":{"codeActionKind":{"valueSet":[
                     "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
@@ -215,6 +218,7 @@ mod tests {
             "documentHighlightProvider",
             "documentSymbolProvider",
             "workspaceSymbolProvider",
+            "referencesProvider",
         ]
         .into_iter()
         .map(|key| (key.to_owned(), value.clone()))
@@ -232,6 +236,7 @@ mod tests {
                     && caps.document_highlight
                     && caps.document_symbol
                     && caps.workspace_symbol
+                    && caps.references
             );
         }
     }
@@ -302,6 +307,11 @@ mod tests {
             }
         }
         check(&client());
+    }
+
+    #[test]
+    fn the_client_advertises_references() {
+        assert_eq!(client()["textDocument"]["references"], json!({}));
     }
 
     #[test]

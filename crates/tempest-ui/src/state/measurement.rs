@@ -1,4 +1,5 @@
 //! Diagnostic state. Times are monotonic milliseconds from process launch.
+use super::find_results::SessionId;
 use serde::Serialize;
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -1017,6 +1018,427 @@ pub struct GitReadings {
     pub(crate) sample_start: Option<usize>,
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct SearchReadings {
+    pub complete: bool,
+    pub tree_rows: usize,
+    pub tree_files: usize,
+    pub first_result_ms: Option<f64>,
+    pub search_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    pub expand_all_ms: Vec<f64>,
+    pub collapse_all_ms: Vec<f64>,
+    pub replace_preview_ms: Vec<f64>,
+    pub usage_count: usize,
+    pub usages_response_ms: Option<f64>,
+    pub usages_classify_ms: Option<f64>,
+    pub usages_timeout: Option<&'static str>,
+    pub everywhere_open_ms: Option<f64>,
+    pub everywhere_files_ms: Vec<f64>,
+    pub everywhere_all_ms: Vec<f64>,
+    pub everywhere_index_files: usize,
+    #[serde(skip)]
+    query_at: f64,
+    #[serde(skip)]
+    painted: Vec<FindTreePaint>,
+    #[serde(skip)]
+    pending: Option<(FindTreeOperation, f64, f32, usize)>,
+    #[serde(skip)]
+    replace_preview_pending: Option<(u64, f64)>,
+    #[serde(skip)]
+    measure_usages: bool,
+    #[serde(skip)]
+    usages_answer: Option<((SessionId, u64), f64)>,
+    #[serde(skip)]
+    everywhere: Option<EverywhereRun>,
+}
+
+#[derive(Debug, Default)]
+struct EverywhereRun {
+    painted: Vec<EverywherePaint>,
+    pending: Option<(u64, u64, super::search_everywhere::Tab, f64)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EverywherePaint {
+    pub at: f64,
+    pub popup: u64,
+    pub generation: u64,
+    pub tab: super::search_everywhere::Tab,
+    pub index_files: usize,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindTreeOperation {
+    PageDown,
+    Expand,
+    Collapse,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FindTreePaint {
+    pub at: f64,
+    pub y: f32,
+    pub rows: usize,
+    pub done: Option<(usize, usize)>,
+    pub replace_epoch: Option<u64>,
+    pub usages_run: Option<(SessionId, u64)>,
+}
+
+impl SearchReadings {
+    pub(crate) fn begin(query_at: f64) -> Self {
+        Self {
+            query_at,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn paint(&mut self, paint: FindTreePaint) {
+        self.painted.push(paint);
+    }
+
+    pub(crate) fn begin_usages(at: f64) -> Self {
+        Self {
+            measure_usages: true,
+            ..Self::begin(at)
+        }
+    }
+
+    pub(crate) fn begin_everywhere(at: f64) -> Self {
+        Self {
+            everywhere: Some(EverywhereRun::default()),
+            ..Self::begin(at)
+        }
+    }
+
+    pub(crate) fn everywhere_paint(&mut self, paint: EverywherePaint) {
+        if let Some(run) = &mut self.everywhere {
+            run.painted.push(paint);
+        }
+    }
+
+    pub(crate) fn start_everywhere_key(
+        &mut self,
+        popup: u64,
+        generation: u64,
+        tab: super::search_everywhere::Tab,
+        at: f64,
+    ) -> bool {
+        use super::search_everywhere::Tab;
+        let Some(run) = &mut self.everywhere else {
+            return false;
+        };
+        if run.pending.is_some() || !matches!(tab, Tab::Files | Tab::All) {
+            return false;
+        }
+        run.pending = Some((popup, generation, tab, at));
+        true
+    }
+
+    fn everywhere_submitted(&mut self, draw_start: f64, submitted: f64) {
+        use super::search_everywhere::Tab;
+        let Some(run) = &mut self.everywhere else {
+            return;
+        };
+        let mut frame = None;
+        run.painted.retain(|paint| {
+            if (draw_start.max(self.query_at)..=submitted).contains(&paint.at) {
+                frame = Some(*paint);
+            }
+            paint.at > submitted
+        });
+        let Some(frame) = frame else { return };
+        if frame.tab == Tab::All && frame.generation == 0 && draw_start >= self.query_at {
+            self.everywhere_open_ms
+                .get_or_insert(submitted - self.query_at);
+        }
+        self.everywhere_index_files = self.everywhere_index_files.max(frame.index_files);
+        if let Some((popup, generation, tab, at)) = run.pending
+            && draw_start >= at
+            && frame.popup == popup
+            && frame.generation > generation
+            && frame.tab == tab
+            && frame.index_files > 0
+            && frame.settled
+        {
+            let samples = if tab == Tab::All {
+                &mut self.everywhere_all_ms
+            } else {
+                &mut self.everywhere_files_ms
+            };
+            samples.push(submitted - at);
+            run.pending = None;
+        }
+    }
+
+    pub(crate) fn usage_answer(&mut self, run: (SessionId, u64), started: f64, answered: f64) {
+        if self.measure_usages && self.usages_response_ms.is_none() && started >= self.query_at {
+            self.usages_response_ms = Some(answered - started);
+            self.usages_answer = Some((run, answered));
+        }
+    }
+
+    pub(crate) fn start_operation(
+        &mut self,
+        op: FindTreeOperation,
+        at: f64,
+        y: f32,
+        rows: usize,
+    ) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.pending = Some((op, at, y, rows));
+        true
+    }
+
+    pub fn operation_done(&self) -> bool {
+        self.pending.is_none()
+    }
+
+    pub(crate) fn start_replace_preview(&mut self, epoch: u64, at: f64) -> bool {
+        if self.replace_preview_pending.is_some() {
+            return false;
+        }
+        self.replace_preview_pending = Some((epoch, at));
+        true
+    }
+
+    fn submitted(&mut self, draw_start: f64, submitted: f64) {
+        self.everywhere_submitted(draw_start, submitted);
+        let mut frame = None;
+        self.painted.retain(|paint| {
+            if (draw_start.max(self.query_at)..=submitted).contains(&paint.at) {
+                frame = Some(*paint);
+            }
+            paint.at > submitted
+        });
+        let Some(frame) = frame else { return };
+        if let Some((run, answered)) = self.usages_answer
+            && frame.usages_run == Some(run)
+            && draw_start >= answered
+            && frame.rows > 0
+            && let Some((count, _)) = frame.done
+        {
+            self.usages_classify_ms = Some(submitted - answered);
+            self.usage_count = count;
+            self.usages_answer = None;
+        }
+        if frame.rows > 0 {
+            self.first_result_ms
+                .get_or_insert(submitted - self.query_at);
+        }
+        if let Some((rows, files)) = frame.done {
+            self.search_ms.get_or_insert(submitted - self.query_at);
+            self.tree_rows = rows;
+            self.tree_files = files;
+        }
+        if let Some((epoch, start)) = self.replace_preview_pending
+            && draw_start >= start
+            && frame.rows >= 5000
+            && frame.replace_epoch.is_some_and(|painted| painted > epoch)
+        {
+            self.replace_preview_ms.push(submitted - start);
+            self.replace_preview_pending = None;
+        }
+        if let Some((op, start, before_y, before_rows)) =
+            self.pending.filter(|(_, start, _, _)| draw_start >= *start)
+        {
+            let changed = match op {
+                FindTreeOperation::PageDown => frame.y != before_y,
+                FindTreeOperation::Expand => frame.rows > before_rows,
+                FindTreeOperation::Collapse => frame.rows < before_rows,
+            };
+            if changed {
+                let (samples, ms) = match op {
+                    FindTreeOperation::PageDown => (&mut self.scroll_ms, submitted - draw_start),
+                    FindTreeOperation::Expand => (&mut self.expand_all_ms, submitted - start),
+                    FindTreeOperation::Collapse => (&mut self.collapse_all_ms, submitted - start),
+                };
+                samples.push(ms);
+                self.pending = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn search_everywhere_measures_only_a_submitted_current_answer_with_a_file_index() {
+    use super::search_everywhere::Tab;
+    let mut search = SearchReadings::begin_everywhere(2.);
+    let opened = EverywherePaint {
+        at: 3.,
+        popup: 4,
+        generation: 0,
+        tab: Tab::All,
+        index_files: 0,
+        settled: false,
+    };
+    search.everywhere_paint(opened);
+    search.submitted(2., 5.);
+    assert_eq!(search.everywhere_open_ms, Some(3.));
+    assert!(search.start_everywhere_key(4, 0, Tab::Files, 6.));
+    let ready = EverywherePaint {
+        at: 7.,
+        tab: Tab::Files,
+        generation: 1,
+        index_files: 200,
+        settled: true,
+        ..opened
+    };
+    for stale in [
+        EverywherePaint { popup: 5, ..ready },
+        EverywherePaint {
+            tab: Tab::All,
+            ..ready
+        },
+        EverywherePaint {
+            generation: 0,
+            ..ready
+        },
+        EverywherePaint {
+            index_files: 0,
+            ..ready
+        },
+        EverywherePaint {
+            settled: false,
+            ..ready
+        },
+    ] {
+        search.everywhere_paint(stale);
+        search.submitted(6., 8.);
+        assert!(search.everywhere_files_ms.is_empty());
+    }
+    search.everywhere_paint(ready);
+    search.submitted(6., 9.);
+    assert_eq!(search.everywhere_files_ms, [3.]);
+    assert!(search.start_everywhere_key(4, 1, Tab::All, 10.));
+    search.everywhere_paint(EverywherePaint {
+        at: 11.,
+        generation: 2,
+        tab: Tab::All,
+        ..ready
+    });
+    search.submitted(10., 13.);
+    assert_eq!(search.everywhere_all_ms, [3.]);
+    assert_eq!(search.everywhere_index_files, 200);
+}
+
+#[test]
+fn search_readings_serialize_under_search() {
+    let mut m = Measurement {
+        search: Some(SearchReadings::begin(2.)),
+        ..Default::default()
+    };
+    let search = m.search.as_mut().unwrap();
+    search.paint(FindTreePaint {
+        at: 4.,
+        y: 0.,
+        rows: 1,
+        done: None,
+        replace_epoch: None,
+        usages_run: None,
+    });
+    m.submitted(3., 5., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert_eq!(search.first_result_ms, Some(3.));
+    search.paint(FindTreePaint {
+        at: 7.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+        replace_epoch: None,
+        usages_run: None,
+    });
+    m.submitted(6., 8., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert!(search.start_operation(FindTreeOperation::PageDown, 9., 0., 5300));
+    search.paint(FindTreePaint {
+        at: 11.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+        replace_epoch: None,
+        usages_run: None,
+    });
+    m.submitted(10., 12., None, None);
+    let search = m.search.as_mut().unwrap();
+    assert!(!search.operation_done());
+    search.paint(FindTreePaint {
+        at: 14.,
+        y: -200.,
+        rows: 5300,
+        done: Some((5000, 300)),
+        replace_epoch: None,
+        usages_run: None,
+    });
+    m.submitted(13., 15., None, None);
+    let json = serde_json::to_value(&m).unwrap();
+    assert_eq!(json["search"]["tree_rows"], 5000);
+    assert_eq!(json["search"]["tree_files"], 300);
+    assert_eq!(json["search"]["search_ms"], 6.);
+    assert_eq!(json["search"]["scroll_ms"], serde_json::json!([2.]));
+    assert!(json["search"].get("painted").is_none());
+}
+
+#[test]
+fn replace_preview_requires_a_submitted_frame_with_a_new_preview_epoch() {
+    let mut search = SearchReadings::begin(1.);
+    assert!(search.start_replace_preview(5, 2.));
+    assert!(!search.start_replace_preview(5, 3.));
+    let frame = FindTreePaint {
+        at: 4.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+        replace_epoch: Some(5),
+        usages_run: None,
+    };
+    search.paint(frame);
+    search.submitted(3., 5.);
+    assert!(search.replace_preview_ms.is_empty());
+    search.paint(FindTreePaint {
+        at: 7.,
+        replace_epoch: Some(6),
+        ..frame
+    });
+    search.submitted(6., 8.);
+    assert_eq!(search.replace_preview_ms, [6.]);
+    assert!(search.start_replace_preview(6, 9.));
+}
+
+#[test]
+fn usage_measurements_require_a_submitted_tree_for_the_answered_run() {
+    use super::find_results::{FindWindow, Source, TextQuery};
+    let mut window = FindWindow::default();
+    let id = window.begin(Source::Text(TextQuery::default()));
+    let mut search = SearchReadings::begin_usages(1.);
+    search.usage_answer((id, 3), 2., 6.);
+    let frame = FindTreePaint {
+        at: 8.,
+        y: 0.,
+        rows: 181,
+        done: Some((174, 1)),
+        replace_epoch: None,
+        usages_run: Some((id, 2)),
+    };
+    search.paint(frame);
+    search.submitted(7., 10.);
+    assert_eq!(search.usages_response_ms, Some(4.));
+    assert_eq!(search.usages_classify_ms, None);
+
+    search.paint(FindTreePaint {
+        usages_run: Some((id, 3)),
+        at: 12.,
+        ..frame
+    });
+    search.submitted(11., 14.);
+    assert_eq!(search.usages_classify_ms, Some(8.));
+    assert_eq!(search.usage_count, 174);
+}
+
 #[derive(Debug)]
 struct DiffPaint {
     mode: super::git_view::DiffMode,
@@ -1201,6 +1623,8 @@ pub struct Measurement {
     pub fold: Option<FoldReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<GitReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchReadings>,
     #[serde(skip)]
     fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1764,6 +2188,9 @@ impl Measurement {
         }
         self.git_diff_submitted(draw_start, submitted);
         self.git_merge_submitted(draw_start, submitted);
+        if let Some(search) = self.search.as_mut() {
+            search.submitted(draw_start, submitted);
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
