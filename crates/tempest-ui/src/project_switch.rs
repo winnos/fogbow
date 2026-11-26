@@ -244,7 +244,7 @@ impl Foundation {
             let shutdown = track_shutdown(session, cx);
             cx.background_spawn(shutdown).detach();
         }
-        let dock_layout = self.dock.layout();
+        let dock_layout = self.dock_layout();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
             let state = cx.global_mut::<ProjectSwitch>();
@@ -257,7 +257,7 @@ impl Foundation {
             let title = window_title(&project);
             let view = build_root(window, cx, project, None, directory, settings);
             view.update(cx, |view, _| {
-                view.dock.restore(dock_layout);
+                view.restore_dock_layout(dock_layout);
                 view.terminal_environment = environment;
             });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));

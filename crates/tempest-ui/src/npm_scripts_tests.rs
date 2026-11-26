@@ -50,7 +50,7 @@ fn open(f: &Fixture, cx: &mut TestAppContext) {
     cx.dispatch_action(f.window.into(), actions::NpmScripts);
     redraw(f.window.into(), cx);
     f.view(cx).read_with(cx, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::NpmScripts);
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
         assert!(view.dock_focused());
     });
 }
@@ -65,7 +65,7 @@ fn wait_for_rows(f: &Fixture, count: usize, cx: &mut TestAppContext) {
 fn wait_for_exit(f: &Fixture, label: &str, cx: &mut TestAppContext) {
     wait(cx, |cx| {
         f.view(cx).read_with(cx, |view, _| {
-            view.dock.active == ToolWindowId::Run
+            view.dock.showing(ToolWindowId::Run)
                 && view.runs.model.current().is_some_and(|run| {
                     run.label == label && run.state == State::Exited(ExitStatus::Code(0))
                 })
@@ -100,7 +100,7 @@ fn scripts_are_listed_without_spawning_anything(cx: &mut TestAppContext) {
     wait_for_rows(&f, 4, cx);
     assert!(visible(&f, "npm-scripts-list", cx));
     f.view(cx).read_with(cx, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::NpmScripts);
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
         assert!(view.runs.model.entries().is_empty());
     });
     for dir in [&f.project, &f.project.join("site")] {

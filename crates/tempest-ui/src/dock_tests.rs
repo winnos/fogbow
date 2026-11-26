@@ -3,7 +3,12 @@ use crate::{
     foundation::Foundation,
     input::tests::{setup, state},
     project_switch,
-    state::{dock::ToolWindowId, focus::FocusRegion, settings::Settings, theme::Appearance},
+    state::{
+        dock::{Side, ToolWindowId},
+        focus::FocusRegion,
+        settings::Settings,
+        theme::Appearance,
+    },
     theme_adapter::ThemeAdapter,
 };
 use gpui::{
@@ -41,8 +46,7 @@ fn option_f12_opens_the_dock_on_terminal_and_focuses_it(cx: &mut TestAppContext)
     assert!(v.debug_bounds("dock").is_none());
     v.simulate_keystrokes("alt-f12");
     owner.read_with(&v, |view, _| {
-        assert!(view.dock.visible);
-        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+        assert!(view.dock.showing(ToolWindowId::Terminal));
         assert!(view.dock_focused());
     });
     assert!(v.debug_bounds("dock-empty").is_some());
@@ -59,7 +63,7 @@ fn the_same_key_on_the_focused_tab_hides_the_dock_and_focuses_the_editor(cx: &mu
     let (owner, mut v) = shell(cx);
     v.simulate_keystrokes("alt-f12 alt-f12");
     owner.read_with(&v, |view, _| {
-        assert!(!view.dock.visible);
+        assert!(!view.dock.visible_on(crate::state::dock::Side::Bottom));
         assert!(view.editor_focused());
     });
     assert!(v.debug_bounds("dock").is_none());
@@ -70,7 +74,7 @@ fn command_4_switches_to_the_run_tab(cx: &mut TestAppContext) {
     let (owner, mut v) = shell(cx);
     v.simulate_keystrokes("alt-f12 cmd-4");
     owner.read_with(&v, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock.showing(ToolWindowId::Run));
         assert!(view.dock_focused());
     });
     assert!(v.debug_bounds("dock-empty").is_some());
@@ -96,7 +100,7 @@ fn shift_escape_hides_the_dock_from_any_focus(cx: &mut TestAppContext) {
         owner.read_with(&v, |view, _| assert!(view.focus.owns(region)));
         v.simulate_keystrokes("shift-escape");
         owner.read_with(&v, |view, _| {
-            assert!(!view.dock.visible);
+            assert!(!view.dock.visible_on(crate::state::dock::Side::Bottom));
             assert!(view.focus.owns(if region == FocusRegion::Dock {
                 FocusRegion::Editor
             } else {
@@ -111,8 +115,7 @@ fn escape_in_a_non_terminal_panel_returns_focus_to_the_editor(cx: &mut TestAppCo
     let (owner, mut v) = shell(cx);
     v.simulate_keystrokes("cmd-4 escape");
     owner.read_with(&v, |view, _| {
-        assert!(view.dock.visible);
-        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock.showing(ToolWindowId::Run));
         assert!(view.editor_focused());
     });
     v.simulate_keystrokes("cmd-4");
@@ -163,7 +166,7 @@ fn dragging_the_handle_resizes_between_the_token_limits(cx: &mut TestAppContext)
     );
     owner.read_with(&v, |view, _| {
         assert_eq!(
-            view.dock.height,
+            view.dock.extent(Side::Bottom),
             max_height(height),
             "window shrink changed the preferred dock height"
         )
@@ -186,7 +189,7 @@ fn clicking_the_dock_moves_focus_out_of_the_editor(cx: &mut TestAppContext) {
     click("dock-tab-terminal", &mut v);
     owner.read_with(&v, |view, _| {
         assert!(view.dock_focused());
-        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+        assert!(view.dock.showing(ToolWindowId::Terminal));
     });
     click("dock-hide", &mut v);
     owner.read_with(&v, |view, _| assert!(view.editor_focused()));
@@ -199,12 +202,12 @@ fn stripe_buttons_toggle_their_tool_windows(cx: &mut TestAppContext) {
     click("stripe-terminal", &mut v);
     owner.read_with(&v, |view, _| {
         assert!(view.dock_focused());
-        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+        assert!(view.dock.showing(ToolWindowId::Terminal));
     });
     click("stripe-run", &mut v);
     owner.read_with(&v, |view, _| {
         assert!(view.dock_focused());
-        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock.showing(ToolWindowId::Run));
     });
     click("stripe-run", &mut v);
     assert!(v.debug_bounds("dock").is_none());
@@ -241,20 +244,23 @@ fn the_dock_layout_survives_a_project_switch(cx: &mut TestAppContext) {
     let mut v = VisualTestContext::from_window(window.into(), cx);
     v.simulate_keystrokes("cmd-4");
     let before = foundation(&mut v);
-    let layout = before.update(&mut v, |view, cx| {
-        view.dock.height = cx.global::<ThemeAdapter>().scales.metric.dock_height_min;
-        cx.notify();
-        view.dock.layout()
+    let layout = v.update(|window, cx| {
+        before.update(cx, |view, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            view.resize_dock(a.scales.metric.dock_height_min, a, window);
+            cx.notify();
+            view.dock_layout()
+        })
     });
     v.run_until_parked();
-    assert!(layout.visible && layout.active == ToolWindowId::Run);
+    before.read_with(&v, |view, _| assert!(view.dock.showing(ToolWindowId::Run)));
     v.dispatch_action(project_switch::OpenRecentProject { path: new.clone() });
     v.run_until_parked();
     let after = foundation(&mut v);
     assert_ne!(after, before);
     after.read_with(&v, |view, _| {
         assert_eq!(view.project_root.as_deref(), Some(new.as_path()));
-        assert_eq!(view.dock.layout(), layout);
+        assert_eq!(view.dock_layout(), layout);
         assert!(!view.dock_focused());
     });
     assert!(v.debug_bounds("dock").is_some());

@@ -590,8 +590,7 @@ impl Foundation {
             .active()
             .and_then(|doc| test_path(doc, root))
             .and_then(|file| self.test_debug_key(file, None));
-        let selected = (self.dock.visible
-            && self.dock.active == crate::state::dock::ToolWindowId::Tests)
+        let selected = (self.dock.showing(crate::state::dock::ToolWindowId::Tests))
             .then(|| self.selected_test_to_debug())
             .flatten()
             .and_then(|(file, _)| self.test_debug_key(file, self.tests.last_runner));

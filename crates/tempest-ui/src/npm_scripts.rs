@@ -29,9 +29,7 @@ pub(crate) struct Panel {
 
 impl Foundation {
     pub(crate) fn ensure_npm_scripts(&mut self, cx: &mut Context<Self>) {
-        if self.dock.visible
-            && self.dock.active == ToolWindowId::NpmScripts
-            && self.npm_scripts.root != self.project_root
+        if self.dock.showing(ToolWindowId::NpmScripts) && self.npm_scripts.root != self.project_root
         {
             self.refresh_npm_scripts(cx);
         }
@@ -93,8 +91,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.dock_focused()
-            || self.dock.active != ToolWindowId::NpmScripts
+        if !self.tool_window_focused(ToolWindowId::NpmScripts)
             || event.keystroke.modifiers != Modifiers::default()
         {
             return false;

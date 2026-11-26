@@ -438,7 +438,11 @@ fn resizing_the_dock_resizes_the_emulator_and_the_pty(cx: &mut TestAppContext) {
     f.window
         .update(cx, |_, window, cx| {
             owner.update(cx, |view, cx| {
-                view.resize_dock(view.dock.height - 80., cx.global::<ThemeAdapter>(), window);
+                view.resize_dock(
+                    view.dock.extent(crate::state::dock::Side::Bottom) - 80.,
+                    cx.global::<ThemeAdapter>(),
+                    window,
+                );
                 cx.notify();
             });
         })
@@ -483,7 +487,7 @@ fn a_restored_dock_on_terminal_starts_no_shell_after_a_project_switch(cx: &mut T
     });
     f.draw(cx);
     f.view(cx).read_with(cx, |view, _| {
-        assert!(view.dock.visible && view.dock.active == ToolWindowId::Terminal);
+        assert!(view.dock.showing(ToolWindowId::Terminal));
     });
     assert_eq!(f.session_count(cx), 0);
     assert!(!destination.exists());

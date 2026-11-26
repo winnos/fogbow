@@ -460,7 +460,9 @@ fn option_f12_and_shift_escape_still_leave_the_terminal(cx: &mut TestAppContext)
     for key in ["alt-f12", "shift-escape"] {
         assert!(!f.propagates(key, cx));
         f.workbench.view(cx).read_with(cx, |view, _| {
-            assert!(!view.dock.visible && view.editor_focused())
+            assert!(
+                !view.dock.visible_on(crate::state::dock::Side::Bottom) && view.editor_focused()
+            )
         });
         assert!(f.bytes().is_empty());
         f.workbench.open(cx);

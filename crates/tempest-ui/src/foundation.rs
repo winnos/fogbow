@@ -4,7 +4,7 @@ use crate::{
     actions, specimen,
     state::{
         actions::{ActionContext, ActionId},
-        dock::{Dock, TOOL_WINDOWS, ToolWindowId},
+        dock::{Docks, TOOL_WINDOWS, ToolWindowId},
         focus::{FocusRegion, FocusState},
         stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
@@ -191,7 +191,7 @@ pub struct Foundation {
     pub(crate) run_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) panel: ProjectPanel,
-    pub(crate) dock: Dock,
+    pub(crate) dock: Docks,
     pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
     pub(crate) terminal_environment: crate::terminal::Environment,
     pub(crate) runs: crate::run::RunPanel,
@@ -362,7 +362,8 @@ impl Foundation {
             run_widget_bounds: Default::default(),
             project_widget_bounds: Default::default(),
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
-            dock: Dock::new(
+            dock: Docks::new(
+                cx.global::<ThemeAdapter>().scales.metric.tree_width_default,
                 cx.global::<ThemeAdapter>()
                     .scales
                     .metric
@@ -1481,10 +1482,9 @@ impl Foundation {
         let action = button.action;
         let live = action.spec().is_built();
         let open = (action == ActionId::Project && self.panel.visible)
-            || (self.dock.visible
-                && TOOL_WINDOWS
-                    .iter()
-                    .any(|spec| spec.action == action && spec.id == self.dock.active));
+            || TOOL_WINDOWS
+                .iter()
+                .any(|spec| spec.action == action && self.dock.showing(spec.id));
         let mut element = div()
             .id(button.target)
             .debug_selector({
@@ -1638,7 +1638,7 @@ impl Foundation {
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             can_reveal: self.can_reveal,
-            dock_visible: self.dock.visible,
+            dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
             ..Default::default()
         };
@@ -1790,10 +1790,7 @@ impl Render for Foundation {
         self.sync_find_window(cx);
         self.sync_find_preview(window.viewport_size().width, cx);
         if let Some(id) = self.popup_action.take() {
-            if id == ActionId::StageSelection
-                && self.dock.visible
-                && self.dock.active == ToolWindowId::Commit
-            {
+            if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
             }
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
@@ -1802,7 +1799,7 @@ impl Render for Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         let _span = crate::measurement::WorkSpan::new("shell.build");
-        if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
+        if self.dock.showing(ToolWindowId::Terminal) {
             self.terminal_panel(cx);
         }
         self.sync_run_header_timer(cx);
@@ -2190,7 +2187,7 @@ impl Render for Foundation {
             .when(ActionId::Terminal.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Terminal, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
-                    if this.dock.visible {
+                    if this.dock.showing(ToolWindowId::Terminal) {
                         this.ensure_shell_session(window, cx);
                     }
                 }))
@@ -2898,7 +2895,7 @@ mod stripe_tests {
         visual.simulate_keystrokes("cmd-6");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| shell.panel.visible
-            && !shell.dock.visible));
+            && !shell.dock.visible_on(crate::state::dock::Side::Bottom)));
         visual.update(|window, app| {
             for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));

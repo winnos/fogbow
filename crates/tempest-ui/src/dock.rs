@@ -3,7 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
-        dock::{Limits, TOOL_WINDOWS, ToolWindowId},
+        dock::{DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
         focus::FocusRegion,
         stripe::BUTTONS,
         tooltip::Content,
@@ -15,20 +15,54 @@ use gpui::{prelude::*, *};
 struct DockResize;
 
 impl Foundation {
+    pub(crate) fn tool_window_available(&self) -> impl Fn(ToolWindowId) -> bool + use<> {
+        |_| true
+    }
+
+    pub(crate) fn dock_layout(&self) -> DocksLayout {
+        self.dock.layout(self.tool_window_available())
+    }
+
+    pub(crate) fn restore_dock_layout(&mut self, layout: DocksLayout) {
+        self.dock.restore(layout, self.tool_window_available());
+    }
+
+    pub(crate) fn tool_window_width(&self, id: ToolWindowId, viewport: Pixels) -> Pixels {
+        length(self.dock.drawn_extent(id, f32::from(viewport)))
+    }
+
     pub(crate) fn deactivate_dock_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.visible {
-            crate::dock_panels::deactivate(self, self.dock.active, window, cx);
+        let side = self.dock.focused_side(&self.focus).unwrap_or(Side::Bottom);
+        self.deactivate_dock_side(side, window, cx);
+    }
+
+    fn deactivate_dock_side(&self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .dock
+            .active_on(side)
+            .filter(|&id| self.dock.showing(id))
+        {
+            crate::dock_panels::deactivate(self, id, window, cx);
         }
     }
 
     pub(crate) fn dock_focused(&self) -> bool {
-        self.dock.visible
-            && self.focus.owns(FocusRegion::Dock)
+        self.focus.owns(FocusRegion::Dock)
+            && self
+                .dock
+                .focused_side(&self.focus)
+                .is_some_and(|side| self.dock.visible_on(side))
             && self.line_input.is_none()
             && self.menu.is_none()
             && self.popup.is_none()
             && self.dialog.is_none()
             && !self.quit_started
+    }
+
+    pub(crate) fn tool_window_focused(&self, id: ToolWindowId) -> bool {
+        self.dock_focused()
+            && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(id))
+            && self.dock.showing(id)
     }
 
     pub(crate) fn toggle_tool_window(
@@ -37,22 +71,46 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id != self.dock.active || self.focus.owns(FocusRegion::Dock) {
+        let available = self.tool_window_available();
+        if !available(id) {
+            return;
+        }
+        let side = self.dock.side_of(id);
+        if !self.dock.showing(id) || self.dock.focused_side(&self.focus).is_some() {
             self.deactivate_dock_panel(window, cx);
         }
-        self.dock.toggle(id, &mut self.focus);
+        self.dock.toggle(id, &mut self.focus, available);
         self.tooltips.hide_on_input();
-        if self.dock.visible {
-            self.focus_dock(window, cx);
+        if self.dock.showing(id) {
+            self.focus_dock(side, window, cx);
         } else {
             self.focus_editor(window, cx);
         }
     }
 
+    pub(crate) fn show_tool_window(
+        &mut self,
+        id: ToolWindowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let available = self.tool_window_available();
+        if !available(id) {
+            return;
+        }
+        if !self.dock.showing(id)
+            || self.dock.focused_side(&self.focus) != Some(self.dock.side_of(id))
+        {
+            self.deactivate_dock_panel(window, cx);
+        }
+        self.dock.show(id, &mut self.focus, available);
+        self.focus_dock(self.dock.side_of(id), window, cx);
+    }
+
     pub(crate) fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let owned_focus = self.focus.owns(FocusRegion::Dock);
+        let owned_focus = self.dock.focused_side(&self.focus).is_some();
         self.deactivate_dock_panel(window, cx);
-        self.dock.hide(&mut self.focus);
+        self.dock.hide_focused(&mut self.focus);
         self.tooltips.hide_on_input();
         if owned_focus {
             self.focus_editor(window, cx);
@@ -61,7 +119,20 @@ impl Foundation {
         }
     }
 
-    fn focus_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_tool_window(
+        &mut self,
+        id: ToolWindowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_dock(self.dock.side_of(id), window, cx);
+    }
+
+    fn focus_dock(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.owns(FocusRegion::Dock) && self.dock.focused_side(&self.focus) != Some(side) {
+            self.deactivate_dock_panel(window, cx);
+        }
+        self.dock.focus_side(side);
         self.cancel_tree_edit(cx);
         self.focus_region(FocusRegion::Dock, window, cx);
         window.notify_text_input_changed(&self.focus_handle);
@@ -109,7 +180,7 @@ impl Foundation {
 
     pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
         let (body, limits) = Self::dock_limits(a, window);
-        self.dock.resize(height, body, limits);
+        self.dock.resize(Side::Bottom, height, body, limits);
     }
 
     fn drag_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -117,9 +188,9 @@ impl Foundation {
         let height = f32::from(window.viewport_size().height - window.mouse_position().y)
             - a.scales.metric.statusbar_height
             + a.scales.metric.dock_resize_handle / 2.;
-        let previous = self.dock.height;
+        let previous = self.dock.extent(Side::Bottom);
         self.resize_dock(height, a, window);
-        if self.dock.height != previous {
+        if self.dock.extent(Side::Bottom) != previous {
             cx.notify();
         }
     }
@@ -130,14 +201,18 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.dock.visible {
+        if !self.dock.visible_on(Side::Bottom) {
             return None;
         }
         let s = &a.scales;
         let c = &a.theme.color;
-        let active = self.dock.active;
+        let available = self.tool_window_available();
+        let active = self
+            .dock
+            .active_on(Side::Bottom)
+            .filter(|&id| available(id))?;
         let (body, limits) = Self::dock_limits(a, window);
-        let height = limits.clamp(self.dock.height, body);
+        let height = limits.clamp(self.dock.extent(Side::Bottom), body);
         let panel = crate::dock_panels::panel(self, active, height, a, cx);
         let weak = cx.weak_entity();
         let handle = div()
@@ -157,62 +232,61 @@ impl Foundation {
                     this.drag_dock(window, cx);
                 }),
             );
-        let tabs = TOOL_WINDOWS.iter().map(|spec| {
-            let id = spec.id;
-            let selected = id == active;
-            let tint = color(if selected {
-                c.text_primary
-            } else {
-                c.text_secondary
-            });
-            div()
-                .id(spec.target)
-                .debug_selector(move || spec.target.to_string())
-                .relative()
-                .flex()
-                .h_full()
-                .items_center()
-                .gap(length(s.space.step_1_5))
-                .px(length(s.metric.dock_tab_padding_x))
-                .text_color(tint)
-                .when(selected, |el| {
-                    el.bg(color(c.fill_active)).child(
-                        div()
-                            .absolute()
-                            .bottom(length(s.space.step_0))
-                            .w_full()
-                            .left(length(s.space.step_0))
-                            .h(length(s.border.indicator))
-                            .bg(color(c.accent_fg)),
+        let tabs = TOOL_WINDOWS
+            .iter()
+            .filter(|spec| available(spec.id))
+            .map(|spec| {
+                let id = spec.id;
+                let selected = id == active;
+                let tint = color(if selected {
+                    c.text_primary
+                } else {
+                    c.text_secondary
+                });
+                div()
+                    .id(spec.target)
+                    .debug_selector(move || spec.target.to_string())
+                    .relative()
+                    .flex()
+                    .h_full()
+                    .items_center()
+                    .gap(length(s.space.step_1_5))
+                    .px(length(s.metric.dock_tab_padding_x))
+                    .text_color(tint)
+                    .when(selected, |el| {
+                        el.bg(color(c.fill_active)).child(
+                            div()
+                                .absolute()
+                                .bottom(length(s.space.step_0))
+                                .w_full()
+                                .left(length(s.space.step_0))
+                                .h(length(s.border.indicator))
+                                .bg(color(c.accent_fg)),
+                        )
+                    })
+                    .when(!selected, |el| {
+                        el.hover(|style| style.bg(color(c.fill_hover)))
+                    })
+                    .cursor_pointer()
+                    .children(
+                        BUTTONS
+                            .iter()
+                            .find(|button| button.action == spec.action)
+                            .map(|button| {
+                                svg()
+                                    .path(button.icon)
+                                    .size(length(s.metric.icon_sm))
+                                    .text_color(tint)
+                            }),
                     )
-                })
-                .when(!selected, |el| {
-                    el.hover(|style| style.bg(color(c.fill_hover)))
-                })
-                .cursor_pointer()
-                .children(
-                    BUTTONS
-                        .iter()
-                        .find(|button| button.action == spec.action)
-                        .map(|button| {
-                            svg()
-                                .path(button.icon)
-                                .size(length(s.metric.icon_sm))
-                                .text_color(tint)
-                        }),
-                )
-                .child(spec.title)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if id != this.dock.active {
-                        this.deactivate_dock_panel(window, cx);
-                    }
-                    this.dock.active = id;
-                    this.focus_dock(window, cx);
-                    if id == ToolWindowId::Terminal {
-                        this.ensure_shell_session(window, cx);
-                    }
-                }))
-        });
+                    .child(spec.title)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_tool_window(id, window, cx);
+                        if id == ToolWindowId::Terminal {
+                            this.ensure_shell_session(window, cx);
+                        }
+                    }))
+            });
         let hide = div()
             .id("dock-hide")
             .group("dock-hide")
@@ -274,7 +348,9 @@ impl Foundation {
                         .bg(color(c.surface_editor))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.focus_dock(window, cx)),
+                            cx.listener(|this, _, window, cx| {
+                                this.focus_dock(Side::Bottom, window, cx)
+                            }),
                         )
                         .child(panel),
                 )

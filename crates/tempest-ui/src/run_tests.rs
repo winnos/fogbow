@@ -275,8 +275,7 @@ fn a_run_streams_output_into_its_tab_in_colour(cx: &mut TestAppContext) {
             .any(|cell| cell.text == 'g' && cell.fg == Paint::Ansi(2))
     );
     f.view(cx).read_with(cx, |view, _| {
-        assert!(view.dock.visible);
-        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock.showing(ToolWindowId::Run));
         assert_eq!(view.runs.model.current().unwrap().id, id);
     });
     cx.quit();
@@ -788,7 +787,7 @@ mod selector {
         cx.simulate_keystrokes(f.window.into(), "shift-f10");
         let job = f.wait_for_job("build", 0, cx);
         f.view(cx).read_with(cx, |view, _| {
-            assert_eq!(view.dock.active, ToolWindowId::Run);
+            assert!(view.dock.showing(ToolWindowId::Run));
             let run = view.runs.model.current().unwrap();
             assert_eq!(run.identity, Identity::Saved("Build project".into()));
             assert_eq!(run.label, "Build project");

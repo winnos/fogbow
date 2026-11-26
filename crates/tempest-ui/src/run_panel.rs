@@ -19,7 +19,7 @@ use crate::{
 
 impl Foundation {
     pub(crate) fn action_run(&self) -> Option<&Run> {
-        if self.dock.visible && self.dock.active == ToolWindowId::Services {
+        if self.dock.showing(ToolWindowId::Services) {
             self.selected_service()
         } else {
             self.runs.model.current()
@@ -104,8 +104,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_run_header_timer(&mut self, cx: &mut Context<Self>) {
-        let ticking = self.dock.visible
-            && self.dock.active == ToolWindowId::Run
+        let ticking = self.dock.showing(ToolWindowId::Run)
             && self.runs.scene.is_none()
             && self
                 .runs

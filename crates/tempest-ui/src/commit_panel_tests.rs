@@ -269,7 +269,7 @@ fn cmd_k_opens_and_focuses_the_commit_tab(cx: &mut TestAppContext) {
     work.keys("cmd-k");
     work.drain();
     work.read(|view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::Commit);
+        assert!(view.dock.showing(ToolWindowId::Commit));
         assert!(view.dock_focused());
     });
     assert!(work.visual.debug_bounds("commit-panel").is_some());
@@ -1021,8 +1021,8 @@ fn the_preview_fills_the_panel_height_at_the_default_and_minimum_dock_heights(
     });
     let border = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.border.hairline));
     for height in heights {
-        work.update(|view, _, cx| {
-            view.dock.height = height;
+        work.update(|view, window, cx| {
+            view.resize_dock(height, cx.global::<ThemeAdapter>(), window);
             cx.notify();
         });
         let panel = work.visual.debug_bounds("dock-panel").unwrap();

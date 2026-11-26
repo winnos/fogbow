@@ -122,7 +122,7 @@ impl Foundation {
             Step::RunSelectorMenu => return self.arrange_run_selector_scene(cx),
             _ => return false,
         };
-        if !self.dock.visible || self.dock.active != tool {
+        if !self.dock.showing(tool) {
             self.toggle_tool_window(tool, window, cx);
         }
         if step == Step::DockTerminalSelection {
@@ -141,7 +141,7 @@ impl Foundation {
                 cx.notify();
             }
         }
-        self.dock.visible && self.dock.active == tool
+        self.dock.showing(tool)
     }
 
     fn arrange_run_selector_scene(&mut self, cx: &mut Context<Self>) -> bool {

@@ -103,8 +103,8 @@ fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
     work.search("needle");
     let a = ThemeAdapter::new(Appearance::Dark);
     let m = &a.scales.metric;
-    work.update(|view, _, cx| {
-        view.dock.height = m.dock_height_min;
+    work.update(|view, window, cx| {
+        view.resize_dock(m.dock_height_min, cx.global::<ThemeAdapter>(), window);
         cx.notify();
     });
     assert_eq!(
@@ -143,8 +143,12 @@ fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
 fn find_in_files_raises_a_short_dock_to_the_default_height(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle")]);
     let a = ThemeAdapter::new(Appearance::Dark);
-    work.update(|view, _, cx| {
-        view.dock.height = a.scales.metric.dock_height_min;
+    work.update(|view, window, cx| {
+        view.resize_dock(
+            a.scales.metric.dock_height_min,
+            cx.global::<ThemeAdapter>(),
+            window,
+        );
         cx.notify();
     });
     work.keys("cmd-shift-f");
@@ -556,7 +560,7 @@ fn closing_the_last_tab_shows_the_empty_text_and_keeps_cmd_3_available(cx: &mut 
         );
     });
     work.keys("cmd-3");
-    work.read(|view, _| assert!(!view.dock.visible));
+    work.read(|view, _| assert!(!view.dock.visible_on(crate::state::dock::Side::Bottom)));
 }
 
 #[gpui::test]
@@ -943,8 +947,8 @@ fn the_preview_fills_the_panel_height_at_the_default_and_minimum_dock_heights(
     let a = ThemeAdapter::new(Appearance::Dark);
     let m = &a.scales.metric;
     for height in [m.dock_height_default, m.dock_height_min] {
-        work.update(|view, _, cx| {
-            view.dock.height = height;
+        work.update(|view, window, cx| {
+            view.resize_dock(height, cx.global::<ThemeAdapter>(), window);
             cx.notify();
         });
         let tree = work.visual.debug_bounds("find-results-list").unwrap();
@@ -1021,7 +1025,7 @@ fn cmd_shift_f_shows_the_find_tab_and_focuses_the_query(cx: &mut TestAppContext)
     let mut work = Workbench::open(cx, &[("a.txt", "needle")]);
     work.keys("cmd-shift-f");
     work.read(|view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::Find);
+        assert!(view.dock.showing(ToolWindowId::Find));
         assert!(view.find_window_focused());
         assert_eq!(view.find_window.focus, Focus::Query);
         assert!(view.text_target().is_some());

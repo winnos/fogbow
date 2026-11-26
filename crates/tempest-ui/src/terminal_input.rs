@@ -185,7 +185,7 @@ impl EntityInputHandler for TerminalPanel {
 
 impl Foundation {
     pub(crate) fn terminal_focused(&self) -> bool {
-        self.dock_focused() && self.dock.active == ToolWindowId::Terminal
+        self.tool_window_focused(ToolWindowId::Terminal)
     }
 
     pub(crate) fn commit_terminal_mark(&self, window: &mut Window, cx: &mut Context<Self>) {

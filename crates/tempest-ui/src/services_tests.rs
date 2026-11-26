@@ -45,7 +45,7 @@ fn command_8_opens_services(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(f.window.into(), "cmd-8");
     f.view(cx).read_with(cx, |view, _| {
         assert!(view.dock_focused());
-        assert_eq!(view.dock.active, ToolWindowId::Services);
+        assert!(view.dock.showing(ToolWindowId::Services));
     });
     let mut visual = VisualTestContext::from_window(f.window.into(), cx);
     assert!(visual.debug_bounds("dock-tab-services").is_some());
@@ -136,7 +136,7 @@ fn rerun_from_services_reuses_the_run_and_leaves_no_old_child(cx: &mut TestAppCo
     assert!(Arc::ptr_eq(&grid, &f.grid(id, cx)));
     f.view(cx).read_with(cx, |view, _| {
         assert_eq!(view.runs.model.entries().len(), 1);
-        assert_eq!(view.dock.active, ToolWindowId::Services);
+        assert!(view.dock.showing(ToolWindowId::Services));
     });
     cx.quit();
     new.assert_stopped();

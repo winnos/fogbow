@@ -89,14 +89,22 @@ pub(crate) fn console_key(
     key: &Keystroke,
     cx: &mut Context<Foundation>,
 ) -> bool {
-    let run = match view.dock.active {
-        ToolWindowId::Run => view.runs.model.current(),
-        ToolWindowId::Services => view.selected_service(),
-        ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
-        ToolWindowId::Commit => None,
-        ToolWindowId::Find => None,
-        ToolWindowId::Debug => None,
-        ToolWindowId::Tests => None,
+    let run = match view
+        .dock
+        .focused_side(&view.focus)
+        .and_then(|side| view.dock.active_on(side))
+    {
+        Some(ToolWindowId::Run) => view.runs.model.current(),
+        Some(ToolWindowId::Services) => view.selected_service(),
+        Some(
+            ToolWindowId::Terminal
+            | ToolWindowId::NpmScripts
+            | ToolWindowId::Commit
+            | ToolWindowId::Find
+            | ToolWindowId::Debug
+            | ToolWindowId::Tests,
+        )
+        | None => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
         return false;
