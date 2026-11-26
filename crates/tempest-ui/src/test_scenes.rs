@@ -83,6 +83,14 @@ impl Foundation {
         if self.project_root.as_deref() != Some(root) {
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
+            if kind == TestScene::WindowFailedOutput
+                && let Some(directory) = self.config_directory.clone()
+            {
+                self.begin_folder_trust(directory, cx);
+            }
+        }
+        if kind == TestScene::WindowFailedOutput && self.trust_dialog_visible() {
+            self.answer_folder_trust(true, cx);
         }
         if kind == TestScene::SubjectChooser {
             let path = root.join(SUBJECT_FILE);
@@ -215,9 +223,10 @@ impl Foundation {
                     }
                     TestScene::WindowResults => self.tests.state.rows.len() == 8,
                     TestScene::WindowFailedOutput => {
-                        self.tests.state.rows.selected().is_some_and(|key| {
-                            !self.tests.state.output_for(key).failures.is_empty()
-                        })
+                        self.tests_can_rerun()
+                            && self.tests.state.rows.selected().is_some_and(|key| {
+                                !self.tests.state.output_for(key).failures.is_empty()
+                            })
                     }
                     _ => unreachable!("called on a results scene"),
                 };

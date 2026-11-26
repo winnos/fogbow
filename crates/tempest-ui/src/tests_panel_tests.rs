@@ -302,6 +302,27 @@ fn running_fixture(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, Sco
 }
 
 #[gpui::test]
+fn the_finished_failure_scene_enables_reruns_and_disables_stop(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, false);
+    let (owner, visual) = arrange(&fixture, TestScene::WindowFailedOutput, cx);
+    owner.read_with(&visual, |view, _| {
+        let state = view.action_context();
+        assert!(
+            state.tests_can_rerun,
+            "Rerun is disabled after a finished run"
+        );
+        assert!(
+            state.tests_have_failures,
+            "Rerun Failed needs the failed test"
+        );
+        assert!(
+            !view.tests.state.running,
+            "Stop is enabled after a finished run"
+        );
+    });
+}
+
+#[gpui::test]
 fn rerun_repeats_the_last_request(cx: &mut TestAppContext) {
     let (fixture, owner, scope) = running_fixture(cx);
     let another = fixture.project.join("other.js");
