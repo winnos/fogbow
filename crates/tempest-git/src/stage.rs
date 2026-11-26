@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::Path};
 
-use tempest_diff::{FileChange, FileDiff, PatchBase, emit_single_hunk};
+use tempest_diff::{FileChange, FileDiff, PatchBase, emit_lines, emit_single_hunk};
 
 use crate::{GitError, Repository, invoke::Mode, path_from_bytes};
 
@@ -20,22 +20,71 @@ impl Repository {
 
     /// Stage one hunk from a worktree-versus-index diff of a modified file.
     pub fn stage_hunk(&self, file: &FileDiff, hunk: usize) -> Result<(), GitError> {
-        self.apply_hunk(file, hunk, PatchBase::Old)
+        self.apply_hunk(
+            file,
+            PatchBase::Old,
+            emit_single_hunk(file, hunk, PatchBase::Old),
+            false,
+        )
     }
 
     /// Unstage one hunk from an index-versus-HEAD diff of a modified file.
     pub fn unstage_hunk(&self, file: &FileDiff, hunk: usize) -> Result<(), GitError> {
-        self.apply_hunk(file, hunk, PatchBase::New)
+        self.apply_hunk(
+            file,
+            PatchBase::New,
+            emit_single_hunk(file, hunk, PatchBase::New),
+            false,
+        )
     }
 
-    fn apply_hunk(&self, file: &FileDiff, hunk: usize, base: PatchBase) -> Result<(), GitError> {
+    /// Stage the selected hunk lines from a worktree-versus-index diff.
+    pub fn stage_lines(
+        &self,
+        file: &FileDiff,
+        hunk: usize,
+        lines: &[usize],
+    ) -> Result<(), GitError> {
+        self.apply_hunk(
+            file,
+            PatchBase::Old,
+            emit_lines(file, hunk, lines, PatchBase::Old),
+            true,
+        )
+    }
+
+    /// Unstage the selected hunk lines from an index-versus-HEAD diff.
+    pub fn unstage_lines(
+        &self,
+        file: &FileDiff,
+        hunk: usize,
+        lines: &[usize],
+    ) -> Result<(), GitError> {
+        self.apply_hunk(
+            file,
+            PatchBase::New,
+            emit_lines(file, hunk, lines, PatchBase::New),
+            true,
+        )
+    }
+
+    fn apply_hunk(
+        &self,
+        file: &FileDiff,
+        base: PatchBase,
+        patch: Option<Vec<u8>>,
+        allow_no_context: bool,
+    ) -> Result<(), GitError> {
         if file.change != FileChange::Modified || file.binary || file.mode_changed {
             return Err(GitError::HunkUnsupported(
                 "requires a modified text file with unchanged mode",
             ));
         }
-        let patch =
-            emit_single_hunk(file, hunk, base).ok_or(GitError::HunkUnsupported("invalid hunk"))?;
+        let patch = patch.ok_or(GitError::HunkUnsupported(if allow_no_context {
+            "invalid hunk or line selection"
+        } else {
+            "invalid hunk"
+        }))?;
         let path = match (&file.old_path, &file.new_path) {
             (Some(old), Some(new)) if old == new => {
                 path_from_bytes(old.clone()).map_err(|error| GitError::Parse(error.to_string()))?
@@ -86,6 +135,10 @@ impl Repository {
         let mut args = ["apply", "--cached", "--whitespace=nowarn"]
             .map(OsString::from)
             .to_vec();
+        if allow_no_context {
+            // Partial changes can leave an empty side or no surrounding lines.
+            args.push("--unidiff-zero".into());
+        }
         if base == PatchBase::New {
             args.push("--reverse".into());
         }

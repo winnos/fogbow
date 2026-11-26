@@ -50,6 +50,8 @@ mod sequence;
 mod stage_file;
 #[path = "git/stage_hunk.rs"]
 mod stage_hunk;
+#[path = "git/stage_lines.rs"]
+mod stage_lines;
 #[path = "git/stash.rs"]
 mod stash;
 #[path = "git/status.rs"]

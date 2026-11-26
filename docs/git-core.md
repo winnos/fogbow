@@ -246,3 +246,13 @@ transport and uses the same progress, cancellation and credential handling as sy
 cancellation, cleanup waits for Git to exit, removes a directory the call created, and empties a
 pre-existing destination while preserving the directory itself. Open the result through the normal
 project trust flow. [Clone API](../crates/tempest-git/src/clone.rs)
+
+## Line staging
+
+`stage_lines(file, hunk, lines)` accepts a fresh worktree-versus-index patch.
+`unstage_lines(file, hunk, lines)` accepts an index-versus-HEAD patch. Each
+line index refers to its position in the original hunk, including context
+rows. The operation changes only the index of a modified regular text file
+with unchanged mode. Refresh the patch after a write or if the index blob
+has changed. When a partial selection moves an unterminated line away from
+the end of the file, the constructed blob adds its required line terminator.
