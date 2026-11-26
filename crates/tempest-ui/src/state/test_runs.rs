@@ -976,4 +976,57 @@ mod tests {
         state.filter("");
         assert_eq!(state.visible_rows().len(), count);
     }
+
+    #[test]
+    fn beginning_a_run_while_one_is_live_completes_it_and_drops_its_events() {
+        let mut state = listed(SOURCE);
+        let first = begin(&mut state);
+        let adds = names(&["math", "adds"]);
+        let started = TestEvent::Started {
+            file: FILE.into(),
+            names: adds.clone(),
+        };
+        assert!(state.apply(first, &started));
+        assert_eq!(
+            state.gutter_tests(Path::new(FILE))[1].status,
+            Status::Running
+        );
+        let second = begin(&mut state);
+        assert_ne!(first, second);
+        assert!(state.running);
+        assert_ne!(
+            state.gutter_tests(Path::new(FILE))[1].status,
+            Status::Running
+        );
+        let finished = TestEvent::Finished {
+            file: FILE.into(),
+            test: TestReport {
+                names: adds,
+                status: Status::Failed,
+                line: None,
+                duration_ms: Some(3),
+                failures: Vec::new(),
+            },
+        };
+        assert!(!state.apply(first, &finished));
+        assert!(state.tree.failed().is_empty());
+        assert!(state.apply(second, &finished));
+        assert_eq!(
+            state.gutter_tests(Path::new(FILE))[1].status,
+            Status::Failed
+        );
+    }
+
+    #[test]
+    #[ignore = "defect: a describe that shares its name with an earlier sibling runs the earlier block's tests, because scope_for matches the chain by name and takes the first block"]
+    fn running_the_second_of_two_same_named_describes_runs_its_own_tests() {
+        let source = "describe('math', () => {\n  it('adds', () => {});\n});\ndescribe('math', () => {\n  it('subtracts', () => {});\n});";
+        let state = listed(source);
+        let rows = state.gutter_tests(Path::new(FILE));
+        assert_eq!((rows[2].row, rows[2].kind), (3, NodeKind::Suite));
+        let Scope::Failed(tests) = state.scope_for(Path::new(FILE), &rows[2].chain) else {
+            panic!("a describe runs its leaves");
+        };
+        assert!(tests.contains(&(FILE.into(), names(&["math", "subtracts"]))));
+    }
 }

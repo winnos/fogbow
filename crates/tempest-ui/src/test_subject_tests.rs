@@ -180,3 +180,34 @@ fn test_subject_chooser_scene_arranges_and_paints_in_both_themes(cx: &mut TestAp
         assert!(visual.debug_bounds("picker-row-1").is_some(), "{theme:?}");
     }
 }
+
+#[gpui::test]
+fn a_test_with_two_subjects_lists_the_same_extension_first_and_escape_stays(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx, true);
+    math_pair(&fixture);
+    fs::write(fixture.project.join("math.js"), "export const square = 0;").unwrap();
+    let (owner, mut visual) = open(&fixture, "math.test.ts", cx);
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let items = &view.popup.as_ref().unwrap().state.items;
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            ["math.ts", "math.js"]
+        );
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert_active(&owner, &visual, "math.test.ts");
+    assert!(owner.read_with(&visual, |view, _| view.popup.is_none()));
+    visual.simulate_keystrokes("shift-cmd-t");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    assert_active(&owner, &visual, "math.js");
+}

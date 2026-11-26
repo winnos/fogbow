@@ -706,3 +706,57 @@ fn debug_is_disabled_with_a_reason_when_the_runner_entry_is_missing(cx: &mut Tes
         assert!(view.debug_commands().is_empty());
     });
 }
+
+#[gpui::test]
+fn rerun_while_running_kills_the_old_runner_and_tracks_only_the_new_one(cx: &mut TestAppContext) {
+    let (fixture, view, old) = live_test_run(cx);
+    let file = fixture.project.join("example.test.js");
+    let pid_file = fixture.project.join("runner.pid");
+    fs::remove_file(&pid_file).unwrap();
+    let first_epoch = view.update(cx, |view, cx| {
+        assert!(view.tests_can_rerun());
+        let epoch = (1..=8)
+            .find(|epoch| view.tests.state.accepts(*epoch))
+            .expect("the live run's epoch");
+        view.rerun_tests(false, cx);
+        epoch
+    });
+    wait_for_worker(&view, cx, |view| {
+        view.tests
+            .state
+            .gutter_tests(&file)
+            .iter()
+            .any(|test| test.status == Status::Running)
+    });
+    let deadline = Instant::now() + WORKER_TIMEOUT;
+    while old.alive() && Instant::now() < deadline {
+        cx.run_until_parked();
+        std::thread::yield_now();
+    }
+    assert!(!old.alive(), "the first runner is killed by the rerun");
+    let new = RunnerProcess(
+        fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+    );
+    assert_ne!(new.0, old.0);
+    assert!(new.alive());
+    view.update(cx, |view, cx| {
+        assert!(view.tests.state.running);
+        assert!(!view.tests.state.accepts(first_epoch));
+        view.update_test_run(
+            first_epoch,
+            Ok(tempest_test::TestEvent::Completed {
+                report: None,
+                code: Some(0),
+                signal: None,
+            }),
+            cx,
+        );
+        assert!(view.tests.state.running);
+    });
+    cx.quit();
+    assert!(!new.alive());
+}
