@@ -116,6 +116,11 @@ impl Dialog {
             )
         })
     }
+    fn is_mark_resolved(&self) -> bool {
+        self.buttons
+            .iter()
+            .any(|button| button.choice == Choice::MarkResolved)
+    }
     pub fn notice(title: String, body: String) -> Self {
         Self {
             kind: Kind::Standard,
@@ -260,6 +265,7 @@ impl Dialog {
                 || self.is_branch_delete()
                 || self.has_sync_action()
                 || self.is_clone_result()
+                || self.is_mark_resolved()
             {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
@@ -270,7 +276,8 @@ impl Dialog {
             "space" => Some(self.buttons[self.focused].choice),
             "d" if command
                 && (self.document.is_some() || self.is_unsaved())
-                && !self.is_conflict() =>
+                && !self.is_conflict()
+                && !self.is_mark_resolved() =>
             {
                 Some(Choice::DontSave)
             }
@@ -347,6 +354,31 @@ mod tests {
         dialog.busy = true;
         assert_eq!(dialog.key("enter", false, false), None);
         assert_eq!(dialog.key("escape", false, false), None);
+    }
+    #[test]
+    fn mark_resolved_prompt_keys_never_discard() {
+        let mut dialog = Dialog::notice("Mark resolved?".into(), String::new());
+        dialog.document = Some(7);
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Cancel",
+                primary: false,
+            },
+            Button {
+                choice: Choice::MarkResolved,
+                title: "Mark Resolved",
+                primary: true,
+            },
+        ];
+        assert_eq!(dialog.key("d", true, false), None);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Cancel));
+        dialog.key("tab", false, false);
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::MarkResolved)
+        );
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
     }
     #[test]
     fn trust_dialog_initial_focus_is_dont_trust() {

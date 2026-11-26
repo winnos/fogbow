@@ -316,6 +316,42 @@ fn mark_resolved_with_pending_chunks_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cmd_d_on_the_mark_resolved_prompt_keeps_the_merge_tab(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(16), true);
+    h.choose(0, ChunkChoice::Accept(PaneSide::Left));
+    let unresolved = h.doc(|doc| doc.merge().unwrap().unresolved());
+    assert_eq!(unresolved, 1);
+    let before = fs::read(h.path()).unwrap();
+    h.click("merge-resolve");
+    assert!(h.read(|view| view.dialog.is_some()));
+    h.visual.simulate_keystrokes("cmd-d");
+    h.visual.run_until_parked();
+    assert_eq!(
+        h.read(|view| view
+            .documents
+            .active()
+            .and_then(Document::merge)
+            .map(|merge| merge.unresolved())),
+        Some(unresolved)
+    );
+    assert_eq!(fs::read(h.path()).unwrap(), before);
+}
+
+#[gpui::test]
+fn enter_on_the_focused_mark_resolved_button_stages_the_result(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(16), true);
+    h.click("merge-resolve");
+    h.visual.simulate_keystrokes("tab");
+    assert!(h.read(|view| {
+        let dialog = view.dialog.as_ref().unwrap();
+        dialog.buttons[dialog.focused].choice == Choice::MarkResolved
+    }));
+    h.visual.simulate_keystrokes("enter");
+    h.drain();
+    assert!(h.fixture.git(&["ls-files", "-u", "--", NAME]).is_empty());
+}
+
+#[gpui::test]
 fn a_merge_aborted_outside_refuses_and_leaves_the_file(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, two_conflicts(16), true);
     h.click("merge-resolve");
