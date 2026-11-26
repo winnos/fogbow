@@ -773,6 +773,7 @@ SEARCH_INFORMATIONAL_ROWS = {
     'find_tree_scroll_frame_p95': 10,
     'find_tree_expand_all_ms': 16,
     'find_tree_collapse_all_ms': 16,
+    'replace_preview_keystroke_p95': 500,
 }
 
 def fold_readings(record):
@@ -837,6 +838,10 @@ def git_readings(record):
     return values
 
 
+def search_timing(value):
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max and math.isfinite(value)
+
+
 def search_readings(record):
     if record is None:
         return dict.fromkeys(SEARCH_INFORMATIONAL_ROWS)
@@ -848,24 +853,37 @@ def search_readings(record):
         if type(count) is not int or count < minimum:
             raise RuntimeError(f'perf-find-tree requires {field} to be at least {minimum}')
 
-    def timing(value):
-        return type(value) in (int, float) and 0 <= value <= sys.float_info.max and math.isfinite(value)
-
     values = {}
     for field in ('first_result_ms', 'search_ms'):
         value = search.get(field)
-        if not timing(value):
+        if not search_timing(value):
             raise RuntimeError(f'perf-find-tree requires a valid {field}')
         values[f'find_tree_{field}'] = value
     for field, minimum in [('scroll_ms', 50), ('expand_all_ms', 1), ('collapse_all_ms', 1)]:
         samples = search.get(field)
-        if not isinstance(samples, list) or len(samples) < minimum or not all(map(timing, samples)):
+        if not isinstance(samples, list) or len(samples) < minimum or not all(map(search_timing, samples)):
             raise RuntimeError(f'perf-find-tree requires {minimum} valid {field} samples')
         if field == 'scroll_ms':
             values['find_tree_scroll_frame_p95'] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
         else:
             values[f'find_tree_{field}'] = max(samples)
     return values
+
+
+def replace_preview_readings(record):
+    name = 'replace_preview_keystroke_p95'
+    if record is None:
+        return {name: None}
+    search = record.get('search')
+    if not isinstance(search, dict) or search.get('complete') is not True:
+        raise RuntimeError('perf-replace-preview requires a completed workload')
+    count = search.get('tree_rows')
+    if type(count) is not int or count < 5000:
+        raise RuntimeError('perf-replace-preview requires at least 5000 matches')
+    samples = search.get('replace_preview_ms')
+    if not isinstance(samples, list) or len(samples) < 20 or not all(map(search_timing, samples)):
+        raise RuntimeError('perf-replace-preview requires at least 20 valid preview samples')
+    return {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
 
 
 def completion_readings(record):
@@ -1257,7 +1275,8 @@ def arguments():
     for label in (options.label, options.window or options.label):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
-    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree'}:
+    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
+                                      'perf-replace-preview'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1375,6 +1394,8 @@ def run_set(destination, scenarios, identity, window, options):
         raise NotRun('display', 'perf-git requires a main display with a known refresh rate')
     if 'perf-find-tree' in scenarios and display['hz'] is None:
         raise NotRun('display', 'perf-find-tree requires a main display with a known refresh rate')
+    if 'perf-replace-preview' in scenarios and display['hz'] is None:
+        raise NotRun('display', 'perf-replace-preview requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
@@ -1389,6 +1410,7 @@ def run_set(destination, scenarios, identity, window, options):
             raise RuntimeError('large fixture changed during scenario')
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
+    replace_preview = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1429,6 +1451,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-fold': fold = result
                 elif scenario == 'perf-git': git = result
                 elif scenario == 'perf-find-tree': search = result
+                elif scenario == 'perf-replace-preview': replace_preview = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1439,6 +1462,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(fold_readings(fold))
     values.update(git_readings(git))
     values.update(search_readings(search))
+    values.update(replace_preview_readings(replace_preview))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

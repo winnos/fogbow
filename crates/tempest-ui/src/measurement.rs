@@ -726,6 +726,41 @@ impl crate::foundation::Foundation {
         })
         .ok_or("measurement disabled")?
     }
+
+    pub fn perf_replace_preview_epoch(&self) -> Option<u64> {
+        let session = self.find_window.window.active()?;
+        (self.find_window.focus == crate::find_window::Focus::Replace
+            && self.find_window.text_query_current()
+            && session.can_replace())
+        .then_some(session.run.epoch)
+    }
+
+    pub fn start_perf_replace_preview_keystroke(&self) -> bool {
+        let Some(epoch) = self.perf_replace_preview_epoch() else {
+            return false;
+        };
+        record(|m| {
+            m.search
+                .as_mut()
+                .is_some_and(|search| search.start_replace_preview(epoch, now()))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn finish_perf_replace_preview(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let search = m
+                .search
+                .as_mut()
+                .ok_or("missing replacement preview measurements")?;
+            if search.tree_rows < 5000 || search.replace_preview_ms.len() < 20 {
+                return Err("insufficient matches or submitted replacement preview frames");
+            }
+            search.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1351,3 +1351,17 @@ After the final result count is submitted, the driver collapses and expands the 
 | `find_tree_collapse_all_ms` | Cmd-- to submission, worst sample | 16 ms |
 
 These rows are informational.
+
+### Replace in Project preview
+
+Run `scripts/perf.sh <label> perf-replace-preview` with the same frozen binary,
+pinned TypeScript fixture and display. The driver opens Replace in Files,
+loads the Find tree workload, types a five-character replacement, and clears
+it. It repeats the cycle four times. The scenario only refreshes previews.
+
+A valid record includes at least 5,000 matches and 20 samples. Each sample
+ends at the first submitted frame showing the new preview.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `replace_preview_keystroke_p95` | Replacement keystroke to the submitted refreshed preview, p95 | 500 ms (informational) |

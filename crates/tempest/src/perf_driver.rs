@@ -58,6 +58,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-fold"
                 || scene == "perf-git"
                 || scene == "perf-find-tree"
+                || scene == "perf-replace-preview"
             {
                 let path = if matches!(
                     scene,
@@ -70,6 +71,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-fold"
                         | "perf-git"
                         | "perf-find-tree"
+                        | "perf-replace-preview"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -127,6 +129,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-find-tree" {
                     run_find_tree(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-replace-preview" {
+                    run_replace_preview(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3092,12 +3098,14 @@ fn scroll_git_diff(
     });
 }
 
-async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
-    use tempest_ui::state::measurement::FindTreeOperation::{Collapse, Expand, PageDown};
-
+async fn prepare_find_tree(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    open: Box<dyn gpui::Action>,
+) {
     cx.update(|window, cx| {
         require_foreground(window);
-        window.dispatch_action(Box::new(tempest_ui::actions::FindInFiles), cx);
+        window.dispatch_action(open, cx);
     })
     .expect("Find dock window");
     let type_key = |window: &mut Window, cx: &mut App, key: &'static str| {
@@ -3132,10 +3140,15 @@ async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowCont
         "a submitted Find tree with at least 5000 matches in 300 files",
     )
     .await;
+}
 
+async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::FindTreeOperation::{Collapse, Expand, PageDown};
+
+    prepare_find_tree(view, cx, Box::new(tempest_ui::actions::FindInFiles)).await;
     cx.update(|window, cx| {
         require_foreground(window);
-        type_key(window, cx, "down");
+        window.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx);
     })
     .expect("Find tree focus");
     let operations = [(Collapse, "cmd--"), (Expand, "cmd-=")]
@@ -3187,4 +3200,81 @@ async fn run_find_tree(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowCont
         cx.quit();
     })
     .expect("Find tree shutdown");
+}
+
+async fn run_replace_preview(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    prepare_find_tree(view, cx, Box::new(tempest_ui::actions::ReplaceInFiles)).await;
+    let key = |window: &mut Window, cx: &mut App, key: &'static str| {
+        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+    };
+    cx.update(|window, cx| {
+        require_foreground(window);
+        key(window, cx, "tab");
+    })
+    .expect("replacement field focus");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_find_tree_field_ready() && view.perf_replace_preview_epoch().is_some(),
+        "the laid-out replacement field",
+    )
+    .await;
+
+    for cycle in 0..4 {
+        for (index, stroke) in ["a", "l", "p", "h", "a"].into_iter().enumerate() {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    assert!(owner.read(cx).start_perf_replace_preview_keystroke());
+                    key(window, cx, stroke);
+                });
+                window.refresh();
+            })
+            .expect("replacement preview input frame");
+            let samples = cycle * 5 + index + 1;
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(15),
+                |_| {
+                    measurement::record(|m| {
+                        m.search.as_ref().unwrap().replace_preview_ms.len() == samples
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted replacement preview frame",
+            )
+            .await;
+        }
+        let before = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let before = view.read(cx).perf_replace_preview_epoch().unwrap();
+                key(window, cx, "cmd-a");
+                key(window, cx, "backspace");
+                before
+            })
+            .expect("clear replacement field");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |view| {
+                view.perf_replace_preview_epoch()
+                    .is_some_and(|epoch| epoch > before)
+            },
+            "the refreshed deletion preview",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_replace_preview()
+            .unwrap_or_else(|error| fail(error));
+        cx.quit();
+    })
+    .expect("replacement preview shutdown");
 }

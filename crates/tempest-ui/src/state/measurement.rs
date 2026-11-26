@@ -1027,12 +1027,15 @@ pub struct SearchReadings {
     pub scroll_ms: Vec<f64>,
     pub expand_all_ms: Vec<f64>,
     pub collapse_all_ms: Vec<f64>,
+    pub replace_preview_ms: Vec<f64>,
     #[serde(skip)]
     query_at: f64,
     #[serde(skip)]
     painted: Vec<FindTreePaint>,
     #[serde(skip)]
     pending: Option<(FindTreeOperation, f64, f32, usize)>,
+    #[serde(skip)]
+    replace_preview_pending: Option<(u64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1048,6 +1051,7 @@ pub(crate) struct FindTreePaint {
     pub y: f32,
     pub rows: usize,
     pub done: Option<(usize, usize)>,
+    pub replace_epoch: Option<u64>,
 }
 
 impl SearchReadings {
@@ -1080,6 +1084,14 @@ impl SearchReadings {
         self.pending.is_none()
     }
 
+    pub(crate) fn start_replace_preview(&mut self, epoch: u64, at: f64) -> bool {
+        if self.replace_preview_pending.is_some() {
+            return false;
+        }
+        self.replace_preview_pending = Some((epoch, at));
+        true
+    }
+
     fn submitted(&mut self, draw_start: f64, submitted: f64) {
         let mut frame = None;
         self.painted.retain(|paint| {
@@ -1097,6 +1109,14 @@ impl SearchReadings {
             self.search_ms.get_or_insert(submitted - self.query_at);
             self.tree_rows = rows;
             self.tree_files = files;
+        }
+        if let Some((epoch, start)) = self.replace_preview_pending
+            && draw_start >= start
+            && frame.rows >= 5000
+            && frame.replace_epoch.is_some_and(|painted| painted > epoch)
+        {
+            self.replace_preview_ms.push(submitted - start);
+            self.replace_preview_pending = None;
         }
         if let Some((op, start, before_y, before_rows)) =
             self.pending.filter(|(_, start, _, _)| draw_start >= *start)
@@ -1131,6 +1151,7 @@ fn search_readings_serialize_under_search() {
         y: 0.,
         rows: 1,
         done: None,
+        replace_epoch: None,
     });
     m.submitted(3., 5., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1140,6 +1161,7 @@ fn search_readings_serialize_under_search() {
         y: 0.,
         rows: 5300,
         done: Some((5000, 300)),
+        replace_epoch: None,
     });
     m.submitted(6., 8., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1149,6 +1171,7 @@ fn search_readings_serialize_under_search() {
         y: 0.,
         rows: 5300,
         done: Some((5000, 300)),
+        replace_epoch: None,
     });
     m.submitted(10., 12., None, None);
     let search = m.search.as_mut().unwrap();
@@ -1158,6 +1181,7 @@ fn search_readings_serialize_under_search() {
         y: -200.,
         rows: 5300,
         done: Some((5000, 300)),
+        replace_epoch: None,
     });
     m.submitted(13., 15., None, None);
     let json = serde_json::to_value(&m).unwrap();
@@ -1166,6 +1190,31 @@ fn search_readings_serialize_under_search() {
     assert_eq!(json["search"]["search_ms"], 6.);
     assert_eq!(json["search"]["scroll_ms"], serde_json::json!([2.]));
     assert!(json["search"].get("painted").is_none());
+}
+
+#[test]
+fn replace_preview_requires_a_submitted_frame_with_a_new_preview_epoch() {
+    let mut search = SearchReadings::begin(1.);
+    assert!(search.start_replace_preview(5, 2.));
+    assert!(!search.start_replace_preview(5, 3.));
+    let frame = FindTreePaint {
+        at: 4.,
+        y: 0.,
+        rows: 5300,
+        done: Some((5000, 300)),
+        replace_epoch: Some(5),
+    };
+    search.paint(frame);
+    search.submitted(3., 5.);
+    assert!(search.replace_preview_ms.is_empty());
+    search.paint(FindTreePaint {
+        at: 7.,
+        replace_epoch: Some(6),
+        ..frame
+    });
+    search.submitted(6., 8.);
+    assert_eq!(search.replace_preview_ms, [6.]);
+    assert!(search.start_replace_preview(6, 9.));
 }
 
 #[derive(Debug)]

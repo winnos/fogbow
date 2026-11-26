@@ -1360,6 +1360,28 @@ class SearchTests(unittest.TestCase):
         ])
 
 
+    def test_replace_preview_p95_uses_search_samples(self):
+        record = self.record()
+        record['search']['replace_preview_ms'] = list(reversed(range(501, 521)))
+        values = perf.replace_preview_readings(record)
+        self.assertEqual(values, {'replace_preview_keystroke_p95': 519})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('replace_preview_keystroke_p95 | informational | 519.000 ms | '
+                      'informational; above report threshold 500 ms', rows)
+
+    def test_replace_preview_with_too_few_samples_is_invalid(self):
+        for field, value in [('replace_preview_ms', [1] * 19),
+                             ('replace_preview_ms', [1] * 19 + [float('inf')]),
+                             ('tree_rows', 4999), ('complete', False)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['search']['replace_preview_ms'] = [1] * 20
+                record['search'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-replace-preview'):
+                    perf.replace_preview_readings(record)
+
+
 
 class SnippetTests(unittest.TestCase):
     def test_snippet_readings_are_informational(self):

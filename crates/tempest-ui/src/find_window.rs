@@ -1354,6 +1354,10 @@ impl Foundation {
                 Status::Done(summary) if show_status => Some((summary.matches, summary.files)),
                 _ => None,
             };
+            let replace_epoch = (done.is_some()
+                && session.header.replace_shown
+                && self.find_window.text_query_current())
+            .then_some(session.run.epoch);
             let scroll = self.find_window.scroll.clone();
             list = list.child(
                 canvas(
@@ -1372,6 +1376,7 @@ impl Foundation {
                                     y,
                                     rows,
                                     done,
+                                    replace_epoch,
                                 });
                             }
                         });
