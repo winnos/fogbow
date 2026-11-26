@@ -61,6 +61,33 @@ fn visual_review_find_files_show_disclosure_glyphs_but_occurrences_do_not(cx: &m
     assert!(work.visual.debug_bounds("find-result-1").is_none());
 }
 
+pub(crate) fn assert_full_width_selection(visual: &mut VisualTestContext, row: &'static str) {
+    let list = visual.debug_bounds("find-results-list").unwrap();
+    let row = visual.debug_bounds(row).unwrap();
+    assert_eq!(row.origin.x, list.origin.x);
+    assert_eq!(row.size.width, list.size.width);
+    visual.update(|window, cx| {
+        let row = window.pixel_snap_bounds(row).scale(window.scale_factor());
+        let c = &cx.global::<ThemeAdapter>().theme.color;
+        let fill = crate::theme_adapter::color(c.fill_selected).into();
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| { quad.bounds == row && quad.background == fill }),
+            "selected fill must paint the full row"
+        );
+    });
+}
+
+#[gpui::test]
+fn visual_review_find_selection_fills_the_tree_width(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.click("find-result-1");
+    assert_full_width_selection(&mut work.visual, "find-result-1");
+}
+
 #[gpui::test]
 fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle\nneedle\nneedle\n")]);

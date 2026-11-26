@@ -38,6 +38,14 @@ impl Workbench {
 }
 
 #[gpui::test]
+fn visual_review_replace_preview_selection_fills_the_tree_width(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.replace_search("needle", "replacement", false, "");
+    work.click("find-result-1");
+    assert_full_width_selection(&mut work.visual, "find-result-1");
+}
+
+#[gpui::test]
 fn cmd_shift_r_shows_the_replace_row_and_focuses_the_query(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle")]);
     work.keys("cmd-shift-r");

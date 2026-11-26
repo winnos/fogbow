@@ -2094,6 +2094,7 @@ impl Foundation {
             .id(id)
             .debug_selector(move || format!("find-result-{index}"))
             .h(length(s.metric.tree_row_height))
+            .w_full()
             .flex()
             .items_center()
             .gap(length(s.space.step_1))
@@ -2396,4 +2397,4 @@ fn dropped_exclusions_text(count: usize) -> String {
 
 #[cfg(test)]
 #[path = "find_window_tests.rs"]
-mod tests;
+pub(crate) mod tests;

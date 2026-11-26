@@ -284,6 +284,18 @@ fn visual_review_usage_groups_show_disclosure_glyphs_in_both_states(cx: &mut Tes
 }
 
 #[gpui::test]
+fn visual_review_usages_selection_fills_the_tree_width(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, true);
+    let origin = work.fixture.root.join("origin.ts");
+    work.answer(json!([location(&origin, 1, 0)]));
+    work.keys("alt-f7");
+    work.done();
+    work.select_group_hit(GroupKind::Write);
+    work.visual.run_until_parked();
+    crate::find_window::tests::assert_full_width_selection(&mut work.visual, "find-result-2");
+}
+
+#[gpui::test]
 fn alt_f7_groups_all_places_and_jumps_with_enter_and_f4(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, true);
     let origin = work.fixture.root.join("origin.ts");
