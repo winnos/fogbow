@@ -46,10 +46,16 @@ impl Foundation {
                 SearchScene::Empty => "absent",
                 SearchScene::Telex => "",
                 SearchScene::PinnedTabs => "session",
+                SearchScene::Preview => "sessionKey",
             };
             self.begin_text_find(
                 TextQuery {
                     pattern: pattern.into(),
+                    masks: if kind == SearchScene::Preview {
+                        "src/preview.ts".into()
+                    } else {
+                        String::new()
+                    },
                     ..TextQuery::default()
                 },
                 window,
@@ -99,6 +105,28 @@ impl Foundation {
                 session.toggle_excluded(&key);
             }
         }
+        if kind == SearchScene::Preview
+            && let Some(session) = self.find_window.window.active()
+            && matches!(session.run.status, Status::Done(_))
+            && session.selected.is_none()
+        {
+            let a = cx.global::<crate::theme_adapter::ThemeAdapter>();
+            let s = &a.scales;
+            let m = &s.metric;
+            let rows = 2. * m.find_window_preview_context_rows + 1.;
+            self.resize_dock(
+                rows * s.typography.code_md.line
+                    + m.dock_resize_handle
+                    + m.dock_tabstrip_height
+                    + m.find_window_session_height
+                    + m.find_row_height
+                    + s.border.hairline,
+                a,
+                window,
+            );
+            self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
+            self.select_find_row(1, cx);
+        }
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
@@ -119,6 +147,12 @@ impl Foundation {
             SearchScene::PinnedTabs => {
                 self.find_window.window.sessions.len() == 3 && session.pinned
             }
+            SearchScene::Preview => self
+                .find_window
+                .preview
+                .source
+                .as_ref()
+                .is_some_and(Result::is_ok),
         }
     }
 

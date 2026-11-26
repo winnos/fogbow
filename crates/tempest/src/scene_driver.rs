@@ -87,8 +87,8 @@ pub fn start(
             Step::Search(kind) => Some(*kind),
             _ => None,
         });
-        let search_fixture = search_scene.map(|_| {
-            crate::search_fixture::build(&trust_directory).unwrap_or_else(|error| {
+        let search_fixture = search_scene.map(|kind| {
+            crate::search_fixture::build(&trust_directory, kind).unwrap_or_else(|error| {
                 eprintln!("tempest-scene-failed: search fixture: {error}");
                 std::process::exit(1);
             })

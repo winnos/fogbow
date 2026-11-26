@@ -1030,6 +1030,7 @@ Approve, Fix or pending-user.
 | `find-in-files-searching` | pending-manager | pending-manager | Searching… above partial results. |
 | `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |
 | `find-window-pinned-tabs` | pending-manager | pending-manager | Two pinned tabs show locks, the active tab has a read-only header, and an unpinned tab stays visible. |
+| `find-window-preview` | pending-manager | pending-manager | The selected match has an outline, and a nearby match shares the source context. |
 
 ### Search bar sheet
 
@@ -1037,6 +1038,7 @@ Approve, Fix or pending-user.
 |---|---|---|
 | Find dock header and tree | The query, toggles, mask and directory scope share one row. At the normal dock minimum, two full result rows fit. The compact layout hides the status before clipping results. | pending-manager |
 | Find tabs | The active tab is distinct, long queries truncate, and the lock and three controls stay legible. | pending-manager |
+| Find preview | Code and line numbers line up, the current match outline is distinct, and the pane fills the height beside the tree. | pending-manager |
 
 ### Search live input checklist
 
@@ -1044,3 +1046,4 @@ Approve, Fix or pending-user.
 |---|---|---|
 | Find query, mask, and directory | Compose tiếng using Gõ Nhanh / Telex. Confirm the candidate window sits below the active field. Enter and Tab commit the mark with focus unchanged. Escape cancels the mark and leaves Find open. | pending-user |
 | Find tabs | Pin a search, run a second query, and rerun after editing a matching file. With Find focused, ⌘W closes the search tab and keeps the editor tab open. | pending-user |
+| Find preview | Select a match and move with ⌘⌥↓ or ⌘⌥↑. Use Tab and the page keys to scroll, then Enter to open the source. Narrow the window until the tree fills the dock. | pending-user |

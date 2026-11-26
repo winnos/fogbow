@@ -42,6 +42,7 @@ pub(crate) enum Focus {
     Directory,
     #[default]
     Tree,
+    Preview,
 }
 
 impl Focus {
@@ -72,6 +73,7 @@ impl Focus {
             Self::Masks => "find-masks",
             Self::Directory => "find-directory",
             Self::Tree => "find-results-list",
+            Self::Preview => "find-preview",
         }
     }
 }
@@ -86,7 +88,7 @@ struct FieldLayout {
 pub(crate) struct Host {
     pub window: FindWindow,
     pub focus: Focus,
-    root: Option<PathBuf>,
+    pub(crate) root: Option<PathBuf>,
     wanted: HashMap<SessionId, TextQuery>,
     pending: Option<Task<()>>,
     live: HashMap<SessionId, Live>,
@@ -94,6 +96,7 @@ pub(crate) struct Host {
     tab_scroll: ScrollHandle,
     saved_scroll: HashMap<SessionId, UniformListScrollHandle>,
     pub(crate) menu_target: Option<SessionId>,
+    pub(crate) preview: crate::find_preview::Host,
     fields: [FieldLayout; 4],
     #[cfg(test)]
     pub built_rows: Cell<usize>,
@@ -734,10 +737,13 @@ impl Foundation {
                 Focus::Masks,
                 Focus::Directory,
                 Focus::Tree,
+                Focus::Preview,
             ]
             .into_iter()
-            .filter(|focus| {
-                *focus == Focus::Tree || (!session.pinned && focus.field(&session.header).is_some())
+            .filter(|focus| match focus {
+                Focus::Tree => true,
+                Focus::Preview => self.find_window.preview.target.is_some(),
+                _ => !session.pinned && focus.field(&session.header).is_some(),
             })
             .collect();
             let index = order
@@ -766,6 +772,15 @@ impl Foundation {
                 self.select_find_row(0, cx);
             } else if key.key == "escape" || !self.line_input_key(event, cx) {
                 return false;
+            }
+        } else if key.modifiers == Modifiers::default() && self.find_window.focus == Focus::Preview
+        {
+            match key.key.as_str() {
+                "up" | "down" | "pageup" | "pagedown" => {
+                    self.scroll_find_preview(key.key.as_str(), cx);
+                }
+                "enter" | "f4" => self.open_selected_occurrence(window, cx),
+                _ => return false,
             }
         } else if key.modifiers == Modifiers::default() {
             match key.key.as_str() {
@@ -882,7 +897,12 @@ impl Foundation {
         session.selected = Some(key);
         self.reveal_find_selection(cx);
         if in_find {
-            self.focus_find_window(Focus::Tree, window, cx);
+            let focus = if self.find_window.focus == Focus::Preview {
+                Focus::Preview
+            } else {
+                Focus::Tree
+            };
+            self.focus_find_window(focus, window, cx);
         } else {
             self.open_selected_occurrence(window, cx);
         }
@@ -1202,7 +1222,17 @@ impl Foundation {
                 .size_full(),
             );
         }
-        panel.child(list).into_any_element()
+        let split = self.find_window.preview.visible;
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h(length(s.space.step_0))
+            .overflow_hidden()
+            .child(list.when(split, |el| {
+                el.flex_none().w(length(s.metric.find_window_tree_width))
+            }))
+            .when(split, |el| el.child(self.find_preview_view(a, cx)));
+        panel.child(body).into_any_element()
     }
 
     fn find_session_row(

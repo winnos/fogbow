@@ -1726,6 +1726,7 @@ impl Render for Foundation {
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
         self.sync_find_window(cx);
+        self.sync_find_preview(window.viewport_size().width, cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
                 && self.dock.visible

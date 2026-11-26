@@ -335,6 +335,9 @@ tokens!(Metric {
     find_window_session_height: f32 => "find-window.session.height",
     find_window_mask_width: f32 => "find-window.mask.width",
     find_window_tab_max_width: f32 => "find-window.tab.max-width",
+    find_window_tree_width: f32 => "find-window.tree.width",
+    find_window_preview_min_width: f32 => "find-window.preview.min-width",
+    find_window_preview_context_rows: f32 => "find-window.preview.context-rows",
 
 });
 

@@ -159,3 +159,5 @@ Next Occurrence and Previous Occurrence are also available in the command palett
 Each search has a tab. A new search replaces the active unpinned tab or the most recent unpinned tab. If all tabs are pinned, it opens another tab. Use **Pin** in the toolbar or the tab’s context menu to keep a search. A pinned tab’s search fields are read-only. Each tab keeps its result selection and scroll position.
 
 Use **Rerun** or ⌘R in the Find dock to refresh the active tab. Exclusions follow matching lines when files change. The status reports exclusions that could no longer be matched. Use **Close** or ⌘W to close a search tab. Closing the last tab leaves the Find dock open on **No searches yet**.
+
+Select a match to see ten lines of source on either side of it in the read-only preview. The current match has an outline, and nearby matches in the file are highlighted. The preview includes unsaved text from open files. If the result is out of date, rerun the search. Press Tab from the tree to focus the preview, use the arrow or page keys to scroll, and press Enter to open the match in the editor. Find gives the tree the full width when the preview would be too narrow.

@@ -3,8 +3,9 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+use tempest_ui::state::scenes::SearchScene;
 
-pub fn build(directory: &Path) -> io::Result<PathBuf> {
+pub fn build(directory: &Path, kind: SearchScene) -> io::Result<PathBuf> {
     let root = directory.join("search-scene");
     fs::create_dir_all(root.join("src"))?;
     for (name, text) in [
@@ -22,6 +23,19 @@ pub fn build(directory: &Path) -> io::Result<PathBuf> {
         ),
     ] {
         fs::write(root.join(name), text)?;
+    }
+    if kind == SearchScene::Preview {
+        use std::fmt::Write as _;
+        let mut text = "export function sessionUrl() {\n".to_owned();
+        for line in 1..=24 {
+            match line {
+                12 => text.push_str("    const sessionKey = readCookie('sid');\n"),
+                13 => text.push_str("    const url = buildUrl(sessionKey);\n"),
+                _ => writeln!(text, "    // Session routing step {line}").unwrap(),
+            }
+        }
+        text.push_str("    return url;\n}\n");
+        fs::write(root.join("src/preview.ts"), text)?;
     }
     Ok(root)
 }

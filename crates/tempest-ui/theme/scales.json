@@ -244,6 +244,9 @@
     "commit.preview.min-width": 360,
     "find-window.session.height": 28,
     "find-window.mask.width": 200,
-    "find-window.tab.max-width": 220
+    "find-window.tab.max-width": 220,
+    "find-window.tree.width": 480,
+    "find-window.preview.min-width": 320,
+    "find-window.preview.context-rows": 10
   }
 }

@@ -225,6 +225,16 @@ impl Workbench {
         })
     }
 
+    fn preview_ready(&mut self) {
+        self.until(|view| {
+            view.find_window
+                .preview
+                .source
+                .as_ref()
+                .is_some_and(Result::is_ok)
+        });
+    }
+
     fn matches(&self) -> usize {
         self.read(|view, _| view.find_window.window.active().unwrap().tree.counts().1)
     }
@@ -542,6 +552,370 @@ fn switching_tabs_keeps_each_tree_selection_and_scroll(cx: &mut TestAppContext) 
         )),
         second
     );
+}
+
+#[gpui::test]
+fn selecting_an_occurrence_previews_its_file_around_the_match(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\tneedle\r\n\tneedle again\r\n{}",
+        "before\r\n".repeat(12),
+        "after\r\n".repeat(12)
+    );
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    work.read(|view, _| {
+        let source = view
+            .find_window
+            .preview
+            .source
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(source.lines, 2..23);
+        assert_eq!(source.buffer.line(12).unwrap().to_string(), "\tneedle\n");
+        assert_eq!(
+            source.buffer.line(13).unwrap().to_string(),
+            "\tneedle again\n"
+        );
+    });
+    let panel = work.visual.debug_bounds("find-preview").unwrap();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.update(|_, _, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            cx.notify();
+        });
+        work.visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let colors = &a.theme.color;
+            let quads = window.painted_quads();
+            let left = panel.left().scale(window.scale_factor());
+            assert!(quads.iter().any(|quad| {
+                quad.bounds.left() > left
+                    && quad.background
+                        == crate::theme_adapter::color(colors.editor_find_match).into()
+            }));
+            assert!(quads.iter().any(|quad| {
+                quad.bounds.left() > left
+                    && quad.background
+                        == crate::theme_adapter::color(colors.editor_find_match_current).into()
+                    && quad.border_color
+                        == crate::theme_adapter::color(colors.editor_find_match_current_border)
+            }));
+        });
+    }
+    assert!(work.visual.debug_bounds("find-preview-line-12").is_some());
+}
+
+#[gpui::test]
+fn the_preview_follows_next_and_previous_occurrence(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle first"), ("b.ts", "needle second")]);
+    work.new_search("needle");
+    work.keys("down cmd-alt-down");
+    work.preview_ready();
+    let preview_text = |view: &Foundation, _: &App| {
+        view.find_window
+            .preview
+            .source
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .buffer
+            .serialize()
+    };
+    assert_eq!(work.read(preview_text), "needle first");
+    work.keys("cmd-alt-down");
+    work.preview_ready();
+    assert_eq!(work.read(preview_text), "needle second");
+    work.keys("cmd-alt-up");
+    work.preview_ready();
+    assert_eq!(work.read(preview_text), "needle first");
+}
+
+#[gpui::test]
+fn the_preview_of_an_open_file_shows_its_unsaved_text(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "saved\nneedle\n")]);
+    work.open_file("a.ts");
+    work.keys("cmd-a");
+    work.input("unsaved\nneedle\n");
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    work.read(|view, _| {
+        assert!(view.documents.active().unwrap().dirty);
+        let preview = &view.find_window.preview;
+        assert_eq!(preview.cache.len(), 0);
+        assert_eq!(
+            preview
+                .source
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .buffer
+                .serialize(),
+            "unsaved\nneedle\n"
+        );
+    });
+    assert_eq!(
+        fs::read_to_string(work.root.path().join("a.ts")).unwrap(),
+        "saved\nneedle\n"
+    );
+}
+
+#[gpui::test]
+fn a_closed_file_is_read_in_the_background_and_cached(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle\ncontext\n")]);
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    work.read(|view, _| {
+        assert!(view.documents.tabs.is_empty());
+        assert_eq!(view.find_window.preview.cache.len(), 1);
+    });
+    work.keys("up");
+    work.read(|view, _| assert!(view.find_window.preview.source.is_none()));
+    fs::remove_file(work.root.path().join("a.ts")).unwrap();
+    work.keys("down");
+    work.read(|view, _| {
+        assert_eq!(
+            view.find_window
+                .preview
+                .source
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .buffer
+                .serialize(),
+            "needle\ncontext\n"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_preview_that_arrives_for_an_older_selection_is_dropped(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle first"), ("b.ts", "needle second")]);
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    work.update(|view, _, cx| {
+        let target = view.find_window.preview.target.clone().unwrap();
+        view.select_find_row(3, cx);
+        view.finish_find_preview(
+            target,
+            Ok(tempest_text::Buffer::new("obsolete response")),
+            cx,
+        );
+        assert_eq!(
+            view.find_window
+                .preview
+                .source
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .buffer
+                .serialize(),
+            "needle first"
+        );
+    });
+    work.preview_ready();
+    work.read(|view, _| {
+        assert_eq!(
+            view.find_window
+                .preview
+                .source
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .buffer
+                .serialize(),
+            "needle second"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_preview_cache_evicts_by_file_count_and_text_bytes(cx: &mut TestAppContext) {
+    let small_paths: Vec<_> = (0..9).map(|index| format!("{index}.ts")).collect();
+    let mut files: Vec<_> = small_paths
+        .iter()
+        .map(|path| (path.as_str(), "needle\n"))
+        .collect();
+    let big = format!("needle\n{}", " ".repeat(9 * 1024 * 1024));
+    files.extend([("a.ts", big.as_str()), ("b.ts", big.as_str())]);
+    let mut work = Workbench::open(cx, &files);
+    work.new_search("needle");
+    work.field(Focus::Tree);
+    for index in 0..files.len() {
+        work.update(|view, _, cx| view.select_find_row(2 * index + 1, cx));
+        work.preview_ready();
+        let files = work.read(|view, _| view.find_window.preview.cache.len());
+        assert_eq!(files, if index == 10 { 1 } else { (index + 1).min(8) });
+    }
+}
+
+#[gpui::test]
+fn a_changed_file_shows_the_rerun_notice_instead_of_a_wrong_highlight(cx: &mut TestAppContext) {
+    use crate::find_preview::Unavailable;
+
+    let mut work = Workbench::open(cx, &[("a.ts", "first\nneedle\n")]);
+    work.new_search("needle");
+    fs::write(work.root.path().join("a.ts"), "other\nneedle\n").unwrap();
+    work.keys("down down");
+    work.until(|view| {
+        matches!(
+            view.find_window.preview.source,
+            Some(Err(Unavailable::Changed))
+        )
+    });
+    assert!(work.visual.debug_bounds("find-preview-message").is_some());
+    assert!(work.visual.debug_bounds("find-preview-line-1").is_none());
+    work.keys("cmd-r");
+    work.finished();
+    work.preview_ready();
+    work.read(|view, _| {
+        assert_eq!(
+            view.find_window
+                .preview
+                .source
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .buffer
+                .serialize(),
+            "other\nneedle\n"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_preview_hides_below_its_minimum_width_and_the_tree_takes_the_row(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.new_search("needle");
+    work.keys("down down tab");
+    work.preview_ready();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let min_width =
+        a.scales.metric.find_window_tree_width + a.scales.metric.find_window_preview_min_width;
+    work.visual
+        .simulate_resize(size(length(min_width), length(800.)));
+    work.visual.run_until_parked();
+    assert_eq!(
+        work.visual
+            .debug_bounds("find-results-list")
+            .unwrap()
+            .size
+            .width,
+        length(a.scales.metric.find_window_tree_width)
+    );
+    assert_eq!(
+        work.visual.debug_bounds("find-preview").unwrap().size.width,
+        length(a.scales.metric.find_window_preview_min_width)
+    );
+    work.visual
+        .simulate_resize(size(length(min_width - 1.), length(800.)));
+    work.visual.run_until_parked();
+    assert!(work.visual.debug_bounds("find-preview").is_none());
+    assert_eq!(
+        work.visual
+            .debug_bounds("find-results-list")
+            .unwrap()
+            .size
+            .width,
+        length(min_width - 1.)
+    );
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Tree));
+}
+
+#[gpui::test]
+fn the_preview_fills_the_panel_height_at_the_default_and_minimum_dock_heights(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let m = &a.scales.metric;
+    for height in [m.dock_height_default, m.dock_height_min] {
+        work.update(|view, _, cx| {
+            view.dock.height = height;
+            cx.notify();
+        });
+        let tree = work.visual.debug_bounds("find-results-list").unwrap();
+        let preview = work.visual.debug_bounds("find-preview").unwrap();
+        assert_eq!(preview.origin.y, tree.origin.y);
+        assert_eq!(preview.size.height, tree.size.height);
+        assert!(preview.size.height >= length(2. * m.tree_row_height));
+    }
+}
+
+#[gpui::test]
+fn only_visible_preview_rows_are_shaped_for_a_long_file(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}needle\n{}",
+        "before\n".repeat(2500),
+        "after\n".repeat(2500)
+    );
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    work.new_search("needle");
+    work.keys("down down");
+    work.preview_ready();
+    work.update(|view, _, cx| {
+        let preview = &view.find_window.preview;
+        assert_eq!(
+            preview.source.as_ref().unwrap().as_ref().unwrap().lines,
+            2490..2511
+        );
+        preview.built_rows.set(0);
+        cx.notify();
+    });
+    work.read(|view, _| assert!((1..21).contains(&view.find_window.preview.built_rows.get())));
+    assert!(work.visual.debug_bounds("find-preview-line-2500").is_some());
+}
+
+#[gpui::test]
+fn the_preview_takes_tab_focus_scrolls_and_opens_the_source(cx: &mut TestAppContext) {
+    let text = format!("{}needle\n{}", "before\n".repeat(12), "after\n".repeat(12));
+    let mut work = Workbench::open(cx, &[("a.ts", &text)]);
+    work.new_search("needle");
+    work.keys("down down tab");
+    work.preview_ready();
+    let state = |view: &Foundation, _: &App| {
+        (
+            view.find_window.focus,
+            selected_row(view),
+            view.find_window
+                .preview
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y,
+        )
+    };
+    let before = work.read(state);
+    assert_eq!(before.0, Focus::Preview);
+    work.keys("pageup");
+    let after = work.read(state);
+    assert_eq!(after.1, before.1);
+    assert!(after.2 > before.2);
+    work.keys("down");
+    assert!(work.read(state).2 < after.2);
+    work.keys("enter");
+    work.until(|view| view.editor_focused() && view.documents.active().is_some());
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.selections.selections[0].range(), 84..90);
+    });
 }
 
 #[gpui::test]
@@ -1230,7 +1604,9 @@ fn backspace_and_delete_toggle_exclusion_on_an_occurrence_a_file_and_back(cx: &m
 fn backspace_in_the_query_field_deletes_a_character_and_excludes_nothing(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
     work.search("needle");
-    work.keys("down down tab backspace");
+    work.keys("down down tab");
+    work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Preview));
+    work.keys("tab backspace");
     work.read(|view, _| {
         assert_eq!(view.text_target().unwrap().text(), "needl");
         assert!(
