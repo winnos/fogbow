@@ -336,25 +336,31 @@ impl SilentAdapter {
 
 impl Drop for SilentAdapter {
     fn drop(&mut self) {
-        if unsafe { libc::kill(self.0, 0) } == 0 {
-            unsafe { libc::kill(-self.0, libc::SIGKILL) };
-        }
+        unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
 }
 
 fn start_silent_adapter(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+    start_fake_adapter(
+        cx,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec /bin/sleep 60\n",
+        "",
+    )
+}
+
+fn start_fake_adapter(
+    cx: &mut TestAppContext,
+    script: &str,
+    server: &str,
+) -> (Fixture, SilentAdapter) {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = node_fixture(cx, true);
     let adapter = fixture.project.join("fake-adapter");
     fs::create_dir_all(adapter.join("src")).unwrap();
-    fs::write(adapter.join("src/dapDebugServer.js"), "").unwrap();
+    fs::write(adapter.join("src/dapDebugServer.js"), server).unwrap();
     let node = adapter.join("node");
-    fs::write(
-        &node,
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec /bin/sleep 60\n",
-    )
-    .unwrap();
+    fs::write(&node, script).unwrap();
     fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
     let owner = fixture.view(cx);
     owner.update(cx, |view, _| {
@@ -363,20 +369,27 @@ fn start_silent_adapter(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
         view.run_environment = Some(adapter.into());
     });
     launch(&fixture, cx);
-    let marker = fixture.project.join("adapter.pid");
+    let pid = fake_adapter_marker(&fixture, "adapter.pid")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    (fixture, SilentAdapter(pid))
+}
+
+fn fake_adapter_marker(fixture: &Fixture, name: &str) -> String {
+    let marker = fixture.project.join(name);
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    let pid = loop {
-        if let Ok(pid) = fs::read_to_string(&marker) {
-            break pid.trim().parse().unwrap();
+    loop {
+        if let Ok(value) = fs::read_to_string(&marker) {
+            return value;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "adapter did not start"
+            "adapter did not publish {name}"
         );
         std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(pid > 1);
-    (fixture, SilentAdapter(pid))
+    }
 }
 
 #[gpui::test]
@@ -402,6 +415,37 @@ fn quit_during_adapter_startup_ends_the_silent_adapter(cx: &mut TestAppContext) 
     cx.quit();
     assert!(exit.now_or_never().is_some(), "debug worker survived quit");
     adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn quit_during_startup_reaps_a_group_that_ignores_sigterm(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_fake_adapter(
+        cx,
+        "#!/bin/sh\ntrap '' TERM\n/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > child.pid\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nwait\n",
+        "",
+    );
+    let child: libc::pid_t = fake_adapter_marker(&fixture, "child.pid")
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::getpgid(child) }, adapter.0);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = std::time::Instant::now();
+    cx.quit();
+    assert!(started.elapsed() < crate::project_switch::EXIT_LIMIT);
+    assert!(exit.now_or_never().is_some(), "debug worker survived quit");
+    assert_ne!(
+        unsafe { libc::kill(-adapter.0, 0) },
+        0,
+        "adapter group survived quit"
+    );
+    assert_ne!(
+        unsafe { libc::kill(child, 0) },
+        0,
+        "adapter child survived quit"
+    );
 }
 
 #[gpui::test]

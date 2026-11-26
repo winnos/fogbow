@@ -10,6 +10,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -89,6 +90,24 @@ impl Killer {
             }
         });
         true
+    }
+
+    /// Force the group to exit and wait up to `timeout` for it to disappear.
+    pub fn kill_now_and_wait(&self, timeout: Duration) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state != State::Exited {
+                signal_group(self.pid, libc::SIGKILL);
+                *state = State::Terminating;
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        while unsafe { libc::killpg(self.pid as libc::pid_t, 0) } == 0 {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
     }
 }
 

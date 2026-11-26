@@ -213,16 +213,23 @@ fn start_adapter(
         check_cancelled(cancelled)?;
     }
     let running = spawn(&spec).map_err(SessionError::Process)?;
-    wait_until_listening(&running, Duration::from_secs(10), cancelled)?;
-    Session::start_cancellable(
-        Transport {
-            connect: Box::new(move || UnixStream::connect(&socket)),
-            process: Some(running),
-            socket_dir: Some(directory),
-        },
-        start,
-        cancelled,
-    )
+    let killer = running.killer();
+    let result = (|| {
+        wait_until_listening(&running, Duration::from_secs(10), cancelled)?;
+        Session::start_cancellable(
+            Transport {
+                connect: Box::new(move || UnixStream::connect(&socket)),
+                process: Some(running),
+                socket_dir: Some(directory),
+            },
+            start,
+            cancelled,
+        )
+    })();
+    if result.is_err() && cancelled.is_some_and(|cancelled| cancelled()) {
+        killer.kill_now_and_wait(Duration::from_secs(1));
+    }
+    result
 }
 
 fn wait_until_listening(
