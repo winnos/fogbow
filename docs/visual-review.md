@@ -1037,6 +1037,8 @@ Approve, Fix or pending-user.
 | `debug-evaluate-telex` | pending-manager | pending-manager | The focused Evaluate field shows the Telex mark “tiếng”. |
 | `debug-quick-evaluate` | pending-manager | pending-manager | The value card is anchored to the selected expression and shows an expandable object. |
 | `debug-hover-value` | pending-manager | pending-manager | Hovering the member name displays the paused value and type of `config.host`. |
+| `tests-gutter-icons` | pending-manager | pending-manager | Idle, passed, failed, skipped and running icons appear in one lane. The folded header also shows a breakpoint, diagnostic dot, Git bar and chevron. |
+| `tests-gutter-menu` | pending-manager | pending-manager | The highlighted Run choice sits next to the folded checkout suite's run icon. |
 
 ### M5 bar sheet
 
@@ -1045,6 +1047,7 @@ Approve, Fix or pending-user.
 | Breakpoint gutter | Check contrast on the editor and current line. The discs sit within the number column and leave the warning dot, change bar and fold strip visible. | pending-manager |
 | Paused line | Check that the band is distinct from the current line and selection. Check that the arrow stays legible over a breakpoint disc. | pending-manager |
 | Frames and variables | Check the boundary between panes, the selected rows and the indentation of the expanded object. | pending-manager |
+| Test gutter | Check all five glyphs on the editor surface and current line. The line numbers, run icon, Git bar and fold strip occupy separate hit areas in test files. | pending-manager |
 
 ### M5 live input checklist
 
@@ -1057,3 +1060,4 @@ Approve, Fix or pending-user.
 | Compose “tiếng” in Add watch. Check the candidate bounds, then press Enter to commit the mark and Enter again to save. Try Escape during composition, paste, edit and remove. | pending-user |
 | Open Evaluate with ⌥F8. Compose “tiếng” and check the candidate position. Press Enter to commit, then Enter to evaluate. Try Escape during composition and click back into the source editor. | pending-user |
 | While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |
+| Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |

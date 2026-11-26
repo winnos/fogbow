@@ -656,6 +656,8 @@ fn debug_and_test_tokens_match_the_approved_delta() {
     assert_eq!(metrics.debug_tree_indent, 16.);
     assert_eq!(metrics.evaluate_panel_width, 520.);
     assert_eq!(metrics.evaluate_result_max_rows, 8.);
+    assert_eq!(metrics.gutter_run_lane, 14.);
+    assert_eq!(metrics.gutter_run_icon_size, 12.);
     for (appearance, enabled, unverified, disabled, paused, arrow) in [
         (
             Appearance::Dark,
@@ -763,6 +765,29 @@ fn debug_and_test_tokens_match_the_approved_delta() {
                 has(name, background, 4.5);
             }
             has(name, "surface.raised", 4.5);
+        }
+        let expected = match appearance {
+            Appearance::Dark => ["#6FD08F", "#F47C86", "#8790A3", "#6DB6F5", "#AFB7C6"],
+            Appearance::Light => ["#227A43", "#C8303F", "#5D6578", "#1F64B8", "#434B5C"],
+        };
+        for ((name, ink), hex) in [
+            ("test.passed", theme.color.test_passed),
+            ("test.failed", theme.color.test_failed),
+            ("test.skipped", theme.color.test_skipped),
+            ("test.running", theme.color.test_running),
+            ("test.idle", theme.color.test_idle),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.paused-line",
+            ] {
+                has(name, background, 3.);
+            }
         }
     }
 }

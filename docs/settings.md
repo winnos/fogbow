@@ -369,6 +369,7 @@ expanded when recent projects are available.
 | `DebugStop` | Stop Debugging | Unbound | Built |
 | `EvaluateExpression` | Evaluate Expression… | `alt-f8` | Built |
 | `QuickEvaluate` | Quick Evaluate Expression | `alt-cmd-f8` | Built |
+| `RunTestsInFile` | Run Tests in File | Unbound | Built |
 
 <!-- /actions -->
 
@@ -421,3 +422,7 @@ Press ⌘5 to toggle the Debug tool window. While a debug session is live, F8
 steps over, F7 steps into, ⇧F8 steps out, and F9 resumes the program. The
 terminal continues to receive these keys when it has focus. Outside a debug
 session, F8 and ⇧F8 navigate problems, and F7 navigates changes in Git views.
+
+Click a test's gutter icon and choose Run, or use Run Tests in File from the
+command palette. Running tests requires a trusted project and an installed
+runner for the active test file.

@@ -190,13 +190,9 @@ fn real_mouse_drag_double_click_and_modal_focus_paint(cx: &mut TestAppContext) {
                 )
                 .width(),
         );
-        let lanes = crate::state::editor::GutterLanes::new(
-            1,
-            cell,
-            crate::editor::gutter_metrics(a),
-            0.,
-            0.,
-        );
+        let lanes = owner.read_with(cx, |view, _| {
+            view.gutter_lanes(view.documents.active(), 1, cell, a)
+        });
         (
             column.origin
                 + point(

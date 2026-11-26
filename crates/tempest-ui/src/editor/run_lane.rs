@@ -1,0 +1,163 @@
+use super::{chevron_strip, shape};
+use crate::{
+    foundation::Foundation,
+    state::{documents::Document, editor::GutterLanes, tooltip::Rect},
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{App, Bounds, Context, Pixels, Point, Window, point, size};
+use tempest_test::Status;
+
+pub(super) fn lane_bounds(
+    left: Pixels,
+    strip: Bounds<Pixels>,
+    lanes: &GutterLanes,
+) -> Bounds<Pixels> {
+    Bounds::new(
+        point(left + length(lanes.run.start), strip.origin.y),
+        size(length(lanes.run.end - lanes.run.start), strip.size.height),
+    )
+}
+
+pub(super) fn paint_run_icon(
+    status: Status,
+    lane: Bounds<Pixels>,
+    a: &ThemeAdapter,
+    window: &mut Window,
+    cx: &App,
+    row: usize,
+) {
+    let c = &a.theme.color;
+    let (path, ink) = match status {
+        Status::Unknown => ("icons/play.svg", c.test_idle),
+        Status::Passed => ("icons/circle-check.svg", c.test_passed),
+        Status::Failed => ("icons/circle-x.svg", c.test_failed),
+        Status::Skipped | Status::Todo => ("icons/circle.svg", c.test_skipped),
+        Status::Running => ("icons/loader-circle.svg", c.test_running),
+    };
+    let bytes = crate::assets::ICONS
+        .iter()
+        .find_map(|(name, bytes)| (*name == path).then_some(*bytes))
+        .expect("shipped test icon");
+    let glyph = length(a.scales.metric.gutter_run_icon_size)
+        .min(lane.size.width)
+        .min(lane.size.height);
+    let bounds = Bounds::new(
+        lane.center() - point(glyph / 2., glyph / 2.),
+        size(glyph, glyph),
+    );
+    if let Err(error) = window.paint_svg(
+        bounds,
+        path.into(),
+        Some(bytes),
+        Default::default(),
+        color(ink),
+        cx,
+    ) {
+        log::error!("could not paint the test gutter icon: {error}");
+        return;
+    }
+    #[cfg(test)]
+    crate::run_lane_tests::observe_run_icon(row, status, path, bounds);
+    #[cfg(not(test))]
+    let _ = row;
+}
+
+impl Foundation {
+    pub(crate) fn run_lane_width(&self, doc: &Document, a: &ThemeAdapter) -> f32 {
+        if !doc.is_diff()
+            && doc.merge().is_none()
+            && crate::state::test_subject::is_test_path(&doc.path)
+        {
+            a.scales.metric.gutter_run_lane
+        } else {
+            0.
+        }
+    }
+
+    pub(super) fn run_press_at(
+        &mut self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.drag = None;
+        self.input.drag_additive = false;
+        let target = (|| {
+            let doc = self.documents.active()?;
+            let buffer = doc.buffer.as_ref()?;
+            let map = self.visible_display_map(None)?;
+            let a = cx.global::<ThemeAdapter>();
+            let scales = &a.scales;
+            let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
+                .width()
+                .into();
+            let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+            if !lanes.run.contains(&f32::from(press.x - bounds.origin.x)) {
+                return None;
+            }
+            let mut viewport = doc.viewport.borrow_mut();
+            viewport.sync_segments(
+                (doc.version, self.input.composition_generation),
+                doc.indentation(&self.settings).tab_width,
+            );
+            self.settle_input_viewport(
+                buffer,
+                &doc.selections,
+                None,
+                &map,
+                &mut viewport,
+                cell,
+                a,
+                window,
+            );
+            let line = scales.typography.code_md.line;
+            let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + viewport.y;
+            if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
+                return None;
+            }
+            let display = (y / line).floor() as usize;
+            let top =
+                bounds.origin.y + length(scales.space.step_1 + display as f32 * line - viewport.y);
+            let strip = chevron_strip(bounds.origin.x + length(lanes.width), top, a);
+            Some((
+                map.to_buffer(display),
+                lane_bounds(bounds.origin.x, strip, &lanes),
+            ))
+        })();
+        if let Some((row, anchor)) = target {
+            self.focus_editor(window, cx);
+            self.open_test_run_menu(row, rect(anchor), self.test_run_disabled_reason(), cx);
+        }
+    }
+
+    pub(crate) fn test_gutter_menu_anchor(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Rect> {
+        let (id, bounds) = self.input.bounds?;
+        let doc = self.documents.active().filter(|doc| doc.id == id)?;
+        let buffer = doc.buffer.as_ref()?;
+        let a = cx.global::<ThemeAdapter>();
+        let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
+            .width()
+            .into();
+        let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let strip = chevron_strip(
+            bounds.origin.x + length(lanes.width),
+            bounds.origin.y + length(a.scales.space.step_1 - doc.viewport.borrow().y),
+            a,
+        );
+        Some(rect(lane_bounds(bounds.origin.x, strip, &lanes)))
+    }
+}
+
+fn rect(bounds: Bounds<Pixels>) -> Rect {
+    Rect {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+    }
+}

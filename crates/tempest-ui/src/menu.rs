@@ -214,6 +214,7 @@ impl Foundation {
         self.tab_menu_target = None;
         self.project_menu_target = false;
         self.run_menu_target = false;
+        self.tests.menu_target = None;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
             tree.update(cx, |tree, cx| {
@@ -485,6 +486,11 @@ impl Foundation {
                 }
                 window.dispatch_action(actions::action(id), cx);
                 cx.notify();
+            }
+            Effect::Pick(index) if self.tests.menu_target.is_some() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_test_run_menu(index, cx);
+                }
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),

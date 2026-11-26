@@ -24,6 +24,7 @@ pub struct GutterTest {
 struct Listing {
     version: u64,
     nodes: Vec<TestNode>,
+    rows: Vec<GutterTest>,
 }
 
 #[derive(Default)]
@@ -52,17 +53,56 @@ impl TestRuns {
         if !listing.nodes.is_empty() || !nodes.is_empty() {
             self.tree.set_listed(file, &nodes);
         }
+        listing.rows.clear();
+        gutter_rows(&nodes, &mut Vec::new(), &mut listing.rows);
+        listing.rows.sort_by_key(|test| test.row);
         listing.nodes = nodes;
         true
     }
 
     pub fn gutter_tests(&self, file: &Path) -> Vec<GutterTest> {
-        let mut tests = Vec::new();
-        if let Some(listing) = self.listings.get(file) {
-            let results = self.tree.file(file).map_or(&[][..], |node| &node.children);
-            gutter_rows(&listing.nodes, results, &mut Vec::new(), &mut tests);
-        }
-        tests
+        self.listings.get(file).map_or_else(Vec::new, |listing| {
+            listing
+                .rows
+                .iter()
+                .cloned()
+                .map(|mut test| {
+                    test.status = self.gutter_status(file, &test);
+                    test
+                })
+                .collect()
+        })
+    }
+
+    pub fn gutter_tests_on_row(&self, file: &Path, row: usize) -> &[GutterTest] {
+        let Some(listing) = self.listings.get(file) else {
+            return &[];
+        };
+        let first = listing.rows.partition_point(|test| test.row < row);
+        let rest = &listing.rows[first..];
+        &rest[..rest.partition_point(|test| test.row == row)]
+    }
+
+    pub fn gutter_status(&self, file: &Path, test: &GutterTest) -> Status {
+        let Some((name, parents)) = test.chain.split_last() else {
+            return test.status;
+        };
+        let node = self.tree.file(file).and_then(|file| {
+            let find = |nodes: &'_ [TreeNode], name: &str, kind| {
+                nodes
+                    .iter()
+                    .position(|node| node.name == name && node.kind == kind)
+            };
+            let mut nodes = file.children.as_slice();
+            for parent in parents {
+                let index = find(nodes, parent, NodeKind::Suite)?;
+                nodes = &nodes[index].children;
+            }
+            find(nodes, name, test.kind).map(|index| &nodes[index])
+        });
+        node.map(|node| node.status)
+            .filter(|status| *status != Status::Unknown)
+            .unwrap_or(test.status)
     }
 
     pub fn scope_for(&self, file: &Path, chain: &[String]) -> Scope {
@@ -149,31 +189,22 @@ fn listed_name(node: &TestNode) -> &str {
     node.name.as_deref().unwrap_or("<dynamic>")
 }
 
-fn gutter_rows(
-    nodes: &[TestNode],
-    results: &[TreeNode],
-    chain: &mut Vec<String>,
-    tests: &mut Vec<GutterTest>,
-) {
+fn gutter_rows(nodes: &[TestNode], chain: &mut Vec<String>, tests: &mut Vec<GutterTest>) {
     for node in nodes {
         let name = listed_name(node);
-        let result = results
-            .iter()
-            .find(|result| result.name == name && result.kind == node.kind);
         chain.push(name.to_owned());
         tests.push(GutterTest {
             row: node.line.saturating_sub(1) as usize,
             chain: chain.clone(),
             kind: node.kind,
             dynamic: node.dynamic || node.name.is_none(),
-            status: result.map_or(Status::Unknown, |result| result.status),
+            status: match node.modifier {
+                Some(tempest_test::Modifier::Skip) => Status::Skipped,
+                Some(tempest_test::Modifier::Todo) => Status::Todo,
+                _ => Status::Unknown,
+            },
         });
-        gutter_rows(
-            &node.children,
-            result.map_or(&[][..], |result| &result.children),
-            chain,
-            tests,
-        );
+        gutter_rows(&node.children, chain, tests);
         chain.pop();
     }
 }

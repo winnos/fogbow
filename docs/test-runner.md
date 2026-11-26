@@ -313,3 +313,19 @@ case prints a `skipped:` line if a prerequisite is missing.
 Watch mode, snapshot updates, saved coverage suites,
 cross-run coverage merging and navigation from a test to its subject
 are outside the scope of this backend.
+
+## Test UI
+
+### Gutter run icons
+
+Open a test file in a trusted project with Vitest or Jest installed. Click the
+gutter icon beside a `describe`, `it` or `test` and choose its Run command.
+A describe command selects its statically named descendant tests. If a
+descendant has a dynamic name, the command runs the file. To run the entire
+active file directly, choose **Run Tests in File** from the command palette.
+
+Gutter icons show the latest result. Play means the test has yet to report.
+A check marks a pass, a cross marks a failure, a circle marks a skipped or
+todo test, and an open ring marks a running test. The gutter reserves its
+space as soon as a test file opens, so test discovery leaves the text column
+in place.

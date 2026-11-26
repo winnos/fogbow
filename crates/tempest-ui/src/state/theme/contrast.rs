@@ -670,6 +670,21 @@ impl Theme {
         ] {
             add(name, ink, "surface.raised", self.color.surface_raised, 4.5);
         }
+        for (name, ink) in [
+            ("test.passed", self.color.test_passed),
+            ("test.failed", self.color.test_failed),
+            ("test.skipped", self.color.test_skipped),
+            ("test.running", self.color.test_running),
+            ("test.idle", self.color.test_idle),
+        ] {
+            for (background, fill) in [
+                ("surface.editor", self.color.surface_editor),
+                ("editor.current-line", self.color.editor_current_line),
+                ("editor.paused-line", self.color.editor_paused_line),
+            ] {
+                add(name, ink, background, fill, 3.);
+            }
+        }
         pairs
     }
 }

@@ -2,6 +2,7 @@
 mod breakpoints;
 pub(crate) mod changes;
 mod diagnostics;
+mod run_lane;
 
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
@@ -243,6 +244,7 @@ struct DisplayRow {
     breakpoint: Option<BreakpointLook>,
     breakpoint_resolved_line: Option<u32>,
     paused: bool,
+    test_status: Option<tempest_test::Status>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -1125,7 +1127,7 @@ enum FoldPress {
 }
 
 impl Foundation {
-    fn gutter_lanes(
+    pub(crate) fn gutter_lanes(
         &self,
         doc: Option<&Document>,
         line_count: usize,
@@ -1133,7 +1135,8 @@ impl Foundation {
         a: &ThemeAdapter,
     ) -> GutterLanes {
         let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
-        GutterLanes::new(line_count, cell, gutter_metrics(a), 0., change)
+        let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
     }
 
     fn fold_press_at(
@@ -1505,6 +1508,10 @@ impl Element for EditorElement {
         let doc = owner.documents.get(self.document);
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
         let gutter = lanes.width;
+        let test_file = doc
+            .filter(|_| !lanes.run.is_empty())
+            .and_then(Document::key)
+            .map(|key| key.path());
         let map = doc.map(|doc| {
             owner.display_map_for(
                 doc,
@@ -1695,6 +1702,11 @@ impl Element for EditorElement {
                     header,
                     hidden_severity,
                     chevron,
+                    test_status: test_file.and_then(|file| {
+                        let tests = &owner.tests.state;
+                        let test = tests.gutter_tests_on_row(file, index).first()?;
+                        Some(tests.gutter_status(file, test))
+                    }),
                     breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
                         breakpoint_look(line.enabled, verification.map(|(verified, _)| verified))
                     }),
@@ -2248,6 +2260,24 @@ impl Element for EditorElement {
                         text_left,
                         row.chevron.is_some(),
                     );
+                    let run_bounds = run_lane::lane_bounds(origin.x, strip, &layout.lanes);
+                    #[cfg(test)]
+                    crate::run_lane_tests::observe_row(
+                        row.index,
+                        crate::run_lane_tests::RowPaint {
+                            numbers: number_bounds,
+                            number_right,
+                            run: run_bounds,
+                            fold: strip,
+                            text_left,
+                            chevron: row.chevron.is_some(),
+                            diagnostic: !row.diagnostics.is_empty(),
+                            breakpoint: row.breakpoint.is_some(),
+                        },
+                    );
+                    if let Some(status) = row.test_status {
+                        run_lane::paint_run_icon(status, run_bounds, a, window, cx, row.index);
+                    }
                     if !row.paused {
                         row.number
                             .paint(
@@ -2491,6 +2521,11 @@ impl Element for EditorElement {
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let run_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && row.test_status.is_some()
+                && lanes.run.contains(&gutter_x);
             let change_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
@@ -2518,6 +2553,13 @@ impl Element for EditorElement {
                     || this.menu.is_some()
                     || this.documents.active != Some(document)
                 {
+                    return;
+                }
+                if run_target {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    this.run_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
                 if change_target {

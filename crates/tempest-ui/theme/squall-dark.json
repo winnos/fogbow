@@ -96,7 +96,12 @@
     "breakpoint.paused-arrow": "#151920",
     "debug.variable-name": "#D8C7FF",
     "debug.variable-value": "#B6DEAA",
-    "debug.variable-type": "#A6B3C8"
+    "debug.variable-type": "#A6B3C8",
+    "test.passed": "#6FD08F",
+    "test.failed": "#F47C86",
+    "test.skipped": "#8790A3",
+    "test.running": "#6DB6F5",
+    "test.idle": "#AFB7C6"
   },
   "syntax": {
     "keyword": {

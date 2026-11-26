@@ -245,6 +245,8 @@
     "debug.frames.width": 280,
     "debug.tree.indent": 16,
     "evaluate.panel.width": 520,
-    "evaluate.result.max-rows": 8
+    "evaluate.result.max-rows": 8,
+    "gutter.run-lane": 14,
+    "gutter.run-icon-size": 12
   }
 }

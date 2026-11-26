@@ -67,6 +67,19 @@ pub fn start(
             None
         };
         let mut debug_ready_frame = None;
+        let test_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Tests(kind) => Some(*kind),
+            _ => None,
+        });
+        let test_fixture = if test_scene.is_some() {
+            Some(executor.spawn(async { test_gutter_fixture() }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: test fixture: {error}");
+                std::process::exit(1)
+            }))
+        } else {
+            None
+        };
+        let mut test_ready_frame = None;
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -322,6 +335,28 @@ pub fn start(
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
             let arranged = arranged && debug_ready;
+            let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.test_scene_ready(kind) {
+                        view.arrange_test_scene(kind, root, window, cx);
+                    }
+                    view.test_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    test_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *test_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && test_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -449,8 +484,20 @@ fn arrange(
             Step::Fold(_) => {}
             Step::Git(_) => {}
             Step::Debug(_) => {}
+            Step::Tests(_) => {}
         }
     }
+}
+
+fn test_gutter_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    use tempest_ui::test_scenes::{GUTTER_FILE, GUTTER_SOURCE};
+
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-test-scene-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    std::fs::write(root.join(GUTTER_FILE), GUTTER_SOURCE)?;
+    Ok((temporary, root))
 }
 
 fn fold_fixture(kind: FoldScene) -> (Option<tempfile::TempDir>, std::path::PathBuf) {
@@ -1089,6 +1136,27 @@ mod tests {
                     .unwrap()
                     .contains("function start()"),
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_gutter_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            state::scenes::{TestScene, find},
+            test_scenes::{GUTTER_FILE, GUTTER_SOURCE},
+        };
+
+        for (name, kind) in [
+            ("tests-gutter-icons", TestScene::GutterIcons),
+            ("tests-gutter-menu", TestScene::GutterMenu),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Tests(kind)]);
+            let (_temporary, root) = test_gutter_fixture().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join(GUTTER_FILE)).unwrap(),
+                GUTTER_SOURCE
             );
         }
     }

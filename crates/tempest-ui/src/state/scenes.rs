@@ -73,6 +73,7 @@ pub enum Step {
     Services,
     Git(GitScene),
     Debug(DebugScene),
+    Tests(TestScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -124,6 +125,12 @@ pub enum DebugScene {
     EvaluateTelex,
     QuickEvaluate,
     HoverValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestScene {
+    GutterIcons,
+    GutterMenu,
 }
 
 #[derive(Debug)]
@@ -1268,6 +1275,18 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::HoverValue)],
+    },
+    Scene {
+        name: "tests-gutter-icons",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterIcons)],
+    },
+    Scene {
+        name: "tests-gutter-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Tests(TestScene::GutterMenu)],
     },
 ];
 

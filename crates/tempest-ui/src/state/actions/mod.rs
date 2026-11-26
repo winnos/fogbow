@@ -135,6 +135,7 @@ pub struct ActionContext {
     pub debug_stopped: bool,
     pub debug_running: bool,
     pub can_quick_evaluate: bool,
+    pub can_run_tests_in_file: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -457,4 +458,8 @@ fn debug_running(c: &ActionContext) -> bool {
 
 fn quick_evaluate(c: &ActionContext) -> bool {
     c.can_quick_evaluate
+}
+
+fn tests_in_file(c: &ActionContext) -> bool {
+    c.can_run_tests_in_file
 }

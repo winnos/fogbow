@@ -836,6 +836,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([QuickEvaluate]).collect(),
         ),
+        (
+            ActionContext {
+                can_run_tests_in_file: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RunTestsInFile]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -892,6 +899,7 @@ fn enabled_rule_table() {
             DebugStop,
             EvaluateExpression,
             QuickEvaluate,
+            RunTestsInFile,
         ]))
         .copied()
         .collect()
@@ -1154,6 +1162,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         DebugStop,
         EvaluateExpression,
         QuickEvaluate,
+        RunTestsInFile,
     ]
     .into_iter()
     .collect();

@@ -107,6 +107,11 @@ tokens!(Colors {
     debug_variable_name: Color => "debug.variable-name",
     debug_variable_value: Color => "debug.variable-value",
     debug_variable_type: Color => "debug.variable-type",
+    test_passed: Color => "test.passed",
+    test_failed: Color => "test.failed",
+    test_skipped: Color => "test.skipped",
+    test_running: Color => "test.running",
+    test_idle: Color => "test.idle",
 });
 
 tokens!(Syntax {
@@ -344,6 +349,8 @@ tokens!(Metric {
     debug_tree_indent: f32 => "debug.tree.indent",
     evaluate_panel_width: f32 => "evaluate.panel.width",
     evaluate_result_max_rows: f32 => "evaluate.result.max-rows",
+    gutter_run_lane: f32 => "gutter.run-lane",
+    gutter_run_icon_size: f32 => "gutter.run-icon-size",
 
 });
 

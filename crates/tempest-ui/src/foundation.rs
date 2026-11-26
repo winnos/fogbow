@@ -1646,6 +1646,7 @@ impl Foundation {
         context.can_debug_selected = self.can_debug_selected();
         self.debug_action_context(&mut context);
         context.can_quick_evaluate = self.can_quick_evaluate();
+        context.can_run_tests_in_file = self.test_run_disabled_reason().is_none();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2228,6 +2229,14 @@ impl Render for Foundation {
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::QuickEvaluate, _, cx| {
                         this.quick_evaluate(cx);
+                    }))
+                },
+            )
+            .when(
+                ActionId::RunTestsInFile.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::RunTestsInFile, _, cx| {
+                        this.run_tests_in_file(cx);
                     }))
                 },
             )

@@ -22,8 +22,11 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::{Document, DocumentId},
+        label::single_line,
+        menu::Row,
         test_runs::{LastRun, TestRuns, package_dir_for},
         test_subject::is_test_path,
+        tooltip::Rect,
     },
 };
 
@@ -33,6 +36,7 @@ type Exit = Shared<BoxFuture<'static, ()>>;
 #[derive(Default)]
 pub(crate) struct Host {
     pub(crate) state: TestRuns,
+    pub(crate) menu_target: Option<MenuTarget>,
     documents: HashMap<DocumentId, Discovery>,
     worker: Option<Worker>,
     stopping: Vec<Exit>,
@@ -42,6 +46,13 @@ pub(crate) struct Host {
     pub(crate) requests: Vec<LastRun>,
     #[cfg(test)]
     pub(crate) wake: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+pub(crate) struct MenuTarget {
+    document: DocumentId,
+    version: u64,
+    row: usize,
+    chains: Vec<Vec<String>>,
 }
 
 struct Discovery {
@@ -344,4 +355,98 @@ fn test_path<'a>(doc: &'a Document, root: &Path) -> Option<&'a Path> {
         && path.starts_with(root)
         && is_test_path(path))
     .then_some(path)
+}
+
+impl Foundation {
+    pub(crate) fn test_discovery_ready(&self, doc: &Document) -> bool {
+        self.tests
+            .documents
+            .get(&doc.id)
+            .is_none_or(|entry| entry._task.is_ready())
+    }
+
+    pub(crate) fn test_run_disabled_reason(&self) -> Option<&'static str> {
+        if self.server_trust() != Some(true) {
+            Some("Running tests requires a trusted folder")
+        } else if self.tests.state.running {
+            Some("A test run is already in progress")
+        } else if !self
+            .documents
+            .active()
+            .and_then(|doc| self.test_runner(doc))
+            .is_some_and(|runner| runner.bin.is_some())
+        {
+            Some("No installed test runner for the active file")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn run_tests_in_file(&mut self, cx: &mut Context<Self>) {
+        if self.test_run_disabled_reason().is_none()
+            && let Some(key) = self.documents.active().and_then(Document::key)
+        {
+            let _ = self.run_tests(Scope::File(key.path().to_owned()), cx);
+        }
+    }
+
+    pub(crate) fn open_test_run_menu(
+        &mut self,
+        row: usize,
+        anchor: Rect,
+        disabled_reason: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(key) = doc.key() else { return };
+        let tests = self.tests.state.gutter_tests_on_row(key.path(), row);
+        if tests.is_empty() {
+            return;
+        }
+        let rows = tests
+            .iter()
+            .enumerate()
+            .map(|(index, test)| {
+                let name = single_line(test.chain.last().expect("listed test name"));
+                let mut row = Row::choice(format!("Run '{name}'"), index);
+                row.enabled = disabled_reason.is_none();
+                row.disabled_reason = disabled_reason;
+                row
+            })
+            .collect();
+        let target = MenuTarget {
+            document: doc.id,
+            version: doc.version,
+            row,
+            chains: tests.iter().map(|test| test.chain.clone()).collect(),
+        };
+        self.diagnostic_hover.hide();
+        self.open_choice_menu(rows, anchor, cx);
+        self.tests.menu_target = Some(target);
+    }
+
+    pub(crate) fn pick_test_run_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(target) = self.tests.menu_target.take() else {
+            return;
+        };
+        self.clear_menu(cx);
+        if self.test_run_disabled_reason().is_none()
+            && let Some(doc) = self.documents.active()
+            && doc.id == target.document
+            && doc.version == target.version
+            && let Some(key) = doc.key()
+            && let Some(chain) = target.chains.get(index)
+            && self
+                .tests
+                .state
+                .gutter_tests_on_row(key.path(), target.row)
+                .iter()
+                .any(|test| test.chain == *chain)
+        {
+            let scope = self.tests.state.scope_for(key.path(), chain);
+            let _ = self.run_tests(scope, cx);
+        }
+    }
 }
