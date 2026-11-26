@@ -111,6 +111,11 @@ pub enum TestEvent {
         code: Option<i32>,
         signal: Option<i32>,
     },
+    /// Selected files for this process. Empty for unscoped invocations.
+    InvocationStarted {
+        files: Vec<PathBuf>,
+    },
+    InvocationEnded,
 }
 
 impl TestTree {
@@ -158,7 +163,10 @@ impl TestTree {
                 file.message.clone_from(message);
                 file.derive_status();
             }
-            TestEvent::Output { .. } | TestEvent::Coverage(_) => {}
+            TestEvent::Output { .. }
+            | TestEvent::Coverage(_)
+            | TestEvent::InvocationStarted { .. }
+            | TestEvent::InvocationEnded => {}
             TestEvent::Completed { report, .. } => {
                 self.complete = report.is_some();
                 if let Some(report) = report {

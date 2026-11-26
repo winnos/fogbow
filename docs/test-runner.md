@@ -329,3 +329,9 @@ A check marks a pass, a cross marks a failure, a circle marks a skipped or
 todo test, and an open ring marks a running test. The gutter reserves its
 space as soon as a test file opens, so test discovery leaves the text column
 in place.
+
+Jest file output is the stdout and stderr captured during the runner
+invocation that selected that file. For an all-files run, Jest uses one
+invocation and the file output is the run output. A client can opt in to
+invocation boundaries with `TestRequest::invocation_events`. The start
+event lists the selected files, with an empty list for an unscoped invocation.

@@ -249,6 +249,7 @@ impl Foundation {
                     runner: Some(kind),
                     scope: request.scope,
                     coverage: false,
+                    invocation_events: false,
                     path_env: &resolution.path,
                 };
                 match run(&request, &trust) {

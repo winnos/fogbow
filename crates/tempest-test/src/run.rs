@@ -42,6 +42,8 @@ pub struct TestRequest<'a> {
     pub scope: Scope,
     pub runner: Option<RunnerKind>,
     pub coverage: bool,
+    /// Emit invocation boundaries around process output. Set to false for the standard stream.
+    pub invocation_events: bool,
     pub path_env: &'a OsStr,
 }
 
@@ -298,6 +300,7 @@ fn run_inner(
     let marker = new_marker().map_err(TestError::Io)?;
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
+    let invocation_events = request.invocation_events;
     let mut jobs = planned
         .into_iter()
         .enumerate()
@@ -436,12 +439,15 @@ fn run_inner(
             complete: true,
         });
         loop {
-            let Some(Pumped {
-                status,
-                playwright_root: discovered_root,
-                named_file,
-                saw_file_results,
-            }) = pump(
+            if invocation_events {
+                let files = if preflight {
+                    Vec::new()
+                } else {
+                    job.invocation.file.iter().cloned().collect()
+                };
+                let _ = sender.send(TestEvent::InvocationStarted { files });
+            }
+            let pumped = pump(
                 &active.running,
                 &sender,
                 &marker,
@@ -449,7 +455,16 @@ fn run_inner(
                 preflight_deadline.take(),
                 karma.as_mut(),
                 &mut normalize_path,
-            )
+            );
+            if invocation_events {
+                let _ = sender.send(TestEvent::InvocationEnded);
+            }
+            let Some(Pumped {
+                status,
+                playwright_root: discovered_root,
+                named_file,
+                saw_file_results,
+            }) = pumped
             else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
