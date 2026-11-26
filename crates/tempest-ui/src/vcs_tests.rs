@@ -297,6 +297,59 @@ fn the_title_never_overlaps_the_widget_at_a_narrow_toolbar_width(cx: &mut TestAp
     assert!(both_visible);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_project_label_truncates_on_one_line_beside_the_branch_widget() {
+    use gpui::{AvailableSpace, Styled, StyledText};
+
+    let cx = &mut TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    );
+    let mut h = Harness::new(branches(), cx);
+    h.visual.simulate_scale_factor_change(1.);
+    h.visual
+        .simulate_window_resize(h.window, size(length(1440.), length(900.)));
+    let long = "commit-repository-with-a-long-project-name";
+    let line = h
+        .visual
+        .update(|_, cx| length(cx.global::<ThemeAdapter>().scales.typography.ui_md.line));
+    for name in ["commit-repository", long] {
+        h.update(|view, cx| {
+            view.project_root = Some(view.project_root.as_ref().unwrap().with_file_name(name));
+            cx.notify();
+        });
+        h.visual.run_until_parked();
+        let label = h.visual.debug_bounds("toolbar-project-label").unwrap();
+        let chip = h.visual.debug_bounds("toolbar-project").unwrap();
+        let branch = h.visual.debug_bounds("toolbar-vcs").unwrap();
+        assert!(chip.right() <= branch.left());
+        assert!(label.left() >= chip.left() && label.right() < chip.right());
+        assert_eq!(label.size.height, line, "{name} must occupy one line");
+
+        if name == long {
+            let text = StyledText::new(name);
+            let layout = text.layout().clone();
+            h.visual.draw(
+                label.origin,
+                label.size.map(AvailableSpace::Definite),
+                |_, cx| {
+                    let a = cx.global::<ThemeAdapter>();
+                    crate::toolbar::project_label(text, a)
+                        .w(label.size.width)
+                        .font_family(a.ui_family())
+                        .text_size(length(a.scales.typography.ui_md.size))
+                        .line_height(line)
+                },
+            );
+            let displayed = layout.text();
+            let prefix = displayed.strip_suffix('…').unwrap();
+            assert!(!prefix.is_empty() && prefix.len() < name.len() && name.starts_with(prefix));
+        }
+    }
+}
+
 #[gpui::test]
 fn the_popup_lists_actions_then_local_then_remote(cx: &mut TestAppContext) {
     let mut h = Harness::new(branches(), cx);

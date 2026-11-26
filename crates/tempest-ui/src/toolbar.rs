@@ -26,6 +26,16 @@ fn run_selector_text(text: StyledText, a: &ThemeAdapter) -> Div {
         .child(text)
 }
 
+pub(crate) fn project_label(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .min_w(length(s.space.step_0))
+        .truncate()
+        .font_weight(weight(&s.typography.ui_md_strong))
+        .debug_selector(|| "toolbar-project-label".into())
+        .child(text)
+}
+
 impl Foundation {
     pub(crate) fn run_selector_label(&self) -> String {
         self.run_configs.selected().map_or_else(
@@ -69,10 +79,12 @@ impl Foundation {
             .project_root
             .as_ref()
             .map(|root| {
-                root.file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
+                single_line(
+                    &root
+                        .file_name()
+                        .unwrap_or(root.as_os_str())
+                        .to_string_lossy(),
+                )
             })
             .unwrap_or_default();
         let natural_project_width = (measure(&folder, true)
@@ -137,13 +149,7 @@ impl Foundation {
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::ProjectMenu), cx))
-            .child(
-                div()
-                    .min_w(length(s.space.step_0))
-                    .text_ellipsis()
-                    .font_weight(weight(&s.typography.ui_md_strong))
-                    .child(folder),
-            )
+            .child(project_label(StyledText::new(folder), a))
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
