@@ -155,7 +155,12 @@ impl Foundation {
         Some(Target {
             root: root.clone(),
             session: session.id,
-            epoch: session.run.epoch,
+            // A replacement-only refresh keeps the selected source revision.
+            epoch: if file.fingerprint.is_some() || file.overlay_version.is_some() {
+                0
+            } else {
+                session.run.epoch
+            },
             hit: hit.clone(),
             open: open.map(|doc| (doc.id, doc.version)),
             overlay: file.overlay_version,
@@ -335,7 +340,8 @@ impl Foundation {
                     "find-preview-lines",
                     source.lines.len(),
                     cx.processor(|view, rows: Range<usize>, window, cx| {
-                        let Some((_, _, file, current)) = view.find_preview_selection() else {
+                        let Some((session, key, file, current)) = view.find_preview_selection()
+                        else {
                             return Vec::new();
                         };
                         let Some(Ok(source)) = view.find_window.preview.source.as_ref() else {
@@ -379,6 +385,7 @@ impl Foundation {
                                 source.lines.start + row,
                                 file,
                                 current,
+                                !session.excluded.contains(key),
                                 target,
                                 &style,
                             )
@@ -471,6 +478,7 @@ fn preview_row(
     line: usize,
     file: &FileNode,
     current: &Occurrence,
+    included: bool,
     target: &Target,
     style: &RowStyle<'_>,
 ) -> Stateful<Div> {
@@ -494,11 +502,11 @@ fn preview_row(
         .to_string();
     let part = part.strip_suffix('\n').unwrap_or(&part);
     let end = start + part.len();
-    let (text, tabs) = expand_tabs(part, style.tab_width);
+    let (mut text, tabs) = expand_tabs(part, style.tab_width);
     let first = file
         .occurrences
         .partition_point(|hit| hit.range.end < start);
-    let highlights: Vec<_> = file.occurrences[first..]
+    let mut highlights: Vec<_> = file.occurrences[first..]
         .iter()
         .take_while(|hit| hit.range.start <= end)
         .filter_map(|hit| {
@@ -523,12 +531,55 @@ fn preview_row(
         underline: None,
         strikethrough: None,
     };
+    let mut runs = vec![run.clone()];
+    let change = (included && current.line == line)
+        .then(|| current.replacement_label())
+        .flatten()
+        .and_then(|replacement| {
+            let index = highlights.iter().position(|(_, current)| *current)?;
+            let (old, _) = highlights.remove(index);
+            let addition = format!(" {replacement}");
+            let new = old.end..old.end + addition.len();
+            for (range, _) in &mut highlights {
+                if range.start >= old.end {
+                    range.start += addition.len();
+                    range.end += addition.len();
+                }
+            }
+            text.insert_str(old.end, &addition);
+            let mut removed = run.clone();
+            removed.len = old.len();
+            removed.strikethrough = Some(StrikethroughStyle {
+                thickness: length(s.border.hairline),
+                color: Some(run.color),
+            });
+            runs = vec![
+                TextRun {
+                    len: old.start,
+                    ..run.clone()
+                },
+                removed,
+                TextRun {
+                    len: new.len(),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: text.len() - new.end,
+                    ..run
+                },
+            ];
+            runs.retain(|run| run.len != 0);
+            Some((old, new))
+        });
     let code_size = length(s.typography.code_md.size);
     let height = style.line_height;
     let matched = color(c.editor_find_match);
     let selected = color(c.editor_find_match_current);
     let border = color(c.editor_find_match_current_border);
     let hairline = length(s.border.hairline);
+    let removed = color(c.diff_removed_background);
+    let added = color(c.diff_added_background);
+    let replacement_shown = change.is_some();
     div()
         .id(("find-preview-line", line))
         .debug_selector(move || format!("find-preview-line-{line}"))
@@ -538,6 +589,9 @@ fn preview_row(
         .items_center()
         .gap(length(s.space.step_2))
         .px(length(s.space.step_2))
+        .when(replacement_shown, |el| {
+            el.debug_selector(|| "find-preview-change".into())
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -558,7 +612,20 @@ fn preview_row(
                     let shaped =
                         window
                             .text_system()
-                            .shape_line(text.into(), code_size, &[run], None);
+                            .shape_line(text.into(), code_size, &runs, None);
+                    if let Some((old, new)) = change {
+                        for (range, background) in [(old, removed), (new, added)] {
+                            let left = shaped.x_for_index(range.start);
+                            let right = shaped.x_for_index(range.end);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x + left, bounds.origin.y),
+                                    size((right - left).max(hairline), height),
+                                ),
+                                background,
+                            ));
+                        }
+                    }
                     for (range, current) in highlights {
                         let left = shaped.x_for_index(range.start);
                         let right = shaped.x_for_index(range.end);

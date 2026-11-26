@@ -612,6 +612,19 @@ impl Theme {
                 4.5,
             );
         }
+        for (name, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.deleted", self.color.git_deleted),
+        ] {
+            add(
+                name,
+                ink,
+                "fill.selected-inactive",
+                self.color.fill_selected_inactive,
+                3.,
+            );
+            add(name, ink, "fill.hover", self.color.fill_hover, 3.);
+        }
         pairs
     }
 }

@@ -161,3 +161,15 @@ Each search has a tab. A new search replaces the active unpinned tab or the most
 Use **Rerun** or ⌘R in the Find dock to refresh the active tab. Exclusions follow matching lines when files change. The status reports exclusions that could no longer be matched. Use **Close** or ⌘W to close a search tab. Closing the last tab leaves the Find dock open on **No searches yet**.
 
 Select a match to see ten lines of source on either side of it in the read-only preview. The current match has an outline, and nearby matches in the file are highlighted. The preview includes unsaved text from open files. If the result is out of date, rerun the search. Press Tab from the tree to focus the preview, use the arrow or page keys to scroll, and press Enter to open the match in the editor. Find gives the tree the full width when the preview would be too narrow.
+
+## Replace in Project
+
+Press ⌘⇧R to open Replace in Files. Enter the search query and press Tab to
+enter the replacement. The tree previews each included change as old → new,
+and the source pane shows the selected change in context. An empty replacement
+previews a deletion. Press ⌘⇧F to return to Find in Files.
+
+In Regex mode, [replacement text](#replacement-text) supports numbered and
+named groups and case operators. Use a mask such as `*.ts,!*.spec.ts` to include
+TypeScript files and skip test files. Select a match or file row and press
+Backspace or Delete to toggle its exclusion.

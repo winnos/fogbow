@@ -1031,6 +1031,7 @@ Approve, Fix or pending-user.
 | `find-in-files-telex` | pending-manager | pending-manager | Query displays marked tiếng. |
 | `find-window-pinned-tabs` | pending-manager | pending-manager | Two pinned tabs show locks, the active tab has a read-only header, and an unpinned tab stays visible. |
 | `find-window-preview` | pending-manager | pending-manager | The selected match has an outline, and a nearby match shares the source context. |
+| `replace-in-files-preview` | pending-manager | pending-manager | Included rows show old → new. The excluded row alone is muted and struck through. The source pane shows the selected change in context. |
 
 ### Search bar sheet
 
@@ -1047,3 +1048,4 @@ Approve, Fix or pending-user.
 | Find query, mask, and directory | Compose tiếng using Gõ Nhanh / Telex. Confirm the candidate window sits below the active field. Enter and Tab commit the mark with focus unchanged. Escape cancels the mark and leaves Find open. | pending-user |
 | Find tabs | Pin a search, run a second query, and rerun after editing a matching file. With Find focused, ⌘W closes the search tab and keeps the editor tab open. | pending-user |
 | Find preview | Select a match and move with ⌘⌥↓ or ⌘⌥↑. Use Tab and the page keys to scroll, then Enter to open the source. Narrow the window until the tree fills the dock. | pending-user |
+| Replacement field | Compose tiếng using Gõ Nhanh / Telex. Check the candidate position. Enter and Tab commit in place. Escape cancels the mark and keeps the Find window open. | pending-user |

@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{Context, EntityInputHandler, Window};
 use std::{path::Path, sync::atomic::AtomicBool};
+use tempest_text::SearchOptions;
 
 impl Foundation {
     pub fn arrange_search_scene(
@@ -47,6 +48,7 @@ impl Foundation {
                 SearchScene::Telex => "",
                 SearchScene::PinnedTabs => "session",
                 SearchScene::Preview => "sessionKey",
+                SearchScene::ReplacePreview => "session(Cache|Key)",
             };
             self.begin_text_find(
                 TextQuery {
@@ -56,6 +58,11 @@ impl Foundation {
                     } else {
                         String::new()
                     },
+                    options: SearchOptions {
+                        regex: kind == SearchScene::ReplacePreview,
+                        ..SearchOptions::default()
+                    },
+                    replace: (kind == SearchScene::ReplacePreview).then(|| "project$1".into()),
                     ..TextQuery::default()
                 },
                 window,
@@ -127,6 +134,16 @@ impl Foundation {
             self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
             self.select_find_row(1, cx);
         }
+        if kind == SearchScene::ReplacePreview
+            && let Some(session) = self.find_window.window.active_mut()
+            && matches!(session.run.status, Status::Done(_))
+            && session.selected.is_none()
+        {
+            let excluded = session.tree.row(2).unwrap().key();
+            session.toggle_excluded(&excluded);
+            self.focus_find_window(crate::find_window::Focus::Tree, window, cx);
+            self.select_find_row(1, cx);
+        }
     }
 
     pub fn search_scene_ready(&self, kind: SearchScene) -> bool {
@@ -147,7 +164,7 @@ impl Foundation {
             SearchScene::PinnedTabs => {
                 self.find_window.window.sessions.len() == 3 && session.pinned
             }
-            SearchScene::Preview => self
+            SearchScene::Preview | SearchScene::ReplacePreview => self
                 .find_window
                 .preview
                 .source

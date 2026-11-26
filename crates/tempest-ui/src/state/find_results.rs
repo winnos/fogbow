@@ -79,6 +79,16 @@ pub struct TextQuery {
     pub replace: Option<String>,
 }
 
+impl TextQuery {
+    pub fn changed_only_replacement(&self, previous: &Self) -> bool {
+        self.replace != previous.replace
+            && self.pattern == previous.pattern
+            && self.options == previous.options
+            && self.masks == previous.masks
+            && self.directory == previous.directory
+    }
+}
+
 #[derive(Default)]
 pub struct Header {
     pub query: LineInput,
@@ -248,6 +258,58 @@ impl FindSession {
         });
     }
 
+    /// Keep the existing rows and their indexes when only the preview text changed.
+    pub fn receive_replacement_previews(&mut self, mut files: Vec<(GroupKind, FileNode)>) {
+        files.sort_by(|(a_kind, a), (b_kind, b)| (a_kind, &a.path).cmp(&(b_kind, &b.path)));
+        let current = self
+            .tree
+            .groups
+            .iter()
+            .flat_map(|group| group.files.iter().map(move |file| (group.kind, file)));
+        let same_matches = self.tree.counts().0 == files.len()
+            && current.zip(&files).all(|((kind, old), (new_kind, new))| {
+                kind == *new_kind
+                    && old.path == new.path
+                    && old.revision() == new.revision()
+                    && old.read_only == new.read_only
+                    && old.occurrences.len() == new.occurrences.len()
+                    && old
+                        .occurrences
+                        .iter()
+                        .zip(&new.occurrences)
+                        .all(|(old, new)| old.range == new.range)
+            });
+        if !same_matches {
+            self.receive(files);
+            return;
+        }
+        for (old, (_, new)) in self
+            .tree
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.files)
+            .zip(files)
+        {
+            for (old, new) in old.occurrences.iter_mut().zip(new.occurrences) {
+                old.replacement = new.replacement;
+            }
+        }
+        self.receiving = true;
+    }
+
+    pub fn clear_replacement_previews(&mut self) {
+        for file in self
+            .tree
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.files)
+        {
+            for hit in &mut file.occurrences {
+                hit.replacement = None;
+            }
+        }
+    }
+
     pub fn finish(&mut self, mut summary: Summary) {
         if !self.receiving {
             self.receive(Vec::new());
@@ -373,6 +435,17 @@ pub struct Occurrence {
     pub truncated: bool,
     pub kind: Option<UsageKind>,
     pub anchor: Anchor,
+}
+
+impl Occurrence {
+    pub fn replacement_label(&self) -> Option<String> {
+        let replacement = self.replacement.as_deref()?;
+        Some(if replacement.is_empty() {
+            "(delete)".into()
+        } else {
+            super::label::single_line(replacement)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

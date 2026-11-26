@@ -366,6 +366,7 @@ expanded when recent projects are available.
 | `RerunFind` | Rerun Search | Unbound | Built |
 | `CloseFindTab` | Close Search Tab | Unbound | Built |
 | `PinFindTab` | Pin Search Tab | Unbound | Built |
+| `ReplaceInFiles` | Replace in Files… | `shift-cmd-r` | Built |
 
 <!-- /actions -->
 
@@ -408,6 +409,7 @@ and return focus to the editor.
 ## Search bindings
 
 - ⌘⇧F opens Find in Files with the query focused.
+- ⌘⇧R opens Replace in Files with the query focused. Tab moves to the replacement field.
 - ⌘3 shows or hides the Find tool window, including before the first search.
 - The query, file mask, and directory fields take ⌘A, ⌘C, ⌘V, and ⌘Z while they have dock focus.
 - In the Find results context, ⌘= and ⌘- expand and collapse all results. ⌘⌥↓ and ⌘⌥↑ select the next and previous match. Outside Find, these shortcuts keep their editor behavior.

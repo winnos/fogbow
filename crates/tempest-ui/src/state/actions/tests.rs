@@ -779,7 +779,10 @@ fn enabled_rule_table() {
                 has_project: true,
                 ..ready()
             },
-            live.iter().copied().chain([FindInFiles]).collect(),
+            live.iter()
+                .copied()
+                .chain([FindInFiles, ReplaceInFiles])
+                .collect(),
         ),
         (
             ActionContext {
@@ -866,6 +869,7 @@ fn enabled_rule_table() {
             RerunFind,
             CloseFindTab,
             PinFindTab,
+            ReplaceInFiles,
         ]))
         .copied()
         .collect()
@@ -1124,6 +1128,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RerunFind,
         CloseFindTab,
         PinFindTab,
+        ReplaceInFiles,
     ]
     .into_iter()
     .collect();

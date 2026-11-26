@@ -123,7 +123,13 @@ pub const MENUS: &[Menu] = &[
             S,
             Submenu {
                 title: Heading::Action(Find),
-                rows: &[A(Find), A(FindNext), A(Replace), A(FindInFiles)],
+                rows: &[
+                    A(Find),
+                    A(FindNext),
+                    A(Replace),
+                    A(FindInFiles),
+                    A(ReplaceInFiles),
+                ],
             },
             A(ToggleComment),
             S,
@@ -291,6 +297,7 @@ mod tests {
                 FindNext,
                 Replace,
                 FindInFiles,
+                ReplaceInFiles,
                 ToggleComment,
                 Project,
                 Structure,

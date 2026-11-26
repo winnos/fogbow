@@ -158,6 +158,7 @@ struct Live {
     cancel: Arc<AtomicBool>,
     inbox: Arc<Mutex<Inbox>>,
     overlay_versions: OverlayVersions,
+    replace_only: bool,
     _drain: Task<()>,
 }
 
@@ -184,6 +185,13 @@ pub(crate) fn register(
         element = element.on_action(cx.listener(|this, _: &actions::FindInFiles, window, cx| {
             this.open_find_in_files(window, cx);
         }));
+    }
+    if ActionId::ReplaceInFiles.spec().enabled(context, true) {
+        element = element.on_action(cx.listener(
+            |this, _: &actions::ReplaceInFiles, window, cx| {
+                this.open_text_find(true, window, cx);
+            },
+        ));
     }
     macro_rules! result_action {
         ($action:ident, $view:ident, $window:ident, $cx:ident, $body:expr) => {
@@ -310,18 +318,20 @@ impl Foundation {
     }
 
     pub(crate) fn open_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_text_find(false, window, cx);
+    }
+
+    fn open_text_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.canonical_file_operation_root.is_none() {
             return;
         }
         self.flush_pending_syntax(cx);
         self.commit_composition();
-        let mut query =
-            self.find_window
-                .text_query()
-                .map_or_else(TextQuery::default, |(_, mut query)| {
-                    query.replace = None;
-                    query
-                });
+        let mut query = self
+            .find_window
+            .text_query()
+            .map_or_else(TextQuery::default, |(_, query)| query);
+        query.replace = replace.then(|| query.replace.take().unwrap_or_default());
         if let Some(seed) = self.documents.active().and_then(|doc| {
             let buffer = doc.buffer.as_ref()?;
             let selection = doc.selections.selections[0];
@@ -539,6 +549,8 @@ impl Foundation {
         host.live.remove(&id);
         host.wanted.insert(id, query.clone());
         let session = host.window.active_mut().unwrap();
+        let replace_only = matches!(&session.source, Source::Text(previous)
+            if query.changed_only_replacement(previous));
         session.source = Source::Text(query.clone());
         let epoch = session.restart();
         let masks =
@@ -587,6 +599,7 @@ impl Foundation {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         self.attach_find_drain(id, epoch, inbox.clone(), cancel.clone(), versions, cx);
+        self.find_window.live.get_mut(&id).unwrap().replace_only = replace_only;
         cx.background_executor()
             .spawn(async move {
                 let finished = search_project_with_overlay(
@@ -638,6 +651,7 @@ impl Foundation {
                 cancel,
                 inbox,
                 overlay_versions,
+                replace_only: false,
                 _drain: drain,
             },
         );
@@ -668,20 +682,29 @@ impl Foundation {
             host.live.remove(&id);
             return true;
         };
-        let Inbox { files, finished } = std::mem::take(&mut *live.inbox.lock().unwrap());
+        let Inbox { files, finished } = {
+            let mut inbox = live.inbox.lock().unwrap();
+            if live.replace_only && inbox.finished.is_none() {
+                return false;
+            }
+            std::mem::take(&mut *inbox)
+        };
         if files.is_empty() && finished.is_none() {
             return false;
         }
-        if !files.is_empty() {
-            session.receive(
-                files
-                    .into_iter()
-                    .map(|file| {
-                        let version = live.overlay_versions.get(&file.path).copied();
-                        (GroupKind::All, result_file(file, version))
-                    })
-                    .collect(),
-            );
+        if !files.is_empty() || (live.replace_only && matches!(finished, Some(Ok(_)))) {
+            let files = files
+                .into_iter()
+                .map(|file| {
+                    let version = live.overlay_versions.get(&file.path).copied();
+                    (GroupKind::All, result_file(file, version))
+                })
+                .collect();
+            if live.replace_only {
+                session.receive_replacement_previews(files);
+            } else {
+                session.receive(files);
+            }
         }
         let done = finished.is_some();
         if let Some(result) = finished {
@@ -696,6 +719,7 @@ impl Foundation {
                         + summary.skipped_unreadable,
                 }),
                 Err(error) => {
+                    session.clear_replacement_previews();
                     session.header.error = Some(error.clone());
                     session.run.status = Status::Failed(error);
                 }
@@ -1087,12 +1111,17 @@ pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>)
         occurrences: file
             .matches
             .into_iter()
-            .map(|item| {
+            .map(|mut item| {
                 if line == Some(item.line) {
                     ordinal += 1;
                 } else {
                     line = Some(item.line);
                     ordinal = 0;
+                }
+                if item.replacement_truncated
+                    && let Some(replacement) = &mut item.replacement
+                {
+                    replacement.push('…');
                 }
                 Occurrence {
                     range: item.range,
@@ -1102,7 +1131,7 @@ pub(crate) fn result_file(file: FileMatches, version: Option<(DocumentId, u64)>)
                     preview_match: item.preview_match,
                     matched: Arc::from(item.matched),
                     replacement: item.replacement.map(Arc::from),
-                    truncated: item.truncated || item.replacement_truncated,
+                    truncated: item.truncated,
                     kind: None,
                     anchor: Anchor {
                         line_hash: item.line_hash,
@@ -1128,6 +1157,11 @@ impl Foundation {
         let c = &a.theme.color;
         let show_status = panel_height
             >= s.metric.find_row_height
+                + if session.header.replace_shown {
+                    s.metric.find_row_height
+                } else {
+                    0.
+                }
                 + s.metric.find_window_session_height
                 + 2. * s.metric.tree_row_height;
         let mut panel = div()
@@ -1141,6 +1175,9 @@ impl Foundation {
         panel = panel.child(self.find_session_row(session, show_status, a, cx));
         if let Source::Text(query) = &session.source {
             panel = panel.child(self.find_window_header(session, query, a, cx));
+        }
+        if session.header.replace_shown {
+            panel = panel.child(self.find_replace_row(session, a, cx));
         }
         let count = session.tree.len();
         let mut list = div()
@@ -1601,6 +1638,44 @@ impl Foundation {
             )
     }
 
+    fn find_replace_row(
+        &self,
+        session: &FindSession,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        div()
+            .id("find-replace-row")
+            .debug_selector(|| "find-replace-row".into())
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .h(length(s.metric.find_row_height))
+            .px(length(s.space.step_2))
+            .gap(length(s.space.step_1))
+            .border_b(length(s.border.hairline))
+            .border_color(color(a.theme.color.border_subtle))
+            .child(
+                self.find_header_field(Focus::Replace, "Replace with", session, a, cx)
+                    .flex_1(),
+            )
+            .child(crate::commit_panel::button(
+                "find-replace",
+                "Replace",
+                false,
+                false,
+                a,
+            ))
+            .child(crate::commit_panel::button(
+                "find-replace-all",
+                "Replace All",
+                false,
+                false,
+                a,
+            ))
+    }
+
     fn find_result_row(
         &self,
         index: usize,
@@ -1702,15 +1777,36 @@ impl Foundation {
                     div()
                         .min_w(length(s.space.step_0))
                         .overflow_hidden()
-                        .child(result_label(
-                            &occurrence.preview,
-                            Some(occurrence.preview_match.clone()),
-                            excluded,
-                            a,
-                        )),
+                        .child(find_occurrence_label(occurrence, excluded, a)),
                 ),
         })
     }
+}
+
+fn find_occurrence_label(occurrence: &Occurrence, excluded: bool, a: &ThemeAdapter) -> StyledText {
+    if !excluded && let Some(replacement) = occurrence.replacement_label() {
+        let old = crate::state::label::single_line(&occurrence.matched);
+        let ellipsis = if occurrence.truncated { "…" } else { "" };
+        let prefix = format!("{old}{ellipsis} → ");
+        let c = &a.theme.color;
+        let ink = |value| HighlightStyle {
+            color: Some(color(value)),
+            ..Default::default()
+        };
+        return StyledText::new(format!("{prefix}{replacement}")).with_highlights([
+            (0..old.len() + ellipsis.len(), ink(c.git_deleted)),
+            (
+                prefix.len()..prefix.len() + replacement.len(),
+                ink(c.git_added),
+            ),
+        ]);
+    }
+    result_label(
+        &occurrence.preview,
+        Some(occurrence.preview_match.clone()),
+        excluded,
+        a,
+    )
 }
 
 fn result_label(

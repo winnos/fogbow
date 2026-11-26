@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "find_replace_tests.rs"]
+mod find_replace;
+
 #[gpui::test]
 fn the_tree_keeps_two_rows_at_the_minimum_dock_height(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.txt", "needle\nneedle\nneedle\n")]);
