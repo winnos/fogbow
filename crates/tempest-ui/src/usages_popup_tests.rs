@@ -247,6 +247,27 @@ fn cmd_alt_f7_opens_the_popup_at_the_caret_with_file_and_line(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn unsupported_reference_uris_do_not_consume_the_usage_limit(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, SOURCE);
+    let supported = location(&work.origin(), 1, 0);
+    let mut locations = (0..=crate::state::lsp::USAGE_LIMIT)
+        .map(|line| {
+            json!({"uri":"untitled:usage.ts", "range":{
+                "start":{"line":line,"character":0}, "end":{"line":line,"character":5}
+            }})
+        })
+        .collect::<Vec<_>>();
+    locations.push(supported);
+    work.keys(OPEN);
+    work.answer(json!(locations));
+    work.popup(|popup| {
+        assert!(matches!(popup.rows.as_slice(), [PopupRow::Usage { .. }]));
+        assert_eq!(popup.model.files[0].usages[0].line, 1);
+        assert!(!popup.model.capped);
+    });
+}
+
+#[gpui::test]
 fn arrows_and_page_keys_move_the_selection_and_enter_jumps(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, SOURCE);
     let other = work.write("b.ts", &"count;\n".repeat(30));

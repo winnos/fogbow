@@ -3,18 +3,25 @@ use crate::{
     definition::{self, Location},
     lifecycle::Connection,
     rpc::Error,
-    sync::Position,
+    sync::{Position, Range, uri_to_key},
 };
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use tempest_project::DocumentKey;
 
 pub const REFERENCE_LIMIT: usize = 20_000;
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Reference {
+    pub key: DocumentKey,
+    pub range: Range,
+}
 
 pub async fn request(
     connection: Connection,
     uri: String,
     position: Position,
-) -> Result<Vec<Location>, Error> {
+) -> Result<Vec<Reference>, Error> {
     if !connection.capabilities.references {
         return Err(Error::Unsupported);
     }
@@ -34,13 +41,22 @@ pub async fn request(
     Ok(bounded_unique(locations.iter()))
 }
 
-fn bounded_unique<'a>(locations: impl Iterator<Item = &'a Location>) -> Vec<Location> {
+fn bounded_unique<'a>(locations: impl Iterator<Item = &'a Location>) -> Vec<Reference> {
+    let mut keys = HashMap::new();
     let mut seen = HashSet::new();
     locations
-        .filter(|location| seen.insert(*location))
+        .filter_map(|location| {
+            let key = keys
+                .entry(location.uri.as_str())
+                .or_insert_with(|| uri_to_key(&location.uri).ok())
+                .as_ref()?;
+            seen.insert(location).then(|| Reference {
+                key: key.clone(),
+                range: location.range,
+            })
+        })
         // Keep one extra distinct location so the caller can flag truncation.
         .take(REFERENCE_LIMIT + 1)
-        .cloned()
         .collect()
 }
 
@@ -60,7 +76,7 @@ mod tests {
         Arc::make_mut(&mut connection.capabilities).references = true;
     }
 
-    async fn answer(response: Value) -> Result<Vec<Location>, Error> {
+    async fn answer(response: Value) -> Result<Vec<Reference>, Error> {
         let (mut connection, mut peer) = connection(Encoding::Utf16, true);
         enable_references(&mut connection);
         let task = tokio::spawn(request(connection, URI.into(), position()));
@@ -90,15 +106,15 @@ mod tests {
     #[test]
     fn a_location_array_keeps_full_ranges_in_server_order() {
         run(async {
+            let temp = tempfile::tempdir().unwrap();
+            let z = file_uri(&temp, "z.ts");
+            let a = file_uri(&temp, "a.ts");
             let response = json!([
-                {"uri":"file:///z.ts","range":{"start":{"line":1,"character":6},"end":{"line":3,"character":2}}},
-                {"uri":"file:///a.ts","range":range(2)}
+                {"uri":z,"range":{"start":{"line":1,"character":6},"end":{"line":3,"character":2}}},
+                {"uri":a,"range":range(2)}
             ]);
             let actual = answer(response.clone()).await.unwrap();
-            assert_eq!(
-                actual,
-                serde_json::from_value::<Vec<Location>>(response).unwrap()
-            );
+            assert_eq!(actual, expected(response));
         });
     }
 
@@ -114,23 +130,25 @@ mod tests {
     #[test]
     fn duplicate_locations_are_removed_in_server_order() {
         run(async {
-            let a = json!({"uri":"file:///a.ts","range":range(2)});
-            let b = json!({"uri":"file:///b.ts","range":range(2)});
-            let c = json!({"uri":"file:///a.ts","range":range(3)});
+            let temp = tempfile::tempdir().unwrap();
+            let a_uri = file_uri(&temp, "a.ts");
+            let b_uri = file_uri(&temp, "b.ts");
+            let a = json!({"uri":a_uri,"range":range(2)});
+            let b = json!({"uri":b_uri,"range":range(2)});
+            let c = json!({"uri":a_uri,"range":range(3)});
             let actual = answer(json!([b, a, b, c, a])).await.unwrap();
-            assert_eq!(
-                actual,
-                serde_json::from_value::<Vec<Location>>(json!([b, a, c])).unwrap()
-            );
+            assert_eq!(actual, expected(json!([b, a, c])));
         });
     }
 
     #[test]
     fn a_large_duplicate_answer_keeps_only_the_bounded_prefix_of_unique_locations() {
         run(async {
+            let temp = tempfile::tempdir().unwrap();
+            let uri = file_uri(&temp, "a.ts");
             let response = (0..25_000)
                 .flat_map(|line| {
-                    let location = json!({"uri":"file:///a.ts","range":range(line)});
+                    let location = json!({"uri":uri,"range":range(line)});
                     [location.clone(), location]
                 })
                 .collect::<Vec<_>>();
@@ -145,9 +163,11 @@ mod tests {
 
     #[test]
     fn deduplication_stops_examining_locations_once_the_limit_is_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let uri = file_uri(&temp, "a.ts");
         let locations = (0..25_000)
             .map(|column| Location {
-                uri: URI.into(),
+                uri: uri.clone(),
                 range: serde_json::from_value(range(column)).unwrap(),
             })
             .collect::<Vec<_>>();
@@ -156,6 +176,23 @@ mod tests {
         let actual = bounded_unique(candidates.inspect(|_| visited += 1));
         assert_eq!(actual.len(), REFERENCE_LIMIT + 1);
         assert_eq!(visited, 2 * REFERENCE_LIMIT + 1);
+    }
+
+    fn file_uri(temp: &tempfile::TempDir, name: &str) -> String {
+        let path = temp.path().join(name);
+        std::fs::File::create(&path).unwrap();
+        crate::sync::path_to_uri(path).unwrap()
+    }
+
+    fn expected(response: Value) -> Vec<Reference> {
+        serde_json::from_value::<Vec<Location>>(response)
+            .unwrap()
+            .into_iter()
+            .map(|location| Reference {
+                key: uri_to_key(&location.uri).unwrap(),
+                range: location.range,
+            })
+            .collect()
     }
 
     #[test]

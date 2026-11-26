@@ -1088,20 +1088,14 @@ async fn request_at_version(
                 tempest_lsp::references::request(connection, uri, position(byte)).await?;
             let answered = std::time::Instant::now();
             let capped = locations.len() > USAGE_LIMIT;
-            let mut keys = HashMap::new();
             let targets = locations
                 .into_iter()
-                .filter_map(|target| {
-                    let key = keys
-                        .entry(target.uri)
-                        .or_insert_with_key(|uri| uri_to_key(uri).ok());
-                    Some(UsageTarget {
-                        key: key.as_ref()?.clone(),
-                        range: target.range,
-                        encoding,
-                    })
-                })
                 .take(USAGE_LIMIT)
+                .map(|target| UsageTarget {
+                    key: target.key,
+                    range: target.range,
+                    encoding,
+                })
                 .collect();
             Answer::References {
                 targets,
