@@ -118,6 +118,10 @@ impl VariableRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchKind {
     Program(PathBuf),
+    Runtime {
+        executable: &'static str,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

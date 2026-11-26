@@ -224,3 +224,10 @@ source file to see its value. Hover follows plain member access such as
 `config.server.port` and uses the adapter's Hover context. If evaluation fails,
 Tempest shows any available language documentation or diagnostic. Resuming
 closes the value card.
+
+### Debugging npm scripts
+
+Select a Script configuration and click Debug or press ⇧F9. A breakpoint in
+a child Node process can verify and pause independently of the package manager
+process. Save changes before starting the debugger. Unsaved buffer lines can
+differ from the source lines the debugger receives from the runtime.

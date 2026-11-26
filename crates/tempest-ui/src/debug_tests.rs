@@ -89,7 +89,7 @@ fn the_launch_carries_enabled_breakpoints_only(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_script_configuration_shows_debug_disabled_with_a_reason(cx: &mut TestAppContext) {
+fn a_script_configuration_launches_the_package_manager_runtime(cx: &mut TestAppContext) {
     let fixture = node_fixture(cx, true);
     let view = fixture.view(cx);
     view.update(cx, |view, cx| {
@@ -102,14 +102,39 @@ fn a_script_configuration_shows_debug_disabled_with_a_reason(cx: &mut TestAppCon
     });
     launch(&fixture, cx);
     view.read_with(cx, |view, _| {
-        assert!(
-            !ActionId::DebugSelected
-                .spec()
-                .enabled(&view.action_context(), true)
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one launch, got {:?}", view.debug_commands());
+        };
+        assert_eq!(request.cwd, fixture.project);
+        assert_eq!(
+            request.target,
+            LaunchKind::Runtime {
+                executable: "npm",
+                args: vec!["run".into(), "build".into()],
+            }
         );
+        assert!(request.args.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_command_that_is_not_node_keeps_debug_disabled_with_a_reason(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.run_configs.saved[0].target = Target::Command {
+            cwd: fixture.project.clone(),
+            line: "echo hello".into(),
+        };
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    launch(&fixture, cx);
+    view.read_with(cx, |view, _| {
+        assert!(!view.can_debug_selected());
         assert_eq!(
             view.tooltips.content_for("toolbar-debug").unwrap().lines(),
-            ["Debugging npm scripts is not available yet"]
+            ["Debug requires a command of the form node <program> [args]"]
         );
         assert!(view.debug_commands().is_empty());
     });
@@ -1161,5 +1186,50 @@ fn toggling_a_breakpoint_while_live_resends_that_file_once(cx: &mut TestAppConte
     view.read_with(&visual, |view, _| {
         assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines }) if *sent == path && lines.is_empty()));
         assert_eq!(view.debug_commands().len(), 4);
+    });
+}
+
+#[gpui::test]
+fn a_stop_in_a_child_session_highlights_its_line(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    launch(&fixture, cx);
+    let path = fixture.project.join("app.js");
+    let view = fixture.view(cx);
+    let child = SessionId(2);
+    view.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.debug_inject(
+            SessionEvent::ChildStarted {
+                session: child,
+                parent: SessionId::ROOT,
+                name: "npm script".into(),
+            },
+            cx,
+        );
+        view.debug_inject(
+            SessionEvent::Stopped {
+                session: child,
+                thread_id: Some(7),
+                reason: "breakpoint".into(),
+                description: None,
+                hit_breakpoint_ids: vec![1],
+                all_threads_stopped: true,
+            },
+            cx,
+        );
+        assert_eq!(
+            view.debug
+                .controller
+                .selected_session()
+                .map(|entry| entry.id),
+            Some(child)
+        );
+        frames_at(view, &path, 2, cx);
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(band(&mut visual).is_some());
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.paused_row(view.documents.active().unwrap()), Some(1));
     });
 }

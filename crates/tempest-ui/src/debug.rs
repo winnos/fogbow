@@ -18,11 +18,11 @@ use tempest_dap::{
     protocol::SourceBreakpoint,
 };
 use tempest_project::TrustStore;
-use tempest_run::Target;
+use tempest_run::{Target, command_line, detect_package_manager};
 
 use crate::{
     foundation::Foundation,
-    run::{NodeCommand, node_command},
+    run::node_command,
     state::{
         actions::ActionId,
         debug::{
@@ -36,7 +36,6 @@ use crate::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const SCRIPT_UNAVAILABLE: &str = "Debugging npm scripts is not available yet";
 const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <program> [args]";
 
 type Exit = Shared<BoxFuture<'static, ()>>;
@@ -147,8 +146,9 @@ impl Foundation {
         if !self.can_start_run() || self.run_selector_scene {
             return Some("Debug is unavailable while the project is closing");
         }
-        debug_program(&entry.target)
-            .err()
+        self.project_root
+            .as_deref()
+            .and_then(|root| debug_configuration(&entry.target, root).err())
             .or_else(|| self.run_config_error.map(|error| error.message()))
     }
 
@@ -157,15 +157,15 @@ impl Foundation {
             .project_root
             .as_ref()
             .ok_or("Open a project to debug")?;
-        let (command, cwd) = debug_program(target)?;
+        let (target, args, cwd) = debug_configuration(target, root)?;
         Ok(LaunchRequest {
             name: self
                 .run_configs
                 .selected()
                 .map_or_else(String::new, |entry| entry.name.clone()),
             root: root.clone(),
-            target: LaunchKind::Program(cwd.join(command.program)),
-            args: command.args,
+            target,
+            args,
             cwd: cwd.to_owned(),
             breakpoints: self.breakpoint_sources(),
         })
@@ -543,10 +543,36 @@ impl Host {
     }
 }
 
-fn debug_program(target: &Target) -> Result<(NodeCommand, &Path), &'static str> {
+fn debug_configuration<'a>(
+    target: &'a Target,
+    root: &Path,
+) -> Result<(LaunchKind, Vec<String>, &'a Path), &'static str> {
     match target {
-        Target::Script { .. } => Err(SCRIPT_UNAVAILABLE),
-        Target::Command { line, cwd } => Ok((node_command(line).ok_or(UNSUPPORTED_COMMAND)?, cwd)),
+        Target::Script {
+            package_dir,
+            script,
+        } => {
+            let manager = detect_package_manager(package_dir, root);
+            let (executable, args) = command_line(manager, script).ok_or("Invalid script name")?;
+            let args = args
+                .iter()
+                .map(|arg| arg.to_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Debug script arguments must be valid UTF-8")?;
+            Ok((
+                LaunchKind::Runtime { executable, args },
+                Vec::new(),
+                package_dir,
+            ))
+        }
+        Target::Command { line, cwd } => {
+            let command = node_command(line).ok_or(UNSUPPORTED_COMMAND)?;
+            Ok((
+                LaunchKind::Program(cwd.join(command.program)),
+                command.args,
+                cwd,
+            ))
+        }
     }
 }
 
@@ -559,12 +585,15 @@ fn launch_session(
     let adapter =
         locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string())?;
     let trust = TrustStore::load(trust_dir);
-    let LaunchKind::Program(program) = request.target;
+    let target = match &request.target {
+        LaunchKind::Program(program) => LaunchTarget::Program(program),
+        LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
+    };
     Session::launch(
         &adapter,
         LaunchConfig {
             project_root: &request.root,
-            target: LaunchTarget::Program(&program),
+            target,
             args: &request.args,
             cwd: &request.cwd,
             stop_on_entry: false,
