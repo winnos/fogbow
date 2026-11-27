@@ -24,6 +24,7 @@ pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
 }
 impl Foundation {
     pub(crate) fn sync_language_server(&mut self, cx: &mut Context<Self>) {
+        self.validate_symbol_rename(cx);
         if self.lsp_shutdown_started {
             return;
         }
@@ -94,6 +95,8 @@ impl Foundation {
                     version: doc.version,
                 });
                 doc.lsp_edits = Some(Vec::new());
+            } else if self.rename.holds(doc.id) {
+                // The rename request reads the acknowledged base until the linked edits are reverted.
             } else if let Some(pending) = &mut doc.lsp_edits
                 && !pending.is_empty()
             {
@@ -154,6 +157,7 @@ impl Foundation {
                 self.close_completion();
                 self.stop_usages();
                 self.stop_symbols(cx);
+                self.validate_symbol_rename(cx);
             }
             Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
             Event::Progress(progress) if !progress.done => {

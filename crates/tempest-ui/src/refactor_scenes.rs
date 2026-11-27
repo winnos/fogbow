@@ -24,6 +24,14 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let dialog = match scene {
+            RefactorScene::RenameInPlace
+            | RefactorScene::RenameInPlaceTelex
+            | RefactorScene::RenameDialog
+            | RefactorScene::RenameDialogTelex
+            | RefactorScene::RenameUnavailable => {
+                self.arrange_symbol_rename_scene(scene, window, cx);
+                return;
+            }
             RefactorScene::Conflicts => Dialog::refactor_conflicts(
                 "src/services/cache.ts: Rename collides with the existing Cache type.\n\
                  src/session/store.ts: A change annotation requires confirmation."
@@ -57,6 +65,11 @@ impl Foundation {
 
     pub fn refactor_scene_ready(&self, scene: RefactorScene) -> bool {
         let choice = match scene {
+            RefactorScene::RenameInPlace
+            | RefactorScene::RenameInPlaceTelex
+            | RefactorScene::RenameDialog
+            | RefactorScene::RenameDialogTelex
+            | RefactorScene::RenameUnavailable => return self.symbol_rename_scene_ready(scene),
             RefactorScene::Conflicts => Choice::RefactorAnyway,
             RefactorScene::UndoConflict => Choice::ReplayRefactorOthers,
             RefactorScene::Preview

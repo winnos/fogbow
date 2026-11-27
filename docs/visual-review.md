@@ -1165,3 +1165,17 @@ With Gõ Nhanh enabled, type tiếng and check the candidate window against the 
 Hover over the lightbulb to see the Show Context Actions shortcut. Click it to open the popup at the lightbulb. Type steadily and confirm the bulb appears after a pause without flickering. With Gõ Nhanh active, keep tiếng marked and confirm the bulb stays hidden. Scroll the anchor out of view, then back into view.
 
 Use `TEMPEST_LSP_LOG` with a disposable TypeScript file to count `textDocument/codeAction` requests with `triggerKind: 2` during one minute of steady typing. Compare completion latency with the existing performance rows. Investigate a rate above 60 per minute or a completion latency regression.
+
+### Symbol rename
+
+Review these scenes in Squall Dark and Squall Light.
+
+| Scene | Check |
+|---|---|
+| `rename-in-place` | The original identifier is selected and its same-file occurrence has the active placeholder border. |
+| `rename-in-place-telex` | The marked `tiếng` is underlined at the primary selection and the other occurrences keep their active border. |
+| `rename-dialog` | The name field is prefilled and Rename, Preview and Cancel fit in the panel. |
+| `rename-dialog-telex` | The composition underline and caret stay in the name field. |
+| `rename-unavailable` | The explanation is legible and anchored beside the original caret. |
+
+With Gõ Nhanh in Telex mode, start separate compositions for Enter, Escape and Tab in the editor and in the dialog. Enter commits the marked text and keeps rename active. Escape clears the mark and keeps rename active. Tab preserves the mark and focus.

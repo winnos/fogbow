@@ -12,4 +12,9 @@ pub enum RefactorScene {
     IntentionBulb,
     IntentionBulbError,
     IntentionBulbClamped,
+    RenameInPlace,
+    RenameInPlaceTelex,
+    RenameDialog,
+    RenameDialogTelex,
+    RenameUnavailable,
 }

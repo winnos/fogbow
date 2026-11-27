@@ -229,3 +229,4 @@ mod intentions;
 mod intentions_tests;
 
 mod intention_bulb;
+mod rename;

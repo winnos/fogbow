@@ -394,6 +394,7 @@ expanded when recent projects are available.
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
 | `RefactorPreview` | Refactor Preview | `Unbound` | Built |
 | `ShowContextActions` | Show Context Actions | `alt-enter` | Built |
+| `RenameSymbol` | Rename Symbol… | `shift-f6` | Built |
 
 <!-- /actions -->
 

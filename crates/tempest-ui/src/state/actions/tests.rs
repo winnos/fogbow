@@ -955,6 +955,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([ShowContextActions]).collect(),
         ),
+        (
+            ActionContext {
+                can_rename_symbol: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RenameSymbol]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1032,6 +1039,7 @@ fn enabled_rule_table() {
             GoToTestOrSubject,
             RefactorPreview,
             ShowContextActions,
+            RenameSymbol,
         ]))
         .copied()
         .collect()
@@ -1318,6 +1326,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         GoToTestOrSubject,
         RefactorPreview,
         ShowContextActions,
+        RenameSymbol,
     ]
     .into_iter()
     .collect();

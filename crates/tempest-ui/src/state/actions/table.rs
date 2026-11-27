@@ -204,6 +204,7 @@ macro_rules! action_table {
             GoToTestOrSubject, "GoToTestOrSubject", "Go to Test or Subject", None, key("t", SHIFT | CMD), 5, Some(test_or_subject), true;
             RefactorPreview, "RefactorPreview", "Refactor Preview", None, None, 3, Some(refactor_preview_open), true;
             ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(code_action), true;
+            RenameSymbol, "RenameSymbol", "Rename Symbol…", None, key("f6", SHIFT), 3, Some(rename_symbol), true;
         }
     };
 }

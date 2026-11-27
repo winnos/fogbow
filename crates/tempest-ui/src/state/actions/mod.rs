@@ -156,6 +156,9 @@ pub struct ActionContext {
     pub workspace_can_redo: bool,
     pub refactor_preview_open: bool,
     pub can_code_action: bool,
+    pub can_rename_symbol: bool,
+    pub symbol_rename_active: bool,
+    pub rename_dialog_text: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -179,6 +182,18 @@ impl ActionSpec {
     }
 
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
+        // Leave these chords to the linked rename's mark-first key handler.
+        if context.symbol_rename_active
+            && matches!(
+                self.id,
+                ActionId::InsertNewline
+                    | ActionId::Indent
+                    | ActionId::Outdent
+                    | ActionId::CollapseSelections
+            )
+        {
+            return false;
+        }
         let line_edit = matches!(
             self.id,
             ActionId::Undo
@@ -189,7 +204,8 @@ impl ActionSpec {
                 | ActionId::SelectAll
         );
         (!context.dialog_open
-            || (context.run_dialog_text || context.clone_dialog_text) && line_edit)
+            || (context.run_dialog_text || context.clone_dialog_text || context.rename_dialog_text)
+                && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
                 || (!context.tab_switcher_open && line_edit)
@@ -538,4 +554,8 @@ fn refactor_preview_open(c: &ActionContext) -> bool {
 
 fn code_action(c: &ActionContext) -> bool {
     text_plain(c) && c.server_ready && c.can_code_action
+}
+
+fn rename_symbol(c: &ActionContext) -> bool {
+    text_plain(c) && c.document_writable && c.can_rename_symbol
 }

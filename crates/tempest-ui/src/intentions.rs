@@ -225,6 +225,7 @@ impl Foundation {
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
         );
         popup.at_bulb = at_bulb;
+        popup.list.rename = self.rename_target().is_some();
         if let Some(actions) = self.cached_intentions(&target)
             && actions.iter().any(Action::is_supported)
         {
@@ -342,6 +343,9 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
+        if entry.choices.is_empty() {
+            return;
+        }
         if entry.choices.len() > 1 {
             popup.preview = PreviewState::Scope;
             return;
@@ -461,6 +465,12 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
+        if entry.choices.is_empty() {
+            let byte = popup.anchor;
+            self.close_intentions(cx);
+            self.begin_symbol_rename(byte, None, cx);
+            return;
+        }
         match &popup.preview {
             PreviewState::Loading => popup.accept_after_preview = true,
             PreviewState::Scope => {

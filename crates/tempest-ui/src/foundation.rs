@@ -221,6 +221,7 @@ pub struct Foundation {
     pub(crate) refactor: crate::refactor::RefactorState,
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
     pub(crate) intention_bulb: crate::intention_bulb::IntentionBulb,
+    pub(crate) rename: crate::rename::Rename,
 }
 
 impl Foundation {
@@ -228,12 +229,14 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
+            this.cancel_symbol_rename(cx);
             this.deactivate_dock_panel(window, cx);
             this.commit_run_dialog_mark(window, cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
             }
@@ -400,6 +403,7 @@ impl Foundation {
             refactor: Default::default(),
             intentions: None,
             intention_bulb: Default::default(),
+            rename: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -415,7 +419,10 @@ impl Foundation {
             {
                 return false;
             }
-            let _ = weak.update(cx, |this, cx| this.quit_when_refactor_idle(cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.cancel_symbol_rename(cx);
+                this.quit_when_refactor_idle(cx)
+            });
             false
         });
         shell.show_shell(cx);
@@ -694,6 +701,9 @@ impl Foundation {
     ) {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
+        if region != FocusRegion::Editor {
+            self.cancel_symbol_rename(cx);
+        }
         self.blur_tests_search();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
@@ -723,6 +733,7 @@ impl Foundation {
         self.cancel_tree_edit(cx);
         self.refactor.cancel_pending_preview();
         self.close_intentions(cx);
+        self.cancel_symbol_rename(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
@@ -1231,6 +1242,9 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.rename.dialog_open() {
+            return self.rename.text();
+        }
         if self.evaluate_focused() {
             return Some(&self.debug.evaluate_panel.input);
         }
@@ -1255,6 +1269,9 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.rename.dialog_open() {
+            return self.rename.text_mut();
+        }
         if self.evaluate_focused() {
             return Some(&mut self.debug.evaluate_panel.input);
         }
@@ -1354,6 +1371,7 @@ impl Foundation {
     }
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
+            && !self.rename.dialog_open()
             && self.intentions.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
@@ -1595,6 +1613,7 @@ impl Foundation {
                 || self.run_dialog.is_some()
                 || self.clone_dialog.is_some()
                 || self.save_batch.is_some()
+                || self.rename.dialog_open()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
                 && self.dialog.is_none()
@@ -1708,6 +1727,23 @@ impl Foundation {
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         self.refactor_action_context(&mut context);
+        context.can_rename_symbol = self.rename_target().is_some();
+        context.rename_dialog_text = self.rename.text().is_some();
+        context.symbol_rename_active = self
+            .documents
+            .active
+            .is_some_and(|id| self.rename.holds(id));
+        if context.symbol_rename_active {
+            context.can_complete = false;
+            context.can_signature = false;
+            context.can_code_action = false;
+            if !self.rename.dialog_open() {
+                context.can_undo = false;
+                context.can_redo = false;
+                context.workspace_can_undo = false;
+                context.workspace_can_redo = false;
+            }
+        }
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1789,7 +1825,14 @@ impl Render for Foundation {
         self.restart_for_pending_tsdk(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
-        self.sync_language_features(window, cx);
+        self.sync_symbol_rename(cx);
+        if !self
+            .documents
+            .active
+            .is_some_and(|id| self.rename.holds(id))
+        {
+            self.sync_language_features(window, cx);
+        }
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }
@@ -1912,6 +1955,7 @@ impl Render for Foundation {
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| crate::intentions::register(el, &context, cx))
+            .map(|el| crate::rename::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -2011,9 +2055,10 @@ impl Render for Foundation {
                 },
             )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &actions::Quit, _, cx| this.quit_when_refactor_idle(cx)),
-                )
+                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
+                    this.cancel_symbol_rename(cx);
+                    this.quit_when_refactor_idle(cx)
+                }))
             })
             .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
@@ -2032,11 +2077,13 @@ impl Render for Foundation {
             })
             .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.quit_when_refactor_idle(cx)
                 }))
             })
             .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     if !this
                         .documents
                         .active
@@ -2048,6 +2095,7 @@ impl Render for Foundation {
             })
             .when(ActionId::Save.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     if let Some(id) = this.documents.active {
                         this.save_document(id, cx);
                     }
@@ -2055,16 +2103,19 @@ impl Render for Foundation {
             })
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_tab_action(cx);
                 }))
             })
             .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_group_action(true, cx)
                 }))
             })
             .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_group_action(false, cx)
                 }))
             })
@@ -2418,6 +2469,9 @@ impl Render for Foundation {
                 }),
             )
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if !this.rename.dialog_open() {
+                    this.cancel_symbol_rename(cx);
+                }
                 if this.tree_edit.as_ref().is_some_and(|edit| {
                     !edit
                         .bounds
@@ -2611,6 +2665,7 @@ impl Render for Foundation {
                     || this.find_window_key(event, window, cx)
                     || this.refactor_preview_key(event, window, cx)
                     || this.intentions_key(event, window, cx)
+                    || this.symbol_rename_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2736,6 +2791,7 @@ impl Render for Foundation {
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
                                             && self.intentions.is_none()
+                                            && !self.rename.dialog_open()
                                             && self.line_input.is_none();
                                         if let Some(merge) = self.merge_view(focused, a, window, cx)
                                         {
@@ -2831,6 +2887,7 @@ impl Render for Foundation {
             )
             .children(caret_panels)
             .children(self.render_intentions(a, window, cx))
+            .children(self.render_symbol_rename_error(a, window, cx))
             .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
             .children(self.render_evaluate_panel(a, cx))
@@ -2857,6 +2914,7 @@ impl Render for Foundation {
                 ))
             })
             .children(self.render_clone_dialog(a, cx))
+            .children(self.render_symbol_rename_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

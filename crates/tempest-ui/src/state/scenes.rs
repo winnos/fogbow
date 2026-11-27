@@ -1611,6 +1611,51 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulbClamped),
         ],
     },
+    Scene {
+        name: "rename-in-place",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameInPlace),
+        ],
+    },
+    Scene {
+        name: "rename-in-place-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameInPlaceTelex),
+        ],
+    },
+    Scene {
+        name: "rename-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameDialog),
+        ],
+    },
+    Scene {
+        name: "rename-dialog-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameDialogTelex),
+        ],
+    },
+    Scene {
+        name: "rename-unavailable",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameUnavailable),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

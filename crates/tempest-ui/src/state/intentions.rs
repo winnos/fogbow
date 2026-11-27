@@ -12,6 +12,7 @@ pub(crate) enum Section {
     Rewrite,
     Refactor,
     Source,
+    Rename,
 }
 
 impl Section {
@@ -24,6 +25,7 @@ impl Section {
             Self::Rewrite => "Rewrite",
             Self::Refactor => "Other Refactorings",
             Self::Source => "Source Actions",
+            Self::Rename => "Rename",
         }
     }
 
@@ -68,11 +70,15 @@ pub(crate) struct Entry {
 
 impl Entry {
     pub(crate) fn identity(&self) -> (Option<String>, String) {
-        (self.choices[0].kind.clone(), self.title.clone())
+        (
+            self.choices.first().and_then(|action| action.kind.clone()),
+            self.title.clone(),
+        )
     }
 
     fn matches_identity(&self, (kind, title): &(Option<String>, String)) -> bool {
-        &self.choices[0].kind == kind && &self.title == title
+        self.choices.first().and_then(|action| action.kind.as_ref()) == kind.as_ref()
+            && &self.title == title
     }
 }
 
@@ -138,6 +144,7 @@ pub(crate) struct ActionList {
     pub loaded: bool,
     scopes: bool,
     lost_selection: bool,
+    pub(crate) rename: bool,
 }
 
 impl ActionList {
@@ -149,12 +156,20 @@ impl ActionList {
             loaded: false,
             scopes,
             lost_selection: false,
+            rename: false,
         }
     }
 
     pub(crate) fn replace(&mut self, actions: Vec<Action>, query: &str) {
         let selected = self.selected().map(Entry::identity);
         self.entries = entries(&actions, !self.scopes);
+        if self.rename {
+            self.entries.push(Entry {
+                title: super::actions::ActionId::RenameSymbol.spec().title.into(),
+                section: Section::Rename,
+                choices: Vec::new(),
+            });
+        }
         self.picker.set_items(
             self.entries
                 .iter()

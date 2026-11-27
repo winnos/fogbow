@@ -74,6 +74,10 @@ impl Foundation {
 
     fn intention_bulb_blocked(&self) -> bool {
         !self.editor_focused()
+            || self
+                .documents
+                .active
+                .is_some_and(|id| self.rename.holds(id))
             || self.text_target().is_some()
             || self.popup.is_some()
             || self.hunk_popup.is_some()
