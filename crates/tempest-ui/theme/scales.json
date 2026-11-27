@@ -261,6 +261,7 @@
     "gutter.run-lane": 14,
     "gutter.run-icon-size": 12,
     "tests.tree.width": 360,
-    "gutter.run-padding-left": 4
+    "gutter.run-padding-left": 4,
+    "dock.editor.min-width": 320
   }
 }

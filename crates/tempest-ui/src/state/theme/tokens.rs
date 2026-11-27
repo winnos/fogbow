@@ -369,6 +369,7 @@ tokens!(Metric {
     gutter_run_icon_size: f32 => "gutter.run-icon-size",
     tests_tree_width: f32 => "tests.tree.width",
     gutter_run_padding_left: f32 => "gutter.run-padding-left",
+    dock_editor_min_width: f32 => "dock.editor.min-width",
 
 });
 

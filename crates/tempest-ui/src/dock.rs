@@ -13,6 +13,7 @@ use crate::{
 use gpui::{prelude::*, *};
 
 struct DockResize;
+struct SideResize(Side);
 
 struct StripeDrag {
     id: ToolWindowId,
@@ -62,10 +63,8 @@ impl Foundation {
         viewport: Pixels,
         a: &ThemeAdapter,
     ) -> Pixels {
-        length(
-            self.dock
-                .drawn_extent(id, f32::from(viewport) - 2. * a.scales.metric.stripe_width),
-        )
+        let (body, limits) = Self::side_dock_limits(a, viewport);
+        length(self.dock.drawn_extent(id, body, limits))
     }
 
     pub(crate) fn deactivate_dock_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,6 +258,17 @@ impl Foundation {
         )
     }
 
+    fn side_dock_limits(a: &ThemeAdapter, viewport: Pixels) -> (f32, Limits) {
+        let metric = &a.scales.metric;
+        (
+            f32::from(viewport) - 2. * metric.stripe_width,
+            Limits {
+                min: metric.tree_width_min,
+                editor_min: metric.dock_editor_min_width,
+            },
+        )
+    }
+
     pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
         let (body, limits) = Self::dock_limits(a, window);
         self.dock.resize(Side::Bottom, height, body, limits);
@@ -274,6 +284,53 @@ impl Foundation {
         if self.dock.extent(Side::Bottom) != previous {
             cx.notify();
         }
+    }
+
+    fn drag_side_dock(&mut self, side: Side, window: &Window, cx: &mut Context<Self>) {
+        let a = cx.global::<ThemeAdapter>();
+        let width = window.viewport_size().width;
+        let x = window.mouse_position().x;
+        let pointer = if side == Side::Left { x } else { width - x };
+        let extent = f32::from(pointer) - a.scales.metric.stripe_width
+            + a.scales.metric.dock_resize_handle / 2.
+            + a.scales.border.hairline;
+        let (body, limits) = Self::side_dock_limits(a, width);
+        let previous = self.dock.extent(side);
+        self.dock.resize(side, extent, body, limits);
+        if self.dock.extent(side) != previous {
+            cx.notify();
+        }
+    }
+
+    fn side_splitter(side: Side, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let id = if side == Side::Left {
+            "dock-resize-left"
+        } else {
+            "dock-resize-right"
+        };
+        let zero = length(a.scales.space.step_0);
+        let weak = cx.weak_entity();
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .absolute()
+            .top(zero)
+            .h_full()
+            .w(length(a.scales.metric.dock_resize_handle))
+            .when(side == Side::Left, |el| el.right(zero))
+            .when(side == Side::Right, |el| el.left(zero))
+            .cursor_ew_resize()
+            .on_drag(SideResize(side), move |drag, _, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.drag_side_dock(drag.0, window, cx));
+                cx.new(|_| EmptyView)
+            })
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<SideResize>, window, cx| {
+                    if event.drag(cx).0 == side {
+                        this.drag_side_dock(side, window, cx);
+                    }
+                },
+            ))
     }
 
     fn dock_view(
@@ -426,8 +483,8 @@ impl Foundation {
                     el.h(length(height)).child(handle)
                 })
                 .when(side != Side::Bottom, |el| {
-                    el.w(self.tool_window_width(active, window.viewport_size().width, a))
-                        .min_w(length(s.metric.tree_width_min))
+                    el.relative()
+                        .w(self.tool_window_width(active, window.viewport_size().width, a))
                         .when(side == Side::Left, |el| {
                             el.border_r(length(s.border.hairline))
                         })
@@ -459,6 +516,9 @@ impl Foundation {
                         )
                         .child(panel),
                 )
+                .when(side != Side::Bottom, |el| {
+                    el.child(Self::side_splitter(side, a, cx))
+                })
                 .into_any_element(),
         )
     }

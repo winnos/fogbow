@@ -91,6 +91,7 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
     },
 ];
 
+#[derive(Clone, Copy)]
 pub struct Limits {
     pub min: f32,
     pub editor_min: f32,
@@ -175,6 +176,14 @@ impl Side {
     fn index(self) -> usize {
         self as usize
     }
+
+    fn opposite(self) -> Option<Self> {
+        match self {
+            Self::Left => Some(Self::Right),
+            Self::Right => Some(Self::Left),
+            Self::Bottom => None,
+        }
+    }
 }
 
 const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
@@ -245,12 +254,25 @@ impl Docks {
     }
 
     /// The viewport width is the space inside the stripes.
-    pub fn drawn_extent(&self, id: ToolWindowId, viewport: f32) -> f32 {
-        match self.side_of(id) {
-            Side::Bottom => viewport,
-            side => self.extent(side).min(viewport),
+    pub fn drawn_extent(&self, id: ToolWindowId, viewport: f32, limits: Limits) -> f32 {
+        let viewport = viewport.max(0.);
+        let side = self.side_of(id);
+        let Some(other) = side.opposite() else {
+            return viewport;
+        };
+        if !self.visible_on(other) {
+            return limits.clamp(self.extent(side), viewport);
         }
-        .max(0.)
+        let budget = (viewport - limits.editor_min).max(0.);
+        let base = limits.min.min(budget / 2.);
+        let extra = (self.extent(side) - base).max(0.);
+        let other_extra = (self.extent(other) - base).max(0.);
+        let free = budget - 2. * base;
+        if extra + other_extra > free {
+            base + free * (extra / (extra + other_extra))
+        } else {
+            base + extra
+        }
     }
 
     pub fn showing(&self, id: ToolWindowId) -> bool {
@@ -321,6 +343,15 @@ impl Docks {
     }
 
     pub fn resize(&mut self, side: Side, extent: f32, body: f32, limits: Limits) {
+        let body = match side.opposite().filter(|&other| self.visible_on(other)) {
+            Some(other) => {
+                let id = self
+                    .active_on(other)
+                    .expect("a visible dock has an active window");
+                body - self.drawn_extent(id, body, limits)
+            }
+            None => body,
+        };
         self.sides[side.index()].resize(extent, body, limits);
     }
 

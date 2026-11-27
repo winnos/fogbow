@@ -552,3 +552,76 @@ fn a_click_without_a_drag_still_toggles(cx: &mut TestAppContext) {
     click("stripe-npm-scripts", &mut v);
     assert!(v.debug_bounds("dock-right").is_none());
 }
+
+fn drag_side_splitter(id: &'static str, delta_x: f32, v: &mut VisualTestContext) {
+    let start = v.debug_bounds(id).unwrap().center();
+    let target = point(start.x + px(delta_x), start.y);
+    let modifiers = Modifiers::default();
+    v.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    v.simulate_mouse_move(target, MouseButton::Left, modifiers);
+    v.simulate_mouse_up(target, MouseButton::Left, modifiers);
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn dragging_the_left_splitter_resizes_the_left_dock(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    let (width, height, delta) = (1000., 800., 60.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    let previous = v.debug_bounds("dock-left").unwrap().size.width;
+    drag_side_splitter("dock-resize-left", delta, &mut v);
+    assert_eq!(
+        v.debug_bounds("dock-left").unwrap().size.width,
+        previous + px(delta)
+    );
+}
+
+#[gpui::test]
+fn dragging_the_right_splitter_resizes_the_right_dock(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    let (width, height, delta) = (1000., 800., 60.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    click("stripe-npm-scripts", &mut v);
+    let previous = v.debug_bounds("dock-right").unwrap().size.width;
+    drag_side_splitter("dock-resize-right", -delta, &mut v);
+    assert_eq!(
+        v.debug_bounds("dock-right").unwrap().size.width,
+        previous + px(delta)
+    );
+}
+
+#[gpui::test]
+fn a_side_dock_never_takes_the_editor_minimum_width(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    click("stripe-npm-scripts", &mut v);
+    drag_side_splitter("dock-resize-left", width / 2., &mut v);
+    let metric = ThemeAdapter::new(Appearance::Dark).scales.metric;
+    assert_eq!(
+        v.debug_bounds("editor-column").unwrap().size.width,
+        px(metric.dock_editor_min_width)
+    );
+}
+
+#[gpui::test]
+fn a_size_from_a_wider_window_is_kept_and_clamped_at_render(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height, narrower, delta) = (1200., 800., 680., 260.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    drag_side_splitter("dock-resize-left", delta, &mut v);
+    let preferred = v.debug_bounds("dock-left").unwrap().size.width;
+    v.simulate_resize(size(px(narrower), px(height)));
+    v.run_until_parked();
+    assert!(v.debug_bounds("dock-left").unwrap().size.width < preferred);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(px(view.dock.extent(Side::Left)), preferred)
+    });
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    assert_eq!(v.debug_bounds("dock-left").unwrap().size.width, preferred);
+}
