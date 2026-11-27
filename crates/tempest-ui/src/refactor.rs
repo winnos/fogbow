@@ -104,6 +104,7 @@ pub(crate) struct Origin {
     pub(crate) continuation: Option<ExtractRename>,
     pub(crate) continue_history: Option<u64>,
     held: Option<HeldEdit>,
+    pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
 }
 
 struct HeldEdit {
@@ -120,6 +121,7 @@ impl Origin {
             continuation: None,
             continue_history: None,
             held: None,
+            tree_rename: None,
         }
     }
 
@@ -227,26 +229,46 @@ impl Foundation {
 
     pub(crate) fn start_refactor(
         &mut self,
-        mut plan: EditPlan,
+        plan: EditPlan,
         mut origin: Origin,
         cx: &mut Context<Self>,
     ) {
         if self.refactor_blocked(&mut origin, cx) {
             return;
         }
+        self.start_refactor_ready(plan, origin, false, cx);
+    }
+
+    fn start_refactor_ready(
+        &mut self,
+        mut plan: EditPlan,
+        origin: Origin,
+        gate_held: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.refactor.cancel_pending_preview();
         plan.label.clone_from(&origin.label);
         // The planner's non-blocking conflict rows are change confirmations.
-        if origin.preview || origin.is_held() || plan.conflicts.iter().any(|row| !row.blocking) {
+        if origin.preview
+            || origin.is_held()
+            || (origin.tree_rename.is_some() && !plan.conflicts.is_empty())
+            || plan.conflicts.iter().any(|row| !row.blocking)
+        {
+            if gate_held {
+                self.finish_refactor_gate();
+            }
             self.refactor.preview = Some(RefactorPreview::new(plan, origin));
             cx.notify();
             return;
         }
         if plan.has_blocking_conflict() {
+            if gate_held {
+                self.finish_refactor_gate();
+            }
             self.refactor_failed(origin, conflict_text(&plan.conflicts), cx);
             return;
         }
-        self.apply_refactor(plan, origin, false, cx);
+        self.apply_refactor_ready(plan, origin, false, cx);
     }
 
     fn refactor_blocked(&mut self, origin: &mut Origin, cx: &mut Context<Self>) -> bool {
@@ -342,6 +364,16 @@ impl Foundation {
             }
             return;
         }
+        self.apply_refactor_ready(plan, origin, from_preview, cx);
+    }
+
+    fn apply_refactor_ready(
+        &mut self,
+        plan: EditPlan,
+        mut origin: Origin,
+        from_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.file_operation = true;
         self.refactor.applying = true;
         self.clear_menu(cx);
@@ -378,6 +410,7 @@ impl Foundation {
         }
         self.refresh_refactor(&before, &[], false, cx);
         let executor = cx.background_executor().clone();
+        let tree_rename = origin.tree_rename.is_some();
         let disk = executor.spawn(async move {
             let mut application = application;
             let result = application.write_disk().map_err(|error| error.to_string());
@@ -411,20 +444,35 @@ impl Foundation {
                 }
             }
             if result.is_ok() {
-                (application, result) = executor
-                    .spawn(async move {
-                        let result = application.apply_ops().map_err(|error| error.to_string());
-                        (application, result)
-                    })
-                    .await;
+                if let Some(rename) = origin.tree_rename.clone() {
+                    let baseline = application.tree_rename_baseline();
+                    let done = this.update(cx, |this, cx| {
+                        this.rename_after_import_updates(rename, baseline, cx)
+                    });
+                    let Ok(done) = done else { return };
+                    result = done
+                        .await
+                        .unwrap_or_else(|_| Err("The rename did not finish".into()))
+                        .map(|rename| application.record_tree_rename(rename));
+                } else {
+                    (application, result) = executor
+                        .spawn(async move {
+                            let result = application.apply_ops().map_err(|error| error.to_string());
+                            (application, result)
+                        })
+                        .await;
+                }
             }
             let _ = this.update(cx, |this, cx| {
                 let result = result.and_then(|()| {
-                    application
-                        .retarget_documents(&mut this.documents)
-                        .map_err(|error| error.to_string())
+                    if tree_rename {
+                        Ok(())
+                    } else {
+                        application
+                            .retarget_documents(&mut this.documents)
+                            .map_err(|error| error.to_string())
+                    }
                 });
-                this.finish_refactor_gate();
                 match result {
                     Ok(()) => {
                         let entry = application.finish();
@@ -433,6 +481,7 @@ impl Foundation {
                         } else {
                             this.workspace_history.record(entry);
                         }
+                        this.finish_refactor_gate();
                         this.refresh_refactor(&before, &resources, false, cx);
                         origin.answer(Ok(()));
                         if can_continue_rename
@@ -444,6 +493,7 @@ impl Foundation {
                     Err(error) => {
                         let now = this.input_now();
                         let conflicts = application.rollback(&mut this.documents, now);
+                        this.finish_refactor_gate();
                         this.refresh_refactor(&before, &resources, true, cx);
                         let error = if conflicts.is_empty() {
                             error
@@ -467,9 +517,48 @@ impl Foundation {
         self.refactor.paths.clear();
     }
 
+    pub(crate) fn start_tree_rename_request(
+        &mut self,
+        origin: &mut Origin,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.refactor_blocked(origin, cx) {
+            return false;
+        }
+        self.refactor.cancel_pending_preview();
+        self.file_operation = true;
+        self.refactor.applying = true;
+        true
+    }
+
+    pub(crate) fn finish_tree_rename_request(
+        &mut self,
+        result: Result<EditPlan, String>,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(plan) if self.composition().is_none() => {
+                self.start_refactor_ready(plan, origin, true, cx)
+            }
+            result => {
+                self.finish_refactor_gate();
+                let reason = result
+                    .err()
+                    .unwrap_or_else(|| "Text composition is in progress".into());
+                self.refactor_failed(origin, reason, cx);
+            }
+        }
+    }
+
     fn refactor_failed(&mut self, mut origin: Origin, reason: String, cx: &mut Context<Self>) {
         origin.answer(Err(&reason));
-        self.replace_dialog(Some(Dialog::notice("Could not refactor".into(), reason)));
+        let title = if origin.tree_rename.is_some() {
+            "Could not rename item"
+        } else {
+            "Could not refactor"
+        };
+        self.replace_dialog(Some(Dialog::notice(title.into(), reason)));
         cx.notify();
     }
 

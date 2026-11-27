@@ -185,6 +185,18 @@ impl Sources {
 }
 
 impl EditPlan {
+    pub(crate) fn push_tree_rename(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
+        if to.starts_with(&from) {
+            return Err(Conflict::blocking(&to, "Cannot move this item into itself"));
+        }
+        super::apply::check_rename_destination(&self.root, &from, &to)
+            .map_err(|error| Conflict::blocking(&to, error))?;
+        let stamp = Stamp::at(&from).map_err(|error| Conflict::blocking(&from, error))?;
+        self.rename_stamps.insert(from.clone(), stamp);
+        self.ops.push(FsOp::Rename { from, to });
+        Ok(())
+    }
+
     pub fn empty(
         label: impl Into<String>,
         source: EditSource,

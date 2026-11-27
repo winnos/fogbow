@@ -126,6 +126,31 @@ pub(crate) fn exclusive_rename(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
+/// Encode the leaf separately so an absent destination keeps its requested spelling.
+pub(crate) fn rename_uri(path: &Path) -> Result<String, tempest_lsp::rpc::Error> {
+    use std::fmt::Write as _;
+    use tempest_lsp::rpc::Error;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::Protocol("Missing rename parent".into()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::Protocol("Missing rename name".into()))?;
+    let mut uri = tempest_lsp::sync::path_to_uri(parent)?;
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    for &byte in name.as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").expect("writing to a String cannot fail");
+        }
+    }
+    Ok(uri)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +340,17 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), "original");
         }
+    }
+
+    #[test]
+    fn a_rename_uri_encodes_an_absent_leaf_without_changing_its_spelling() {
+        let directory = tempfile::tempdir().unwrap();
+        let from = tempest_lsp::sync::path_to_uri(directory.path()).unwrap();
+        let target = directory.path().join("Tiếng #%.ts");
+        assert!(!target.exists());
+        assert_eq!(
+            rename_uri(&target).unwrap(),
+            format!("{from}/Ti%E1%BA%BFng%20%23%25.ts")
+        );
     }
 }

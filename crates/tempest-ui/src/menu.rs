@@ -363,6 +363,7 @@ impl Foundation {
             }
             ActionId::RevealInFinder => cx.reveal_path(&path),
             ActionId::MoveToTrash if target.is_some() => self.request_trash(path, cx),
+            ActionId::MoveFile if target.is_some() => self.open_move_dialog(path, window, cx),
             _ => (),
         }
     }
@@ -1290,6 +1291,7 @@ mod tests {
                 ActionId::NewFile,
                 ActionId::NewFolder,
                 ActionId::Rename,
+                ActionId::MoveFile,
                 ActionId::MoveToTrash,
             ] {
                 assert!(window.is_action_available(actions::action(id).as_ref(), cx));

@@ -1,7 +1,7 @@
 use super::{
     apply::{
-        ApplyError, SaveRequest, Stamp, check_destination, check_open_paths, existing_at,
-        matches_bytes, retarget, write_bytes, write_new,
+        ApplyError, SaveRequest, Stamp, check_destination, check_open_paths,
+        check_rename_destination, existing_at, matches_bytes, retarget, write_bytes, write_new,
     },
     plan::{Conflict, FsOp},
 };
@@ -222,7 +222,7 @@ impl Entry {
             } else {
                 (path, to)
             };
-            check_destination(&self.root, to)?;
+            check_rename_destination(&self.root, from, to)?;
             existing_at(from, resource.stamp.as_ref().unwrap())?;
             check_open_paths(documents, from)?;
             for doc in documents.tabs.iter().filter(|doc| doc.view.is_none()) {
@@ -406,7 +406,7 @@ impl Entry {
                     if !expected.matches_after_child_writes(&current) {
                         return Err(unmodified(io::Error::other("Renamed item changed on disk")));
                     }
-                    check_destination(&self.root, to)
+                    check_rename_destination(&self.root, from, to)
                         .and_then(|()| file_ops::exclusive_rename(from, to))
                         .map_err(unmodified)?;
                     resource.stamp = Some(current);

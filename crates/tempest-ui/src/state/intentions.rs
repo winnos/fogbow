@@ -13,6 +13,7 @@ pub(crate) enum Section {
     Refactor,
     Source,
     Rename,
+    Project,
 }
 
 impl Section {
@@ -26,6 +27,7 @@ impl Section {
             Self::Refactor => "Other Refactorings",
             Self::Source => "Source Actions",
             Self::Rename => "Rename",
+            Self::Project => "Project",
         }
     }
 
@@ -150,6 +152,7 @@ pub(crate) struct ActionList {
     lost_selection: bool,
     pub(crate) rename: bool,
     pub(crate) refactor_families: bool,
+    pub(crate) move_file: bool,
 }
 
 impl ActionList {
@@ -163,6 +166,7 @@ impl ActionList {
             lost_selection: false,
             rename: false,
             refactor_families: false,
+            move_file: false,
         }
     }
 
@@ -173,6 +177,13 @@ impl ActionList {
             self.entries.push(Entry {
                 title: super::actions::ActionId::RenameSymbol.spec().title.into(),
                 section: Section::Rename,
+                choices: Vec::new(),
+            });
+        }
+        if self.move_file {
+            self.entries.push(Entry {
+                title: super::refactor_menu::MOVE_FILE_TITLE.into(),
+                section: Section::Project,
                 choices: Vec::new(),
             });
         }

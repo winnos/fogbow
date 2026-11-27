@@ -204,6 +204,24 @@ pub(super) fn check_destination(root: &Path, path: &Path) -> io::Result<()> {
     vacant(path)
 }
 
+pub(super) fn check_rename_destination(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    let result = check_destination(root, to);
+    if result.is_ok() || from == to || from.parent() != to.parent() {
+        return result;
+    }
+    // A case-only spelling can resolve to the original item on APFS.
+    let parent = from
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing parent"))?;
+    if !file_ops::case_insensitive(parent) || checked_path(root, to)? != from {
+        return result;
+    }
+    let entries = tempest_project::list_dir(parent).map_err(io::Error::other)?;
+    let name = to.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    file_ops::validate_name(name, from.file_name(), &entries, true).map_err(io::Error::other)?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct ApplyError {
     pub conflicts: Vec<Conflict>,
@@ -349,14 +367,16 @@ impl Application {
         for op in &plan.ops {
             let (path, to) = op.paths();
             let check = (|| -> io::Result<()> {
-                check_destination(&plan.root, to.unwrap_or(path))?;
-                if to.is_some() {
+                if let Some(to) = to {
+                    check_rename_destination(&plan.root, path, to)?;
                     let stamp = plan
                         .rename_stamps
                         .get(path)
                         .ok_or_else(|| io::Error::other("Missing rename baseline"))?;
                     existing_at(path, stamp)?;
                     check_open_paths(documents, path)?;
+                } else {
+                    check_destination(&plan.root, path)?;
                 }
                 Ok(())
             })();
@@ -514,18 +534,8 @@ impl Application {
             let (path, _) = op.paths();
             let (stamp, created) = match op {
                 FsOp::Rename { from, to } => {
-                    let expected = self
-                        .entry
-                        .files
-                        .iter()
-                        .find(|file| file.path == *from)
-                        .and_then(|file| file.disk.as_ref())
-                        .unwrap_or(&self.plan.rename_stamps[from]);
-                    let current = Stamp::at(from).map_err(|err| ApplyError::at(from, err))?;
-                    if !expected.matches_after_child_writes(&current) {
-                        return Err(ApplyError::at(from, SaveError::Conflict));
-                    }
-                    check_destination(&self.plan.root, to)
+                    let current = self.rename_baseline(from).verify()?;
+                    check_rename_destination(&self.plan.root, from, to)
                         .and_then(|()| file_ops::exclusive_rename(from, to))
                         .map_err(|err| ApplyError::at(path, err))?;
                     // Exclusive rename preserves the identity and metadata.
@@ -565,6 +575,35 @@ impl Application {
         self.entry
     }
 
+    fn rename_baseline(&self, from: &Path) -> RenameBaseline {
+        let expected = self
+            .entry
+            .files
+            .iter()
+            .find(|file| file.path == from)
+            .and_then(|file| file.disk.as_ref())
+            .unwrap_or(&self.plan.rename_stamps[from]);
+        RenameBaseline {
+            path: from.to_owned(),
+            expected: expected.clone(),
+        }
+    }
+
+    pub(crate) fn tree_rename_baseline(&self) -> RenameBaseline {
+        let [FsOp::Rename { from, .. }] = self.plan.ops.as_slice() else {
+            unreachable!("a tree refactoring has exactly one rename")
+        };
+        self.rename_baseline(from)
+    }
+
+    pub(crate) fn record_tree_rename(&mut self, rename: CompletedRename) {
+        self.entry.resources.push(ResourceRecord {
+            op: self.plan.ops[0].clone(),
+            stamp: Some(rename.0),
+            created: None,
+        });
+    }
+
     pub fn rollback(mut self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
         self.entry
             .replay(documents, Direction::Undo, true, now)
@@ -602,6 +641,27 @@ impl Application {
             Ok(()) => Ok(application.finish()),
             Err(error) => Err(application.rollback_error(documents, now, error)),
         }
+    }
+}
+
+pub(crate) struct RenameBaseline {
+    path: PathBuf,
+    expected: Stamp,
+}
+
+pub(crate) struct CompletedRename(Stamp);
+
+impl RenameBaseline {
+    fn verify(&self) -> Result<Stamp, ApplyError> {
+        let current = Stamp::at(&self.path).map_err(|err| ApplyError::at(&self.path, err))?;
+        if !self.expected.matches_after_child_writes(&current) {
+            return Err(ApplyError::at(&self.path, SaveError::Conflict));
+        }
+        Ok(current)
+    }
+
+    pub(crate) fn check(&self) -> Result<CompletedRename, ApplyError> {
+        self.verify().map(CompletedRename)
     }
 }
 

@@ -166,6 +166,8 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::DebugResume, "f9", 0, "Debugging && !Terminal"),
     contextual_with(ActionId::SelectAllMatches, "enter", ALT, "Find"),
     contextual_with(ActionId::ToggleFindCaseSensitive, "c", ALT | CMD, "Find"),
+    contextual_with(ActionId::MoveFile, "f6", 0, "ProjectTree"),
+    contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[

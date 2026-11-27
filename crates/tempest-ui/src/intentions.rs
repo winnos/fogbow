@@ -274,6 +274,11 @@ impl Foundation {
         popup.mode = mode;
         popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
         popup.list.refactor_families = mode == Mode::Refactor;
+        popup.list.move_file = mode == Mode::Refactor
+            && self
+                .canonical_file_operation_root
+                .as_ref()
+                .is_some_and(|root| target.key.path().starts_with(root));
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {
@@ -772,7 +777,7 @@ impl Foundation {
         } else {
             match key {
                 "enter" if event.keystroke.modifiers == Modifiers::default() => {
-                    self.accept_intention(false, cx);
+                    self.accept_picker(window, cx);
                 }
                 "enter" => (),
                 "escape" => {
@@ -801,7 +806,7 @@ impl Foundation {
                         .as_ref()
                         .is_some_and(|p| p.mode == Mode::Refactor && !p.list.is_scope()) =>
                 {
-                    self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), cx);
+                    self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), window, cx);
                 }
                 _ if !self.intentions.as_ref().unwrap().filter_visible() => (),
                 _ if !self.line_input_key(event, cx) => return false,
@@ -814,7 +819,33 @@ impl Foundation {
 }
 
 impl Foundation {
-    fn accept_refactor_number(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn accept_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.intentions.as_ref().is_some_and(|popup| {
+            popup.list.selected().is_some_and(|entry| {
+                matches!(entry.section, crate::state::intentions::Section::Project)
+            })
+        }) {
+            if self.ensure_current_intentions(cx)
+                && let Some(popup) = self.intentions.as_ref()
+                && popup.fetch.is_none()
+                && popup.input.composition().is_none()
+                && let Some(doc) = self.documents.active()
+            {
+                let source = doc.path.clone();
+                self.close_intentions(cx);
+                self.open_move_dialog(source, window, cx);
+            }
+        } else {
+            self.accept_intention(false, cx);
+        }
+    }
+
+    fn accept_refactor_number(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_intentions(cx);
         if !self.ensure_current_intentions(cx) {
             return;
@@ -827,7 +858,7 @@ impl Foundation {
             if popup.list.select(index, &entry.identity()) {
                 self.preview_intention(cx);
             }
-            self.accept_intention(false, cx);
+            self.accept_picker(window, cx);
         }
     }
 

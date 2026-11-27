@@ -222,7 +222,12 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
         );
         assert_eq!(
             titles(work),
-            ["Extract Constant…", "Extract Function…", "Rename Symbol…"]
+            [
+                "Extract Constant…",
+                "Extract Function…",
+                "Rename Symbol…",
+                "Move File…",
+            ]
         );
         assert!(work.bounds("refactor-picker-heading").is_some());
         work.keys("f u n c");
@@ -532,7 +537,10 @@ fn the_list_refresh_preserves_action_identity_and_leaves_a_vanished_selection_in
         );
         fs::write(&hold, "").unwrap();
         work.keys("ctrl-t down");
-        assert_eq!(titles(work), ["First", "Selected", "Rename Symbol…"]);
+        assert_eq!(
+            titles(work),
+            ["First", "Selected", "Rename Symbol…", "Move File…"]
+        );
         assert!(work.read(|view, _| !view.intentions.as_ref().unwrap().numbered()));
         work.keys("2");
         assert_eq!(work.text(id), SOURCE);

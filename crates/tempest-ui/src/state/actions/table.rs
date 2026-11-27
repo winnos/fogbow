@@ -214,6 +214,8 @@ macro_rules! action_table {
             InlineSymbol, "InlineSymbol", "Inline…", None, key("n", ALT | CMD), 3, Some(inline_symbol), false;
             ConvertExport, "ConvertExport", "Convert Default or Named Export", None, None, 3, Some(convert_export), false;
             ConvertParametersToObject, "ConvertParametersToObject", "Convert Parameters to Destructured Object", None, None, 3, Some(convert_parameters), false;
+            MoveFile, "MoveFile", "Move…", None, None, 3, Some(tree_item_selected), false;
+            CopyFile, "CopyFile", "Copy…", None, None, 3, None, false;
         }
     };
 }

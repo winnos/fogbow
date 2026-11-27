@@ -1194,3 +1194,10 @@ Capture these scenes in both Squall themes.
 
 Open the native Refactor menu between Navigate and Run. Check that the family
 rows reflect availability at the current selection.
+
+## Project Tree Move
+
+Capture `tree-move-dialog`, `tree-move-dialog-telex`, `tree-move-error`, and
+`menu-context-tree` in Squall Dark and Light. Verify the destination selection,
+the Telex mark, and the inline name collision message. The tree context menu
+shows Move… immediately after Rename.

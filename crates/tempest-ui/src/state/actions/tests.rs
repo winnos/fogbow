@@ -239,6 +239,8 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         InlineSymbol,
         ConvertExport,
         ConvertParametersToObject,
+        MoveFile,
+        CopyFile,
     ]
     .into_iter()
     .collect();
@@ -984,6 +986,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([RenameSymbol]).collect(),
         ),
+        (
+            ActionContext {
+                tree_item_selected: true,
+                ..ready()
+            },
+            live.iter().copied().chain([MoveFile]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1071,6 +1080,7 @@ fn enabled_rule_table() {
             InlineSymbol,
             ConvertExport,
             ConvertParametersToObject,
+            MoveFile,
         ]))
         .copied()
         .collect()
@@ -1367,6 +1377,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         InlineSymbol,
         ConvertExport,
         ConvertParametersToObject,
+        MoveFile,
+        CopyFile,
     ]
     .into_iter()
     .collect();

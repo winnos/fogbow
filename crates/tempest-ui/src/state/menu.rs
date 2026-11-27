@@ -101,7 +101,10 @@ impl Row {
 }
 pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
     use ActionId::*;
-    let c = ActionContext::default();
+    let c = ActionContext {
+        tree_item_selected: true,
+        ..ActionContext::default()
+    };
     let a = |id| Row::action(id, &c, true);
     let mut new = a(New);
     new.children = vec![a(NewFile), a(NewFolder)];
@@ -119,6 +122,7 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
         a(RevealInFinder),
         Row::separator(),
         a(Rename),
+        a(MoveFile),
         a(MoveToTrash),
     ]
 }
@@ -435,6 +439,7 @@ mod tests {
             ActionId::CopyRelativePath,
             ActionId::RevealInFinder,
             ActionId::Rename,
+            ActionId::MoveFile,
             ActionId::MoveToTrash,
             ActionId::Open,
         ] {
@@ -558,10 +563,11 @@ mod tests {
                     Some(ActionId::RevealInFinder),
                     None,
                     Some(ActionId::Rename),
+                    Some(ActionId::MoveFile),
                     Some(ActionId::MoveToTrash)
                 ]
             );
-            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 7);
+            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 8);
             assert_eq!(
                 rows[2].children.iter().map(Row::title).collect::<Vec<_>>(),
                 ["File…", "Folder…"]

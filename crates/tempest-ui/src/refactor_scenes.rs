@@ -24,6 +24,12 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let dialog = match scene {
+            RefactorScene::TreeMoveDialog
+            | RefactorScene::TreeMoveDialogTelex
+            | RefactorScene::TreeMoveError => {
+                self.arrange_move_scene(scene, window, cx);
+                return;
+            }
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex
             | RefactorScene::RefactorScopeChooser
@@ -72,6 +78,9 @@ impl Foundation {
 
     pub fn refactor_scene_ready(&self, scene: RefactorScene) -> bool {
         let choice = match scene {
+            RefactorScene::TreeMoveDialog
+            | RefactorScene::TreeMoveDialogTelex
+            | RefactorScene::TreeMoveError => return self.move_scene_ready(scene),
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex
             | RefactorScene::RefactorScopeChooser => {

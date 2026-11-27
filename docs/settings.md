@@ -404,6 +404,8 @@ expanded when recent projects are available.
 | `InlineSymbol` | Inline… | `alt-cmd-n` | Built |
 | `ConvertExport` | Convert Default or Named Export | `Unbound` | Built |
 | `ConvertParametersToObject` | Convert Parameters to Destructured Object | `Unbound` | Built |
+| `MoveFile` | Move… | `Unbound` | Built |
+| `CopyFile` | Copy… | `Unbound` | Not built |
 
 <!-- /actions -->
 
@@ -413,6 +415,10 @@ from 1 through 9 once the results arrive. When a refactoring has several scopes,
 ⌥⌘V extracts into the innermost available variable scope, ⌥⌘C into the outermost
 constant scope, and ⌥⌘M opens the function scope chooser when there are several
 choices. ⌥⌘N inlines a variable when the language server supplies the edit.
+
+With focus on the Project Tree, F6 opens Move for the selected file or folder.
+Enter an existing destination folder inside the project. The F5 binding in the
+`ProjectTree` context is reserved for Copy.
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 

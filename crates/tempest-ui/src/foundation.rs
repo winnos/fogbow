@@ -222,6 +222,10 @@ pub struct Foundation {
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
     pub(crate) intention_bulb: crate::intention_bulb::IntentionBulb,
     pub(crate) rename: crate::rename::Rename,
+    pub(crate) move_dialog: Option<crate::move_dialog::Form>,
+    pub(crate) tree_import_notice: Option<Task<()>>,
+    #[cfg(test)]
+    pub(crate) test_before_tree_rename: Option<fn(&std::path::Path)>,
 }
 
 impl Foundation {
@@ -404,6 +408,10 @@ impl Foundation {
             intentions: None,
             intention_bulb: Default::default(),
             rename: Default::default(),
+            move_dialog: None,
+            tree_import_notice: None,
+            #[cfg(test)]
+            test_before_tree_rename: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -731,6 +739,8 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.cancel_tree_edit(cx);
+        self.move_dialog = None;
+        self.tree_import_notice = None;
         self.refactor.cancel_pending_preview();
         self.close_intentions(cx);
         self.cancel_symbol_rename(cx);
@@ -1242,6 +1252,9 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.move_dialog.is_some() {
+            return self.move_text();
+        }
         if self.rename.dialog_open() {
             return self.rename.text();
         }
@@ -1269,6 +1282,9 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.move_dialog.is_some() {
+            return self.move_text_mut();
+        }
         if self.rename.dialog_open() {
             return self.rename.text_mut();
         }
@@ -1372,6 +1388,7 @@ impl Foundation {
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
             && !self.rename.dialog_open()
+            && self.move_dialog.is_none()
             && self.intentions.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
@@ -1614,6 +1631,7 @@ impl Foundation {
                 || self.clone_dialog.is_some()
                 || self.save_batch.is_some()
                 || self.rename.dialog_open()
+                || self.move_dialog.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
                 && self.dialog.is_none()
@@ -1730,6 +1748,8 @@ impl Foundation {
         self.refactor_menu_context(&mut context);
         context.can_rename_symbol = self.rename_target().is_some();
         context.rename_dialog_text = self.rename.text().is_some();
+        context.move_dialog_text = self.move_text().is_some();
+        context.tree_item_selected = self.menu_target.is_some();
         context.symbol_rename_active = self
             .documents
             .active
@@ -1884,6 +1904,7 @@ impl Render for Foundation {
             return specimen::render(a).into_any_element();
         }
         let mut context = self.action_context();
+        context.tree_item_selected |= self.selected_move_source(cx).is_some();
         self.terminal_action_context(&mut context, cx);
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
@@ -1928,6 +1949,8 @@ impl Render for Foundation {
             "Tempest Dock"
         } else if self.find_focused() {
             "Tempest Find"
+        } else if self.focus.owns(FocusRegion::Tree) && !context.dialog_open {
+            "Tempest ProjectTree"
         } else {
             "Tempest"
         };
@@ -1954,6 +1977,7 @@ impl Render for Foundation {
             .map(|el| crate::usages_popup::register(el, &context, cx))
             .map(|el| crate::search_everywhere::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
+            .map(|el| crate::move_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| crate::intentions::register(el, &context, cx))
             .map(|el| crate::rename::register(el, &context, cx))
@@ -2669,6 +2693,7 @@ impl Render for Foundation {
                     || this.intentions_key(event, window, cx)
                     || this.unavailable_refactor_key(event, window, cx)
                     || this.symbol_rename_key(event, window, cx)
+                    || this.move_dialog_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2839,6 +2864,13 @@ impl Render for Foundation {
                                     .child("Stopped at 1000 selections")
                             }))
                             .children(self.configuration_error(a))
+                            .children(self.tree_import_status().map(|message| {
+                                div()
+                                    .debug_selector(|| "tree-import-notice".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(message)
+                            }))
                             .children(self.test_subject_status().map(|text| {
                                 div()
                                     .debug_selector(|| "test-subject-status".into())
@@ -2918,6 +2950,7 @@ impl Render for Foundation {
             })
             .children(self.render_clone_dialog(a, cx))
             .children(self.render_symbol_rename_dialog(a, cx))
+            .children(self.render_move_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

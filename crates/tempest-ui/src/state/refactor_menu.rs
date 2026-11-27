@@ -120,3 +120,5 @@ pub(crate) fn is_refactoring(action: &Action) -> bool {
             .as_deref()
             .is_some_and(|kind| kind.starts_with("refactor."))
 }
+
+pub(crate) const MOVE_FILE_TITLE: &str = "Move File…";

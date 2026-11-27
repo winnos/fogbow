@@ -21,4 +21,7 @@ pub enum RefactorScene {
     RefactorThisTelex,
     RefactorScopeChooser,
     RefactorUnavailable,
+    TreeMoveDialog,
+    TreeMoveDialogTelex,
+    TreeMoveError,
 }

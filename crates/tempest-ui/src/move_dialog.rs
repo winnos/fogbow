@@ -1,0 +1,457 @@
+//! Move a project item into a selected project directory.
+use crate::{
+    actions,
+    foundation::Foundation,
+    popup::{QueryPaint, paint_query},
+    state::{
+        actions::{ActionContext, ActionId},
+        focus::FocusRegion,
+        line_input::LineInput,
+        measurement::Target,
+        move_dialog::destination,
+    },
+    theme_adapter::{ThemeAdapter, color, length, shadow},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
+use tempest_text::{Buffer, Selection, SelectionSet};
+
+pub(crate) struct Form {
+    pub(crate) input: LineInput,
+    source: PathBuf,
+    previous_focus: FocusRegion,
+    scroll: Cell<f32>,
+    focused: usize,
+    pending: bool,
+    error: Option<String>,
+}
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    element.when(
+        ActionId::MoveFile.spec().enabled(context, true),
+        |element| {
+            element.on_action(cx.listener(|this, _: &actions::MoveFile, window, cx| {
+                if this.menu_target.is_some() {
+                    this.run_refactor_gated_tree_action(ActionId::MoveFile, window, cx);
+                } else if let Some(source) = this.selected_move_source(cx) {
+                    this.open_move_dialog(source, window, cx);
+                }
+            }))
+        },
+    )
+}
+
+impl Foundation {
+    pub(crate) fn selected_move_source(&self, cx: &App) -> Option<PathBuf> {
+        if !self.focus.owns(FocusRegion::Tree) || !self.panel.visible {
+            return None;
+        }
+        let tree = self.project.as_ref()?.read(cx);
+        let row = tree.state.row_for_key(tree.state.selected()?)?;
+        (!tree.is_ignored(&row.path, row.is_dir)).then(|| row.path.clone())
+    }
+
+    pub(crate) fn open_move_dialog(
+        &mut self,
+        source: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_operation {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        let source = self
+            .canonical_file_operation_root
+            .as_ref()
+            .and_then(|canonical| source.strip_prefix(canonical).ok())
+            .map_or(source.clone(), |relative| root.join(relative));
+        if self.action_context().dialog_open
+            || self.project_switch_waiting
+            || self.pending_project.is_some()
+            || source == *root
+            || !source.starts_with(root)
+        {
+            return;
+        }
+        let parent = source
+            .parent()
+            .and_then(|parent| parent.strip_prefix(root).ok())
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let initial = parent.to_string_lossy();
+        let input = LineInput {
+            buffer: Buffer::new(&initial),
+            selections: SelectionSet {
+                selections: vec![Selection {
+                    anchor: 0,
+                    head: initial.len(),
+                }],
+            },
+            ..LineInput::default()
+        };
+        self.commit_composition();
+        self.cancel_tree_edit(cx);
+        self.clear_menu(cx);
+        self.popup_generation = self.popup_generation.wrapping_add(1);
+        self.move_dialog = Some(Form {
+            input,
+            source,
+            previous_focus: self.focus.owner(),
+            scroll: Cell::new(0.),
+            focused: 0,
+            pending: false,
+            error: None,
+        });
+        self.focus_region(FocusRegion::Query, window, cx);
+        self.refresh_move_input(window, cx);
+    }
+
+    pub(crate) fn move_text(&self) -> Option<&LineInput> {
+        let form = self.move_dialog.as_ref()?;
+        (self.dialog.is_none() && form.focused == 0).then_some(&form.input)
+    }
+
+    pub(crate) fn move_text_mut(&mut self) -> Option<&mut LineInput> {
+        let form = self.move_dialog.as_mut()?;
+        (self.dialog.is_none() && form.focused == 0).then_some(&mut form.input)
+    }
+
+    fn refresh_move_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.line_bounds = None;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn dismiss_move_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_composition();
+        if let Some(form) = self.move_dialog.take() {
+            self.focus_region(form.previous_focus, window, cx);
+            self.refresh_move_input(window, cx);
+        }
+    }
+
+    fn submit_move(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(form), Some(root)) = (
+            &mut self.move_dialog,
+            self.canonical_file_operation_root.clone(),
+        ) else {
+            return;
+        };
+        if form.pending {
+            return;
+        }
+        form.pending = true;
+        form.error = None;
+        let text = form.input.text();
+        let revision = form.input.revision;
+        let generation = self.popup_generation;
+        let source = form.source.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = destination(&root, &source, &text);
+            (source, result)
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (source, result) = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(form) = this
+                    .move_dialog
+                    .as_mut()
+                    .filter(|_| this.popup_generation == generation)
+                else {
+                    return;
+                };
+                form.pending = false;
+                if form.input.revision == revision && form.input.composition().is_none() {
+                    match result {
+                        Ok(target) => {
+                            this.dismiss_move_dialog(window, cx);
+                            this.request_tree_rename(source, target, true, preview, cx);
+                        }
+                        Err(error) => form.error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn move_dialog_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = &self.move_dialog else {
+            return false;
+        };
+        let key = event.keystroke.key.as_str();
+        if self.input_composition().is_some() && matches!(key, "enter" | "escape" | "tab") {
+            match key {
+                "enter" => self.commit_composition(),
+                "escape" => self.clear_composition(),
+                _ => (),
+            }
+            self.refresh_move_input(window, cx);
+            return true;
+        }
+        let focused = form.focused;
+        match key {
+            "escape" => self.dismiss_move_dialog(window, cx),
+            "enter" => self.move_button(focused, window, cx),
+            "tab" => {
+                self.move_dialog.as_mut().unwrap().focused = (focused
+                    + if event.keystroke.modifiers.shift {
+                        3
+                    } else {
+                        1
+                    })
+                    % 4;
+                self.refresh_move_input(window, cx);
+            }
+            _ if focused == 0 => return self.line_input_key(event, cx),
+            _ => (),
+        }
+        true
+    }
+
+    fn move_button(&mut self, button: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input_composition().is_some() {
+            self.commit_composition();
+            self.refresh_move_input(window, cx);
+        } else if button == 3 {
+            self.dismiss_move_dialog(window, cx);
+        } else {
+            self.submit_move(button == 1, window, cx);
+        }
+    }
+
+    pub(crate) fn render_move_dialog(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let form = self
+            .move_dialog
+            .as_ref()
+            .filter(|_| self.dialog.is_none())?;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let owner = cx.entity();
+        let focused_border = |focused| {
+            color(if focused {
+                c.focus_ring
+            } else {
+                c.border_default
+            })
+        };
+        let field = div()
+            .id("move-destination")
+            .debug_selector(|| "move-destination".into())
+            .h(length(s.metric.form_field_height))
+            .border(length(s.border.hairline))
+            .border_color(focused_border(form.focused == 0))
+            .rounded(length(s.radius.sm))
+            .bg(color(c.surface_editor))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let position = if this.move_text().is_some() {
+                        this.character_index_for_point(event.position, window, cx)
+                    } else {
+                        None
+                    };
+                    this.commit_composition();
+                    if let Some(form) = &mut this.move_dialog {
+                        form.focused = 0;
+                        if let Some(position) = position {
+                            let byte = form.input.buffer.utf16_offset_to_byte(position);
+                            form.input.select_pointer(
+                                byte,
+                                event.modifiers.shift,
+                                event.click_count,
+                            );
+                        }
+                        this.refresh_move_input(window, cx);
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx: &mut App| {
+                        let painted = owner.update(cx, |view, cx| {
+                            let form = view.move_dialog.as_ref()?;
+                            let bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &form.input,
+                                    placeholder: "Project-relative folder",
+                                    scroll: &form.scroll,
+                                    target: Target::LineInput {
+                                        session: view.popup_generation,
+                                        revision: form.input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            view.move_text()?;
+                            view.input.line_bounds = Some(bounds);
+                            Some((view.focus_handle.clone(), bounds))
+                        });
+                        if let Some((focus, bounds)) = painted {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            );
+        let buttons = [(1, "Preview"), (2, "Move"), (3, "Cancel")]
+            .into_iter()
+            .map(|(id, label)| {
+                div()
+                    .id(("move-button", id))
+                    .debug_selector(move || format!("move-button-{label}"))
+                    .h(length(s.metric.button_height))
+                    .min_w(length(s.metric.button_min_width))
+                    .px(length(s.space.step_3))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(length(s.radius.md))
+                    .border(length(s.border.hairline))
+                    .border_color(focused_border(form.focused == id))
+                    .bg(color(if id == 2 {
+                        c.accent_base
+                    } else {
+                        c.fill_active
+                    }))
+                    .text_color(color(if id == 2 {
+                        c.text_on_accent
+                    } else {
+                        c.text_primary
+                    }))
+                    .child(label)
+                    .when(!form.pending || id == 3, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.move_button(id, window, cx);
+                        }))
+                    })
+            });
+        let item = form
+            .source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        Some(
+            div()
+                .id("move-dialog-scrim")
+                .absolute()
+                .inset(length(s.space.step_0))
+                .size_full()
+                .occlude()
+                .bg(color(c.surface_scrim))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .debug_selector(|| "tree-move-dialog".into())
+                        .absolute()
+                        .top(relative(s.metric.dialog_top_fraction))
+                        .w(length(s.metric.dialog_width))
+                        .p(length(s.space.step_5))
+                        .bg(color(c.surface_overlay))
+                        .rounded(length(s.radius.lg))
+                        .shadow(shadow(a.theme.shadow.dialog))
+                        .border(length(a.theme.shadow.dialog.ring.width))
+                        .border_color(color(a.theme.shadow.dialog.ring.color))
+                        .flex()
+                        .flex_col()
+                        .gap(length(s.space.step_2))
+                        .child(
+                            div()
+                                .text_size(length(s.typography.ui_lg.size))
+                                .truncate()
+                                .child(format!("Move {item}")),
+                        )
+                        .child("Destination folder")
+                        .child(field)
+                        .children(form.error.as_ref().map(|error| {
+                            div()
+                                .debug_selector(|| "move-error".into())
+                                .text_color(color(c.diag_error))
+                                .child(error.clone())
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(length(s.space.step_2))
+                                .children(buttons),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn arrange_move_scene(
+        &mut self,
+        scene: crate::state::refactor_scenes::RefactorScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::refactor_scenes::RefactorScene::*;
+        let Some(root) = self.project_root.as_ref() else {
+            return;
+        };
+        self.open_move_dialog(root.join("src/refactor/consumer.ts"), window, cx);
+        if scene == TreeMoveDialogTelex {
+            self.replace_and_mark_text_in_range(None, "tiếng", Some(5..5), window, cx);
+        } else if scene == TreeMoveError
+            && let Some(form) = &mut self.move_dialog
+        {
+            form.error = Some(crate::state::file_ops::NAME_COLLISION.into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn move_scene_ready(
+        &self,
+        scene: crate::state::refactor_scenes::RefactorScene,
+    ) -> bool {
+        use crate::state::refactor_scenes::RefactorScene::*;
+        self.move_dialog.as_ref().is_some_and(|form| match scene {
+            TreeMoveDialog => true,
+            TreeMoveDialogTelex => {
+                form.input.composition().is_some() && form.input.text() == "tiếng"
+            }
+            TreeMoveError => form.error.as_deref() == Some(crate::state::file_ops::NAME_COLLISION),
+            _ => false,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "move_dialog_tests.rs"]
+mod move_dialog_tests;

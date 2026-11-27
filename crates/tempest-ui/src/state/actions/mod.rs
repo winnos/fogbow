@@ -160,6 +160,8 @@ pub struct ActionContext {
     pub symbol_rename_active: bool,
     pub rename_dialog_text: bool,
     pub refactor_families: Option<u8>,
+    pub tree_item_selected: bool,
+    pub move_dialog_text: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -183,8 +185,8 @@ impl ActionSpec {
     }
 
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
-        // Leave these chords to the linked rename's mark-first key handler.
-        if context.symbol_rename_active
+        // Leave these chords to the handlers that check text composition first.
+        if (context.symbol_rename_active || context.move_dialog_text)
             && matches!(
                 self.id,
                 ActionId::InsertNewline
@@ -205,7 +207,10 @@ impl ActionSpec {
                 | ActionId::SelectAll
         );
         (!context.dialog_open
-            || (context.run_dialog_text || context.clone_dialog_text || context.rename_dialog_text)
+            || (context.run_dialog_text
+                || context.clone_dialog_text
+                || context.rename_dialog_text
+                || context.move_dialog_text)
                 && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
@@ -274,6 +279,7 @@ action_table!(define_table);
 fn always(_: &ActionContext) -> bool {
     true
 }
+
 fn active(c: &ActionContext) -> bool {
     c.has_active_tab
 }
@@ -601,4 +607,8 @@ fn convert_export(c: &ActionContext) -> bool {
 
 fn convert_parameters(c: &ActionContext) -> bool {
     refactor_family(c, super::refactor_menu::Family::Destructure)
+}
+
+fn tree_item_selected(context: &ActionContext) -> bool {
+    context.tree_item_selected
 }

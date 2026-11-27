@@ -1692,6 +1692,33 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::RefactorUnavailable),
         ],
     },
+    Scene {
+        name: "tree-move-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialog),
+        ],
+    },
+    Scene {
+        name: "tree-move-dialog-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialogTelex),
+        ],
+    },
+    Scene {
+        name: "tree-move-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveError),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
