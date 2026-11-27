@@ -173,8 +173,16 @@ pub enum Side {
 impl Side {
     pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
 
-    fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         self as usize
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
     }
 
     fn opposite(self) -> Option<Self> {
@@ -193,16 +201,16 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocksLayout {
-    sides: [SideLayout; 3],
-    placements: Vec<(ToolWindowId, Side)>,
-    maximized: bool,
+    pub(super) sides: [SideLayout; 3],
+    pub(super) placements: Vec<(ToolWindowId, Side)>,
+    pub(super) maximized: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SideLayout {
-    visible: bool,
-    extent: f32,
-    active: Option<ToolWindowId>,
+pub(super) struct SideLayout {
+    pub(super) visible: bool,
+    pub(super) extent: f32,
+    pub(super) active: Option<ToolWindowId>,
 }
 
 pub struct Docks {
@@ -229,7 +237,7 @@ impl Docks {
         }
     }
 
-    fn default_side(id: ToolWindowId) -> Side {
+    pub(super) fn default_side(id: ToolWindowId) -> Side {
         DEFAULT_SIDES
             .iter()
             .find_map(|&(window, side)| (id == window).then_some(side))
@@ -459,7 +467,13 @@ impl Docks {
     pub fn layout(&self, available: impl Fn(ToolWindowId) -> bool) -> DocksLayout {
         DocksLayout {
             sides: Side::ALL.map(|side| self.side_layout(side, &available)),
-            placements: self.placements.clone(),
+            placements: TOOL_WINDOWS
+                .iter()
+                .filter_map(|spec| {
+                    let side = self.side_of(spec.id);
+                    (side != Self::default_side(spec.id)).then_some((spec.id, side))
+                })
+                .collect(),
             maximized: self.maximized,
         }
     }

@@ -3,7 +3,8 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        dock::{DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
+        dock::{Docks, DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
+        dock_layout::LayoutWriter,
         focus::FocusRegion,
         stripe::{self, BUTTONS, Entry},
         tooltip::Content,
@@ -11,6 +12,17 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
+use std::{sync::Arc, time::Duration};
+
+const LAYOUT_DEBOUNCE: Duration = Duration::from_millis(200);
+
+pub(crate) struct Persistence {
+    writer: Arc<LayoutWriter>,
+    had_file: bool,
+    generation: u64,
+    timer: Option<Task<()>>,
+    resizing: bool,
+}
 
 struct DockResize;
 struct SideResize(Side);
@@ -42,6 +54,78 @@ impl Render for StripeDragPreview {
 }
 
 impl Foundation {
+    pub(crate) fn load_dock_layout(&mut self, cx: &App) {
+        self.flush_dock_layout();
+        self.dock_persistence = None;
+        let (Some(directory), Some(root)) = (
+            self.config_directory.as_deref(),
+            self.canonical_file_operation_root.as_deref(),
+        ) else {
+            return;
+        };
+        let metric = &cx.global::<ThemeAdapter>().scales.metric;
+        let defaults = Docks::new(metric.tree_width_default, metric.dock_height_default)
+            .layout(self.tool_window_available());
+        let (writer, layout) = LayoutWriter::load(directory, root, defaults);
+        self.dock_persistence = Some(Persistence {
+            writer: Arc::new(writer),
+            had_file: layout.is_some(),
+            generation: 0,
+            timer: None,
+            resizing: false,
+        });
+        if let Some(layout) = layout {
+            self.restore_dock_layout(layout);
+        }
+    }
+
+    pub(crate) fn has_saved_dock_layout(&self) -> bool {
+        self.dock_persistence
+            .as_ref()
+            .is_some_and(|state| state.had_file)
+    }
+
+    pub(crate) fn mark_dock_layout_dirty(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.dock_persistence else {
+            return;
+        };
+        state.generation += 1;
+        let generation = state.generation;
+        state.timer = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(LAYOUT_DEBOUNCE).await;
+            let Ok(Some((writer, layout))) = view.update(cx, |view, _| {
+                let state = view.dock_persistence.as_ref()?;
+                (state.generation == generation && !state.resizing)
+                    .then(|| (state.writer.clone(), view.dock_layout()))
+            }) else {
+                return;
+            };
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = writer.write(generation, &layout) {
+                        eprintln!("Could not save dock layout: {error}");
+                    }
+                })
+                .detach();
+        }));
+    }
+
+    pub(crate) fn flush_dock_layout(&mut self) {
+        let Some(state) = &mut self.dock_persistence else {
+            return;
+        };
+        state.timer = None;
+        if std::mem::take(&mut state.resizing) {
+            state.generation += 1;
+        }
+        if state.generation != 0 {
+            let (writer, generation) = (state.writer.clone(), state.generation);
+            if let Err(error) = writer.write(generation, &self.dock_layout()) {
+                eprintln!("Could not save dock layout: {error}");
+            }
+        }
+    }
+
     pub(crate) fn dock_key_context<'a>(&self, context: &'a str) -> &'a str {
         if self.focus.owns(FocusRegion::Tree) && self.dock.showing(ToolWindowId::Project) {
             "Tempest ProjectTree"
@@ -134,6 +218,7 @@ impl Foundation {
         self.cancel_tree_edit(cx);
         let available = self.tool_window_available();
         self.dock.toggle_all(&mut self.focus, available);
+        self.mark_dock_layout_dirty(cx);
         self.tooltips.hide_on_input();
         if focused.is_some() && !self.dock.any_visible() {
             self.focus_editor(window, cx);
@@ -147,12 +232,14 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.dock.toggle_maximized();
+        self.mark_dock_layout_dirty(cx);
         self.focus_dock(Side::Bottom, window, cx);
     }
 
     pub(crate) fn restore_editor_from_dock(&mut self, cx: &mut Context<Self>) {
         if self.dock.maximized() {
             self.dock.set_maximized(false);
+            self.mark_dock_layout_dirty(cx);
             cx.notify();
         }
     }
@@ -235,6 +322,7 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.dock.toggle(id, &mut self.focus, available);
+        self.mark_dock_layout_dirty(cx);
         self.tooltips.hide_on_input();
         if self.dock.showing(id) {
             self.focus_dock(side, window, cx);
@@ -255,12 +343,14 @@ impl Foundation {
         if !available(id) {
             return;
         }
-        if !self.dock.showing(id)
-            || self.dock.focused_side(&self.focus) != Some(self.dock.side_of(id))
-        {
+        let changed = !self.dock.showing(id);
+        if changed || self.dock.focused_side(&self.focus) != Some(self.dock.side_of(id)) {
             self.deactivate_dock_panel(window, cx);
         }
         self.dock.show(id, &mut self.focus, available);
+        if changed {
+            self.mark_dock_layout_dirty(cx);
+        }
         self.focus_dock(self.dock.side_of(id), window, cx);
     }
 
@@ -276,11 +366,15 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
+        let was_visible = self.dock.visible_on(side);
         self.deactivate_dock_side(side, window, cx);
         if self.dock.active_on(side) == Some(ToolWindowId::Project) {
             self.cancel_tree_edit(cx);
         }
         self.dock.hide(side, &mut self.focus);
+        if was_visible {
+            self.mark_dock_layout_dirty(cx);
+        }
         self.tooltips.hide_on_input();
         if owned_focus {
             self.focus_editor(window, cx);
@@ -306,6 +400,7 @@ impl Foundation {
             self.deactivate_dock_side(focused, window, cx);
         }
         self.dock.move_to(id, side, &mut self.focus, available);
+        self.mark_dock_layout_dirty(cx);
         self.tooltips.hide_on_input();
         self.focus_dock(side, window, cx);
     }
@@ -410,7 +505,11 @@ impl Foundation {
         } else {
             -step
         };
+        let previous = self.dock.extent(side);
         self.dock.resize(side, extent + delta, body, limits);
+        if previous != self.dock.extent(side) {
+            self.mark_dock_layout_dirty(cx);
+        }
         cx.notify();
     }
 
@@ -422,6 +521,9 @@ impl Foundation {
         let previous = self.dock.extent(Side::Bottom);
         self.resize_dock(height, a, window);
         if self.dock.extent(Side::Bottom) != previous {
+            if let Some(state) = &mut self.dock_persistence {
+                state.resizing = true;
+            }
             cx.notify();
         }
     }
@@ -438,7 +540,20 @@ impl Foundation {
         let previous = self.dock.extent(side);
         self.dock.resize(side, extent, body, limits);
         if self.dock.extent(side) != previous {
+            if let Some(state) = &mut self.dock_persistence {
+                state.resizing = true;
+            }
             cx.notify();
+        }
+    }
+
+    fn finish_dock_resize(&mut self, cx: &mut Context<Self>) {
+        if self
+            .dock_persistence
+            .as_mut()
+            .is_some_and(|state| std::mem::take(&mut state.resizing))
+        {
+            self.mark_dock_layout_dirty(cx);
         }
     }
 
@@ -471,6 +586,14 @@ impl Foundation {
                     }
                 },
             ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_dock_resize(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_dock_resize(cx)),
+            )
     }
 
     fn dock_view(
@@ -524,6 +647,14 @@ impl Foundation {
                 cx.listener(|this, _: &DragMoveEvent<DockResize>, window, cx| {
                     this.drag_dock(window, cx);
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_dock_resize(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_dock_resize(cx)),
             );
         let tabs = TOOL_WINDOWS
             .iter()

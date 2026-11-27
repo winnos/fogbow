@@ -12,8 +12,8 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 use gpui::{
-    ClipboardItem, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, PlatformInput,
-    TestAppContext, VisualTestContext, point, px, size,
+    AppContext, ClipboardItem, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    PlatformInput, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Root;
 
@@ -209,7 +209,7 @@ fn stripe_buttons_toggle_their_tool_windows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_dock_layout_survives_a_project_switch(cx: &mut TestAppContext) {
+fn a_new_folder_inherits_the_outgoing_layout(cx: &mut TestAppContext) {
     init(cx);
     cx.executor().allow_parking();
     let temp = tempfile::tempdir().unwrap();
@@ -220,6 +220,7 @@ fn the_dock_layout_survives_a_project_switch(cx: &mut TestAppContext) {
     for path in [&old, &new] {
         std::fs::create_dir(path).unwrap();
     }
+    let old_file = saved_dock_file(&support, &old);
     tempest_project::TrustStore::load(&support)
         .trust(&old)
         .unwrap();
@@ -249,10 +250,14 @@ fn the_dock_layout_survives_a_project_switch(cx: &mut TestAppContext) {
     });
     v.run_until_parked();
     before.read_with(&v, |view, _| assert!(view.dock.showing(ToolWindowId::Run)));
+    assert!(!old_file.exists());
     v.dispatch_action(project_switch::OpenRecentProject { path: new.clone() });
     v.run_until_parked();
     let after = foundation(&mut v);
     assert_ne!(after, before);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(old_file).unwrap()).unwrap();
+    assert_eq!(saved["docks"]["bottom"]["active"], "run");
     after.read_with(&v, |view, _| {
         assert_eq!(view.project_root.as_deref(), Some(new.as_path()));
         assert_eq!(view.dock_layout(), layout);
@@ -771,4 +776,213 @@ fn escape_returns_to_the_editor_from_a_side_dock(cx: &mut TestAppContext) {
     v.simulate_keystrokes("escape");
     assert!(v.debug_bounds("dock-right").is_some());
     owner.read_with(&v, |view, _| assert!(view.editor_focused()));
+}
+
+fn saved_dock_file(directory: &std::path::Path, project: &std::path::Path) -> std::path::PathBuf {
+    let key = tempest_project::path_key(&project.canonicalize().unwrap());
+    directory.join("layout/v1").join(format!("{key}.json"))
+}
+
+fn persisted_shell(
+    root: &std::path::Path,
+    support: &std::path::Path,
+    cx: &mut TestAppContext,
+) -> (Entity<Foundation>, VisualTestContext) {
+    let window = cx.add_window(|window, cx| {
+        let mut view = Foundation::new(window, cx);
+        view.config_directory = Some(support.to_owned());
+        let tree = cx.new(|cx| crate::tree::ProjectTree::new(root.canonicalize().unwrap(), cx));
+        view.attach_project(root.to_owned(), tree, cx);
+        view
+    });
+    let owner = window.root(cx).unwrap();
+    cx.run_until_parked();
+    (owner, VisualTestContext::from_window(window.into(), cx))
+}
+
+#[gpui::test]
+fn the_layout_returns_after_reopening_the_same_folder(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+    let (width, height) = (1200., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    drag_side_splitter("dock-resize-left", 60., &mut v);
+    open_stripe_menu("stripe-run", &mut v);
+    v.simulate_keystrokes("down right down enter");
+    click("stripe-find", &mut v);
+    click("dock-maximize", &mut v);
+    let layout = owner.read_with(&v, |view, _| {
+        assert!(view.dock.maximized());
+        assert_eq!(view.dock.side_of(ToolWindowId::Run), Side::Right);
+        view.dock_layout()
+    });
+    let file = saved_dock_file(support.path(), project.path());
+    assert!(!file.exists());
+    v.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    v.run_until_parked();
+    assert!(file.exists());
+
+    let mut restart = cx.new_app();
+    init(&mut restart);
+    let (restored, mut v) = persisted_shell(project.path(), support.path(), &mut restart);
+    restored.read_with(&v, |view, _| assert_eq!(view.dock_layout(), layout));
+    assert!(v.debug_bounds("editor-column").is_none());
+}
+
+#[gpui::test]
+fn the_first_frame_already_uses_the_saved_layout(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let file = saved_dock_file(support.path(), project.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        br#"{"version":1,"docks":{"left":{"visible":false}}}"#,
+    )
+    .unwrap();
+    let window = cx.add_window(|window, cx| {
+        let mut view =
+            Foundation::with_settings(window, cx, support.path().into(), Ok(Settings::default()));
+        view.open_project(project.path().to_owned(), cx);
+        assert!(!view.dock.visible_on(Side::Left));
+        view
+    });
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    v.run_until_parked();
+    assert!(v.debug_bounds("dock-left").is_none());
+}
+
+#[gpui::test]
+fn quit_flushes_an_unsaved_layout(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+    v.simulate_keystrokes("cmd-4");
+    let expected = owner.read_with(&v, |view, _| view.dock_layout());
+    assert!(!saved_dock_file(support.path(), project.path()).exists());
+    cx.quit();
+
+    let mut restart = cx.new_app();
+    init(&mut restart);
+    let (restored, v) = persisted_shell(project.path(), support.path(), &mut restart);
+    restored.read_with(&v, |view, _| assert_eq!(view.dock_layout(), expected));
+}
+
+#[gpui::test]
+fn a_symlinked_root_uses_the_same_layout_file(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let alias = temp.path().join("alias");
+    let support = temp.path().join("support");
+    std::fs::create_dir(&project).unwrap();
+    std::os::unix::fs::symlink(&project, &alias).unwrap();
+    let (owner, mut v) = persisted_shell(&alias, &support, cx);
+    v.simulate_keystrokes("cmd-4");
+    v.update(|_, app| owner.update(app, |view, _| view.flush_dock_layout()));
+
+    let (restored, v) = persisted_shell(&project, &support, cx);
+    restored.read_with(&v, |view, _| assert!(view.dock.showing(ToolWindowId::Run)));
+    assert_eq!(
+        std::fs::read_dir(support.join("layout/v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[gpui::test]
+fn resizing_is_debounced_after_release(cx: &mut TestAppContext) {
+    init(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let (_, mut v) = persisted_shell(temp.path(), support.path(), cx);
+    let (width, height, delta) = (1000., 800., 60.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    let start = v.debug_bounds("dock-resize-left").unwrap().center();
+    let end = point(start.x + px(delta), start.y);
+    let modifiers = Modifiers::default();
+    v.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    v.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    let delay = std::time::Duration::from_millis(250);
+    v.executor().advance_clock(delay);
+    v.run_until_parked();
+    let file = saved_dock_file(support.path(), temp.path());
+    assert!(!file.exists());
+    v.simulate_mouse_up(end, MouseButton::Left, modifiers);
+    v.run_until_parked();
+    v.executor().advance_clock(delay);
+    v.run_until_parked();
+    assert!(file.exists());
+}
+
+#[gpui::test]
+fn two_folders_keep_separate_layouts(cx: &mut TestAppContext) {
+    init(cx);
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    for (project, shortcut) in [(&first, "cmd-4"), (&second, "cmd-3")] {
+        let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+        v.simulate_keystrokes(shortcut);
+        v.update(|_, app| owner.update(app, |view, _| view.flush_dock_layout()));
+    }
+
+    for (project, expected) in [(&first, ToolWindowId::Run), (&second, ToolWindowId::Find)] {
+        let (owner, v) = persisted_shell(project.path(), support.path(), cx);
+        owner.read_with(&v, |view, _| assert!(view.dock.showing(expected)));
+    }
+}
+
+#[gpui::test]
+fn a_known_folder_restores_its_own_layout_on_switch(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let old = root.join("old");
+    let new = root.join("new");
+    let support = root.join("support");
+    for project in [&old, &new] {
+        std::fs::create_dir(project).unwrap();
+        tempest_project::TrustStore::load(&support)
+            .trust(project)
+            .unwrap();
+    }
+    let (saved, mut v) = persisted_shell(&new, &support, cx);
+    v.simulate_keystrokes("cmd-3");
+    v.update(|_, app| saved.update(app, |view, _| view.flush_dock_layout()));
+
+    cx.update(|app| project_switch::install(support.clone(), &old, |_| {}, app));
+    let window = cx.add_window(|window, cx| {
+        let view = project_switch::build_root(
+            window,
+            cx,
+            old.clone(),
+            None,
+            support.clone(),
+            Ok(Settings::default()),
+        );
+        window.activate_window();
+        Root::new(view, window, cx)
+    });
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-4");
+    v.dispatch_action(project_switch::OpenRecentProject { path: new.clone() });
+    v.run_until_parked();
+    let after = window.root(&mut v).unwrap().read_with(&v, |root, _| {
+        root.view().clone().downcast::<Foundation>().unwrap()
+    });
+    after.read_with(&v, |view, _| {
+        assert_eq!(view.project_root.as_deref(), Some(new.as_path()));
+        assert!(view.dock.showing(ToolWindowId::Find));
+    });
 }

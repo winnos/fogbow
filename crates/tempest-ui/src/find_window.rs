@@ -471,6 +471,7 @@ impl Foundation {
         self.show_tool_window(ToolWindowId::Find, window, cx);
         let a = cx.global::<ThemeAdapter>();
         if self.dock.side_of(ToolWindowId::Find) == Side::Bottom {
+            let previous = self.dock.extent(Side::Bottom);
             self.resize_dock(
                 self.dock
                     .extent(Side::Bottom)
@@ -478,6 +479,9 @@ impl Foundation {
                 a,
                 window,
             );
+            if self.dock.extent(Side::Bottom) != previous {
+                self.mark_dock_layout_dirty(cx);
+            }
         }
         self.focus_find_window(focus, window, cx);
     }

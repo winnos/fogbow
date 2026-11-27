@@ -62,6 +62,7 @@ pub struct Foundation {
         crate::state::occurrences::Session,
     )>,
     pub(crate) config_directory: Option<PathBuf>,
+    pub(crate) dock_persistence: Option<crate::dock::Persistence>,
     pub(crate) config_comment_paths: Option<tempest_syntax::CommentConfigPaths>,
     config_watcher: Option<tempest_project::watch::ConfigWatcher>,
     _config_watch_task: Option<Task<()>>,
@@ -233,6 +234,7 @@ impl Foundation {
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
+            this.flush_dock_layout();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
             if let Some(session) = this.take_language_server_for_shutdown() {
@@ -251,6 +253,7 @@ impl Foundation {
             problems: Default::default(),
             occurrences: None,
             config_directory: None,
+            dock_persistence: None,
             config_comment_paths: None,
             config_watcher: None,
             _config_watch_task: None,
@@ -711,6 +714,7 @@ impl Foundation {
     ) {
         self.cancel_tree_edit(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.load_dock_layout(cx);
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()

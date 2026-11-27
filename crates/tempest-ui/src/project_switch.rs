@@ -244,9 +244,15 @@ impl Foundation {
             let shutdown = track_shutdown(session, cx);
             cx.background_spawn(shutdown).detach();
         }
-        let dock_layout = self.dock_layout();
+        let outgoing = cx.weak_entity();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
+            let Ok(dock_layout) = outgoing.update(cx, |view, _| {
+                view.flush_dock_layout();
+                view.dock_layout()
+            }) else {
+                return;
+            };
             let state = cx.global_mut::<ProjectSwitch>();
             if let Err(error) = state.recent.record(&project) {
                 eprintln!("Could not record recent project: {error}");
@@ -257,7 +263,9 @@ impl Foundation {
             let title = window_title(&project);
             let view = build_root(window, cx, project, None, directory, settings);
             view.update(cx, |view, _| {
-                view.restore_dock_layout(dock_layout);
+                if !view.has_saved_dock_layout() {
+                    view.restore_dock_layout(dock_layout);
+                }
                 view.terminal_environment = environment;
             });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));
