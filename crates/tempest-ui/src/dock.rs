@@ -2,7 +2,7 @@ use crate::{
     actions,
     foundation::Foundation,
     state::{
-        actions::ActionId,
+        actions::{ActionContext, ActionId},
         dock::{DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
         focus::FocusRegion,
         stripe::{self, BUTTONS, Entry},
@@ -42,6 +42,39 @@ impl Render for StripeDragPreview {
 }
 
 impl Foundation {
+    pub(crate) fn register_dock_actions(
+        &self,
+        node: Stateful<Div>,
+        context: &ActionContext,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        node.when(
+            ActionId::MaximizeToolWindow.spec().enabled(context, true),
+            |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::MaximizeToolWindow, window, cx| {
+                        this.toggle_maximized_dock(window, cx);
+                    }),
+                )
+            },
+        )
+    }
+
+    fn toggle_maximized_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.focused_side(&self.focus) != Some(Side::Bottom) {
+            self.deactivate_dock_panel(window, cx);
+        }
+        self.dock.toggle_maximized();
+        self.focus_dock(Side::Bottom, window, cx);
+    }
+
+    pub(crate) fn restore_editor_from_dock(&mut self, cx: &mut Context<Self>) {
+        if self.dock.maximized() {
+            self.dock.set_maximized(false);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn tool_window_available(&self) -> impl Fn(ToolWindowId) -> bool + use<> {
         |_| true
     }
@@ -348,8 +381,11 @@ impl Foundation {
         let available = self.tool_window_available();
         let active = self.dock.active_on(side).filter(|&id| available(id))?;
         let (body, limits) = Self::dock_limits(a, window);
+        let maximized = self.dock.maximized();
         let bottom_open = self.dock.visible_on(Side::Bottom);
-        let bottom_height = if bottom_open {
+        let bottom_height = if maximized {
+            body.max(0.)
+        } else if bottom_open {
             limits.clamp(self.dock.extent(Side::Bottom), body)
         } else {
             0.
@@ -466,6 +502,26 @@ impl Foundation {
             .h(length(s.metric.dock_tabstrip_height))
             .pr(length(s.metric.dock_tab_padding_x))
             .child(div().flex().flex_1().h_full().children(tabs))
+            .when(side == Side::Bottom, |el| {
+                let id = "dock-maximize";
+                let (icon, tooltip) = if maximized {
+                    (
+                        "icons/minimize-2.svg",
+                        Content::Text("Restore Tool Window".into()),
+                    )
+                } else {
+                    (
+                        "icons/maximize-2.svg",
+                        Content::Action(ActionId::MaximizeToolWindow),
+                    )
+                };
+                let button = crate::dock_panels::header_control(id, "", icon, true, a).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.toggle_maximized_dock(window, cx);
+                    }),
+                );
+                el.child(self.tooltips.anchor(id, tooltip, button, a))
+            })
             .child(self.tooltips.anchor(
                 hide_id,
                 Content::Action(ActionId::HideToolWindow),
@@ -480,7 +536,7 @@ impl Foundation {
                 .flex_col()
                 .flex_shrink_0()
                 .when(side == Side::Bottom, |el| {
-                    el.h(length(height)).child(handle)
+                    el.h(length(height)).when(!maximized, |el| el.child(handle))
                 })
                 .when(side != Side::Bottom, |el| {
                     el.relative()
@@ -529,6 +585,7 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let maximized = self.dock.maximized();
         let editor = div()
             .id("editor-column")
             .debug_selector(|| "editor-column".into())
@@ -583,15 +640,17 @@ impl Foundation {
                     .flex_col()
                     .flex_1()
                     .min_w(length(a.scales.space.step_0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h(length(a.scales.space.step_0))
-                            .children(self.dock_view(Side::Left, a, window, cx))
-                            .child(editor)
-                            .children(self.dock_view(Side::Right, a, window, cx)),
-                    )
+                    .when(!maximized, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h(length(a.scales.space.step_0))
+                                .children(self.dock_view(Side::Left, a, window, cx))
+                                .child(editor)
+                                .children(self.dock_view(Side::Right, a, window, cx)),
+                        )
+                    })
                     .children(self.dock_view(Side::Bottom, a, window, cx)),
             )
             .child(self.stripe(Side::Right, &sides, a, cx))

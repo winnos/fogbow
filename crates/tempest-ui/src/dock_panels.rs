@@ -66,7 +66,7 @@ pub(crate) fn panel(
         ToolWindowId::Find => {
             let metric = &a.scales.metric;
             let panel_height = dock_height - metric.dock_tabstrip_height - a.scales.border.hairline;
-            let panel_height = if side == Side::Bottom {
+            let panel_height = if side == Side::Bottom && !view.dock.maximized() {
                 panel_height - metric.dock_resize_handle
             } else {
                 panel_height

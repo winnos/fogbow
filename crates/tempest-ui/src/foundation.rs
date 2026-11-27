@@ -732,6 +732,7 @@ impl Foundation {
         )
         .detach();
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
+            this.restore_editor_from_dock(cx);
             this.open_document(request.0.clone(), cx);
         })
         .detach();
@@ -1200,6 +1201,7 @@ impl Foundation {
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_editor_from_dock(cx);
         self.focus_region(FocusRegion::Editor, window, cx);
         self.reset_caret(cx);
     }
@@ -1599,6 +1601,7 @@ impl Foundation {
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
+        context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2232,6 +2235,7 @@ impl Render for Foundation {
                     )
                 },
             )
+            .map(|el| self.register_dock_actions(el, &context, cx))
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

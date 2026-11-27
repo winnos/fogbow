@@ -941,6 +941,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([GoToTestOrSubject]).collect(),
         ),
+        (
+            ActionContext {
+                bottom_dock_visible: true,
+                ..ready()
+            },
+            live.iter().copied().chain([MaximizeToolWindow]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1016,6 +1023,7 @@ fn enabled_rule_table() {
             RerunTests,
             RerunFailedTests,
             GoToTestOrSubject,
+            MaximizeToolWindow,
         ]))
         .copied()
         .collect()
@@ -1300,6 +1308,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RerunTests,
         RerunFailedTests,
         GoToTestOrSubject,
+        MaximizeToolWindow,
     ]
     .into_iter()
     .collect();
@@ -1421,4 +1430,13 @@ fn editor_rule_families_follow_the_action_during_composition() {
             command && text
         );
     }
+}
+
+#[test]
+fn maximise_is_disabled_while_the_bottom_dock_is_hidden() {
+    let context = ActionContext {
+        dock_visible: true,
+        ..ActionContext::default()
+    };
+    assert!(!ActionId::MaximizeToolWindow.spec().enabled(&context, true));
 }

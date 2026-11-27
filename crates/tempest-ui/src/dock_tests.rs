@@ -625,3 +625,46 @@ fn a_size_from_a_wider_window_is_kept_and_clamped_at_render(cx: &mut TestAppCont
     v.run_until_parked();
     assert_eq!(v.debug_bounds("dock-left").unwrap().size.width, preferred);
 }
+
+#[gpui::test]
+fn cmd_shift_quote_maximises_and_restores_the_bottom_dock(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4");
+    let original = v.debug_bounds("dock").unwrap();
+    v.simulate_keystrokes(r#"cmd-""#);
+    owner.read_with(&v, |view, _| assert!(view.dock.maximized()));
+    assert!(v.debug_bounds("editor-column").is_none());
+    assert!(v.debug_bounds("dock-left").is_none());
+    let max = v.debug_bounds("dock").unwrap();
+    assert!(max.size.height > original.size.height);
+    assert_eq!(max.top(), v.debug_bounds("stripe").unwrap().top());
+    assert_eq!(max.bottom(), original.bottom());
+    v.simulate_keystrokes(r#"cmd-""#);
+    assert_eq!(v.debug_bounds("dock").unwrap(), original);
+    assert!(v.debug_bounds("editor-column").is_some());
+}
+
+#[gpui::test]
+fn the_stripes_stay_visible_while_the_dock_is_maximised(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4");
+    let left = v.debug_bounds("stripe").unwrap();
+    let right = v.debug_bounds("stripe-right").unwrap();
+    click("dock-maximize", &mut v);
+    assert!(v.debug_bounds("editor-column").is_none());
+    assert_eq!(v.debug_bounds("stripe"), Some(left));
+    assert_eq!(v.debug_bounds("stripe-right"), Some(right));
+    click("dock-maximize", &mut v);
+    assert!(v.debug_bounds("editor-column").is_some());
+}
+
+#[gpui::test]
+fn hiding_the_dock_clears_maximise(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4");
+    click("dock-maximize", &mut v);
+    click("dock-hide", &mut v);
+    owner.read_with(&v, |view, _| assert!(!view.dock.maximized()));
+    assert!(v.debug_bounds("dock").is_none());
+    assert!(v.debug_bounds("editor-column").is_some());
+}

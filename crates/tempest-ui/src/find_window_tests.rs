@@ -1795,3 +1795,16 @@ fn a_tree_of_thousands_of_files_stays_virtualised_at_its_end_and_after_expand_al
     assert!(work.visual.debug_bounds("find-result-0").is_some());
     assert!(work.visual.debug_bounds("find-result-4499").is_none());
 }
+
+#[gpui::test]
+fn opening_a_result_from_a_maximised_dock_shows_the_editor(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.keys(r#"cmd-""#);
+    assert!(work.visual.debug_bounds("editor-column").is_none());
+    work.click("find-result-1");
+    work.keys("enter");
+    work.until(|view| view.documents_ready());
+    assert!(work.visual.debug_bounds("editor-column").is_some());
+    work.read(|view, _| assert!(view.editor_focused()));
+}

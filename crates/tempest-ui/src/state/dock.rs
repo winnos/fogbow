@@ -195,6 +195,7 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
 pub struct DocksLayout {
     sides: [SideLayout; 3],
     placements: Vec<(ToolWindowId, Side)>,
+    maximized: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,6 +209,7 @@ pub struct Docks {
     sides: [Dock; 3],
     placements: Vec<(ToolWindowId, Side)>,
     focused: Side,
+    maximized: bool,
 }
 
 impl Docks {
@@ -219,6 +221,7 @@ impl Docks {
             sides: [project, Dock::new(side_width), Dock::new(bottom_height)],
             placements: Vec::new(),
             focused: Side::Bottom,
+            maximized: false,
         }
     }
 
@@ -249,6 +252,18 @@ impl Docks {
         Side::ALL.into_iter().any(|side| self.visible_on(side))
     }
 
+    pub fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    pub fn toggle_maximized(&mut self) {
+        self.set_maximized(!self.maximized);
+    }
+
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized && self.visible_on(Side::Bottom);
+    }
+
     pub fn extent(&self, side: Side) -> f32 {
         self.sides[side.index()].height
     }
@@ -277,7 +292,9 @@ impl Docks {
 
     pub fn showing(&self, id: ToolWindowId) -> bool {
         let side = self.side_of(id);
-        self.visible_on(side) && self.active_on(side) == Some(id)
+        (side == Side::Bottom || !self.maximized)
+            && self.visible_on(side)
+            && self.active_on(side) == Some(id)
     }
 
     pub fn focus_side(&mut self, side: Side) {
@@ -302,6 +319,9 @@ impl Docks {
     ) {
         if available(id) {
             let side = self.side_of(id);
+            if side != Side::Bottom {
+                self.maximized = false;
+            }
             let dock = &mut self.sides[side.index()];
             dock.visible = true;
             dock.active = id;
@@ -337,6 +357,9 @@ impl Docks {
     pub fn hide(&mut self, side: Side, focus: &mut FocusState) {
         let owned_focus = self.focused_side(focus) == Some(side);
         self.sides[side.index()].visible = false;
+        if side == Side::Bottom {
+            self.maximized = false;
+        }
         if owned_focus {
             focus.set(FocusRegion::Editor);
         }
@@ -407,6 +430,7 @@ impl Docks {
         DocksLayout {
             sides: Side::ALL.map(|side| self.side_layout(side, &available)),
             placements: self.placements.clone(),
+            maximized: self.maximized,
         }
     }
 
@@ -417,6 +441,7 @@ impl Docks {
             let layout = self.side_layout(side, &available);
             self.restore_side(side, layout);
         }
+        self.set_maximized(layout.maximized);
     }
 }
 

@@ -152,6 +152,7 @@ pub struct ActionContext {
     pub tests_can_rerun: bool,
     pub tests_have_failures: bool,
     pub can_go_to_test_or_subject: bool,
+    pub bottom_dock_visible: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -526,4 +527,8 @@ fn tests_rerun_failed(c: &ActionContext) -> bool {
 
 fn test_or_subject(c: &ActionContext) -> bool {
     c.can_go_to_test_or_subject
+}
+
+fn bottom_dock_open(c: &ActionContext) -> bool {
+    c.bottom_dock_visible
 }

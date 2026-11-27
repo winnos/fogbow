@@ -392,6 +392,7 @@ expanded when recent projects are available.
 | `RerunTests` | Rerun Tests | Unbound | Built |
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
+| `MaximizeToolWindow` | Maximize Tool Window | `cmd-"` | Built |
 
 <!-- /actions -->
 
