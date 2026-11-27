@@ -483,6 +483,53 @@ fn find_replace_all_respects_the_refactor_reservation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn failed_apply_keeps_the_previous_workspace_undo_available(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "before");
+    let disk = work.write("disk.ts", "before");
+    let id = work.open(&open);
+    work.apply(
+        work.plan(changes(vec![
+            edit_file(&open, 6, "first", None),
+            edit_file(&disk, 6, "first", None),
+        ])),
+        "First",
+    );
+    let create = work.root.join("occupied.ts");
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 5, "second", None),
+        edit_file(&disk, 5, "second", None),
+        json!({"kind": "create", "uri": uri(&create)}),
+    ]));
+    work.update(|view, _, _| {
+        view.refactor.after_disk_write = Some(|view, _| {
+            let path = view
+                .documents
+                .active()
+                .unwrap()
+                .path
+                .with_file_name("occupied.ts");
+            fs::write(path, "independent").unwrap();
+        });
+    });
+    work.apply(plan, "Second");
+    buttons(&work, &["OK"]);
+    assert_eq!(work.text(id), "first");
+    assert_disk(&[
+        (&open, b"first"),
+        (&disk, b"first"),
+        (&create, b"independent"),
+    ]);
+    work.keys("enter cmd-z");
+    assert_eq!(work.text(id), "before");
+    assert_disk(&[
+        (&open, b"before"),
+        (&disk, b"before"),
+        (&create, b"independent"),
+    ]);
+}
+
+#[gpui::test]
 fn failed_later_disk_write_rolls_back_an_earlier_disk_write(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture_project(cx);
     let open = work.write("open.ts", "old");

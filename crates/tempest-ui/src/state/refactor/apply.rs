@@ -1,5 +1,8 @@
 use super::{
-    history::{Direction, Entry, FileRecord, OpenRecord, ReplayMode, ResourceRecord},
+    history::{
+        Direction, Entry, FileRecord, OpenRecord, ReplayMode, ReplayReport, ResourceRecord,
+        WorkspaceHistory,
+    },
     plan::{
         Conflict, EditPlan, FilePlan, FsOp, Target, TreeCopy, apply_to_buffer, checked_path,
         line_endings_round_trip, vacant,
@@ -684,10 +687,33 @@ impl Application {
         });
     }
 
-    pub fn rollback(mut self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
+    pub fn rollback(self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
+        self.rollback_report(documents, now)
+            .map_or_else(|error| error.conflicts, |report| report.conflicts)
+    }
+
+    pub(crate) fn rollback_with_history(
+        self,
+        documents: &mut Documents,
+        history: &mut WorkspaceHistory,
+        now: Duration,
+    ) -> Vec<Conflict> {
+        self.rollback_report(documents, now).map_or_else(
+            |error| error.conflicts,
+            |report| {
+                history.rebind_baselines(&report);
+                report.conflicts
+            },
+        )
+    }
+
+    fn rollback_report(
+        mut self,
+        documents: &mut Documents,
+        now: Duration,
+    ) -> Result<ReplayReport, ApplyError> {
         self.entry
             .replay(documents, Direction::Undo, ReplayMode::Rollback, now)
-            .map_or_else(|error| error.conflicts, |report| report.conflicts)
     }
 
     fn rollback_error(

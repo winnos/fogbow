@@ -281,6 +281,11 @@ impl Entry {
             .iter()
             .map(|file| (file.disk.clone(), file.prior.clone()))
             .collect();
+        let previous_resources: Vec<_> = self
+            .resources
+            .iter()
+            .map(|resource| resource.stamp.clone())
+            .collect();
         let mut completed = Vec::new();
         for mut step in checked.steps {
             let result = self.run(&mut step, documents, direction, now);
@@ -317,6 +322,18 @@ impl Entry {
                 Step::Resource(index) => {
                     kept_resources[index] = true;
                     self.refresh_rename(index, direction);
+                    let resource = &self.resources[index];
+                    if direction == Direction::Redo
+                        && resource.created.is_some()
+                        && let (Some(before), Some(after)) =
+                            (&previous_resources[index], &resource.stamp)
+                    {
+                        baselines.push(BaselineChange {
+                            path: resource.op.paths().0.to_owned(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        });
+                    }
                     if direction == Direction::Undo
                         && let FsOp::Create { path } = &self.resources[index].op
                     {
@@ -455,7 +472,7 @@ impl Entry {
                     let _destination = crate::trash::move_to_trash(path).map_err(unmodified)?;
                     #[cfg(test)]
                     TRASHED.with(|path| path.replace(_destination));
-                    resource.stamp = None;
+                    // Keep the last publication stamp to rebind dependent entries on redo.
                 } else {
                     let bytes = resource.created.as_ref().unwrap();
                     resource.stamp = Some(write_new(&self.root, path, bytes).map_err(unmodified)?);
@@ -799,8 +816,15 @@ impl WorkspaceHistory {
             ReplayMode::All
         };
         let report = entry.replay(documents, direction, mode, now)?;
+        to.push(from.pop().unwrap());
+        self.rebind_baselines(&report);
+        self.revision += 1;
+        Ok(report.conflicts)
+    }
+
+    pub(super) fn rebind_baselines(&mut self, report: &ReplayReport) {
         for change in &report.baselines {
-            for entry in from.iter_mut().chain(to.iter_mut()) {
+            for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
                 for file in entry
                     .files
                     .iter_mut()
@@ -813,7 +837,8 @@ impl WorkspaceHistory {
                     }
                 }
                 for resource in &mut entry.resources {
-                    if matches!(&resource.op, FsOp::Rename { from, to } if *from == change.path || *to == change.path)
+                    let (path, to) = resource.op.paths();
+                    if (path == change.path || to == Some(change.path.as_path()))
                         && resource.stamp.as_ref() == Some(&change.before)
                     {
                         resource.stamp = Some(change.after.clone());
@@ -821,9 +846,6 @@ impl WorkspaceHistory {
                 }
             }
         }
-        to.push(from.pop().unwrap());
-        self.revision += 1;
-        Ok(report.conflicts)
     }
 }
 

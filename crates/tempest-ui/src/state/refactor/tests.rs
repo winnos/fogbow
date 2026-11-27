@@ -1062,6 +1062,54 @@ fn unchanged_create_is_trashed_on_undo_and_recreated_on_redo() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn staged_create_can_be_undone_and_redone_after_a_later_edit() {
+    let project = Project::new();
+    let name = format!(
+        "tempest-refactor-{}.ts",
+        project.root.file_name().unwrap().to_str().unwrap()
+    );
+    let path = project.root.join(name);
+    let source = project.write("source.ts", "before");
+    let mut docs = Documents::default();
+    let plan = project.resolve(vec![
+        edit(&source, vec![replace(0, 0, 6, "after")]),
+        create(&path),
+        Operation::Edit {
+            uri: future_uri(&path),
+            version: None,
+            edits: vec![replace(0, 0, 0, "export {};")],
+        },
+    ]);
+    let mut history = record(plan, &mut docs);
+    let later = project.resolve(vec![edit(
+        &path,
+        vec![replace(0, 0, 10, "export const x = 1;")],
+    )]);
+    history.record(Application::apply(later, &mut docs, NOW).unwrap());
+    history
+        .replay(&mut docs, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export {};");
+    history
+        .replay(&mut docs, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&source).unwrap(), b"before");
+    assert!(!path.exists());
+    let trashed = super::history::TRASHED.with(|path| path.take()).unwrap();
+    fs::remove_file(trashed).unwrap();
+    history
+        .replay(&mut docs, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export {};");
+    history
+        .replay(&mut docs, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export const x = 1;");
+    assert_eq!(fs::read(source).unwrap(), b"after");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn failed_resource_operation_rolls_back_the_prior_rename_and_text() {
     let project = Project::new();
     let old = project.write("old.ts", "a");

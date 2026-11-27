@@ -655,7 +655,11 @@ impl Foundation {
                     }
                     Err(error) => {
                         let now = this.input_now();
-                        let conflicts = application.rollback(&mut this.documents, now);
+                        let conflicts = application.rollback_with_history(
+                            &mut this.documents,
+                            &mut this.workspace_history,
+                            now,
+                        );
                         this.finish_refactor_gate();
                         this.refresh_refactor(&before, &resources, true, cx);
                         let error = if conflicts.is_empty() {
