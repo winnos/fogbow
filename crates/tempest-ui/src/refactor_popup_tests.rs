@@ -767,3 +767,14 @@ fn refactor_scenes_render_in_both_squall_themes(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn convert_arrow_to_function_applies_a_server_edit_from_refactor_this(cx: &mut TestAppContext) {
+    apply_action(
+        cx,
+        "const area = () => 6;\n",
+        "refactor.rewrite.function.anonymous",
+        "const area = function () { return 6; };",
+        None,
+    );
+}

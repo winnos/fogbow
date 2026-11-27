@@ -754,3 +754,92 @@ fn all_four_context_action_scenes_render_in_both_squall_themes(cx: &mut TestAppC
         }
     }
 }
+
+#[gpui::test]
+fn five_thousand_actions_paint_only_the_visible_rows(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, _| {
+        let path = work.write("source.ts", TEXT);
+        let actions = (0..5_000)
+            .map(|index| {
+                inline(
+                    &path,
+                    &format!("Fix declaration {index:04}"),
+                    "quickfix",
+                    "let",
+                )
+            })
+            .collect();
+        data(server, "actions", Value::Array(actions));
+        source(work, &path);
+        open_popup(work);
+        assert_eq!(titles(work).len(), 5_000);
+        let rows = work.read(|_, cx| cx.global::<ThemeAdapter>().scales.metric.picker_max_rows);
+        let painted = (0..64)
+            .filter(|index| {
+                let selector: &'static str =
+                    Box::leak(format!("intentions-action-{index}").into_boxed_str());
+                work.bounds(selector).is_some()
+            })
+            .count();
+        assert!(painted >= 1);
+        assert!(
+            painted as f32 <= rows + 2.0,
+            "painted {painted} rows for a {rows}-row list"
+        );
+        assert!(work.bounds("intentions-action-4999").is_none());
+    });
+}
+
+fn check_scope_chooser_ime(cx: &mut TestAppContext, key: &str, visible: &str, marked: bool) {
+    fixture(cx, |work, server, _| {
+        let path = work.write("source.ts", TEXT);
+        data(
+            server,
+            "actions",
+            json!([
+                ts_action(&path, "Extract in function scope", "constant_scope_0"),
+                ts_action(&path, "Extract in module scope", "constant_scope_1")
+            ]),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        work.keys("enter");
+        let scopes = ["Extract in function scope", "Extract in module scope"];
+        assert_eq!(titles(work), scopes);
+        work.mark("tiếng");
+        work.keys(key);
+        work.read(|view, _| {
+            let input = view
+                .text_target()
+                .expect("the scope filter should stay focused");
+            assert_eq!(input.text(), visible);
+            assert_eq!(input.composition().is_some(), marked);
+            assert!(view.intentions_input_focused());
+        });
+        if key == "escape" {
+            assert_eq!(titles(work), scopes);
+        }
+        assert!(commands(server, APPLY_REFACTOR).is_empty());
+        assert_eq!(work.text(id), TEXT);
+        if marked {
+            work.keys("escape");
+        }
+        work.keys("escape");
+        assert_eq!(titles(work), ["Extract Constant…"]);
+    });
+}
+
+#[gpui::test]
+fn scope_chooser_enter_commits_the_filter_mark_without_applying(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "enter", "tiếng", false);
+}
+
+#[gpui::test]
+fn scope_chooser_escape_clears_the_filter_mark_and_stays_open(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "escape", "", false);
+}
+
+#[gpui::test]
+fn scope_chooser_tab_keeps_the_filter_mark(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "tab", "tiếng", true);
+}

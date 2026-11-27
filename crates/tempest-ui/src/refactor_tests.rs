@@ -642,3 +642,38 @@ fn conflict_scenes_are_registered_with_refactor_steps() {
     });
     assert_eq!(registered, [true, true]);
 }
+
+#[gpui::test]
+fn conflict_scenes_render_their_choice_dialogs_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(&root, cx);
+        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        for (kind, title, choice) in [
+            (
+                RefactorScene::Conflicts,
+                "Refactoring conflicts",
+                "Refactor Anyway",
+            ),
+            (
+                RefactorScene::UndoConflict,
+                "Could not Undo all refactoring changes",
+                "Undo Others",
+            ),
+        ] {
+            work.update(|view, window, cx| view.arrange_refactor_scene(kind, window, cx));
+            work.until(title, |work| {
+                work.read(|view, _| view.refactor_scene_ready(kind))
+            });
+            assert_eq!(
+                work.read(|view, _| view.dialog.as_ref().unwrap().title.clone()),
+                title
+            );
+            buttons(&work, &["Cancel", choice]);
+            assert!(work.bounds("modal-panel").is_some(), "{title}");
+            assert!(work.bounds("dialog-body").is_some(), "{title}");
+        }
+    }
+}
