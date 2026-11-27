@@ -34,6 +34,7 @@ pub struct EditPlan {
     pub(super) root: PathBuf,
     pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
     pub(super) tree_copy: Option<TreeCopy>,
+    pub(super) resource_confirmations: Vec<Conflict>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +116,7 @@ impl Conflict {
 pub enum PlanError {
     Root(String),
     InvalidUri(String),
+    InvalidResourceAnnotation,
     Stale(PathBuf),
     InvalidRange(PathBuf),
     Overlap(PathBuf),
@@ -125,6 +127,9 @@ impl fmt::Display for PlanError {
         match self {
             Self::Root(error) => write!(f, "Project root: {error}"),
             Self::InvalidUri(uri) => write!(f, "Expected a local file URI: {uri}"),
+            Self::InvalidResourceAnnotation => {
+                f.write_str("Expected an annotated resource operation")
+            }
             Self::Stale(path) => write!(f, "Document version is stale: {}", path.display()),
             Self::InvalidRange(path) => {
                 write!(f, "Edit is not on grapheme boundaries: {}", path.display())
@@ -296,6 +301,7 @@ impl EditPlan {
             conflicts: Vec::new(),
             rename_stamps: HashMap::new(),
             tree_copy: None,
+            resource_confirmations: Vec::new(),
         })
     }
 
@@ -566,7 +572,18 @@ pub fn resolve_with_source(
     let mut confirmations = HashSet::new();
     for op in &edit.operations {
         check_budget(count, bytes)?;
+        let (op, resource_annotation) = match op {
+            Operation::AnnotatedResource {
+                operation,
+                annotation_id,
+            } => (operation.as_ref(), Some(annotation_id)),
+            op => (op, None),
+        };
+        let previous_ops = plan.ops.len();
         match op {
+            Operation::AnnotatedResource { .. } => {
+                return Err(PlanError::InvalidResourceAnnotation);
+            }
             Operation::Delete { uri } => {
                 plan.conflicts.push(Conflict::blocking(
                     &uri_path(uri)?,
@@ -600,6 +617,9 @@ pub fn resolve_with_source(
                 version,
                 edits,
             } => {
+                if resource_annotation.is_some() {
+                    return Err(PlanError::InvalidResourceAnnotation);
+                }
                 count = count.saturating_add(edits.len());
                 bytes = edits
                     .iter()
@@ -727,6 +747,31 @@ pub fn resolve_with_source(
                     ));
                 }
                 composer.add(annotated)?;
+            }
+        }
+        if let Some(id) = resource_annotation
+            && let Some(op) = plan.ops.get(previous_ops)
+        {
+            let (from, to) = op.paths();
+            let path = to.unwrap_or(from);
+            match edit.annotations.get(id) {
+                Some(annotation) if annotation.needs_confirmation => {
+                    let confirmation = Conflict {
+                        blocking: false,
+                        path: path.to_owned(),
+                        reason: annotation
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| annotation.label.clone()),
+                    };
+                    plan.conflicts.push(confirmation.clone());
+                    plan.resource_confirmations.push(confirmation);
+                }
+                Some(_) => (),
+                None => plan.conflicts.push(Conflict::blocking(
+                    path,
+                    "Missing resource change annotation",
+                )),
             }
         }
     }
@@ -1101,6 +1146,7 @@ impl EditPlan {
             root: root.to_owned(),
             rename_stamps: HashMap::new(),
             tree_copy: None,
+            resource_confirmations: Vec::new(),
         }
     }
 }

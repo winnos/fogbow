@@ -369,6 +369,12 @@ impl Application {
             .filter(|item| item.blocking)
             .cloned()
             .collect::<Vec<_>>();
+        conflicts.extend(plan.resource_confirmations.iter().map(|confirmation| {
+            Conflict::blocking(
+                &confirmation.path,
+                format!("Confirmation required: {}", confirmation.reason),
+            )
+        }));
         for file in &plan.files {
             let path = file.key.path();
             let check = (|| -> io::Result<()> {

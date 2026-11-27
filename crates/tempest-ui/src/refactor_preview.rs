@@ -270,7 +270,7 @@ impl Foundation {
         else {
             return;
         };
-        let plan = panel.model.borrow().plan();
+        let plan = panel.model.borrow().confirm_resource_changes();
         if let Err(error) = Application::validate(&plan, &self.documents) {
             panel.changed(error.to_string());
             cx.notify();
@@ -319,7 +319,7 @@ impl Foundation {
         let held = panel.origin.as_ref().is_some_and(Origin::is_held);
         let model = Rc::downgrade(&panel.model);
         let plan = if held {
-            panel.model.borrow().plan()
+            panel.model.borrow().confirm_resource_changes()
         } else {
             panel.model.borrow().baseline().clone()
         };
@@ -352,7 +352,7 @@ impl Foundation {
                     } else {
                         let mut model = panel.model.borrow_mut();
                         model.refresh_snapshots(plan);
-                        model.plan()
+                        model.confirm_resource_changes()
                     };
                     Application::validate(&candidate, &this.documents)
                         .map_err(|error| error.to_string())

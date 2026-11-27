@@ -1297,3 +1297,38 @@ fn preview_scale_resolves_once_per_file_and_indexes_rows_once_per_lookup() {
         );
     }
 }
+
+#[test]
+fn annotated_resource_requires_confirmation_before_the_public_apply_path() {
+    let project = Project::new();
+    let old = project.write("old.ts", "a");
+    let new = project.root.join("new.ts");
+    let created = project.root.join("created.ts");
+    let edit = tempest_lsp::workspace_edit::parse(&serde_json::json!({
+        "documentChanges":[
+            {"kind":"rename","oldUri":uri(&old),"newUri":future_uri(&new),"annotationId":"review"},
+            {"kind":"create","uri":future_uri(&created),"annotationId":"review"}
+        ],
+        "changeAnnotations":{"review":{"label":"Check external callers","needsConfirmation":true}}
+    }))
+    .unwrap();
+    let plan = resolve(&edit, Encoding::Utf16, &Sources::default(), &project.root).unwrap();
+    let mut documents = Documents::default();
+    assert!(
+        Application::apply(plan.clone(), &mut documents, NOW).is_err(),
+        "unconfirmed resources were applied"
+    );
+    assert!(old.exists() && !new.exists() && !created.exists());
+    let preview = Preview::new(plan);
+    assert_eq!(
+        preview
+            .rows()
+            .iter()
+            .filter(|row| matches!(row, Row::Conflict(_)))
+            .count(),
+        2
+    );
+    assert!(Application::apply(preview.plan(), &mut documents, NOW).is_err());
+    Application::apply(preview.confirm_resource_changes(), &mut documents, NOW).unwrap();
+    assert!(!old.exists() && new.exists() && created.exists());
+}

@@ -151,6 +151,13 @@ impl Preview {
         self.diffs[file].as_ref()
     }
 
+    /// Return the selected plan after the caller has obtained explicit confirmation.
+    pub fn confirm_resource_changes(&self) -> EditPlan {
+        let mut plan = self.plan();
+        plan.resource_confirmations.clear();
+        plan
+    }
+
     pub fn plan(&self) -> EditPlan {
         let mut plan = self.plan.clone();
         for (index, file) in plan.files.iter_mut().enumerate() {
