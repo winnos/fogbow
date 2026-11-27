@@ -1710,4 +1710,63 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(user_layout).unwrap(), "user layout");
     }
+
+    #[gpui::test]
+    fn chrome_scenes_stop_redrawing_once_ready(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        use tempest_ui::chrome_scenes::{scene_capture_size, seed_chrome_recents};
+
+        for name in [
+            "npm-scripts-managers",
+            "run-config-manager",
+            "header-widgets",
+            "header-narrow",
+            "header-overflow-menu",
+            "header-project-menu",
+            "header-running",
+            "welcome",
+            "welcome-search",
+            "welcome-empty",
+            "docks-three-sides",
+            "stripe-move-menu",
+            "dock-maximized",
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let fixture = chrome_fixture(kind).unwrap();
+            let support = tempfile::tempdir().unwrap();
+            if matches!(name, "welcome" | "welcome-search" | "header-project-menu") {
+                seed_chrome_recents(support.path()).unwrap();
+            }
+            let root = fixture.as_ref().map(|(_, root)| root.clone());
+            if let Some((temporary, _)) = fixture {
+                cx.update(|app| keep_chrome_fixture(temporary, app));
+            }
+            let window = open_chrome_test_window(
+                cx,
+                root.as_deref(),
+                support.path(),
+                scene_capture_size(name),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            let notified = Rc::new(Cell::new(0));
+            let counter = notified.clone();
+            visual.update(|_, app| {
+                app.observe(&view, move |_, _| counter.set(counter.get() + 1))
+                    .detach()
+            });
+            let mut frames = 0;
+            for _ in 0..30 {
+                visual.executor().advance_clock(Duration::from_millis(100));
+                visual.run_until_parked();
+                frames += visual.update(|window, app| window.simulate_next_frame(app));
+                visual.run_until_parked();
+            }
+            assert_eq!(
+                (notified.get(), frames),
+                (0, 0),
+                "{name}: (notifications, frame callbacks) after ready"
+            );
+        }
+    }
 }

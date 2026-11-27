@@ -128,6 +128,7 @@ impl Foundation {
                         length(branch.x + branch.width / 2.),
                         length(branch.y + branch.height / 2.),
                     );
+                    let view = cx.weak_entity();
                     window.defer(cx, move |window, app| {
                         window.dispatch_event(
                             PlatformInput::MouseDown(MouseDownEvent {
@@ -147,6 +148,7 @@ impl Foundation {
                             }),
                             app,
                         );
+                        let _ = view.update(app, |view, _| view.freeze_chrome_scene_menu());
                     });
                 }
                 self.scene_menu_has_action(ActionId::Branches)
@@ -157,6 +159,7 @@ impl Foundation {
                 }
                 if !self.project_menu_target {
                     self.toggle_project_menu(cx);
+                    self.freeze_chrome_scene_menu();
                 }
                 self.menu.as_ref().is_some_and(|menu| {
                     let rows = &menu.state.levels[0].rows;
@@ -189,6 +192,12 @@ impl Foundation {
                 false
             }
             _ => unreachable!("not a header scene"),
+        }
+    }
+
+    fn freeze_chrome_scene_menu(&mut self) {
+        if let Some(menu) = &mut self.menu {
+            menu.animate = false;
         }
     }
 
@@ -270,6 +279,7 @@ impl Foundation {
                         ),
                         cx,
                     );
+                    self.freeze_chrome_scene_menu();
                 }
                 self.root_loaded(cx)
                     && self.menu.as_ref().is_some_and(|menu| {

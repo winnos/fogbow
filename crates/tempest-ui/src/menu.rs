@@ -29,6 +29,7 @@ pub(crate) struct Session {
     widget: bool,
     started: Instant,
     closing: bool,
+    pub(crate) animate: bool,
     bounds: RowBounds,
     pub(crate) scroll: Option<ScrollHandle>,
 }
@@ -82,6 +83,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -113,6 +115,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -193,6 +196,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -246,6 +250,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -282,6 +287,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -432,6 +438,7 @@ impl Foundation {
             widget: true,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: Some(ScrollHandle::new()),
         });
@@ -760,20 +767,26 @@ impl Foundation {
             let closing = menu.closing;
             let rise = s.space.step_1;
             let offset_y = Rc::new(Cell::new(0.));
-            let animated_offset = offset_y.clone();
-            let panel = panel.with_animation(
-                (
-                    if closing { "menu-out" } else { "menu-in" },
-                    self.menu_generation * 32 + depth,
-                ),
-                Animation::new(Duration::from_millis(duration as u64))
-                    .with_easing(easing(&s.motion.easing_out)),
-                move |el, p| {
-                    let visible = if closing { 1. - p } else { p };
-                    animated_offset.set(-rise * (1. - visible));
-                    fade(el, visible)
-                },
-            );
+            let panel = if menu.animate {
+                let animated_offset = offset_y.clone();
+                panel
+                    .with_animation(
+                        (
+                            if closing { "menu-out" } else { "menu-in" },
+                            self.menu_generation * 32 + depth,
+                        ),
+                        Animation::new(Duration::from_millis(duration as u64))
+                            .with_easing(easing(&s.motion.easing_out)),
+                        move |el, p| {
+                            let visible = if closing { 1. - p } else { p };
+                            animated_offset.set(-rise * (1. - visible));
+                            fade(el, visible)
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                panel.into_any_element()
+            };
             let anchor = if depth == 0 {
                 menu.anchor
             } else {
@@ -795,7 +808,7 @@ impl Foundation {
                 widget: menu.widget && depth == 0,
                 margin: s.space.step_2,
                 offset_y,
-                child: panel.into_any_element(),
+                child: panel,
             });
         }
         Some(overlay.into_any_element())
