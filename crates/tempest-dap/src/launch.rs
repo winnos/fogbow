@@ -32,6 +32,7 @@ pub struct LaunchConfig<'a> {
     pub stop_on_entry: bool,
     pub path_env: &'a OsStr,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
 }
 
 pub struct AttachConfig<'a> {
@@ -40,6 +41,7 @@ pub struct AttachConfig<'a> {
     pub port: u16,
     pub path_env: &'a OsStr,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
 }
 
 impl Session {
@@ -90,6 +92,7 @@ impl Session {
                 request: "launch",
                 arguments,
                 breakpoints: config.breakpoints,
+                exception_filters: config.exception_filters,
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
@@ -117,6 +120,7 @@ impl Session {
                 request: "attach",
                 arguments,
                 breakpoints: config.breakpoints,
+                exception_filters: config.exception_filters,
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
@@ -328,6 +332,7 @@ mod tests {
                     stop_on_entry: false,
                     path_env: self.bin.path().as_os_str(),
                     breakpoints: Vec::new(),
+                    exception_filters: Vec::new(),
                 },
                 &trust,
             )
@@ -368,6 +373,7 @@ mod tests {
                 request: "launch",
                 arguments,
                 breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
                 project_root: root.path().canonicalize().unwrap(),
                 trust_directory: support.path().to_owned(),
             },
@@ -432,6 +438,7 @@ mod tests {
                 stop_on_entry: false,
                 path_env: adapter.bin.path().as_os_str(),
                 breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
             },
             &trust,
         )

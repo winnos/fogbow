@@ -27,6 +27,11 @@ struct BreakpointList {
     revision: Option<u64>,
 }
 
+struct Configuration {
+    breakpoints: Breakpoints,
+    exception_filters: Vec<String>,
+}
+
 /// The UI surface making a DAP `evaluate` request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvaluateContext {
@@ -95,6 +100,7 @@ pub(crate) struct Start {
     pub request: &'static str,
     pub arguments: Value,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
     pub project_root: PathBuf,
     pub trust_directory: PathBuf,
 }
@@ -134,7 +140,7 @@ struct SessionConnection {
 
 struct Shared {
     connections: Mutex<BTreeMap<SessionId, SessionConnection>>,
-    breakpoints: Mutex<Breakpoints>,
+    configuration: Mutex<Configuration>,
     project_root: PathBuf,
     trust_directory: PathBuf,
     emitter: Emitter,
@@ -152,6 +158,16 @@ impl Shared {
             .unwrap()
             .get(&id)
             .map(|entry| Arc::clone(&entry.connection))
+    }
+
+    fn started_connections(&self) -> Vec<(SessionId, Arc<Connection>)> {
+        self.connections
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| entry.started)
+            .map(|(&id, entry)| (id, Arc::clone(&entry.connection)))
+            .collect()
     }
 
     fn close_connections(&self) {
@@ -280,8 +296,8 @@ impl Session {
                     pending_capabilities: Vec::new(),
                 },
             )])),
-            breakpoints: Mutex::new(
-                start
+            configuration: Mutex::new(Configuration {
+                breakpoints: start
                     .breakpoints
                     .into_iter()
                     .map(|(source, rows)| {
@@ -294,7 +310,8 @@ impl Session {
                         )
                     })
                     .collect(),
-            ),
+                exception_filters: start.exception_filters,
+            }),
             project_root: start.project_root,
             trust_directory: start.trust_directory,
             emitter: Emitter {
@@ -327,7 +344,7 @@ impl Session {
             SessionId::ROOT,
             start.request,
             start.arguments,
-            &shared.breakpoints.lock().unwrap(),
+            &shared.configuration.lock().unwrap(),
             &shared,
             cancelled,
         )
@@ -380,11 +397,11 @@ impl Session {
         rows: Vec<SourceBreakpoint>,
         revision: Option<u64>,
     ) -> Result<(), RequestError> {
-        let mut stored = self.shared.breakpoints.lock().unwrap();
+        let mut configuration = self.shared.configuration.lock().unwrap();
         if rows.is_empty() {
-            stored.remove(source);
+            configuration.breakpoints.remove(source);
         } else {
-            stored.insert(
+            configuration.breakpoints.insert(
                 source.to_owned(),
                 BreakpointList {
                     rows: rows.clone(),
@@ -393,17 +410,8 @@ impl Session {
             );
         }
 
-        let connections: Vec<_> = self
-            .shared
-            .connections
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, entry)| entry.started)
-            .map(|(&id, entry)| (id, Arc::clone(&entry.connection)))
-            .collect();
         let mut result = Ok(());
-        for (id, connection) in connections {
+        for (id, connection) in self.shared.started_connections() {
             let sent = send_breakpoints(
                 &connection,
                 &self.shared.capabilities(id),
@@ -414,6 +422,23 @@ impl Session {
             .map(|breakpoints| {
                 emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
             });
+            result = result.and(sent);
+        }
+        result
+    }
+
+    /// Replace the selected exception filters on live connections and future children.
+    pub fn set_exception_filters(&self, filters: Vec<String>) -> Result<(), RequestError> {
+        let mut configuration = self.shared.configuration.lock().unwrap();
+        configuration.exception_filters = filters;
+        let mut result = Ok(());
+        for (id, connection) in self.shared.started_connections() {
+            let sent = exception_breakpoints_request(
+                &connection,
+                &self.shared.capabilities(id),
+                &configuration.exception_filters,
+            )
+            .wait(REQUEST_TIMEOUT);
             result = result.and(sent);
         }
         result
@@ -705,7 +730,7 @@ impl Supervisor {
                 let incoming = self.incoming.clone();
                 let worker = thread::Builder::new().spawn(move || {
                     // Keep replay and live edits serialized without blocking the supervisor.
-                    let breakpoints = shared.breakpoints.lock().unwrap();
+                    let stored = shared.configuration.lock().unwrap();
                     {
                         let mut connections = shared.connections.lock().unwrap();
                         let Some(entry) = connections.get_mut(&id) else {
@@ -726,7 +751,7 @@ impl Supervisor {
                         id,
                         request,
                         configuration,
-                        &breakpoints,
+                        &stored,
                         &shared,
                         None,
                     ) {
@@ -780,12 +805,11 @@ fn handshake(
     id: SessionId,
     request: &str,
     arguments: Value,
-    breakpoints: &Breakpoints,
+    configuration: &Configuration,
     shared: &Shared,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
     let check = || cancelled.map_or(Ok(()), check_cancelled);
-    let wait = |pending: Pending<Value>| wait_for_startup(pending, cancelled);
     check()?;
     let capabilities = wait_for_startup(
         connection.request(
@@ -806,7 +830,7 @@ fn handshake(
         cancelled,
     )?;
     shared.initialize_capabilities(id, capabilities);
-    for (source, list) in breakpoints {
+    for (source, list) in &configuration.breakpoints {
         check()?;
         let breakpoints = send_breakpoints(
             connection,
@@ -818,9 +842,19 @@ fn handshake(
         emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
     }
     check()?;
-    wait(connection.request("setExceptionBreakpoints", json!({"filters": []}), Ok))?;
+    wait_for_startup(
+        exception_breakpoints_request(
+            connection,
+            &shared.capabilities(id),
+            &configuration.exception_filters,
+        ),
+        cancelled,
+    )?;
     check()?;
-    wait(connection.request("configurationDone", Value::Null, Ok))?;
+    wait_for_startup(
+        connection.request("configurationDone", Value::Null, Ok),
+        cancelled,
+    )?;
     if !shared.is_trusted() {
         return Err(SessionError::Untrusted);
     }
@@ -837,6 +871,27 @@ fn wait_for_startup<T>(
         Some(cancelled) => pending.wait_cancellable(cancelled),
         None => pending.wait(REQUEST_TIMEOUT).map_err(SessionError::Request),
     }
+}
+
+fn exception_breakpoints_request(
+    connection: &Connection,
+    capabilities: &Capabilities,
+    selected: &[String],
+) -> Pending<()> {
+    let filters: Vec<_> = selected
+        .iter()
+        .filter(|id| {
+            capabilities
+                .exception_filters
+                .iter()
+                .any(|filter| &filter.filter == *id)
+        })
+        .collect();
+    connection.request(
+        "setExceptionBreakpoints",
+        json!({"filters": filters}),
+        |_| Ok(()),
+    )
 }
 
 fn send_breakpoints<E>(
@@ -1008,6 +1063,17 @@ mod tests {
             breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
             process: Option<Running>,
         ) -> (Session, mpsc::Receiver<SessionEvent>) {
+            self.start_with_exception_filters(connect, request, breakpoints, process, Vec::new())
+        }
+
+        fn start_with_exception_filters(
+            &self,
+            connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
+            request: &'static str,
+            breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+            process: Option<Running>,
+            exception_filters: Vec<String>,
+        ) -> (Session, mpsc::Receiver<SessionEvent>) {
             Session::start(
                 Transport {
                     connect,
@@ -1018,6 +1084,7 @@ mod tests {
                     request,
                     arguments: json!({"name": "Tempest"}),
                     breakpoints,
+                    exception_filters,
                     project_root: self.root.path().canonicalize().unwrap(),
                     trust_directory: self.support.path().to_owned(),
                 },
@@ -1537,6 +1604,7 @@ mod tests {
                     request: "launch",
                     arguments: json!({}),
                     breakpoints: Vec::new(),
+                    exception_filters: Vec::new(),
                     project_root: project.root.path().canonicalize().unwrap(),
                     trust_directory: project.support.path().to_owned(),
                 },
@@ -1572,6 +1640,7 @@ mod tests {
                         request: "attach",
                         arguments: json!({}),
                         breakpoints: Vec::new(),
+                        exception_filters: Vec::new(),
                         project_root: project.root.path().canonicalize().unwrap(),
                         trust_directory: project.support.path().to_owned(),
                     },
@@ -1878,6 +1947,104 @@ mod tests {
     }
 
     #[test]
+    fn the_handshake_sends_the_stored_exception_filters_the_connection_advertises() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        fake.set_capabilities(
+            0,
+            json!({"exceptionBreakpointFilters": [
+                {"filter": "uncaught", "label": "Uncaught"},
+                {"filter": "all", "label": "Caught", "default": true},
+            ]}),
+        );
+        let (_session, _events) = project.start_with_exception_filters(
+            connect,
+            "launch",
+            Vec::new(),
+            None,
+            vec!["uncaught".into(), "unknown".into()],
+        );
+        assert_eq!(
+            fake.connection(0).received("setExceptionBreakpoints"),
+            [json!({"filters": ["uncaught"]})]
+        );
+    }
+
+    #[test]
+    fn set_exception_filters_reaches_live_connections_and_is_replayed_to_a_new_child() {
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            for (index, filter) in [(0, "uncaught"), (1, "all"), (2, "uncaught")] {
+                fake.set_capabilities(
+                    index,
+                    json!({
+                        "exceptionBreakpointFilters": [{"filter": filter, "label": filter}],
+                    }),
+                );
+            }
+        });
+        let root = fake.connection(0);
+        start_child(&root);
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        session
+            .set_exception_filters(vec!["all".into(), "uncaught".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": ["uncaught"]})]
+        );
+        assert_eq!(
+            child.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": ["all"]})]
+        );
+        start_child(&root);
+        let later_child = fake.connection(2);
+        later_child.wait_for("launch");
+        assert_eq!(
+            later_child.received("setExceptionBreakpoints"),
+            [json!({"filters": ["uncaught"]})]
+        );
+        session.set_exception_filters(Vec::new()).unwrap();
+        for connection in [&root, &child, &later_child] {
+            assert_eq!(
+                connection.received("setExceptionBreakpoints").last(),
+                Some(&json!({"filters": []}))
+            );
+        }
+    }
+
+    #[test]
+    fn an_unadvertised_exception_filter_is_never_sent() {
+        let (_project, fake, session, events) = launch();
+        let root = fake.connection(0);
+        let _ = events.recv_timeout(WAIT).unwrap();
+        root.send_event(
+            "capabilities",
+            json!({"capabilities": {"exceptionBreakpointFilters": [
+                {"filter": "all", "label": "Caught"}
+            ]}}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        session
+            .set_exception_filters(vec!["unknown".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": []})]
+        );
+        session
+            .set_exception_filters(vec!["all".into(), "unknown".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints").last(),
+            Some(&json!({"filters": ["all"]}))
+        );
+    }
+
+    #[test]
     fn breakpoints_set_before_a_child_starts_are_replayed_to_it() {
         let (_project, fake, session, _events) = launch();
         session
@@ -1914,7 +2081,7 @@ mod tests {
         start_child(&fake.connection(0));
         hold.wait_for_request();
         assert!(matches!(
-            session.shared.breakpoints.try_lock(),
+            session.shared.configuration.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         ));
         thread::scope(|scope| {

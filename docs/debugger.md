@@ -93,8 +93,8 @@ reports the end reason, including a rejected launch or attach and revoked trust.
 `set_breakpoints` replaces the breakpoint list for a source on every live
 session and stores it for future children. `SourceBreakpoint` supports line
 breakpoints, conditions, hit counts and log messages. Each connection receives
-only the breakpoint kinds it advertises. Unsupported entries keep their place
-in the reply as unverified, with the first applicable message:
+only the breakpoint features it advertises. Unsupported entries keep their
+place in the reply as unverified and show the first applicable message below.
 
 - Debug adapter does not support logpoints
 - Debug adapter does not support conditional breakpoints
@@ -102,6 +102,12 @@ in the reply as unverified, with the first applicable message:
 
 An adapter can verify a previously unverified breakpoint by sending a
 `BreakpointChanged` event once it resolves the breakpoint.
+
+`LaunchConfig` and `AttachConfig` accept the initially selected exception
+filter IDs. `Session::set_exception_filters` replaces that selection on every
+live connection and stores it for future children. Each connection receives
+the selected IDs that appear in its advertised exception filters. An empty
+selection clears exception breakpoints.
 
 `continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
 `scopes`, `variables`, `evaluate`, `evaluate_in` and `terminate` each return a `Pending`.

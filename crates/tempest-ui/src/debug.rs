@@ -757,6 +757,7 @@ fn launch_session(
                 .into_iter()
                 .map(|(path, lines)| (path, source_breakpoints(lines)))
                 .collect(),
+            exception_filters: Vec::new(),
         },
         &trust,
         cancelled,

@@ -82,6 +82,7 @@ impl Project {
                 stop_on_entry: false,
                 path_env: path,
                 breakpoints,
+                exception_filters: Vec::new(),
             },
             &self.trust,
         )
@@ -418,6 +419,7 @@ fn attach_reaches_a_breakpoint_in_a_running_process() {
             port,
             path_env: &path,
             breakpoints: vec![(program, vec![SourceBreakpoint::line(3)])],
+            exception_filters: Vec::new(),
         },
         &project.trust,
     )
@@ -684,6 +686,7 @@ fn real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process() {
             stop_on_entry: false,
             path_env: &path,
             breakpoints: vec![(program.clone(), vec![line_breakpoint(line)])],
+            exception_filters: Vec::new(),
         },
         &trust,
     )
