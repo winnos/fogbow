@@ -1722,6 +1722,66 @@ mod engine {
     }
 
     #[test]
+    fn moving_a_file_preserves_the_bom_in_an_unopened_importer() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, OPERATIONS);
+            let importer = root.join(CONSUMER);
+            let original = format!("\u{feff}{}", std::fs::read_to_string(&importer).unwrap());
+            std::fs::write(&importer, &original).unwrap();
+            let destination = source.path.with_file_name("moved.ts");
+            let new_uri = format!(
+                "{}/moved.ts",
+                path_to_uri(destination.parent().unwrap()).unwrap()
+            );
+            let mut probe = Probe::start(&root).await;
+            probe.open(&source).await;
+            let mut edit = file_ops::will_rename_files(
+                probe.connection(),
+                &[FileRename {
+                    old_uri: source.uri.clone(),
+                    new_uri: new_uri.clone(),
+                }],
+            )
+            .await
+            .unwrap()
+            .expect("tsserver did not return an import update");
+            probe.stop().await;
+            edit.operations.push(Operation::Rename {
+                old_uri: source.uri.clone(),
+                new_uri,
+                overwrite: false,
+                ignore_if_exists: false,
+            });
+
+            let mut documents = Documents::default();
+            let sources = Sources::capture(&documents, |_| None);
+            let plan = resolve(&edit, Encoding::Utf16, &sources, &root).unwrap();
+            assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+            let entry = Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+            assert!(destination.is_file());
+            assert_eq!(
+                std::fs::read_to_string(&importer).unwrap(),
+                original.replace("./library/operations.js", "./library/moved.js")
+            );
+
+            let mut history = tempest_ui::state::refactor::WorkspaceHistory::default();
+            history.record(entry);
+            history
+                .replay(
+                    &mut documents,
+                    tempest_ui::state::refactor::Direction::Undo,
+                    false,
+                    Duration::ZERO,
+                )
+                .unwrap();
+            assert!(source.path.is_file());
+            assert_eq!(std::fs::read(&importer).unwrap(), original.as_bytes());
+        });
+    }
+
+    #[test]
     fn will_rename_files_applies_the_file_rename_and_import_edit() {
         run(async {
             const MOVED: &str = "src/refactor/library/moved.ts";

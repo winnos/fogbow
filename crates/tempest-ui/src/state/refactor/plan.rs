@@ -573,10 +573,23 @@ pub fn resolve(
                     }
                 };
                 let composer = &mut resolved[slot];
+                // Language servers read unopened files without the UTF-8
+                // signature. Keep it in the buffer and on disk, but exclude
+                // it from the server's first-line coordinate space.
+                let bom = composer.bom_width(encoding);
+                let with_bom = |mut point: tempest_lsp::sync::Position| {
+                    if point.line == 0 {
+                        point.character = point.character.saturating_add(bom);
+                    }
+                    point
+                };
                 let offsets = workspace_edit_offsets(
                     composer.current()?,
                     encoding,
-                    edits.iter().map(|edit| edit.range),
+                    edits.iter().map(|edit| tempest_lsp::sync::Range {
+                        start: with_bom(edit.range.start),
+                        end: with_bom(edit.range.end),
+                    }),
                 )
                 .ok_or_else(|| PlanError::InvalidRange(original.clone()))?;
                 let mut annotated = Vec::with_capacity(offsets.len());
@@ -831,6 +844,23 @@ impl Composition {
                 .map_err(|_| PlanError::InvalidRange(self.file.key.path().to_owned()))?;
         }
         Ok(&self.current)
+    }
+
+    fn bom_width(&self, encoding: Encoding) -> usize {
+        if matches!(self.file.target, Target::Disk { .. })
+            && self
+                .file
+                .before
+                .slice(0..3)
+                .is_ok_and(|text| text.chunks().any(|chunk| chunk == "\u{feff}"))
+        {
+            match encoding {
+                Encoding::Utf8 => 3,
+                Encoding::Utf16 => 1,
+            }
+        } else {
+            0
+        }
     }
 
     fn add(&mut self, mut next: Vec<(Change, Option<String>)>) -> Result<(), PlanError> {
