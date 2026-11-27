@@ -13,6 +13,17 @@ breakpoint. Undo restores the text and leaves its breakpoint removed. If you joi
 two lines and then undo the join, a breakpoint from the second line stays on the
 first line.
 
+| Kind | Gutter glyph | Behavior |
+| --- | --- | --- |
+| Line breakpoint | Circle | Pauses when execution reaches the line. |
+| Conditional breakpoint | Circle with an equals mark | Pauses based on an expression, a hit count, or both. |
+| Logpoint | Diamond | Writes its message when the breakpoint is hit and continues execution. A condition or hit count can limit when it logs. |
+
+The fill shows whether the breakpoint is verified, unverified, or disabled.
+Breakpoint options stay with their rows when the file closes and reopens.
+Hover a breakpoint to read its adapter message, including whether the
+adapter supports its options.
+
 ## Locating js-debug
 
 `locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,
@@ -184,11 +195,12 @@ A stop opens the source file, unfolds the line if needed and scrolls it into
 view. A full-width band and a gutter arrow mark the paused line. Continuing
 execution clears the marker.
 
-Enabled breakpoints are rings until a live adapter verifies them. Verification
-can come from a child session. If the adapter resolves a breakpoint to a
-different line, hover its gutter row to see the resolved line. Tempest resends
-enabled breakpoint rows after edits. Unsaved changes can shift the editor rows
-away from the source lines the running program uses on disk.
+Enabled breakpoints appear as outlines until a live adapter verifies them.
+Verification can come from a child session. If the adapter resolves a
+breakpoint to a different line, hover its gutter row to see the resolved line.
+Tempest resends enabled breakpoints for a source after row or option changes.
+Unsaved changes can shift the editor rows away from the source lines the
+running program uses on disk.
 
 ### Frames and variables
 

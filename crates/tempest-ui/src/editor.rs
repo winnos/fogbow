@@ -10,7 +10,7 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, breakpoint_look},
+        breakpoints::{BreakpointKind, BreakpointLook, breakpoint_look},
         diagnostics::{Diagnostics, Severity, hidden_severity},
         documents::{Document, DocumentId},
         editor::{GutterLanes, GutterMetrics, Viewport, visible_lines},
@@ -241,7 +241,7 @@ struct DisplayRow {
     hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
-    breakpoint: Option<BreakpointLook>,
+    breakpoint: Option<(BreakpointLook, BreakpointKind)>,
     breakpoint_tooltip: Option<String>,
     paused: bool,
     test_status: Option<tempest_test::Status>,
@@ -1708,7 +1708,13 @@ impl Element for EditorElement {
                         Some(tests.gutter_status(file, test))
                     }),
                     breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
-                        breakpoint_look(line.enabled, verification.map(|(verified, _, _)| verified))
+                        (
+                            breakpoint_look(
+                                line.enabled,
+                                verification.map(|(verified, _, _)| verified),
+                            ),
+                            line.options.kind(),
+                        )
                     }),
                     breakpoint_tooltip: verification.and_then(|(_, resolved, message)| {
                         match (resolved, message) {
@@ -2295,7 +2301,7 @@ impl Element for EditorElement {
                             )
                             .expect("gutter paint");
                     }
-                    if let Some(look) = row.breakpoint {
+                    if let Some((look, kind)) = row.breakpoint {
                         let current = !multi_line
                             && v.visible.contains(&layout.caret_display)
                             && row.display == layout.caret_display;
@@ -2308,6 +2314,7 @@ impl Element for EditorElement {
                         });
                         breakpoints::paint_breakpoint(
                             look,
+                            kind,
                             number_bounds,
                             background,
                             a,
@@ -2324,7 +2331,7 @@ impl Element for EditorElement {
                     }
                     if row.paused {
                         breakpoints::paint_paused_arrow(
-                            row.breakpoint,
+                            row.breakpoint.map(|(look, _)| look),
                             number_bounds,
                             a,
                             window,

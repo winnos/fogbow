@@ -2,14 +2,15 @@ use super::{changes, shape};
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, BreakpointRequests, Lines},
+        breakpoints::{BreakpointKind, BreakpointLook, BreakpointRequests, Lines},
         documents::Document,
         editor::GutterLanes,
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
 use gpui::{
-    App, BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size,
+    App, BorderStyle, Bounds, Context, Hsla, PathBuilder, Pixels, Point, Window, fill, point, quad,
+    size,
 };
 use std::path::{Path, PathBuf};
 use tempest_dap::protocol::SourceBreakpoint;
@@ -42,6 +43,7 @@ pub(super) fn disc_bounds(row: Bounds<Pixels>, a: &ThemeAdapter) -> Bounds<Pixel
 
 pub(super) fn paint_breakpoint(
     look: BreakpointLook,
+    kind: BreakpointKind,
     row_bounds: Bounds<Pixels>,
     background: Hsla,
     a: &ThemeAdapter,
@@ -70,18 +72,61 @@ pub(super) fn paint_breakpoint(
             no_fill(),
         ),
     };
-    window.paint_quad(quad(
-        disc,
-        radius,
-        fill,
-        border_width,
-        border,
-        BorderStyle::Solid,
-    ));
     #[cfg(test)]
-    crate::breakpoint_gutter_tests::observe_breakpoint(row, look, disc);
+    crate::breakpoint_gutter_tests::observe_breakpoint(row, look, kind, disc);
     #[cfg(not(test))]
     let _ = row;
+
+    if kind == BreakpointKind::Logpoint {
+        let mut diamond = PathBuilder::fill();
+        trace_diamond(&mut diamond, disc);
+        if look == BreakpointLook::Ring && disc.size.width > border_width * 2. {
+            // The inner contour cuts a transparent center out of the diamond.
+            trace_diamond(&mut diamond, disc.inset(border_width));
+        }
+        match diamond.build() {
+            Ok(glyph) => {
+                #[cfg(test)]
+                crate::breakpoint_gutter_tests::observe_path(row, glyph.bounds);
+                let ink = if look == BreakpointLook::Ring {
+                    border
+                } else {
+                    fill
+                };
+                window.paint_path(glyph, ink);
+            }
+            Err(error) => log::error!("could not paint the breakpoint diamond: {error}"),
+        }
+        return;
+    }
+
+    let circle = quad(disc, radius, fill, border_width, border, BorderStyle::Solid);
+    #[cfg(test)]
+    crate::breakpoint_gutter_tests::observe_quad(row, &circle);
+    window.paint_quad(circle);
+
+    if kind == BreakpointKind::Conditional {
+        let ink = color(match look {
+            BreakpointLook::Ring => colors.breakpoint_unverified,
+            _ => colors.breakpoint_paused_arrow,
+        });
+        let height = length(a.scales.border.hairline).min(radius / 2.);
+        for offset in [-height, height] {
+            let center = disc.center() + point(length(a.scales.space.step_0), offset);
+            let bar = gpui::fill(Bounds::centered_at(center, size(radius, height)), ink);
+            #[cfg(test)]
+            crate::breakpoint_gutter_tests::observe_quad(row, &bar);
+            window.paint_quad(bar);
+        }
+    }
+}
+
+fn trace_diamond(path: &mut PathBuilder, bounds: Bounds<Pixels>) {
+    path.move_to(bounds.top_center());
+    path.line_to(bounds.right_center());
+    path.line_to(bounds.bottom_center());
+    path.line_to(bounds.left_center());
+    path.close();
 }
 
 pub(super) fn paint_paused_arrow(

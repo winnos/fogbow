@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use gpui::{
-    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, point,
+    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, PaintQuad, Pixels, Point,
+    TestAppContext, VisualTestContext, point,
 };
 
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     git_gutter_tests::{self, SOURCE},
     input::tests::{setup, state},
     state::{
-        breakpoints::BreakpointLook,
+        breakpoints::{BreakpointKind, BreakpointLook, Options},
         diagnostics::{Diagnostic, Severity},
         scenes::DebugScene,
     },
@@ -26,10 +26,26 @@ struct GutterRow {
     chevron: bool,
 }
 
+enum GlyphPrimitive {
+    Quad(PaintQuad),
+    Path(Bounds<Pixels>),
+}
+
+impl GlyphPrimitive {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Quad(quad) => quad.bounds,
+            Self::Path(bounds) => *bounds,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Paint {
     rows: BTreeMap<usize, GutterRow>,
     breakpoints: BTreeMap<usize, BreakpointLook>,
+    kinds: BTreeMap<usize, BreakpointKind>,
+    primitives: BTreeMap<usize, Vec<GlyphPrimitive>>,
     discs: BTreeMap<usize, Bounds<Pixels>>,
     arrows: BTreeMap<usize, (Bounds<Pixels>, Option<Bounds<Pixels>>)>,
 }
@@ -62,11 +78,33 @@ pub(crate) fn observe_gutter_row(
     });
 }
 
-pub(crate) fn observe_breakpoint(row: usize, look: BreakpointLook, disc: Bounds<Pixels>) {
+pub(crate) fn observe_breakpoint(
+    row: usize,
+    look: BreakpointLook,
+    kind: BreakpointKind,
+    disc: Bounds<Pixels>,
+) {
     PAINT.with(|paint| {
         if let Some(paint) = paint.borrow_mut().as_mut() {
             paint.breakpoints.insert(row, look);
+            paint.kinds.insert(row, kind);
             paint.discs.insert(row, disc);
+        }
+    });
+}
+
+pub(crate) fn observe_quad(row: usize, quad: &PaintQuad) {
+    observe_primitive(row, GlyphPrimitive::Quad(quad.clone()));
+}
+
+pub(crate) fn observe_path(row: usize, bounds: Bounds<Pixels>) {
+    observe_primitive(row, GlyphPrimitive::Path(bounds));
+}
+
+fn observe_primitive(row: usize, primitive: GlyphPrimitive) {
+    PAINT.with(|paint| {
+        if let Some(paint) = paint.borrow_mut().as_mut() {
+            paint.primitives.entry(row).or_default().push(primitive);
         }
     });
 }
@@ -859,5 +897,108 @@ fn options_survive_close_and_reopen(cx: &mut TestAppContext) {
         assert_eq!(row.options, options);
         assert!(row.enabled);
         assert_eq!(view.breakpoint_requests(), [(path, vec![expected])]);
+    });
+}
+
+fn set_gutter_options(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    owner.update(visual, |view, cx| {
+        for row in 0..3 {
+            view.toggle_breakpoint_at(row, cx);
+        }
+        let id = view.documents.active.unwrap();
+        let lines = &mut view.documents.get_mut(id).unwrap().breakpoints;
+        lines.set_options(
+            1,
+            Options {
+                hit_condition: Some("3".into()),
+                ..Options::default()
+            },
+        );
+        lines.set_options(
+            2,
+            Options {
+                condition: Some("ready".into()),
+                log_message: Some("value {ready}".into()),
+                ..Options::default()
+            },
+        );
+    });
+}
+
+#[gpui::test]
+fn the_glyph_kind_follows_the_breakpoint_options(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    set_gutter_options(&owner, &mut visual);
+    let painted = paint(&mut visual);
+    assert_eq!(
+        painted.kinds.into_iter().collect::<Vec<_>>(),
+        [
+            (0, BreakpointKind::Line),
+            (1, BreakpointKind::Conditional),
+            (2, BreakpointKind::Logpoint)
+        ]
+    );
+}
+
+#[gpui::test]
+fn every_glyph_stays_inside_the_disc_bounds(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    set_gutter_options(&owner, &mut visual);
+    let painted = paint(&mut visual);
+    assert!(matches!(
+        &painted.primitives[&0][..],
+        [GlyphPrimitive::Quad(_)]
+    ));
+    assert!(matches!(
+        &painted.primitives[&1][..],
+        [
+            GlyphPrimitive::Quad(_),
+            GlyphPrimitive::Quad(_),
+            GlyphPrimitive::Quad(_)
+        ]
+    ));
+    assert!(matches!(
+        &painted.primitives[&2][..],
+        [GlyphPrimitive::Path(_)]
+    ));
+    assert_primitives_inside_discs(&painted);
+}
+
+fn assert_primitives_inside_discs(painted: &Paint) {
+    for (&row, primitives) in &painted.primitives {
+        let disc = painted.discs[&row];
+        for primitive in primitives {
+            let bounds = primitive.bounds();
+            assert!(
+                bounds.left() >= disc.left()
+                    && bounds.top() >= disc.top()
+                    && bounds.right() <= disc.right()
+                    && bounds.bottom() <= disc.bottom(),
+                "row {row}: primitive {bounds:?} escapes {disc:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_line_breakpoint_paints_as_it_did_before(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(0, cx));
+    let painted = paint(&mut visual);
+    let [GlyphPrimitive::Quad(circle)] = &painted.primitives[&0][..] else {
+        panic!("expected one unmarked circle");
+    };
+    assert_eq!(circle.bounds, painted.discs[&0]);
+    assert_eq!(circle.corner_radii, (circle.bounds.size.width / 2.).into());
+    owner.read_with(&visual, |_, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        assert_eq!(
+            circle.background,
+            gpui::Background::from(crate::theme_adapter::color(
+                a.theme.color.breakpoint_enabled
+            ))
+        );
+        assert_eq!(circle.border_widths, length(a.scales.space.step_0).into());
+        assert_eq!(circle.border_color, crate::theme_adapter::no_fill());
     });
 }
