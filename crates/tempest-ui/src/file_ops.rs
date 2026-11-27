@@ -699,7 +699,7 @@ impl Foundation {
                 this.restore_locked_files(locked);
                 let result = result.map(|(aliases, reopened, old, target, completed)| {
                     this.documents.breakpoints.rekey(&old, &target);
-                    let retargeted = this.finish_rename(aliases, reopened, cx);
+                    let retargeted = this.finish_rename(aliases, reopened, reply.is_some(), cx);
                     if old_path.parent() != new.parent() {
                         this.refresh_file_parent(&old_path, None, cx);
                     }
@@ -717,6 +717,7 @@ impl Foundation {
         &mut self,
         mut aliases: HashMap<DocumentKey, DocumentKey>,
         reopened: Vec<(DocumentId, ReopenedFile)>,
+        rollback_on_error: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.sync_navigation_history();
@@ -761,8 +762,10 @@ impl Foundation {
             }
             aliases.insert(old, new);
         }
-        self.documents.recent.rekey(|key| aliases.get(key).cloned());
-        self.history.rekey(|key| aliases.get(key).cloned());
+        if errors.is_empty() || !rollback_on_error {
+            self.documents.recent.rekey(|key| aliases.get(key).cloned());
+            self.history.rekey(|key| aliases.get(key).cloned());
+        }
         self.sync_language_server(cx);
         if self.dialog.is_none()
             && self.save_batch.is_none()

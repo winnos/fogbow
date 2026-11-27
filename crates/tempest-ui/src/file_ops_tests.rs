@@ -1727,7 +1727,7 @@ fn rename_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContex
 
 #[cfg(target_os = "macos")]
 mod tree_import_updates {
-    use super::{Path, TestAppContext, fs};
+    use super::{Location, Path, TestAppContext, fs};
     use crate::{
         refactor_test_support::{Workbench, edit_file, uri, with_server},
         state::{actions::ActionId, focus::FocusRegion, lsp::tests::Fixture, refactor::Direction},
@@ -1944,6 +1944,13 @@ mod tree_import_updates {
             let old = work.write("util.ts", "export {};");
             let new = work.root.join("moved.ts");
             let importer = work.root.join("open.ts");
+            work.open(&old);
+            work.update(|view, _, cx| {
+                let old = Location::active(&view.documents).unwrap();
+                view.close_document(view.documents.active.unwrap(), cx);
+                let current = Location::active(&view.documents).unwrap();
+                view.history.jumped(old, current);
+            });
             let moved = work.open(&old);
             set_response(
                 fixture,
@@ -1969,6 +1976,10 @@ mod tree_import_updates {
             assert_eq!(work.text(id), OLD);
             work.read(|view, _| {
                 assert_eq!(view.documents.get(moved).unwrap().path, old);
+                assert!(view.documents.recent.keys().any(|key| key.path() == old));
+                assert!(!view.documents.recent.keys().any(|key| key.path() == new));
+                assert!(view.history.keys().any(|key| key.path() == old));
+                assert!(!view.history.keys().any(|key| key.path() == new));
                 assert!(
                     view.workspace_history
                         .newest(crate::state::refactor::Direction::Undo)
