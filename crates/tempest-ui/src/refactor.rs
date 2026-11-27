@@ -611,13 +611,25 @@ impl Foundation {
 
     fn refactor_replay_entry(&self, direction: Direction) -> Option<(&Entry, bool)> {
         let newest = self.workspace_history.newest(direction)?;
-        if self.focus.owns(FocusRegion::Tree) || !newest.has_open_member(&self.documents) {
+        if self.focus.owns(FocusRegion::Tree) {
             return Some((newest, true));
         }
-        let doc = self.documents.active()?;
-        self.workspace_history
-            .candidate(doc.id, doc.history.version(), direction)
-            .map(|entry| (entry, false))
+        if let Some(doc) = self.documents.active() {
+            if let Some(entry) =
+                self.workspace_history
+                    .candidate(doc.id, doc.history.version(), direction)
+            {
+                return Some((entry, false));
+            }
+            let has_local = match direction {
+                Direction::Undo => doc.history.can_undo(),
+                Direction::Redo => doc.history.can_redo(),
+            };
+            if has_local {
+                return None;
+            }
+        }
+        (!newest.has_open_member(&self.documents)).then_some((newest, true))
     }
 
     pub(crate) fn workspace_history_action(
@@ -646,6 +658,21 @@ impl Foundation {
         };
         if self.file_operation {
             self.refactor_busy_notice(cx);
+        } else if let Some(newest) = self
+            .workspace_history
+            .newest(direction)
+            .filter(|newest| !std::ptr::eq(*newest, entry))
+        {
+            let action = replay_action(direction);
+            self.replace_dialog(Some(Dialog::notice(
+                format!("{action} '{}' first", newest.label),
+                format!(
+                    "Use the Project tree to {verb} '{}' across all its files.",
+                    newest.label,
+                    verb = action.to_lowercase()
+                ),
+            )));
+            cx.notify();
         } else if confirm {
             let paths: BTreeSet<_> = entry.touched_paths().collect();
             let count = paths.len();

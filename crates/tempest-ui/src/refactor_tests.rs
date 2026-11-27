@@ -144,6 +144,59 @@ fn unrelated_document_keeps_its_own_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_older_workspace_entry_blocks_local_undo_until_the_newer_entry_is_undone(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, mut work) = fixture_project(cx);
+    let a = work.write("a.ts", "old");
+    let b = work.write("b.ts", "old");
+    let c = work.write("c.ts", "old");
+    work.open(&a);
+    work.open(&b);
+    work.apply(
+        work.plan(changes(vec![
+            edit_file(&a, 3, "new", None),
+            edit_file(&b, 3, "new", None),
+        ])),
+        "Rename A",
+    );
+    work.open(&c);
+    work.apply(
+        work.plan(changes(vec![edit_file(&c, 3, "new", None)])),
+        "Rename B",
+    );
+    let id = work.open(&a);
+    work.keys("cmd-z");
+    assert_eq!(work.text(id), "new");
+    assert_disk(&[(&a, b"new"), (&b, b"new"), (&c, b"new")]);
+    work.read(|view, _| {
+        let dialog = view
+            .dialog
+            .as_ref()
+            .expect("expected workspace undo notice");
+        assert!(dialog.title.contains("Undo 'Rename B' first"));
+    });
+}
+
+#[gpui::test]
+fn disk_only_workspace_history_yields_to_local_undo_and_redo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let disk = work.write("disk.ts", "old");
+    let local = work.write("local.ts", "other");
+    work.apply(
+        work.plan(changes(vec![edit_file(&disk, 3, "new", None)])),
+        "Rename",
+    );
+    let id = work.open(&local);
+    work.update(|view, _, cx| view.edit(EditCommand::Insert("local "), EditKind::Isolated, cx));
+    work.keys("cmd-z");
+    assert_eq!(work.text(id), "other");
+    work.keys("shift-cmd-z");
+    assert_eq!(work.text(id), "local other");
+    assert_disk(&[(&disk, b"new"), (&local, b"other")]);
+}
+
+#[gpui::test]
 fn refactor_auto_saves_clean_members_and_preserves_unsaved_dirty_members(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture_project(cx);
     let clean = work.write("clean.ts", "old");

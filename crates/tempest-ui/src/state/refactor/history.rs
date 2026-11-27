@@ -710,7 +710,11 @@ impl WorkspaceHistory {
         history_version: u64,
         direction: Direction,
     ) -> Option<&Entry> {
-        self.newest(direction).filter(|entry| {
+        let stack = match direction {
+            Direction::Undo => &self.undo,
+            Direction::Redo => &self.redo,
+        };
+        stack.iter().rev().find(|entry| {
             entry.files.iter().any(|file| {
                 file.open.as_ref().is_some_and(|open| {
                     open.id == doc && open.version(direction) == history_version
