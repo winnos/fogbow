@@ -109,3 +109,6 @@ pub mod test_runs;
 pub mod test_subject;
 
 pub mod breakpoints;
+
+pub mod problems_window;
+pub mod quality_scenes;

@@ -1,0 +1,349 @@
+//! The Problems tree is cached by its inputs, independently of the dock renderer.
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use tempest_lsp::lifecycle::ServerId;
+
+use super::{
+    diagnostics::{Diagnostic, Severity},
+    documents::DocumentId,
+    virtual_tree::{Node, VirtualTree},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    File,
+    Project,
+}
+
+impl Tab {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::Project => "Project Errors",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    Errors,
+    Warnings,
+    Info,
+}
+
+impl Filter {
+    pub const ALL: [Self; 3] = [Self::Errors, Self::Warnings, Self::Info];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Errors => "Errors",
+            Self::Warnings => "Warnings",
+            Self::Info => "Info and hints",
+        }
+    }
+
+    pub fn severity(self) -> Severity {
+        match self {
+            Self::Errors => Severity::Error,
+            Self::Warnings => Severity::Warning,
+            Self::Info => Severity::Info,
+        }
+    }
+
+    fn for_severity(severity: Severity) -> Self {
+        match severity {
+            Severity::Error => Self::Errors,
+            Severity::Warning => Self::Warnings,
+            Severity::Info | Severity::Hint => Self::Info,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filters([bool; 3]);
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self([true; 3])
+    }
+}
+
+impl Filters {
+    pub fn includes(self, filter: Filter) -> bool {
+        self.0[filter as usize]
+    }
+
+    pub fn toggle(&mut self, filter: Filter) {
+        self.0[filter as usize] = !self.includes(filter);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts([usize; 3]);
+
+impl Counts {
+    pub fn get(self, filter: Filter) -> usize {
+        self.0[filter as usize]
+    }
+
+    fn add(&mut self, severity: Severity) {
+        self.0[Filter::for_severity(severity) as usize] += 1;
+    }
+}
+
+pub enum ProblemNode {
+    File { label: String, counts: Counts },
+    Problem(Problem),
+}
+
+#[derive(Clone)]
+pub struct Problem {
+    pub document: DocumentId,
+    pub version: u64,
+    pub revision: u64,
+    pub diagnostic: Diagnostic,
+    occurrence: usize,
+}
+
+impl Problem {
+    pub fn start_in(&self, version: u64, revision: u64, entries: &[Diagnostic]) -> Option<usize> {
+        if self.version == version && self.revision == revision {
+            return Some(self.diagnostic.range.start);
+        }
+        let original = diagnostic_identity(&self.diagnostic);
+        entries
+            .iter()
+            .filter(|diagnostic| diagnostic_identity(diagnostic) == original)
+            .nth(self.occurrence)
+            .map(|diagnostic| diagnostic.range.start)
+    }
+}
+
+pub struct DocumentInput<'a> {
+    pub id: DocumentId,
+    pub canonical_path: Option<&'a Path>,
+    pub path: &'a Path,
+    pub version: u64,
+    pub revision: u64,
+    pub entries: &'a [Diagnostic],
+}
+
+pub struct Inputs<'a> {
+    pub canonical_root: Option<&'a Path>,
+    pub active: Option<DocumentId>,
+    pub documents: &'a [DocumentInput<'a>],
+}
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    tab: Tab,
+    filters: Filters,
+    active: Option<DocumentId>,
+    root: Option<PathBuf>,
+    documents: Vec<(DocumentId, Option<PathBuf>, u64)>,
+}
+
+pub(crate) type ServerGeneration = (u64, Option<ServerId>, Option<u64>);
+
+#[derive(Default)]
+pub struct Model {
+    pub tab: Tab,
+    pub filters: Filters,
+    pub counts: Counts,
+    file: VirtualTree<ProblemNode>,
+    project: VirtualTree<ProblemNode>,
+    stamp: Option<Stamp>,
+    known_groups: HashSet<DocumentId>,
+    published: Option<(ServerGeneration, HashSet<DocumentId>)>,
+}
+
+impl Model {
+    pub(crate) fn note_publish(&mut self, generation: ServerGeneration, document: DocumentId) {
+        if self
+            .published
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != generation)
+        {
+            self.published = Some((generation, HashSet::new()));
+        }
+        self.published.as_mut().unwrap().1.insert(document);
+    }
+
+    pub(crate) fn has_published(&self, generation: ServerGeneration, document: DocumentId) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|(published, documents)| {
+                *published == generation && documents.contains(&document)
+            })
+    }
+
+    pub fn tree(&self) -> &VirtualTree<ProblemNode> {
+        match self.tab {
+            Tab::File => &self.file,
+            Tab::Project => &self.project,
+        }
+    }
+
+    pub fn tree_mut(&mut self) -> &mut VirtualTree<ProblemNode> {
+        match self.tab {
+            Tab::File => &mut self.file,
+            Tab::Project => &mut self.project,
+        }
+    }
+
+    pub fn rebuild(&mut self, inputs: &Inputs<'_>) -> bool {
+        let root = inputs.canonical_root;
+        if self.stamp.as_ref().is_some_and(|stamp| {
+            stamp.tab == self.tab
+                && stamp.filters == self.filters
+                && stamp.active == inputs.active
+                && stamp.root.as_deref() == root
+                && stamp
+                    .documents
+                    .iter()
+                    .map(|(id, path, revision)| (*id, path.as_deref(), *revision))
+                    .eq(inputs
+                        .documents
+                        .iter()
+                        .map(|doc| (doc.id, doc.canonical_path, doc.revision)))
+        }) {
+            return false;
+        }
+        if self
+            .stamp
+            .as_ref()
+            .is_some_and(|stamp| stamp.root.as_deref() != root)
+        {
+            self.file = VirtualTree::default();
+            self.project = VirtualTree::default();
+            self.known_groups.clear();
+        }
+        self.stamp = Some(Stamp {
+            tab: self.tab,
+            filters: self.filters,
+            active: inputs.active,
+            root: root.map(Path::to_owned),
+            documents: inputs
+                .documents
+                .iter()
+                .map(|doc| (doc.id, doc.canonical_path.map(Path::to_owned), doc.revision))
+                .collect(),
+        });
+
+        let mut counts = Counts::default();
+        let mut roots = Vec::new();
+        let mut groups = Vec::new();
+        let mut expand = Vec::new();
+        for doc in inputs.documents {
+            if doc.entries.is_empty() || self.tab == Tab::File && Some(doc.id) != inputs.active {
+                continue;
+            }
+            let mut file_counts = Counts::default();
+            for diagnostic in doc.entries {
+                counts.add(diagnostic.severity);
+                file_counts.add(diagnostic.severity);
+            }
+            let children = problem_rows(doc, self.filters);
+            if self.tab == Tab::File {
+                roots = children;
+            } else if !children.is_empty() {
+                let worst = doc
+                    .entries
+                    .iter()
+                    .map(|diagnostic| diagnostic.severity)
+                    .min()
+                    .unwrap();
+                let label = relative_label(root, doc.canonical_path.unwrap_or(doc.path));
+                let part = doc.id.to_string();
+                if self.known_groups.insert(doc.id) {
+                    expand.push(vec![part.clone()]);
+                }
+                groups.push((
+                    worst,
+                    label.clone(),
+                    Node {
+                        part,
+                        value: ProblemNode::File {
+                            label,
+                            counts: file_counts,
+                        },
+                        expandable: true,
+                        children: Some(children),
+                    },
+                ));
+            }
+        }
+        if self.tab == Tab::Project {
+            groups.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            roots = groups.into_iter().map(|(_, _, node)| node).collect();
+        }
+        self.counts = counts;
+        let tree = self.tree_mut();
+        tree.set_roots(roots);
+        for key in expand {
+            tree.toggle(&key);
+        }
+        if let Some(previous) = tree.selected().cloned() {
+            tree.select(Some(previous));
+        }
+        true
+    }
+}
+
+fn problem_rows(doc: &DocumentInput<'_>, filters: Filters) -> Vec<Node<ProblemNode>> {
+    let mut entries = doc
+        .entries
+        .iter()
+        .filter(|entry| filters.includes(Filter::for_severity(entry.severity)))
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|diagnostic| diagnostic.range.start);
+
+    let mut occurrences = BTreeMap::new();
+    entries
+        .into_iter()
+        .map(|diagnostic| {
+            let identity = diagnostic_identity(diagnostic);
+            let occurrence = occurrences.entry(identity).or_insert(0);
+            let node = Node {
+                part: format!("{}/{identity:?}/{occurrence}", doc.id),
+                value: ProblemNode::Problem(Problem {
+                    document: doc.id,
+                    version: doc.version,
+                    revision: doc.revision,
+                    diagnostic: diagnostic.clone(),
+                    occurrence: *occurrence,
+                }),
+                expandable: false,
+                children: None,
+            };
+            *occurrence += 1;
+            node
+        })
+        .collect()
+}
+
+fn diagnostic_identity(
+    diagnostic: &Diagnostic,
+) -> (u64, Severity, Option<&str>, Option<&str>, &str) {
+    (
+        diagnostic.server.0,
+        diagnostic.severity,
+        diagnostic.source.as_deref(),
+        diagnostic.code.as_deref(),
+        &diagnostic.message,
+    )
+}
+
+fn relative_label(root: Option<&Path>, canonical_path: &Path) -> String {
+    root.and_then(|root| canonical_path.strip_prefix(root).ok())
+        .unwrap_or_else(|| canonical_path.file_name().map_or(canonical_path, Path::new))
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests;

@@ -217,3 +217,8 @@ mod tests_panel_tests;
 mod test_subject;
 #[cfg(test)]
 mod test_subject_tests;
+
+mod problems_window;
+#[cfg(test)]
+mod problems_window_tests;
+pub mod quality_scenes;

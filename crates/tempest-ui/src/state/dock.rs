@@ -14,6 +14,7 @@ pub enum ToolWindowId {
     Find,
     Debug,
     Tests,
+    Problems,
 }
 
 pub struct ToolWindowSpec {
@@ -80,6 +81,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Tests",
         target: "dock-tab-tests",
         empty: "No test results",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Problems,
+        action: ActionId::Problems,
+        title: "Problems",
+        target: "dock-tab-problems",
+        empty: "No problems found",
     },
 ];
 
@@ -258,7 +266,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 8);
+        assert_eq!(TOOL_WINDOWS.len(), 9);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

@@ -141,6 +141,19 @@ pub fn start(
                 std::process::exit(1);
             }
         }
+        let quality_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Quality(kind) => Some(*kind),
+            _ => None,
+        });
+        let quality_fixture = if quality_scene.is_some() {
+            Some(executor.spawn(async { quality_fixture() }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Problems fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut quality_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -416,6 +429,28 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && test_ready;
+            let quality_ready = quality_scene.zip(quality_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.quality_scene_ready(kind) {
+                        view.arrange_quality_scene(kind, root, window, cx);
+                    }
+                    view.quality_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    quality_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *quality_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && quality_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -430,7 +465,7 @@ pub fn start(
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
                 }
-                let mut project_fixtures = [debug_fixture, test_fixture]
+                let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
                 if project_fixtures.iter().any(Option::is_some)
                     && cx.update(|_, cx| {
@@ -557,6 +592,7 @@ fn arrange(
             Step::Search(_) => {}
             Step::Debug(_) => {}
             Step::Tests(_) => {}
+            Step::Quality(_) => {}
         }
     }
 }
@@ -832,6 +868,15 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
         Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
     )
 }
+fn quality_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-problems-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    tempest_ui::quality_scenes::prepare_problems_fixture(&root)?;
+    Ok((temporary, root))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,451 @@
+use crate::{
+    actions,
+    foundation::Foundation,
+    state::{
+        actions::{ActionContext, ActionId},
+        dock::ToolWindowId,
+        documents::DocumentId,
+        focus::FocusRegion,
+        problems_window::{
+            DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
+        },
+        virtual_tree::Key,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{prelude::*, *};
+use std::ops::Range;
+use tempest_lsp::lifecycle::{ServerId, State};
+
+#[derive(Default)]
+pub(crate) struct ProblemsWindow {
+    pub(crate) model: Model,
+    scroll: UniformListScrollHandle,
+}
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    element.when(
+        ActionId::Problems.spec().enabled(context, true),
+        |element| {
+            element.on_action(cx.listener(|this, _: &actions::Problems, window, cx| {
+                this.toggle_tool_window(ToolWindowId::Problems, window, cx);
+            }))
+        },
+    )
+}
+
+impl Foundation {
+    pub(crate) fn problems_window_showing(&self) -> bool {
+        self.dock.visible && self.dock.active == ToolWindowId::Problems
+    }
+
+    pub(crate) fn problems_window_action_context(&self, context: &mut ActionContext) {
+        context.problems_window_focused = self.problems_window_showing() && self.dock_focused();
+    }
+
+    fn problems_server_generation(&self) -> ServerGeneration {
+        (
+            self.lsp_epoch,
+            self.lsp_status.server,
+            self.lsp_status
+                .connection
+                .as_ref()
+                .map(|connection| connection.generation),
+        )
+    }
+
+    pub(crate) fn note_problems_publish(&mut self, document: DocumentId, server: ServerId) {
+        let generation = self.problems_server_generation();
+        if generation.1 == Some(server) {
+            self.problems_window
+                .model
+                .note_publish(generation, document);
+        }
+    }
+
+    fn problems_waiting_for_server(&self) -> bool {
+        matches!(
+            self.lsp_status.state,
+            Some(State::Starting | State::Ready { .. })
+        ) && self.documents.active().is_some_and(|doc| {
+            self.lsp_attached.contains_key(&doc.id)
+                && !self
+                    .problems_window
+                    .model
+                    .has_published(self.problems_server_generation(), doc.id)
+        })
+    }
+
+    pub(crate) fn sync_problems_window(&mut self) {
+        if !self.problems_window_showing() {
+            return;
+        }
+        let documents = self
+            .documents
+            .tabs
+            .iter()
+            .map(|doc| DocumentInput {
+                id: doc.id,
+                canonical_path: doc.key().map(|key| key.path()),
+                path: &doc.path,
+                version: doc.version,
+                revision: doc.diagnostics.revision,
+                entries: &doc.diagnostics.entries,
+            })
+            .collect::<Vec<_>>();
+        self.problems_window.model.rebuild(&Inputs {
+            canonical_root: self.canonical_file_operation_root.as_deref(),
+            active: self.documents.active,
+            documents: &documents,
+        });
+    }
+
+    pub(crate) fn problems_window_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        if !self.problems_window_showing()
+            || event.keystroke.modifiers != Modifiers::default()
+            || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "f4")
+            || !self.action_context().problems_window_focused
+        {
+            return false;
+        }
+        let tree = self.problems_window.model.tree_mut();
+        match key {
+            "up" => tree.move_selection(-1),
+            "down" => tree.move_selection(1),
+            "left" | "right" => {
+                if let Some(selected) = tree.selected().cloned()
+                    && tree.expanded().contains(&selected) == (key == "left")
+                {
+                    tree.toggle(&selected);
+                }
+            }
+            _ => {
+                if let Some(selected) = tree.selected().cloned() {
+                    self.activate_problem(&selected, window, cx);
+                }
+                return true;
+            }
+        }
+        if let Some(index) = tree
+            .rows()
+            .iter()
+            .position(|row| Some(&row.key) == tree.selected())
+        {
+            self.problems_window
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+        true
+    }
+
+    fn focus_problems_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_region(FocusRegion::Dock, window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn activate_problem(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ProblemNode::Problem(problem)) = self.problems_window.model.tree().get(key) else {
+            return;
+        };
+        let problem = problem.clone();
+        self.switch_document(problem.document, window, cx);
+        let Some(byte) = self
+            .documents
+            .active()
+            .filter(|doc| doc.id == problem.document)
+            .and_then(|doc| {
+                let byte = problem.start_in(
+                    doc.version,
+                    doc.diagnostics.revision,
+                    &doc.diagnostics.entries,
+                )?;
+                doc.buffer.as_ref()?.is_char_boundary(byte).then_some(byte)
+            })
+        else {
+            return;
+        };
+        self.select_at(byte, false, false, cx);
+        self.notify_selection_changed(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn problems_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let model = &self.problems_window.model;
+        let rows = model.tree().len();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let empty = match model.tab {
+            Tab::File if self.problems_waiting_for_server() => "Waiting for the TypeScript server…",
+            Tab::File => "No problems in this file",
+            Tab::Project => "No problems found",
+        };
+        div()
+            .id("problems-window")
+            .debug_selector(|| "problems-window".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(s.space.step_0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .h(length(s.metric.dock_tabstrip_height))
+                    .px(length(s.metric.dock_tab_padding_x))
+                    .gap(length(s.space.step_1))
+                    .border_b(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .bg(color(c.surface_chrome))
+                    .text_size(length(s.typography.ui_sm.size))
+                    .children([Tab::File, Tab::Project].map(|tab| {
+                        let id = match tab {
+                            Tab::File => "problems-file",
+                            Tab::Project => "problems-project",
+                        };
+                        header_button(id, model.tab == tab, a)
+                            .child(tab.title())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_problems_window(window, cx);
+                                if this.problems_window.model.tab != tab {
+                                    this.problems_window.model.tab = tab;
+                                    this.problems_window
+                                        .scroll
+                                        .scroll_to_item(0, ScrollStrategy::Top);
+                                }
+                            }))
+                    }))
+                    .child(div().flex_1())
+                    .children(Filter::ALL.map(|filter| {
+                        let id = match filter {
+                            Filter::Errors => "problems-errors",
+                            Filter::Warnings => "problems-warnings",
+                            Filter::Info => "problems-info",
+                        };
+                        header_button(id, model.filters.includes(filter), a)
+                            .child(severity_icon(filter.severity(), a))
+                            .child(format!("{} {}", filter.title(), model.counts.get(filter)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_problems_window(window, cx);
+                                this.problems_window.model.filters.toggle(filter);
+                            }))
+                    })),
+            )
+            .when(rows == 0, |el| {
+                let id = match model.tab {
+                    Tab::File if self.problems_waiting_for_server() => "problems-waiting",
+                    Tab::File => "problems-file-empty",
+                    Tab::Project => "problems-project-empty",
+                };
+                el.child(
+                    div()
+                        .debug_selector(move || id.into())
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .text_color(color(c.text_muted))
+                        .child(empty),
+                )
+            })
+            .when(rows > 0, |el| {
+                el.child(
+                    uniform_list(
+                        "problems-list",
+                        rows,
+                        cx.processor(|this, range: Range<usize>, _, cx| {
+                            range
+                                .map(|index| this.problems_window_row(index, cx))
+                                .collect()
+                        }),
+                    )
+                    .debug_selector(|| "problems-list".into())
+                    .flex_1()
+                    .min_h(length(s.space.step_0))
+                    .w_full()
+                    .track_scroll(&self.problems_window.scroll),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn problems_window_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        #[cfg(test)]
+        ROWS_RENDERED.set(ROWS_RENDERED.get() + 1);
+        let a = cx.global::<ThemeAdapter>();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let tree = self.problems_window.model.tree();
+        let row = &tree.rows()[index];
+        let key = row.key.clone();
+        let selected = tree.selected() == Some(&key);
+        let mut el = div()
+            .id(("problems-row", index))
+            .debug_selector(move || {
+                if selected {
+                    format!("problems-selected-row-{index}")
+                } else {
+                    format!("problems-row-{index}")
+                }
+            })
+            .flex()
+            .items_center()
+            .h(length(s.metric.tree_row_height))
+            .w_full()
+            .pl(length(
+                s.metric.dock_tab_padding_x + row.depth as f32 * s.metric.tree_indent,
+            ))
+            .pr(length(s.metric.dock_tab_padding_x))
+            .gap(length(s.space.step_2))
+            .when(selected, |el| el.bg(color(c.fill_selected)))
+            .when(!selected, |el| el.hover(|el| el.bg(color(c.fill_hover))));
+        match tree.get(&key).expect("visible problem or file") {
+            ProblemNode::File { label, counts } => {
+                let toggle = key.clone();
+                el = el
+                    .child(
+                        div()
+                            .id(("problems-disclosure", index))
+                            .debug_selector(move || format!("problems-disclosure-{index}"))
+                            .flex()
+                            .h_full()
+                            .w(length(s.metric.tree_chevron_box))
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .child(
+                                svg()
+                                    .path(if row.expanded {
+                                        "icons/chevron-down.svg"
+                                    } else {
+                                        "icons/chevron-right.svg"
+                                    })
+                                    .size(length(s.metric.icon_sm))
+                                    .text_color(color(c.text_secondary)),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_problem_row(&toggle, window, cx);
+                                this.problems_window.model.tree_mut().toggle(&toggle);
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(label.clone()),
+                    )
+                    .children(Filter::ALL.map(|filter| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap(length(s.space.step_1))
+                            .text_size(length(s.typography.ui_sm.size))
+                            .text_color(color(c.text_secondary))
+                            .child(severity_icon(filter.severity(), a))
+                            .child(counts.get(filter).to_string())
+                    }));
+            }
+            ProblemNode::Problem(problem) => {
+                let diagnostic = &problem.diagnostic;
+                el = el
+                    .child(severity_icon(diagnostic.severity, a))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(crate::state::label::single_line(&diagnostic.message)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(color(c.text_secondary))
+                            .child(diagnostic.header_detail()),
+                    )
+                    .children(
+                        self.documents
+                            .get(problem.document)
+                            .and_then(|doc| doc.buffer.as_ref())
+                            .map(|buffer| {
+                                let (line, column) = buffer.line_col(diagnostic.range.start);
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(a.code_family())
+                                    .text_color(color(c.text_secondary))
+                                    .child(format!("{line}:{column}"))
+                            }),
+                    );
+            }
+        }
+        el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            this.select_problem_row(&key, window, cx);
+            if event.click_count() == 2 {
+                this.activate_problem(&key, window, cx);
+            }
+        }))
+    }
+
+    fn select_problem_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_problems_window(window, cx);
+        self.problems_window
+            .model
+            .tree_mut()
+            .select(Some(key.clone()));
+    }
+}
+
+fn header_button(id: &'static str, selected: bool, a: &ThemeAdapter) -> Stateful<Div> {
+    let c = &a.theme.color;
+    let s = &a.scales;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h(length(s.metric.toolbar_button_height))
+        .px(length(s.space.step_2))
+        .gap(length(s.space.step_1))
+        .rounded(length(s.radius.sm))
+        .cursor_pointer()
+        .when(selected, |el| {
+            el.bg(color(c.fill_active))
+                .text_color(color(c.text_primary))
+        })
+        .when(!selected, |el| {
+            el.text_color(color(c.text_muted))
+                .hover(|el| el.bg(color(c.fill_hover)))
+        })
+}
+
+fn severity_icon(
+    severity: crate::state::diagnostics::Severity,
+    a: &ThemeAdapter,
+) -> impl IntoElement {
+    svg()
+        .path(severity.icon())
+        .flex_shrink_0()
+        .size(length(a.scales.metric.icon_sm))
+        .text_color(color(severity.color(&a.theme.color)))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ROWS_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}

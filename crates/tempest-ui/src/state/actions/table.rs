@@ -86,7 +86,7 @@ macro_rules! action_table {
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
             Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;
-            Problems, "Problems", "Problems", None, key("6", CMD), 3, None, true;
+            Problems, "Problems", "Problems", None, key("6", CMD), 3, Some(always), true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
             Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
             Debug, "Debug", "Debug", None, key("5", CMD), 5, Some(always), true;

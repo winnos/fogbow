@@ -1114,3 +1114,26 @@ Approve, Fix or pending-user.
 | While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |
 | Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |
 | Compose “tiếng” in Tests search and check the candidate position and live matches. Press Enter to commit the mark and Escape on a new mark to restore the previous query. Test paste and return to the editor. | pending-user |
+
+## M3 code quality review — 2026-11-27
+
+### Problems scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `problems-window-file` | pending-manager | pending-manager | The selected diagnostic fills the row. Check severity icon, message, source and code, and line and column. |
+| `problems-window-project` | pending-manager | pending-manager | The file groups show disclosure chevrons, relative paths and severity counts. |
+| `problems-window-filtered` | pending-manager | pending-manager | Warnings is off. The warning row is hidden and the count stays visible. |
+| `problems-window-empty` | pending-manager | pending-manager | The File tab shows “No problems in this file”. |
+
+### Problems bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Problems tree | Check selected and hovered rows across the full width, the indentation under file groups, and the contrast of each severity icon. | pending-manager |
+
+### Problems live input checklist
+
+| Input | Action | State |
+|---|---|---|
+| Problems and the editor | Open Problems with ⌘6, select a diagnostic, and jump with Enter, F4, and double-click. Compose tiếng in the editor with Problems visible. Check that Enter, Escape and Tab act only on the composition and that double-click commits it before jumping. | pending-user |

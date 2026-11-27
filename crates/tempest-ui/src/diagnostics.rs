@@ -33,8 +33,13 @@ impl Foundation {
             } else {
                 &buffer
             };
-            doc.diagnostics
-                .receive(batch, local, doc.version, snapshot, encoding);
+            let (id, server) = (doc.id, batch.server);
+            if doc
+                .diagnostics
+                .receive(batch, local, doc.version, snapshot, encoding)
+            {
+                self.note_problems_publish(id, server);
+            }
         }
     }
     pub(crate) fn validate_diagnostic_hover(&mut self) {

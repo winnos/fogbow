@@ -378,6 +378,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        Problems,
     ]
     .into_iter()
     .collect();
@@ -418,6 +419,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        Problems,
     ]
     .into_iter()
     .collect();
@@ -1074,8 +1076,8 @@ fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
     assert_eq!(
-        ActionId::Problems.spec().tooltip_lines(),
-        ["Problems (⌘6)", "Coming in milestone 3"]
+        ActionId::Structure.spec().tooltip_lines(),
+        ["Structure (⌘7)", "Coming in milestone 4"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),

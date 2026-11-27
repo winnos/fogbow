@@ -152,6 +152,7 @@ pub struct ActionContext {
     pub tests_can_rerun: bool,
     pub tests_have_failures: bool,
     pub can_go_to_test_or_subject: bool,
+    pub problems_window_focused: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

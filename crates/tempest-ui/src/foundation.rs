@@ -217,6 +217,7 @@ pub struct Foundation {
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
+    pub(crate) problems_window: crate::problems_window::ProblemsWindow,
 }
 
 impl Foundation {
@@ -392,6 +393,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
+            problems_window: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1687,6 +1689,7 @@ impl Foundation {
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
+        self.problems_window_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1789,6 +1792,7 @@ impl Render for Foundation {
         self.sync_commit_preview(cx);
         self.sync_find_window(cx);
         self.sync_find_preview(window.viewport_size().width, cx);
+        self.sync_problems_window();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
                 && self.dock.visible
@@ -1885,6 +1889,7 @@ impl Render for Foundation {
             .map(|el| crate::search_everywhere::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .map(|el| crate::problems_window::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -2568,6 +2573,7 @@ impl Render for Foundation {
                     || this.services_key(event, cx)
                     || this.commit_key(event, window, cx)
                     || this.find_window_key(event, window, cx)
+                    || this.problems_window_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2892,10 +2898,10 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let problems = visual.debug_bounds("stripe-problems").unwrap();
-        visual.simulate_mouse_down(problems.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(problems.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-6");
+        let structure = visual.debug_bounds("stripe-structure").unwrap();
+        visual.simulate_mouse_down(structure.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(structure.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-7");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| shell.panel.visible
             && !shell.dock.visible));

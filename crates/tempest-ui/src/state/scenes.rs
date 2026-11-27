@@ -75,6 +75,7 @@ pub enum Step {
     Search(SearchScene),
     Debug(DebugScene),
     Tests(TestScene),
+    Quality(super::quality_scenes::QualityScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -1501,6 +1502,42 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
+    },
+    Scene {
+        name: "problems-window-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::File),
+        ],
+    },
+    Scene {
+        name: "problems-window-project",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Project),
+        ],
+    },
+    Scene {
+        name: "problems-window-filtered",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Filtered),
+        ],
+    },
+    Scene {
+        name: "problems-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Empty),
+        ],
     },
 ];
 

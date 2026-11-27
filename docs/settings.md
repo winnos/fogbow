@@ -276,7 +276,7 @@ expanded when recent projects are available.
 | `Project` | Project | `cmd-1` | Built |
 | `Structure` | Structure | `cmd-7` | Not built |
 | `Git` | Git | `cmd-9` | Not built |
-| `Problems` | Problems | `cmd-6` | Not built |
+| `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |
 | `Debug` | Debug | `cmd-5` | Built |
@@ -432,6 +432,13 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+Use ⌘6 or the Problems stripe button to toggle the Problems tool window.
+**File** shows diagnostics for the active document. **Project Errors** groups
+diagnostics from open documents by file. The severity toggles keep their total
+counts while hiding matching rows. With Problems focused, ↑ and ↓ select a row,
+← and → collapse and expand a file group, and Enter, F4, or double-click opens
+the selected diagnostic in the editor.
 
 ## Search bindings
 
