@@ -110,6 +110,18 @@ pub mod test_subject;
 
 pub mod breakpoints;
 
+pub mod refactor;
+pub mod refactor_scenes;
+
+pub(crate) mod intentions;
+
+pub(crate) mod intention_bulb;
+
+pub(crate) mod rename;
+
+pub(crate) mod move_dialog;
+pub(crate) mod refactor_menu;
+
 pub mod problems_window;
 pub mod quality_scenes;
 

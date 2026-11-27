@@ -1115,6 +1115,106 @@ Approve, Fix or pending-user.
 | Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |
 | Compose “tiếng” in Tests search and check the candidate position and live matches. Press Enter to commit the mark and Escape on a new mark to restore the previous query. Test paste and return to the editor. | pending-user |
 
+## M3 refactoring and intentions review
+
+| Scene | Surface |
+|---|---|
+| `refactor-conflicts` | Refactoring conflicts with two affected paths and Refactor Anyway |
+| `refactor-undo-conflict` | Workspace undo conflict with the affected path and Undo Others |
+| `refactor-preview` | Three files with a collapsed group, an excluded edit and the selected file diff |
+| `refactor-preview-conflicts` | Two conflicts before the edits, with Refactor Anyway disabled |
+| `refactor-preview-stale` | Files changed bar with its Refresh button |
+
+### Refactoring visual checks
+
+| Surface | Check in Squall Dark and Squall Light | Result |
+|---|---|---|
+| Refactoring conflicts | Both paths and reasons are legible. The buttons stay visible and Cancel has focus initially. | pending-manager |
+| Workspace undo conflict | The edited path and the Undo Others label are legible. The focus ring moves between the two choices. | pending-manager |
+| Refactor Preview | Check file and edit checkboxes, collapse arrows, and the selected file's addition and removal rows. | pending-manager |
+| Refactor Preview conflicts | Check the blocking and confirmation rows, conflict details, and disabled Refactor Anyway. | pending-manager |
+| Stale Refactor Preview | Check that the Files changed bar, Refresh, and disabled Do Refactor are visible together. | pending-manager |
+
+### Refactoring live input checklist
+
+| Live input or observation | Result |
+|---|---|
+| Apply a language-server edit across an open file and unopened files. Press ⌘Z once and confirm every file is restored, then press ⇧⌘Z and confirm the changes return on disk. | pending-user |
+| Toggle preview checkboxes with the mouse and Space, resize the dock, then switch themes while it is open. Check the selection, exclusions and diff. | pending-user |
+| Open a conflict prompt. Press Escape to cancel, then reopen it and use Tab and Enter to confirm the selected choice. | pending-user |
+
+### Context actions
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `intentions-popup` | Preferred quick fixes precede other quick fixes and intentions. The side pane shows the selected addition and removal. | pending-manager |
+| `intentions-popup-filter-telex` | The active mark underlines tiếng in the filter and the matching action remains visible. | pending-manager |
+| `intentions-popup-multi-file` | The side pane shows the affected file count and the Preview link. | pending-manager |
+| `intentions-popup-no-preview` | The side pane explains that a preview is unavailable. | pending-manager |
+
+With Gõ Nhanh enabled, type tiếng and check the candidate window against the filter caret. Enter commits the mark, Escape clears it and Tab keeps the field focused. Click a row, then check that the selected diff changes. With Find open, press ⌥Enter inside Find and again with the editor focused, then use ⌃⌘G from the editor to select all matches.
+
+### Inline context actions
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `intention-bulb` | An amber lightbulb follows the caret line's text. | pending-manager |
+| `intention-bulb-error` | A red lightbulb follows the line with the diagnostic underline. | pending-manager |
+| `intention-bulb-clamped` | The lightbulb stays on a raised pill just inside the editor's right edge. | pending-manager |
+
+Hover over the lightbulb to see the Show Context Actions shortcut. Click it to open the popup at the lightbulb. Type steadily and confirm the bulb appears after a pause without flickering. With Gõ Nhanh active, keep tiếng marked and confirm the bulb stays hidden. Scroll the anchor out of view, then back into view.
+
+Use `TEMPEST_LSP_LOG` with a disposable TypeScript file to count `textDocument/codeAction` requests with `triggerKind: 2` during one minute of steady typing. Compare completion latency with the existing performance rows. Investigate a rate above 60 per minute or a completion latency regression.
+
+### Symbol rename
+
+Review these scenes in Squall Dark and Squall Light.
+
+| Scene | Check |
+|---|---|
+| `rename-in-place` | The original identifier is selected and its same-file occurrence has the active placeholder border. |
+| `rename-in-place-telex` | The marked `tiếng` is underlined at the primary selection and the other occurrences keep their active border. |
+| `rename-dialog` | The name field is prefilled and Rename, Preview and Cancel fit in the panel. |
+| `rename-dialog-telex` | The composition underline and caret stay in the name field. |
+| `rename-unavailable` | The explanation is legible and anchored beside the original caret. |
+
+With Gõ Nhanh in Telex mode, start separate compositions for Enter, Escape and Tab in the editor and in the dialog. Enter commits the marked text and keeps rename active. Escape clears the mark and keeps rename active. Tab preserves the mark and focus.
+
+
+### Refactor This
+
+Capture these scenes in both Squall themes.
+
+| Scene | Visual check |
+| --- | --- |
+| `refactor-this` | The caret anchors a titled list with numbered, grouped refactorings. |
+| `refactor-this-filter-telex` | The filter shows marked “tiếng” with the input caret. |
+| `refactor-scope-chooser` | The scope names are legible and the current scope is highlighted. |
+| `refactor-unavailable` | The Inline notice explains that the current function cannot be inlined. |
+
+Open the native Refactor menu between Navigate and Run. Check that the family
+rows reflect availability at the current selection.
+
+## Project Tree Move
+
+Capture `tree-move-dialog`, `tree-move-dialog-telex`, `tree-move-error`, and
+`menu-context-tree` in Squall Dark and Light. Verify the destination selection,
+the Telex mark, and the inline name collision message. The tree context menu
+shows Move… immediately after Rename.
+
+Capture `tree-copy-dialog` in both themes. The Copy dialog shows the selected
+name and destination fields together. Update the `menu-context-tree` baseline
+to include Copy… immediately after Move….
+
+### ESLint context actions
+
+Capture these scenes in Squall Dark and Squall Light.
+
+| Scene | Visual check |
+| --- | --- |
+| `intentions-popup-eslint` | The ESLint section follows the TypeScript rows and shows a fix, a suggestion and Fix all. The selected fix's diff appears beside the list. |
+| `intentions-popup-eslint-loading` | The TypeScript action and its preview remain visible while the ESLint… row shows that linting is in progress. |
+
 ## M3 code quality review — 2026-11-27
 
 ### Problems scene inventory

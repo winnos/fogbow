@@ -1725,6 +1725,657 @@ fn rename_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContex
     work.read(|view, _| assert_eq!(view.dialog.as_ref().unwrap().title, "Could not rename item"));
 }
 
+#[cfg(target_os = "macos")]
+mod tree_import_updates {
+    use super::{Path, TestAppContext, fs};
+    use crate::{
+        refactor_test_support::{Workbench, edit_file, uri, with_server},
+        state::{actions::ActionId, focus::FocusRegion, lsp::tests::Fixture, refactor::Direction},
+        tree::ContextMenuRequest,
+    };
+    use serde_json::{Value, json};
+
+    const SCRIPT: &str = r#"
+    if method == 'workspace/willRenameFiles':
+        from urllib.parse import urlparse, unquote
+        rename = message['params']['files'][0]
+        assert os.path.exists(unquote(urlparse(rename['oldUri']).path))
+        assert not os.path.exists(unquote(urlparse(rename['newUri']).path))
+        with open(log + '.edit') as edit:
+            send(dict(id=message['id'], result=json.load(edit)))
+    if method == 'textDocument/codeAction':
+        send(dict(id=message['id'], result=[]))
+"#;
+    const OLD: &str = "import './util';\n";
+    const RENAMED: &str = "import './moved';\n";
+    const MOVED: &str = "import './sub/util';\n";
+
+    fn server(
+        cx: &mut TestAppContext,
+        test: impl FnOnce(&mut Workbench, &Fixture, crate::state::documents::DocumentId),
+    ) {
+        with_server(cx, SCRIPT, |work, fixture| {
+            let original = fs::read_to_string(&fixture.server).unwrap();
+            let script = original.replace(
+                "capabilities=dict(executeCommandProvider=",
+                "capabilities=dict(codeActionProvider=True, workspace=dict(fileOperations=dict(willRename=dict(filters=[dict(scheme='file', pattern=dict(glob='**'))]))), executeCommandProvider=",
+            );
+            assert_ne!(script, original);
+            fs::write(&fixture.server, script).unwrap();
+            let import = work.write("open.ts", OLD);
+            let id = work.open(&import);
+            work.until("TypeScript server did not open the import", |work| {
+                work.read(|view, _| {
+                    view.language_server_ready()
+                        && view
+                            .lsp_versions
+                            .keys()
+                            .any(|(_, key)| key.path() == import)
+                })
+            });
+            test(work, fixture, id);
+        });
+    }
+
+    fn set_response(fixture: &Fixture, edits: Vec<Value>) {
+        let edit = json!({ "documentChanges": edits });
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+    }
+
+    fn requested(fixture: &Fixture, from: &str, to: &str) -> usize {
+        let messages = fixture.messages();
+        let requests: Vec<_> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| message["method"] == "workspace/willRenameFiles")
+            .collect();
+        assert_eq!(requests.len(), 1);
+        let (index, message) = requests[0];
+        assert_eq!(
+            message["params"],
+            json!({"files":[{"oldUri": from, "newUri": to}]})
+        );
+        index
+    }
+
+    fn idle(work: &mut Workbench) {
+        work.until("tree refactor did not finish", |work| {
+            work.read(|view, _| !view.file_operation)
+        });
+    }
+
+    fn open_move(work: &mut Workbench, path: &Path) {
+        work.update(|view, window, cx| view.open_move_dialog(path.to_owned(), window, cx));
+        work.settle();
+        work.mark("sub");
+        work.keys("enter");
+    }
+
+    fn rename_inline(work: &mut Workbench, path: &Path) {
+        let relative = path.strip_prefix(&work.root).unwrap();
+        let path = work.read(|view, _| view.project_root.as_ref().unwrap().join(relative));
+        work.update(|view, _, cx| view.refresh_file_parent(&path, None, cx));
+        work.until("rename source did not appear in the tree", |work| {
+            work.read(|view, cx| {
+                view.project
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .state
+                    .key_for_path(&path)
+                    .is_some()
+            })
+        });
+        work.update(|view, window, cx| {
+            let key = view
+                .project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(&path)
+                .unwrap();
+            view.start_tree_edit(
+                ActionId::Rename,
+                Some(ContextMenuRequest {
+                    key,
+                    path,
+                    folder: false,
+                    expanded: false,
+                    pointer: Default::default(),
+                    label: Default::default(),
+                }),
+                window,
+                cx,
+            );
+        });
+        work.mark("moved");
+        work.keys("enter");
+        work.read(|view, _| {
+            assert_eq!(view.line_input.as_ref().unwrap().text(), "moved.ts");
+            assert!(view.tree_edit.is_some());
+        });
+        work.keys("enter");
+        work.until("inline rename did not submit", |work| {
+            work.read(|view, _| view.tree_edit.is_none())
+        });
+        idle(work);
+    }
+
+    fn assert_bytes(path: &Path, text: &str) {
+        assert_eq!(
+            fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+            text.as_bytes(),
+            "{}",
+            path.display()
+        );
+    }
+
+    fn accept_tree_replay(work: &mut Workbench, chord: &str, title: &str) {
+        work.update(|view, window, cx| view.focus_region(FocusRegion::Tree, window, cx));
+        work.keys(chord);
+        work.read(|view, _| assert_eq!(view.dialog.as_ref().unwrap().title, title));
+        work.keys("tab enter");
+    }
+
+    #[gpui::test]
+    fn inline_rename_updates_open_and_unopened_imports_in_one_tree_history_step(
+        cx: &mut TestAppContext,
+    ) {
+        server(cx, |work, fixture, id| {
+            let old = work.write("util.ts", "export {};");
+            let new = work.root.join("moved.ts");
+            let open = work.root.join("open.ts");
+            let closed = work.write("closed.ts", OLD);
+            let (old_uri, new_uri) = (uri(&old), uri(&new));
+            set_response(
+                fixture,
+                vec![
+                    edit_file(&open, OLD.trim_end().len() as u32, RENAMED.trim_end(), None),
+                    edit_file(
+                        &closed,
+                        OLD.trim_end().len() as u32,
+                        RENAMED.trim_end(),
+                        None,
+                    ),
+                ],
+            );
+            rename_inline(work, &old);
+            assert!(
+                !old.exists(),
+                "{:?}",
+                work.read(|view, _| { view.dialog.as_ref().map(|dialog| dialog.body.clone()) })
+            );
+            assert_bytes(&new, "export {};");
+            assert_bytes(&open, RENAMED);
+            assert_bytes(&closed, RENAMED);
+            assert_eq!(work.text(id), RENAMED);
+            let request = requested(fixture, &old_uri, &new_uri);
+            work.until("open import edit was not synced", |_| {
+                fixture
+                    .messages()
+                    .iter()
+                    .any(|frame| frame["method"] == "textDocument/didChange")
+            });
+            assert!(
+                fixture
+                    .messages()
+                    .iter()
+                    .position(|frame| frame["method"] == "textDocument/didChange")
+                    .unwrap()
+                    > request
+            );
+            accept_tree_replay(work, "cmd-z", "Undo Rename 'util.ts' (3 files)?");
+            assert_bytes(&old, "export {};");
+            assert!(!new.exists());
+            assert_bytes(&open, OLD);
+            assert_bytes(&closed, OLD);
+            accept_tree_replay(work, "shift-cmd-z", "Redo Rename 'util.ts' (3 files)?");
+            assert!(!old.exists());
+            assert_bytes(&open, RENAMED);
+            assert_bytes(&closed, RENAMED);
+        });
+    }
+
+    #[gpui::test]
+    fn move_awaits_clean_source_save_and_retargets_the_open_tab(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, id| {
+            let old = work.write("util.ts", "old");
+            let open = work.root.join("open.ts");
+            let closed = work.write("closed.ts", OLD);
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let new = work.root.join("sub/util.ts");
+            let (old_uri, new_uri) = (uri(&old), uri(&new));
+            let moved = work.open(&old);
+            set_response(
+                fixture,
+                vec![
+                    edit_file(&old, 3, "saved before move", None),
+                    edit_file(&open, OLD.trim_end().len() as u32, MOVED.trim_end(), None),
+                    edit_file(&closed, OLD.trim_end().len() as u32, MOVED.trim_end(), None),
+                ],
+            );
+            let (release, gate) = futures::channel::oneshot::channel();
+            work.update(|view, _, _| view.test_rename_gate = Some(gate));
+            open_move(work, &old);
+            work.keys("enter");
+            work.until("move did not reach the rename boundary", |work| {
+                new.exists() && work.read(|view, _| view.file_operation)
+            });
+            work.update(|view, window, cx| view.open_move_dialog(closed.clone(), window, cx));
+            work.read(|view, _| {
+                assert_eq!(
+                    view.dialog.as_ref().unwrap().title,
+                    "File operation in progress"
+                );
+                assert!(view.move_dialog.is_none());
+            });
+            work.keys("enter");
+            release.send(()).unwrap();
+            work.until("move did not finish", |work| {
+                new.exists() && work.read(|view, _| !view.file_operation)
+            });
+            assert!(!old.exists());
+            assert_bytes(&new, "saved before move");
+            assert_bytes(&open, MOVED);
+            assert_bytes(&closed, MOVED);
+            assert_eq!(work.text(id), MOVED);
+            work.read(|view, _| {
+                let doc = view.documents.get(moved).unwrap();
+                assert_eq!(doc.path, new);
+                assert!(!doc.dirty);
+            });
+            requested(fixture, &old_uri, &new_uri);
+            accept_tree_replay(work, "cmd-z", "Undo Move 'util.ts' (3 files)?");
+            assert_bytes(&old, "old");
+            assert_bytes(&open, OLD);
+            assert_bytes(&closed, OLD);
+            assert!(!new.exists());
+        });
+    }
+
+    #[gpui::test]
+    fn a_destination_race_rolls_back_open_and_disk_edits_without_recording_history(
+        cx: &mut TestAppContext,
+    ) {
+        server(cx, |work, fixture, id| {
+            let old = work.write("util.ts", "before");
+            let new = work.root.join("moved.ts");
+            let open = work.root.join("open.ts");
+            let closed = work.write("closed.ts", OLD);
+            set_response(
+                fixture,
+                vec![
+                    edit_file(&open, OLD.trim_end().len() as u32, RENAMED.trim_end(), None),
+                    edit_file(
+                        &closed,
+                        OLD.trim_end().len() as u32,
+                        RENAMED.trim_end(),
+                        None,
+                    ),
+                ],
+            );
+            work.update(|view, _, _| {
+                view.test_before_tree_rename = Some(|target| {
+                    let parent = target.parent().unwrap();
+                    assert_bytes(&parent.join("open.ts"), RENAMED);
+                    assert_bytes(&parent.join("closed.ts"), RENAMED);
+                    fs::write(target, "other writer").unwrap();
+                });
+            });
+            rename_inline(work, &old);
+            assert_bytes(&old, "before");
+            assert_bytes(&new, "other writer");
+            assert_bytes(&open, OLD);
+            assert_bytes(&closed, OLD);
+            assert_eq!(work.text(id), OLD);
+            work.read(|view, _| {
+                assert!(view.workspace_history.newest(Direction::Undo).is_none());
+                assert!(view.workspace_history.newest(Direction::Redo).is_none());
+                assert!(view.dialog.as_ref().unwrap().body.contains("File exists"));
+                assert!(!view.file_operation);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn folder_preview_moves_a_folder_and_keeps_open_descendant_ids(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, _| {
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let old = work.root.join("library");
+            fs::create_dir(&old).unwrap();
+            let source = work.write("library/util.ts", "export {};");
+            let id = work.open(&source);
+            let target = work.root.join("sub/library");
+            let import = work.write("closed.ts", "import './library/util';\n");
+            let (old_uri, new_uri) = (uri(&old), uri(&target));
+            set_response(
+                fixture,
+                vec![edit_file(&import, 24, "import './sub/library/util';", None)],
+            );
+            open_move(work, &old);
+            work.keys("tab enter");
+            work.until("preview did not open", |work| {
+                work.read(|view, _| view.refactor.preview.is_some())
+            });
+            assert!(source.exists());
+            assert!(!target.exists());
+            assert_bytes(&import, "import './library/util';\n");
+            work.keys("cmd-enter");
+            work.until("folder did not move", |work| {
+                target.exists() && work.read(|view, _| !view.file_operation)
+            });
+            assert!(!old.exists());
+            assert_bytes(&target.join("util.ts"), "export {};");
+            assert_bytes(&import, "import './sub/library/util';\n");
+            assert_eq!(
+                work.read(|view, _| view.documents.get(id).unwrap().path.clone()),
+                target.join("util.ts")
+            );
+            requested(fixture, &old_uri, &new_uri);
+        });
+    }
+
+    #[gpui::test]
+    fn an_entirely_unopened_entry_can_be_undone_and_redone_from_the_tree(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, id| {
+            work.update(|view, _, cx| view.close_document(id, cx));
+            let old = work.write("util.ts", "export {};");
+            let new = work.root.join("moved.ts");
+            let closed = work.write("closed.ts", OLD);
+            set_response(
+                fixture,
+                vec![edit_file(
+                    &closed,
+                    OLD.trim_end().len() as u32,
+                    RENAMED.trim_end(),
+                    None,
+                )],
+            );
+            rename_inline(work, &old);
+            work.read(|view, _| {
+                assert!(view.documents.tabs.is_empty());
+                assert!(
+                    !view
+                        .workspace_history
+                        .newest(Direction::Undo)
+                        .unwrap()
+                        .has_open_member(&view.documents)
+                );
+            });
+            assert_bytes(&closed, RENAMED);
+            accept_tree_replay(work, "cmd-z", "Undo Rename 'util.ts' (2 files)?");
+            assert!(old.exists() && !new.exists());
+            assert_bytes(&closed, OLD);
+            accept_tree_replay(work, "shift-cmd-z", "Redo Rename 'util.ts' (2 files)?");
+            assert!(!old.exists() && new.exists());
+            assert_bytes(&closed, RENAMED);
+        });
+    }
+
+    #[gpui::test]
+    fn an_untrusted_move_performs_the_plain_operation_and_explains_imports(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let old = work.write("util.ts", "export {};");
+        let import = work.write("closed.ts", OLD);
+        fs::create_dir(root.join("sub")).unwrap();
+        let new = root.join("sub/util.ts");
+        open_move(&mut work, &old);
+        work.keys("enter");
+        work.until("plain move did not finish", |work| {
+            new.exists() && work.read(|view, _| !view.file_operation)
+        });
+        assert_bytes(&new, "export {};");
+        assert_bytes(&import, OLD);
+        work.read(|view, _| {
+            assert_eq!(
+                view.tree_import_status(),
+                Some("Imports were not updated: TypeScript server not ready")
+            );
+        });
+        assert!(work.bounds("tree-import-notice").is_some());
+    }
+
+    #[gpui::test]
+    fn refactor_this_opens_move_for_the_current_file(cx: &mut TestAppContext) {
+        server(cx, |work, _, id| {
+            work.keys("ctrl-t");
+            work.until("project action did not arrive", |work| {
+                work.read(|view, _| {
+                    view.intentions
+                        .as_ref()
+                        .is_some_and(|popup| popup.list.loaded)
+                })
+            });
+            work.keys("enter");
+            work.read(|view, _| {
+                assert!(view.move_dialog.is_some());
+                assert_eq!(view.documents.active, Some(id));
+            });
+        });
+    }
+
+    fn open_copy(work: &mut Workbench, source: &Path, name: &str, folder: &str) {
+        work.update(|view, window, cx| view.open_copy_dialog(source.to_owned(), window, cx));
+        work.mark(name);
+        work.keys("enter tab");
+        work.mark(folder);
+        work.keys("enter");
+    }
+
+    #[gpui::test]
+    fn copy_rewrites_only_the_new_files_imports_and_uses_one_undo_step(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, importer| {
+            let before = "import './dep';";
+            let after = "import '../dep';";
+            let source = work.write("example.ts", before);
+            let source_tab = work.open(&source);
+            let closed = work.write("closed.ts", OLD);
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let target = work.root.join("sub/copied-example.ts");
+            set_response(
+                fixture,
+                vec![
+                    edit_file(&source, before.len() as u32, after, None),
+                    edit_file(
+                        &work.root.join("open.ts"),
+                        (OLD.len() - 1) as u32,
+                        MOVED.trim_end(),
+                        None,
+                    ),
+                    edit_file(&closed, (OLD.len() - 1) as u32, MOVED.trim_end(), None),
+                    json!({"kind": "delete", "uri": uri(&closed)}),
+                ],
+            );
+            open_copy(work, &source, "copied-example.ts", "sub");
+            work.keys("tab enter");
+            work.until("Copy preview did not open", |work| {
+                work.read(|view, _| view.refactor.preview.is_some())
+            });
+            assert!(!target.exists());
+            assert!(work.bounds("refactor-preview-row-2").is_some());
+            work.keys("cmd-enter");
+            work.until("TypeScript copy did not finish", |work| {
+                target.exists() && work.read(|view, _| !view.file_operation)
+            });
+            assert_bytes(&target, after);
+            assert_bytes(&source, before);
+            assert_eq!(work.text(source_tab), before);
+            assert_bytes(&closed, OLD);
+            assert_bytes(&work.root.join("open.ts"), OLD);
+            assert_eq!(work.text(importer), OLD);
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|frame| frame["method"] == "textDocument/didChange")
+            );
+            requested(fixture, &uri(&source), &uri(&target));
+            accept_tree_replay(work, "cmd-z", "Undo Copy 'example.ts' (1 file)?");
+            assert!(!target.exists());
+            assert_bytes(&source, before);
+            work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+            fs::write(&source, "changed after Copy").unwrap();
+            accept_tree_replay(work, "shift-cmd-z", "Redo Copy 'example.ts' (1 file)?");
+            assert_bytes(&target, after);
+            assert_bytes(&source, "changed after Copy");
+        });
+    }
+
+    #[gpui::test]
+    fn folder_copy_updates_nested_imports_and_preserves_raw_files(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, _| {
+            let before = "import '../../dep';";
+            let after = "import '../../../dep';";
+            fs::create_dir_all(work.root.join("source/nested/empty")).unwrap();
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let source = work.root.join("source");
+            let target = work.root.join("sub/copied-folder");
+            let original = work.write("source/nested/index.ts", before);
+            let binary = [0, 255, 13, 10];
+            work.write("source/nested/picture.bin", binary);
+            let copy = target.join("nested/index.ts");
+            let mut edit = edit_file(&original, before.len() as u32, after, None);
+            edit["textDocument"]["uri"] = json!(format!("{}/nested/index.ts", uri(&target)));
+            set_response(fixture, vec![edit]);
+            open_copy(work, &source, "copied-folder", "sub");
+            work.keys("enter");
+            work.until("Copy did not publish the folder", |work| {
+                target.exists() && work.read(|view, _| !view.file_operation)
+            });
+            requested(fixture, &uri(&source), &uri(&target));
+            assert_bytes(&original, before);
+            assert_bytes(&copy, after);
+            assert_eq!(fs::read(target.join("nested/picture.bin")).unwrap(), binary);
+            assert!(target.join("nested/empty").is_dir());
+            let opened = work.open(&copy);
+            accept_tree_replay(work, "cmd-z", "Undo Copy 'source' (1 file)?");
+            assert!(!target.exists());
+            assert!(work.read(|view, _| view.documents.get(opened).is_none()));
+            accept_tree_replay(work, "shift-cmd-z", "Redo Copy 'source' (1 file)?");
+            assert_bytes(&copy, after);
+        });
+    }
+
+    #[gpui::test]
+    fn copy_undo_refuses_a_changed_descendant(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = root.join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        let original = work.write("source/nested/item.txt", "old");
+        let copy = root.join("copy/nested/item.txt");
+        open_copy(&mut work, &source, "copy", ".");
+        work.keys("enter");
+        work.until("Copy did not publish the folder", |work| {
+            copy.exists() && work.read(|view, _| !view.file_operation)
+        });
+        let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+        fs::write(&copy, "new").unwrap();
+        fs::File::open(&copy)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        accept_tree_replay(&mut work, "cmd-z", "Undo Copy 'source' (1 file)?");
+        assert_bytes(&copy, "new");
+        assert_bytes(&original, "old");
+        work.read(|view, _| {
+            assert!(view.workspace_history.newest(Direction::Undo).is_some());
+            assert!(view.workspace_history.newest(Direction::Redo).is_none());
+            assert!(
+                view.dialog
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .contains("The copied item changed on disk")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn copy_preview_refuses_a_destination_created_after_planning(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = work.write("source.txt", "original");
+        open_copy(&mut work, &source, "copy.txt", ".");
+        work.keys("tab enter");
+        work.until("Copy preview did not open", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        let occupied = work.write("copy.txt", "other writer");
+        work.keys("cmd-enter");
+        work.until("Copy preview did not report the collision", |work| {
+            work.read(|view, _| {
+                view.refactor
+                    .preview
+                    .as_ref()
+                    .and_then(|panel| panel.stale_reason())
+                    .is_some()
+            })
+        });
+        assert_bytes(&source, "original");
+        assert_bytes(&occupied, "other writer");
+        work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+    }
+
+    #[gpui::test]
+    fn copy_refuses_a_symbolic_link_descendant_without_publishing(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        let external = outside.path().join("item.txt");
+        fs::write(&external, "outside bytes").unwrap();
+        let original = work.write("source/local.txt", "inside bytes");
+        std::os::unix::fs::symlink(&external, source.join("link.txt")).unwrap();
+        open_copy(&mut work, &source, "copy", ".");
+        work.keys("enter");
+        work.until("Copy did not report the unsafe source", |work| {
+            work.read(|view, _| view.dialog.is_some() && !view.file_operation)
+        });
+        assert!(!root.join("copy").exists());
+        assert!(fs::read_dir(&root).unwrap().all(|item| {
+            !item
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tempest-refactor-")
+        }));
+        assert_bytes(&external, "outside bytes");
+        assert_bytes(&original, "inside bytes");
+        work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+    }
+
+    #[gpui::test]
+    fn refactor_this_opens_copy_for_the_current_file(cx: &mut TestAppContext) {
+        server(cx, |work, _, id| {
+            work.keys("ctrl-t");
+            work.until("project action did not arrive", |work| {
+                work.read(|view, _| {
+                    view.intentions
+                        .as_ref()
+                        .is_some_and(|popup| popup.list.loaded)
+                })
+            });
+            work.keys("c o p y enter");
+            work.read(|view, _| {
+                assert!(view.move_dialog.is_some());
+                assert_eq!(view.move_text().unwrap().text(), "open.ts");
+                assert_eq!(view.documents.active, Some(id));
+            });
+            assert!(work.bounds("tree-copy-dialog").is_some());
+        });
+    }
+}
+
 #[gpui::test]
 fn trash_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();

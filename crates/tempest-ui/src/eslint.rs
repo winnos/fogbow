@@ -300,13 +300,13 @@ impl Foundation {
         buffer: Buffer,
         report: Option<EslintReport>,
     ) {
-        if self.documents.get(id).and_then(Document::key) != Some(&key) {
+        let Some(doc) = self.documents.get(id).filter(|doc| doc.key() == Some(&key)) else {
             return;
-        }
+        };
         let Ok(uri) = key_to_uri(&key) else {
             return;
         };
-        let diagnostics = report.filter(|report| !report.ignored).into_iter()
+        let diagnostics: Vec<_> = report.filter(|report| !report.ignored).into_iter()
             .flat_map(|report| report.diagnostics)
             .map(|entry| {
                 serde_json::from_value::<Diagnostic>(json!({
@@ -320,6 +320,16 @@ impl Foundation {
                     "message": entry.message,
                 })).expect("ESLint diagnostic in LSP shape")
             }).collect();
+        // Keep the diagnostic revision stable when ESLint has nothing to clear.
+        if diagnostics.is_empty()
+            && !doc
+                .diagnostics
+                .entries
+                .iter()
+                .any(|entry| entry.server == ESLINT_SERVER)
+        {
+            return;
+        }
         let batch = Batch {
             server: ESLINT_SERVER,
             uri,

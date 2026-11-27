@@ -1,0 +1,810 @@
+//! Apply workspace edits and route multi-file history through the workbench.
+use crate::{
+    foundation::Foundation,
+    refactor_preview::RefactorPreview,
+    state::{
+        actions::{ActionContext, ActionId},
+        dialog::{Choice, Dialog},
+        documents::DocumentId,
+        focus::FocusRegion,
+        intention_bulb::Target,
+        lsp::{Event, workspace_edit_offsets},
+        refactor::{Application, Conflict, Direction, EditPlan, Entry, FsOp, Sources, resolve},
+    },
+};
+use gpui::{Context, Window};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
+use tempest_lsp::{
+    code_action::EditSource,
+    lifecycle::Encoding,
+    rpc::Responder,
+    sync::{Position, Range},
+};
+use tempest_text::Change;
+
+#[derive(Clone)]
+pub(crate) struct ExtractRename {
+    target: Target,
+    position: Position,
+    changes: Vec<Change>,
+}
+
+impl ExtractRename {
+    pub(crate) fn new(target: Target, position: Position, plan: &EditPlan) -> Option<Self> {
+        let changes = plan
+            .files
+            .iter()
+            .find(|file| file.key.path() == target.key.path())?
+            .changes
+            .clone();
+        Some(Self {
+            target,
+            position,
+            changes,
+        })
+    }
+
+    fn applies_to(&self, plan: &EditPlan) -> bool {
+        plan.ops.is_empty()
+            && plan.files.iter().any(|file| {
+                file.key.path() == self.target.key.path() && file.changes == self.changes
+            })
+    }
+
+    fn begin(self, view: &mut Foundation, from_preview: bool, cx: &mut Context<Foundation>) {
+        let Some(target) = view.rename_target() else {
+            return;
+        };
+        if target.document != self.target.document
+            || target.key != self.target.key
+            || target.epoch != self.target.epoch
+            || target.generation != self.target.generation
+        {
+            return;
+        }
+        let document = view.documents.active().unwrap();
+        let Some(buffer) = document.buffer.as_ref() else {
+            return;
+        };
+        let Some(range) = workspace_edit_offsets(
+            buffer,
+            Encoding::Utf16,
+            std::iter::once(Range {
+                start: self.position,
+                end: self.position,
+            }),
+        )
+        .and_then(|offsets| offsets.into_iter().next()) else {
+            return;
+        };
+        let version = document.history.version();
+        if view
+            .workspace_history
+            .candidate(target.document, version, Direction::Undo)
+            .is_none()
+        {
+            return;
+        }
+        if from_preview
+            && view.dock.active == crate::state::dock::ToolWindowId::RefactorPreview
+            && view.focus.owns(FocusRegion::Dock)
+        {
+            view.focus.set(FocusRegion::Editor);
+        }
+        view.begin_extract_rename(range.start, version, view.workspace_history.revision(), cx);
+    }
+}
+
+pub(crate) struct Origin {
+    pub(crate) label: String,
+    pub(crate) preview: bool,
+    pub(crate) continuation: Option<ExtractRename>,
+    pub(crate) continue_history: Option<u64>,
+    held: Option<HeldEdit>,
+    pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
+    pub(crate) warn_copy_imports: bool,
+}
+
+struct HeldEdit {
+    epoch: u64,
+    generation: u64,
+    responder: Responder,
+}
+
+impl Origin {
+    pub(crate) fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            preview: false,
+            continuation: None,
+            continue_history: None,
+            held: None,
+            tree_rename: None,
+            warn_copy_imports: false,
+        }
+    }
+
+    fn answer(&mut self, result: Result<(), &str>) {
+        if let Some(held) = self.held.take() {
+            answer(held.responder, result);
+        }
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RefactorState {
+    prompt: Option<Prompt>,
+    applying: bool,
+    paths: Vec<PathBuf>,
+    pub(crate) preview: Option<RefactorPreview>,
+    request_id: u64,
+}
+
+enum Prompt {
+    Replay(Direction),
+    ReplayOthers(Direction),
+}
+
+impl RefactorState {
+    pub(crate) fn dismiss_prompt(&mut self) {
+        self.prompt = None;
+    }
+
+    pub(crate) fn cancel_pending_preview(&mut self) {
+        self.preview = None;
+        self.request_id += 1;
+    }
+}
+
+impl Foundation {
+    pub(crate) fn receive_apply_edit(&mut self, event: Event, cx: &mut Context<Self>) {
+        let Event::ApplyEdit {
+            server,
+            generation,
+            encoding,
+            label,
+            edit,
+            responder,
+            unsolicited,
+        } = event
+        else {
+            return;
+        };
+        if unsolicited {
+            answer(responder, Err("No refactoring command is awaiting edits"));
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            answer(responder, Err("No project is open"));
+            return;
+        };
+        let mut origin = Origin::new(label.unwrap_or_else(|| "Refactor".into()));
+        origin.held = Some(HeldEdit {
+            epoch: self.lsp_epoch,
+            generation,
+            responder,
+        });
+        if self.refactor_blocked(&mut origin, cx) {
+            return;
+        }
+        self.refactor.cancel_pending_preview();
+        let request_id = self.refactor.request_id;
+        cx.notify();
+        let sources = Sources::capture(&self.documents, |key| {
+            self.lsp_versions.get(&(server, key.clone())).copied()
+        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { resolve(&edit, encoding, &sources, &root) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.refactor.request_id != request_id {
+                    return;
+                }
+                if this.refactor_blocked(&mut origin, cx) {
+                    return;
+                }
+                match result {
+                    Ok(mut plan) => {
+                        plan.source = EditSource::HeldApplyEdit;
+                        this.start_refactor(plan, origin, cx);
+                    }
+                    Err(error) => this.refactor_failed(origin, error.to_string(), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn receive_refactor_rename_request(&mut self, event: Event) {
+        // The linked-rename session will take ownership of this deferred reply.
+        drop(event);
+    }
+
+    pub(crate) fn start_refactor(
+        &mut self,
+        plan: EditPlan,
+        mut origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refactor_blocked(&mut origin, cx) {
+            return;
+        }
+        self.start_refactor_ready(plan, origin, false, cx);
+    }
+
+    fn start_refactor_ready(
+        &mut self,
+        mut plan: EditPlan,
+        origin: Origin,
+        gate_held: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.refactor.cancel_pending_preview();
+        plan.label.clone_from(&origin.label);
+        // The planner's non-blocking conflict rows are change confirmations.
+        if origin.preview
+            || origin.is_held()
+            || ((origin.tree_rename.is_some() || plan.is_tree_copy()) && !plan.conflicts.is_empty())
+            || plan.conflicts.iter().any(|row| !row.blocking)
+        {
+            if gate_held {
+                self.finish_refactor_gate();
+            }
+            self.refactor.preview = Some(RefactorPreview::new(plan, origin));
+            cx.notify();
+            return;
+        }
+        if plan.has_blocking_conflict() {
+            if gate_held {
+                self.finish_refactor_gate();
+            }
+            self.refactor_failed(origin, conflict_text(&plan.conflicts), cx);
+            return;
+        }
+        self.apply_refactor_ready(plan, origin, false, cx);
+    }
+
+    fn refactor_blocked(&mut self, origin: &mut Origin, cx: &mut Context<Self>) -> bool {
+        if origin.held.as_ref().is_some_and(|held| {
+            self.lsp_epoch != held.epoch
+                || self
+                    .lsp_status
+                    .connection
+                    .as_ref()
+                    .is_none_or(|c| c.generation != held.generation)
+        }) {
+            origin.answer(Err("The language server connection changed"));
+            return true;
+        }
+        if self.file_operation
+            || self.tree_edit.is_some()
+            || self.pending_project.is_some()
+            || self.project_switch_waiting
+            || self.quit_started
+            || self.save_batch.is_some()
+            || self.dialog.is_some()
+        {
+            origin.answer(Err("Another file operation is in progress"));
+            self.refactor_busy_notice(cx);
+            return true;
+        }
+        if self.composition().is_some() {
+            origin.answer(Err("Text composition is in progress"));
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn refactor_busy_notice(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_none() {
+            self.replace_dialog(Some(Dialog::notice(
+                "File operation in progress".into(),
+                "Try again after the current operation completes.".into(),
+            )));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refactor_path_busy(&self, path: &Path) -> bool {
+        if !self.refactor.applying {
+            return false;
+        }
+        let canonical = self
+            .project_root
+            .as_ref()
+            .zip(self.canonical_file_operation_root.as_ref())
+            .and_then(|(root, canonical)| path.strip_prefix(root).ok().map(|p| canonical.join(p)));
+        let path = canonical.as_deref().unwrap_or(path);
+        self.refactor
+            .paths
+            .iter()
+            .any(|member| path.starts_with(member))
+    }
+
+    pub(crate) fn run_refactor_gated_tree_action(
+        &mut self,
+        id: ActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refactor.applying {
+            self.clear_menu(cx);
+            self.refactor_busy_notice(cx);
+        } else {
+            self.run_menu_action(id, window, cx);
+        }
+    }
+
+    pub(crate) fn quit_when_refactor_idle(&mut self, cx: &mut Context<Self>) {
+        if self.refactor.applying {
+            self.refactor_busy_notice(cx);
+        } else {
+            self.request_quit(cx);
+        }
+    }
+
+    pub(crate) fn apply_refactor(
+        &mut self,
+        plan: EditPlan,
+        mut origin: Origin,
+        from_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refactor_blocked(&mut origin, cx) {
+            if from_preview {
+                self.refactor.preview = None;
+                cx.notify();
+            }
+            return;
+        }
+        self.apply_refactor_ready(plan, origin, from_preview, cx);
+    }
+
+    fn apply_refactor_ready(
+        &mut self,
+        plan: EditPlan,
+        mut origin: Origin,
+        from_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_operation = true;
+        self.refactor.applying = true;
+        self.clear_menu(cx);
+        let resources: Vec<_> = plan.ops.iter().flat_map(resource_paths).cloned().collect();
+        self.refactor.paths = plan
+            .files
+            .iter()
+            .map(|file| file.key.path().to_owned())
+            .chain(resources.iter().cloned())
+            .collect();
+        let can_continue_rename = origin
+            .continuation
+            .as_ref()
+            .is_some_and(|rename| rename.applies_to(&plan));
+        let before = self.refactor_documents();
+        let now = self.input_now();
+        let application = match Application::begin(plan, &mut self.documents, now) {
+            Ok(application) => application,
+            Err(error) => {
+                self.finish_refactor_gate();
+                self.refresh_refactor(&before, &[], false, cx);
+                if let Some(panel) = self.refactor.preview.as_mut().filter(|_| from_preview) {
+                    panel.origin = Some(origin);
+                    panel.changed(error.to_string());
+                    cx.notify();
+                } else {
+                    self.refactor_failed(origin, error.to_string(), cx);
+                }
+                return;
+            }
+        };
+        if from_preview {
+            self.refactor.preview = None;
+        }
+        self.refresh_refactor(&before, &[], false, cx);
+        let executor = cx.background_executor().clone();
+        let tree_rename = origin.tree_rename.is_some();
+        let disk = executor.spawn(async move {
+            let mut application = application;
+            let result = application.write_disk().map_err(|error| error.to_string());
+            (application, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (mut application, mut result) = disk.await;
+            if result.is_ok() {
+                for request in application.pending_saves() {
+                    let saved = this.update(cx, |this, cx| {
+                        this.save_refactor_document(request.clone(), cx)
+                    });
+                    let Ok(saved) = saved else { return };
+                    result = saved
+                        .await
+                        .unwrap_or_else(|_| Err("The document changed before saving".into()))
+                        .map_err(|error| format!("{}: {error}", request.path().display()));
+                    if result.is_ok() {
+                        (application, result) = executor
+                            .spawn(async move {
+                                let result = application
+                                    .note_saved(&request)
+                                    .map_err(|error| error.to_string());
+                                (application, result)
+                            })
+                            .await;
+                    }
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            }
+            if result.is_ok() {
+                if let Some(rename) = origin.tree_rename.clone() {
+                    let baseline = application.tree_rename_baseline();
+                    let done = this.update(cx, |this, cx| {
+                        this.rename_after_import_updates(rename, baseline, cx)
+                    });
+                    let Ok(done) = done else { return };
+                    result = done
+                        .await
+                        .unwrap_or_else(|_| Err("The rename did not finish".into()))
+                        .map(|rename| application.record_tree_rename(rename));
+                } else {
+                    (application, result) = executor
+                        .spawn(async move {
+                            let result = application.apply_ops().map_err(|error| error.to_string());
+                            (application, result)
+                        })
+                        .await;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                let result = result.and_then(|()| {
+                    if tree_rename {
+                        Ok(())
+                    } else {
+                        application
+                            .retarget_documents(&mut this.documents)
+                            .map_err(|error| error.to_string())
+                    }
+                });
+                match result {
+                    Ok(()) => {
+                        let entry = application.finish();
+                        if origin.continue_history == Some(this.workspace_history.revision()) {
+                            this.workspace_history.continue_entry(entry);
+                        } else {
+                            this.workspace_history.record(entry);
+                        }
+                        this.finish_refactor_gate();
+                        this.refresh_refactor(&before, &resources, false, cx);
+                        if origin.warn_copy_imports {
+                            this.show_tree_import_notice(cx);
+                        }
+                        origin.answer(Ok(()));
+                        if can_continue_rename
+                            && let Some(continuation) = origin.continuation.take()
+                        {
+                            continuation.begin(this, from_preview, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let now = this.input_now();
+                        let conflicts = application.rollback(&mut this.documents, now);
+                        this.finish_refactor_gate();
+                        this.refresh_refactor(&before, &resources, true, cx);
+                        let error = if conflicts.is_empty() {
+                            error
+                        } else {
+                            format!(
+                                "{error}\n\nCould not restore:\n{}",
+                                conflict_text(&conflicts)
+                            )
+                        };
+                        this.refactor_failed(origin, error, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_refactor_gate(&mut self) {
+        self.file_operation = false;
+        self.refactor.applying = false;
+        self.refactor.paths.clear();
+    }
+
+    pub(crate) fn start_tree_rename_request(
+        &mut self,
+        origin: &mut Origin,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.refactor_blocked(origin, cx) {
+            return false;
+        }
+        self.refactor.cancel_pending_preview();
+        self.file_operation = true;
+        self.refactor.applying = true;
+        true
+    }
+
+    pub(crate) fn finish_tree_rename_request(
+        &mut self,
+        result: Result<EditPlan, String>,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(plan) if self.composition().is_none() => {
+                self.start_refactor_ready(plan, origin, true, cx)
+            }
+            result => {
+                self.finish_refactor_gate();
+                let reason = result
+                    .err()
+                    .unwrap_or_else(|| "Text composition is in progress".into());
+                self.refactor_failed(origin, reason, cx);
+            }
+        }
+    }
+
+    fn refactor_failed(&mut self, mut origin: Origin, reason: String, cx: &mut Context<Self>) {
+        origin.answer(Err(&reason));
+        let title = if origin.tree_rename.is_some() {
+            "Could not rename item"
+        } else {
+            "Could not refactor"
+        };
+        self.replace_dialog(Some(Dialog::notice(title.into(), reason)));
+        cx.notify();
+    }
+
+    fn show_refactor_prompt(&mut self, dialog: Dialog, prompt: Prompt, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(dialog));
+        self.refactor.prompt = Some(prompt);
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    pub(crate) fn respond_refactor_dialog(
+        &mut self,
+        choice: Choice,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .dialog
+            .as_ref()
+            .is_some_and(Dialog::has_refactor_choice)
+        {
+            return false;
+        }
+        let prompt = self.refactor.prompt.take();
+        self.dialog = None;
+        match (prompt, choice) {
+            (Some(Prompt::Replay(direction)), Choice::ReplayRefactor) => {
+                self.replay_refactor(direction, false, cx)
+            }
+            (Some(Prompt::ReplayOthers(direction)), Choice::ReplayRefactorOthers) => {
+                self.replay_refactor(direction, true, cx)
+            }
+            _ => (),
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn refactor_action_context(&self, context: &mut ActionContext) {
+        context.refactor_preview_open = self.refactor.preview.is_some();
+        if self.text_target().is_none() && self.focus.owner() != FocusRegion::Dock {
+            context.workspace_can_undo = self.refactor_replay_entry(Direction::Undo).is_some();
+            context.workspace_can_redo = self.refactor_replay_entry(Direction::Redo).is_some();
+        }
+    }
+
+    fn refactor_replay_entry(&self, direction: Direction) -> Option<(&Entry, bool)> {
+        let newest = self.workspace_history.newest(direction)?;
+        if self.focus.owns(FocusRegion::Tree) || !newest.has_open_member(&self.documents) {
+            return Some((newest, true));
+        }
+        let doc = self.documents.active()?;
+        self.workspace_history
+            .candidate(doc.id, doc.history.version(), direction)
+            .map(|entry| (entry, false))
+    }
+
+    pub(crate) fn workspace_history_action(
+        &mut self,
+        id: ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.focus.owns(FocusRegion::Dock) {
+            return false;
+        }
+        if self
+            .documents
+            .active()
+            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
+        {
+            self.refactor_busy_notice(cx);
+            return true;
+        }
+        let direction = if id == ActionId::Undo {
+            Direction::Undo
+        } else {
+            Direction::Redo
+        };
+        let Some((entry, confirm)) = self.refactor_replay_entry(direction) else {
+            return false;
+        };
+        if self.file_operation {
+            self.refactor_busy_notice(cx);
+        } else if confirm {
+            let paths: BTreeSet<_> = entry.touched_paths().collect();
+            let count = paths.len();
+            let files = if count == 1 { "file" } else { "files" };
+            let action = replay_action(direction);
+            let title = format!("{action} {} ({count} {files})?", entry.label);
+            self.show_refactor_prompt(
+                Dialog::refactor_history(title, action, None),
+                Prompt::Replay(direction),
+                cx,
+            );
+        } else {
+            self.replay_refactor(direction, false, cx);
+        }
+        true
+    }
+
+    fn replay_refactor(&mut self, direction: Direction, others: bool, cx: &mut Context<Self>) {
+        if self.file_operation {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        let Some(entry) = self.workspace_history.newest(direction) else {
+            return;
+        };
+        let paths = entry
+            .touched_paths()
+            .map(Path::to_owned)
+            .collect::<Vec<_>>();
+        let before = self.refactor_documents();
+        let now = self.input_now();
+        self.file_operation = true;
+        let result = self
+            .workspace_history
+            .replay(&mut self.documents, direction, others, now);
+        self.file_operation = false;
+        self.refresh_refactor(&before, &paths, true, cx);
+        let action = replay_action(direction);
+        match result {
+            Ok(_) => (),
+            Err(error) if !others => {
+                let dialog = Dialog::refactor_history(
+                    format!("Could not {action} all refactoring changes"),
+                    if direction == Direction::Undo {
+                        "Undo Others"
+                    } else {
+                        "Redo Others"
+                    },
+                    Some(error.to_string()),
+                );
+                self.show_refactor_prompt(dialog, Prompt::ReplayOthers(direction), cx);
+            }
+            Err(error) => {
+                self.replace_dialog(Some(Dialog::notice(
+                    format!("Could not {action} refactoring"),
+                    error.to_string(),
+                )));
+                cx.notify();
+            }
+        }
+    }
+
+    fn refactor_documents(&self) -> HashMap<DocumentId, (PathBuf, u64)> {
+        self.documents
+            .tabs
+            .iter()
+            .map(|doc| (doc.id, (doc.path.clone(), doc.version)))
+            .collect()
+    }
+
+    fn refresh_refactor(
+        &mut self,
+        before: &HashMap<DocumentId, (PathBuf, u64)>,
+        paths: &[PathBuf],
+        replay: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut parents: BTreeSet<_> = paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .map(Path::to_owned)
+            .collect();
+        let touched = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                let (path, version) = before.get(&doc.id)?;
+                if *path != doc.path {
+                    parents.extend(
+                        [path.parent(), doc.path.parent()]
+                            .into_iter()
+                            .flatten()
+                            .map(Path::to_owned),
+                    );
+                }
+                (*path != doc.path || *version != doc.version)
+                    .then_some((doc.id, replay && !doc.dirty && *version != doc.version))
+            })
+            .collect::<Vec<_>>();
+        for (id, saved) in touched {
+            if let Some(doc) = self.documents.get(id) {
+                doc.viewport.borrow_mut().reveal_caret = true;
+            }
+            self.request_syntax(id, Vec::new(), cx);
+            if saved {
+                self.language_server_saved(id, cx);
+            }
+        }
+        if !parents.is_empty() {
+            self.quick_open_index = None;
+            if let Some(tree) = &self.project {
+                tree.update(cx, |tree, cx| {
+                    for path in parents {
+                        tree.refresh_after_file_operation(path, None, cx);
+                    }
+                });
+            }
+        }
+        self.sync_language_server(cx);
+        self.sync_git_markers(cx);
+        self.request_git_status();
+        self.ensure_active_tab_visible();
+        self.reset_caret(cx);
+        cx.notify();
+    }
+}
+
+fn answer(responder: Responder, result: Result<(), &str>) {
+    let value = match result {
+        Ok(()) => serde_json::json!({"applied": true}),
+        Err(reason) => serde_json::json!({"applied": false, "failureReason": reason}),
+    };
+    responder.respond(Ok(value));
+}
+
+fn conflict_text(conflicts: &[Conflict]) -> String {
+    conflicts
+        .iter()
+        .map(|conflict| format!("{}: {}", conflict.path.display(), conflict.reason))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn resource_paths(op: &FsOp) -> impl Iterator<Item = &PathBuf> {
+    let paths = match op {
+        FsOp::Create { path } => [Some(path), None],
+        FsOp::Rename { from, to } => [Some(from), Some(to)],
+    };
+    paths.into_iter().flatten()
+}
+
+fn replay_action(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Undo => "Undo",
+        Direction::Redo => "Redo",
+    }
+}
+
+#[cfg(test)]
+#[path = "refactor_tests.rs"]
+mod refactor_tests;

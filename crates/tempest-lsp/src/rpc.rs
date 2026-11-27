@@ -49,7 +49,7 @@ pub enum TraceRecord {
     Stderr(String),
 }
 pub type TraceSink = Arc<dyn Fn(TraceRecord) + Send + Sync>;
-type Handler = Arc<dyn Fn(Value) -> Result<Value, ResponseError> + Send + Sync>;
+type Handler = Arc<dyn Fn(Value, Value, &Arc<State>) -> Result<(), Error> + Send + Sync>;
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Notification { method: String, params: Value },
@@ -88,12 +88,13 @@ impl State {
         }
     }
     fn enqueue(&self, outgoing: Outgoing) -> Result<(), Error> {
-        if let Some(error) = &self.pending.lock().unwrap().closed {
+        let pending = self.pending.lock().unwrap();
+        if let Some(error) = &pending.closed {
             return Err(error.clone());
         }
         self.outgoing.send(outgoing).map_err(|_| Error::Closed)
     }
-    fn dispatch(&self, mut message: Value) -> Result<(), Error> {
+    fn dispatch(self: &Arc<Self>, mut message: Value) -> Result<(), Error> {
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err(Error::Protocol("expected JSON-RPC 2.0 object".into()));
         }
@@ -107,24 +108,19 @@ impl State {
                     return Err(Error::Protocol("invalid request id".into()));
                 }
                 let handler = self.handlers.lock().unwrap().get(method).cloned();
-                let result = handler.map_or_else(
-                    || {
+                if let Some(handler) = handler {
+                    handler(params, id.clone(), self)?;
+                } else {
+                    answer(
+                        self,
+                        id.clone(),
                         Err(ResponseError {
                             code: -32601,
                             message: "Method not found".into(),
                             data: None,
-                        })
-                    },
-                    |handler| handler(params),
-                );
-                let response = match result {
-                    Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
-                    Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
-                };
-                self.enqueue(Outgoing {
-                    message: response,
-                    sent: None,
-                })?;
+                        }),
+                    )?;
+                }
             } else {
                 let _ = self.events.send(Event::Notification {
                     method: method.into(),
@@ -272,11 +268,31 @@ impl Router {
         method: impl Into<String>,
         handler: impl Fn(Value) -> Result<Value, ResponseError> + Send + Sync + 'static,
     ) {
-        self.state
-            .handlers
-            .lock()
-            .unwrap()
-            .insert(method.into(), Arc::new(handler));
+        self.state.handlers.lock().unwrap().insert(
+            method.into(),
+            Arc::new(move |params, id, state| answer(state, id, handler(params))),
+        );
+    }
+    /// The handler may forward its responder to another task before returning.
+    pub fn register_deferred_request_handler(
+        &self,
+        method: impl Into<String>,
+        on_drop: Result<Value, ResponseError>,
+        handler: impl Fn(Value, Responder) + Send + Sync + 'static,
+    ) {
+        self.state.handlers.lock().unwrap().insert(
+            method.into(),
+            Arc::new(move |params, id, state| {
+                handler(
+                    params,
+                    Responder {
+                        state: Arc::downgrade(state),
+                        pending: Some((id, on_drop.clone())),
+                    },
+                );
+                Ok(())
+            }),
+        );
     }
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
         let (tx, rx) = oneshot::channel();
@@ -356,3 +372,87 @@ thread_local! { static RECEIVED_TRACE_COPIES: std::cell::Cell<usize> = const { s
 
 #[cfg(test)]
 mod tests;
+
+/// Owns the single response to a server request.
+#[derive(Debug)]
+pub struct Responder {
+    state: Weak<State>,
+    pending: Option<(Value, Result<Value, ResponseError>)>,
+}
+
+impl PartialEq for Responder {
+    fn eq(&self, other: &Self) -> bool {
+        self.state.ptr_eq(&other.state) && self.pending == other.pending
+    }
+}
+
+impl Responder {
+    pub fn respond(mut self, result: Result<Value, ResponseError>) {
+        if let Some((id, _)) = self.pending.take()
+            && let Some(state) = self.state.upgrade()
+        {
+            let _ = answer(&state, id, result);
+        }
+    }
+}
+
+impl Drop for Responder {
+    fn drop(&mut self) {
+        if let Some((id, result)) = self.pending.take()
+            && let Some(state) = self.state.upgrade()
+        {
+            let _ = answer(&state, id, result);
+        }
+    }
+}
+
+fn answer(state: &State, id: Value, result: Result<Value, ResponseError>) -> Result<(), Error> {
+    let message = match result {
+        Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+        Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
+    };
+    state.enqueue(Outgoing {
+        message,
+        sent: None,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn exchange<F, T>(
+    steps: Vec<crate::test_support::Step>,
+    client: impl FnOnce(crate::lifecycle::Connection) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    use crate::{
+        lifecycle::{Connection, Encoding},
+        test_support::FakeServer,
+    };
+    use std::time::Duration;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (transport, peer) = FakeServer::pair();
+            let (reader, writer) = tokio::io::split(transport);
+            let (router, _events) = Router::start(reader, writer, None);
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let (result, server) = futures::join!(
+                    client(Connection {
+                        router,
+                        capabilities: Arc::default(),
+                        encoding: Encoding::Utf16,
+                        generation: 1,
+                        process_id: 0,
+                    }),
+                    peer.run(steps),
+                );
+                server.unwrap();
+                result
+            })
+            .await
+            .expect("fake exchange timed out")
+        })
+}

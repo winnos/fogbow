@@ -54,6 +54,10 @@ pub fn start(
             Step::Git(kind) => Some(*kind),
             _ => None,
         });
+        let refactor_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Refactor(kind) => Some(*kind),
+            _ => None,
+        });
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -141,6 +145,8 @@ pub fn start(
                 std::process::exit(1);
             }
         }
+        let mut refactor_arranged = false;
+        let mut refactor_ready_frame = None;
         let quality_scene = scene.steps.iter().find_map(|step| match step {
             Step::Quality(kind) => Some(*kind),
             _ => None,
@@ -410,6 +416,28 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let refactor_ready = refactor_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !refactor_arranged {
+                        view.arrange_refactor_scene(kind, window, cx);
+                        refactor_arranged = true;
+                    }
+                    view.refactor_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    refactor_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *refactor_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
@@ -437,6 +465,7 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && test_ready;
+            let arranged = arranged && refactor_ready;
             let quality_root = live_worker_root.as_ref().or_else(|| quality_fixture.as_ref().map(|(_, root)| root));
             let quality_ready = quality_scene.zip(quality_root).is_none_or(|(kind, root)| {
                 if !foreground || !steps_arranged {
@@ -606,6 +635,7 @@ fn arrange(
             Step::Search(_) => {}
             Step::Debug(_) => {}
             Step::Tests(_) => {}
+            Step::Refactor(_) => {}
             Step::Quality(_) => {}
         }
     }

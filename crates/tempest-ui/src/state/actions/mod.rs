@@ -152,6 +152,16 @@ pub struct ActionContext {
     pub tests_can_rerun: bool,
     pub tests_have_failures: bool,
     pub can_go_to_test_or_subject: bool,
+    pub workspace_can_undo: bool,
+    pub workspace_can_redo: bool,
+    pub refactor_preview_open: bool,
+    pub can_code_action: bool,
+    pub can_rename_symbol: bool,
+    pub symbol_rename_active: bool,
+    pub rename_dialog_text: bool,
+    pub refactor_families: Option<u8>,
+    pub tree_item_selected: bool,
+    pub move_dialog_text: bool,
     pub problems_window_focused: bool,
     pub eslint_active: bool,
 }
@@ -177,6 +187,18 @@ impl ActionSpec {
     }
 
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
+        // Leave these chords to the handlers that check text composition first.
+        if (context.symbol_rename_active || context.move_dialog_text)
+            && matches!(
+                self.id,
+                ActionId::InsertNewline
+                    | ActionId::Indent
+                    | ActionId::Outdent
+                    | ActionId::CollapseSelections
+            )
+        {
+            return false;
+        }
         let line_edit = matches!(
             self.id,
             ActionId::Undo
@@ -187,7 +209,11 @@ impl ActionSpec {
                 | ActionId::SelectAll
         );
         (!context.dialog_open
-            || (context.run_dialog_text || context.clone_dialog_text) && line_edit)
+            || (context.run_dialog_text
+                || context.clone_dialog_text
+                || context.rename_dialog_text
+                || context.move_dialog_text)
+                && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
                 || (!context.tab_switcher_open && line_edit)
@@ -255,6 +281,7 @@ action_table!(define_table);
 fn always(_: &ActionContext) -> bool {
     true
 }
+
 fn active(c: &ActionContext) -> bool {
     c.has_active_tab
 }
@@ -283,10 +310,10 @@ fn cut(c: &ActionContext) -> bool {
     writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
-    (writable(c) || c.git_merge_view) && c.can_undo
+    c.workspace_can_undo || (writable(c) || c.git_merge_view) && c.can_undo
 }
 fn redo(c: &ActionContext) -> bool {
-    (writable(c) || c.git_merge_view) && c.can_redo
+    c.workspace_can_redo || (writable(c) || c.git_merge_view) && c.can_redo
 }
 fn back(c: &ActionContext) -> bool {
     c.can_go_back
@@ -528,6 +555,64 @@ fn tests_rerun_failed(c: &ActionContext) -> bool {
 
 fn test_or_subject(c: &ActionContext) -> bool {
     c.can_go_to_test_or_subject
+}
+
+fn refactor_preview_open(c: &ActionContext) -> bool {
+    c.refactor_preview_open
+}
+
+fn code_action(c: &ActionContext) -> bool {
+    text_plain(c) && c.server_ready && c.can_code_action
+}
+
+fn rename_symbol(c: &ActionContext) -> bool {
+    text_plain(c) && c.document_writable && c.can_rename_symbol
+}
+
+fn refactor_this(c: &ActionContext) -> bool {
+    code_action(c) && !c.symbol_rename_active
+}
+
+fn refactor_family(c: &ActionContext, family: super::refactor_menu::Family) -> bool {
+    refactor_this(c)
+        && c.refactor_families
+            .is_none_or(|mask| mask & family.bit() != 0)
+}
+
+fn extract_variable(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Variable)
+}
+
+fn extract_constant(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Constant)
+}
+
+fn extract_function(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Function)
+}
+
+fn extract_type_alias(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::TypeAlias)
+}
+
+fn extract_interface(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Interface)
+}
+
+fn inline_symbol(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Inline)
+}
+
+fn convert_export(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Export)
+}
+
+fn convert_parameters(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Destructure)
+}
+
+fn tree_item_selected(context: &ActionContext) -> bool {
+    context.tree_item_selected
 }
 
 fn eslint_fix(c: &ActionContext) -> bool {

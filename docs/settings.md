@@ -260,11 +260,11 @@ expanded when recent projects are available.
 | `Find` | Find… | `cmd-f` | Built |
 | `FindNext` | Find Next | `cmd-g` | Built |
 | `FindPrevious` | Find Previous | `shift-cmd-g` | Built |
-| `ToggleFindCaseSensitive` | Match Case | `alt-cmd-c` | Built |
+| `ToggleFindCaseSensitive` | Match Case | `Unbound` | Built |
 | `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
 | `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
-| `SelectAllMatches` | Select All Matches | `alt-enter` | Built |
+| `SelectAllMatches` | Select All Matches | `ctrl-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
 | `ReplaceAll` | Replace All | `alt-cmd-enter` | Built |
@@ -394,9 +394,35 @@ expanded when recent projects are available.
 | `RerunTests` | Rerun Tests | Unbound | Built |
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
+| `RefactorPreview` | Refactor Preview | `Unbound` | Built |
+| `ShowContextActions` | Show Context Actions | `alt-enter` | Built |
+| `RenameSymbol` | Rename Symbol… | `shift-f6` | Built |
+| `RefactorThis` | Refactor This… | `ctrl-t` | Built |
+| `ExtractVariable` | Extract Variable… | `alt-cmd-v` | Built |
+| `ExtractConstant` | Extract Constant… | `alt-cmd-c` | Built |
+| `ExtractFunction` | Extract Function… | `alt-cmd-m` | Built |
+| `ExtractTypeAlias` | Extract Type Alias… | `Unbound` | Built |
+| `ExtractInterface` | Extract Interface… | `Unbound` | Built |
+| `InlineSymbol` | Inline… | `alt-cmd-n` | Built |
+| `ConvertExport` | Convert Default or Named Export | `Unbound` | Built |
+| `ConvertParametersToObject` | Convert Parameters to Destructured Object | `Unbound` | Built |
+| `MoveFile` | Move… | `Unbound` | Built |
+| `CopyFile` | Copy… | `Unbound` | Built |
 | `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
 
 <!-- /actions -->
+
+Open Refactor This with ⌃T in the editor or from the Command Palette. Type to
+filter the available refactorings, use ↑ and ↓ to select one, or press a number
+from 1 through 9 once the results arrive. When a refactoring has several scopes, choose one before applying.
+⌥⌘V extracts into the innermost available variable scope, ⌥⌘C into the outermost
+constant scope, and ⌥⌘M opens the function scope chooser when there are several
+choices. ⌥⌘N inlines a variable when the language server supplies the edit.
+
+With focus on the Project Tree, F6 opens Move and F5 opens Copy for the selected
+file or folder. Enter an existing destination folder inside the project. Copy
+also lets you change the name and applies TypeScript import edits only inside
+the copy. Undo sends the copy to the Trash if it is unchanged.
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 
@@ -435,6 +461,11 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+In Refactor Preview, ↑ and ↓ select a row, Space toggles its checkbox and
+← and → collapse or expand the selected file. Use ⌘Enter to apply the
+selected edits, or ⌘. to cancel. Esc returns focus to the editor while the
+preview stays open.
 
 Use ⌘6 or the Problems stripe button to toggle the Problems tool window.
 **File** shows diagnostics for the active document. **Project Errors** groups
@@ -477,6 +508,14 @@ runner for the active test file.
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
 
+## Find and context action bindings
+
+Inside a Find field, ⌥Enter selects all matches and ⌥⌘C toggles Match Case.
+With the editor focused, ⌥Enter opens Show Context Actions even if Find is
+open, and ⌃⌘G selects all matches from the open Find bar. The editor reserves
+⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
+↓ to see the selected change, and press Enter to apply it or review its
+changes in Refactor Preview.
 
 ## Project check
 

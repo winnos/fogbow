@@ -14,6 +14,7 @@ pub enum ToolWindowId {
     Find,
     Debug,
     Tests,
+    RefactorPreview,
     Problems,
 }
 
@@ -81,6 +82,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Tests",
         target: "dock-tab-tests",
         empty: "No test results",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::RefactorPreview,
+        action: ActionId::RefactorPreview,
+        title: "Refactor Preview",
+        target: "dock-tab-refactor-preview",
+        empty: "No refactoring pending",
     },
     ToolWindowSpec {
         id: ToolWindowId::Problems,
@@ -266,7 +274,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 9);
+        assert_eq!(TOOL_WINDOWS.len(), 10);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

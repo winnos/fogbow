@@ -116,6 +116,8 @@ tokens!(Colors {
     test_running: Color => "test.running",
     test_idle: Color => "test.idle",
     test_duration: Color => "test.duration",
+    intention_bulb: Color => "intention.bulb",
+    intention_bulb_error: Color => "intention.bulb-error",
 });
 
 tokens!(Syntax {
@@ -369,6 +371,8 @@ tokens!(Metric {
     gutter_run_icon_size: f32 => "gutter.run-icon-size",
     tests_tree_width: f32 => "tests.tree.width",
     gutter_run_padding_left: f32 => "gutter.run-padding-left",
+    intentions_width: f32 => "intentions.width",
+    intentions_preview_width: f32 => "intentions.preview.width",
 
 });
 
@@ -450,7 +454,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 76] {
+    pub fn entries(&self) -> [(&'static str, Color); 78] {
         [
             (
                 "editor.snippet-placeholder",
@@ -558,6 +562,8 @@ impl Colors {
                 "terminal.ansi.bright-white",
                 self.terminal_ansi_bright_white,
             ),
+            ("intention.bulb", self.intention_bulb),
+            ("intention.bulb-error", self.intention_bulb_error),
         ]
     }
 }
@@ -573,7 +579,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                76,
+                78,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

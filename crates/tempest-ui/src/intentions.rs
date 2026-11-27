@@ -1,0 +1,1361 @@
+//! The caret popup uses the session for delivery and the shared workspace transaction for apply.
+use crate::{
+    actions,
+    anchored::{AnchoredLayer, CaretOverlays},
+    diff_view::RowStyle,
+    eslint_actions::{self, EslintAction},
+    foundation::Foundation,
+    popup::{QueryPaint, paint_query},
+    refactor::{ExtractRename, Origin},
+    refactor_popup::Mode,
+    state::{
+        actions::{ActionContext, ActionId},
+        anchored::Side,
+        dialog::Dialog,
+        documents::DocumentId,
+        focus::FocusRegion,
+        intention_bulb::Target,
+        intentions::{ActionList, Row, Section},
+        line_input::LineInput,
+        lsp::{Answer, Command, Query},
+        measurement,
+        refactor::{EditPlan, FsOp, Preview, Sources, resolve, resolve_bytes},
+        tooltip::Rect,
+    },
+    theme_adapter::{ThemeAdapter, color, length, shadow},
+};
+use gpui::{
+    AnyElement, App, Context, Div, ElementInputHandler, Entity, KeyDownEvent, Modifiers,
+    MouseDownEvent, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, canvas, div,
+    prelude::*, uniform_list,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    ops::Range,
+    rc::Rc,
+    thread,
+    time::Duration,
+};
+use tempest_lsp::{
+    code_action::{Action, Delivered, EditSource, Purpose, Trigger},
+    lifecycle::Encoding,
+    rpc::Error,
+};
+use tempest_text::Change;
+use tokio::sync::oneshot;
+
+const PREVIEW_DELAY: Duration = Duration::from_millis(120);
+const UNAVAILABLE: &str = "Preview is not available for this action";
+
+pub(crate) struct IntentionsPopup {
+    document: DocumentId,
+    anchor: usize,
+    at_bulb: bool,
+    pub(crate) mode: Mode,
+    target: Option<Target>,
+    pub(crate) input: LineInput,
+    pub(crate) list: ActionList,
+    parent: Option<(LineInput, ActionList)>,
+    pub(crate) preview: PreviewState,
+    fetch: Option<Task<()>>,
+    eslint_fetch: Option<Task<()>>,
+    delivery: Option<Task<()>>,
+    accept_after_preview: bool,
+    scroll: UniformListScrollHandle,
+    query_scroll: Cell<f32>,
+    bounds: Rc<Cell<Rect>>,
+    preview_bounds: Rc<Cell<Rect>>,
+}
+
+#[derive(Default)]
+pub(crate) enum PreviewState {
+    #[default]
+    Empty,
+    Loading,
+    Scope,
+    Unavailable,
+    Error(String),
+    Ready(Rc<Prepared>),
+}
+
+pub(crate) struct Prepared {
+    rename: Option<ExtractRename>,
+    pub(crate) plan: EditPlan,
+    pub(crate) model: Option<RefCell<Preview>>,
+    offsets: Vec<usize>,
+    diff_rows: usize,
+    affected_files: usize,
+}
+
+impl Prepared {
+    pub(crate) fn new(plan: EditPlan) -> Self {
+        let mut paths: HashSet<_> = plan.files.iter().map(|file| file.key.path()).collect();
+        paths.extend(
+            plan.conflicts
+                .iter()
+                .map(|conflict| conflict.path.as_path()),
+        );
+        for op in &plan.ops {
+            match op {
+                FsOp::Create { path } => {
+                    paths.insert(path);
+                }
+                FsOp::Rename { from, to } => {
+                    paths.remove(to.as_path());
+                    paths.insert(from);
+                }
+            }
+        }
+        let affected_files = paths.len();
+        let mut offsets = Vec::new();
+        let mut diff_rows = 0;
+        let model = if plan.files.len() == 1 && plan.ops.is_empty() && plan.conflicts.is_empty() {
+            let mut model = Preview::new(plan.clone());
+            if let Some(diff) = model.diff(0) {
+                for hunk in &diff.rows {
+                    offsets.push(diff_rows);
+                    diff_rows += hunk.len() + 1;
+                }
+            }
+            Some(RefCell::new(model))
+        } else {
+            None
+        };
+        Self {
+            rename: None,
+            plan,
+            model,
+            offsets,
+            diff_rows,
+            affected_files,
+        }
+    }
+
+    fn origin(&self, open_dock: bool) -> Origin {
+        let mut origin = Origin::new(&self.plan.label);
+        origin.preview = open_dock || self.needs_dock();
+        origin.continuation = self.rename.clone();
+        origin
+    }
+
+    fn needs_dock(&self) -> bool {
+        self.plan.files.len() > 1 || !self.plan.ops.is_empty() || !self.plan.conflicts.is_empty()
+    }
+}
+
+impl IntentionsPopup {
+    pub(crate) fn new(document: DocumentId, anchor: usize, max_rows: usize) -> Self {
+        Self {
+            document,
+            anchor,
+            at_bulb: false,
+            mode: Mode::Context,
+            target: None,
+            input: LineInput::default(),
+            list: ActionList::new(max_rows, false),
+            parent: None,
+            preview: PreviewState::Empty,
+            fetch: None,
+            eslint_fetch: None,
+            delivery: None,
+            accept_after_preview: false,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            bounds: Rc::default(),
+            preview_bounds: Rc::default(),
+        }
+    }
+
+    fn filter_visible(&self) -> bool {
+        self.mode == Mode::Context || self.mode == Mode::Refactor && !self.list.is_scope()
+    }
+
+    pub(crate) fn numbered(&self) -> bool {
+        self.mode == Mode::Refactor
+            && !self.list.is_scope()
+            && self.list.loaded
+            && self.fetch.is_none()
+            && !self.list.eslint_loading
+    }
+
+    pub(crate) fn refactor_scene_ready(&self) -> bool {
+        self.bounds.get().width > 0.
+    }
+
+    fn reveal_selection(&self) {
+        self.scroll.scroll_to_item(
+            self.list.selected_row().unwrap_or(0),
+            ScrollStrategy::Nearest,
+        );
+    }
+
+    pub(crate) fn scene_ready(&self) -> bool {
+        self.bounds.get().width > 0. && self.preview_bounds.get().width > 0.
+    }
+}
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    element.when(
+        ActionId::ShowContextActions.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ShowContextActions, window, cx| {
+                    this.open_intentions(window, cx);
+                }),
+            )
+        },
+    )
+}
+
+impl Foundation {
+    pub(crate) fn intentions_target(&self) -> Option<Target> {
+        let doc = self.documents.active()?;
+        let connection = self.lsp_status.connection.as_ref()?;
+        connection.capabilities.code_action.as_ref()?;
+        if self.server_trust() != Some(true)
+            || doc.read_only_reason.is_some()
+            || !doc.mode.language_features_enabled()
+        {
+            return None;
+        }
+        let key = self.lsp_attached.get(&doc.id)?.clone();
+        Some(Target {
+            epoch: self.lsp_epoch,
+            generation: connection.generation,
+            document: doc.id,
+            version: doc.version,
+            key,
+            selection: *doc.selections.selections.first()?,
+        })
+    }
+
+    pub(crate) fn open_intentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_intentions_at(false, window, cx);
+    }
+
+    pub(crate) fn open_intentions_at(
+        &mut self,
+        at_bulb: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_caret_actions(Mode::Context, at_bulb, window, cx);
+    }
+
+    pub(crate) fn open_refactor_picker(
+        &mut self,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_caret_actions(mode, false, window, cx);
+    }
+
+    fn open_caret_actions(
+        &mut self,
+        mode: Mode,
+        at_bulb: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        self.sync_language_server(cx);
+        let Some(target) = self.intentions_target() else {
+            return;
+        };
+        self.close_completion();
+        self.close_signature();
+        let mut popup = IntentionsPopup::new(
+            target.document,
+            target.selection.head,
+            cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+        );
+        popup.at_bulb = at_bulb;
+        popup.mode = mode;
+        popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
+        popup.list.refactor_families = mode == Mode::Refactor;
+        popup.list.project_file = mode == Mode::Refactor
+            && self
+                .canonical_file_operation_root
+                .as_ref()
+                .is_some_and(|root| target.key.path().starts_with(root));
+        if !matches!(mode, Mode::Family(_))
+            && let Some(actions) = self.cached_intentions(&target)
+        {
+            let actions: Vec<_> = actions
+                .iter()
+                .filter(|action| match mode {
+                    Mode::Context => action.is_supported(),
+                    _ => crate::state::refactor_menu::is_refactoring(action),
+                })
+                .cloned()
+                .collect();
+            if !actions.is_empty() {
+                popup.list.replace(actions, "");
+            }
+        }
+        self.intentions = Some(popup);
+        self.input.line_bounds = None;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        self.request_intentions(target.clone(), cx);
+        if !matches!(mode, Mode::Family(_)) {
+            self.request_eslint(target, cx);
+        }
+    }
+
+    fn request_eslint(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.server_trust() != Some(true) {
+            return;
+        }
+        let (Some(popup), Some(root), Some(buffer)) = (
+            self.intentions.as_mut(),
+            self.canonical_file_operation_root.clone(),
+            self.documents
+                .get(target.document)
+                .and_then(|doc| doc.buffer.as_ref()),
+        ) else {
+            return;
+        };
+        let buffer = buffer.snapshot();
+        let path_env = self.lsp_environment.path.clone();
+        let input = target.clone();
+        let (reply, incoming) = oneshot::channel();
+        // Keep a slow process off the executor that serves editor work.
+        if thread::Builder::new()
+            .name("tempest-eslint".into())
+            .spawn(move || {
+                let actions = eslint_actions::load(
+                    &tempest_format::Document {
+                        project_root: &root,
+                        path: input.key.path(),
+                        text: &buffer.serialize(),
+                        trusted: true,
+                        path_env: Some(&path_env),
+                    },
+                    &buffer,
+                    input.selection.head,
+                    || reply.is_closed(),
+                );
+                let _ = reply.send(actions);
+            })
+            .is_err()
+        {
+            return;
+        }
+        popup.list.begin_eslint();
+        popup.eslint_fetch = Some(cx.spawn(async move |this, cx| {
+            let actions = incoming.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .intentions
+                    .as_ref()
+                    .and_then(|popup| popup.target.as_ref())
+                    != Some(&target)
+                    || !this.ensure_current_intentions(cx)
+                {
+                    return;
+                }
+                let popup = this.intentions.as_mut().unwrap();
+                popup.eslint_fetch = None;
+                if let Some((input, list)) = &mut popup.parent {
+                    list.replace_eslint(actions, &input.text());
+                } else if popup.list.replace_eslint(actions, &popup.input.text()) {
+                    this.preview_intention(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn intentions_request(
+        &self,
+        target: &Target,
+        query: Query,
+    ) -> Option<oneshot::Receiver<Result<Answer, Error>>> {
+        let (reply, incoming) = oneshot::channel();
+        self.lsp_session.as_ref()?.send(Command::Request {
+            key: Some(target.key.clone()),
+            version: target.version,
+            generation: target.generation,
+            query,
+            reply,
+        });
+        Some(incoming)
+    }
+
+    fn request_intentions(&mut self, target: Target, cx: &mut Context<Self>) {
+        let mode = self.intentions.as_ref().unwrap().mode;
+        let query = Query::CodeActions {
+            range: target.selection.range(),
+            only: if mode == Mode::Context {
+                Vec::new()
+            } else {
+                vec!["refactor".into()]
+            },
+            trigger: Trigger::Invoked,
+        };
+        let Some(incoming) = self.intentions_request(&target, query) else {
+            self.close_intentions(cx);
+            return;
+        };
+        let popup = self.intentions.as_mut().unwrap();
+        if let Some((input, list)) = popup.parent.take() {
+            popup.input = input;
+            popup.list = list;
+        }
+        popup.eslint_fetch = None;
+        if popup.list.has_eslint() {
+            popup.list.replace_eslint(Vec::new(), &popup.input.text());
+        }
+        popup.anchor = target.selection.head;
+        popup.target = Some(target.clone());
+        popup.delivery = None;
+        popup.preview = PreviewState::Empty;
+        popup.accept_after_preview = false;
+        popup.fetch = Some(cx.spawn(async move |this, cx| {
+            let response = incoming.await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .intentions
+                    .as_ref()
+                    .and_then(|popup| popup.target.as_ref())
+                    != Some(&target)
+                {
+                    return;
+                }
+                this.intentions.as_mut().unwrap().fetch = None;
+                if !this.ensure_current_intentions(cx) {
+                    return;
+                }
+                match response {
+                    Ok(Ok(Answer::CodeActions(actions))) => {
+                        if mode == Mode::Context {
+                            this.refresh_intention_bulb(&target, &actions);
+                        }
+                        this.receive_caret_actions(mode, target, actions, cx);
+                    }
+                    Ok(Err(error)) if matches!(mode, Mode::Family(_)) => {
+                        this.close_intentions(cx);
+                        this.intention_failed(error.to_string(), cx);
+                    }
+                    _ => this.receive_caret_actions(mode, target, Vec::new(), cx),
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn receive_caret_actions(
+        &mut self,
+        mode: Mode,
+        target: Target,
+        mut actions: Vec<Action>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Mode::Family(family) = mode {
+            let mut choices = family.choices(actions);
+            match choices.len() {
+                0 => {
+                    self.close_intentions(cx);
+                    self.refactor_unavailable(family, cx);
+                }
+                1 => self.deliver_intention_for_apply(target, choices.remove(0), cx),
+                _ => {
+                    let popup = self.intentions.as_mut().unwrap();
+                    popup.list = ActionList::new(
+                        cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+                        true,
+                    );
+                    self.adopt_intentions(choices, cx);
+                }
+            }
+            return;
+        }
+        if mode == Mode::Refactor {
+            actions.retain(crate::state::refactor_menu::is_refactoring);
+        }
+        self.adopt_intentions(actions, cx);
+    }
+
+    pub(crate) fn adopt_intentions(&mut self, actions: Vec<Action>, cx: &mut Context<Self>) {
+        let popup = self.intentions.as_mut().unwrap();
+        popup.list.replace(actions, &popup.input.text());
+        self.preview_intention(cx);
+    }
+
+    /// Check before moving or applying old rows and again when replies arrive.
+    fn ensure_current_intentions(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(previous) = self
+            .intentions
+            .as_ref()
+            .and_then(|popup| popup.target.as_ref())
+        else {
+            return self.intentions.is_some();
+        };
+        let Some(current) = self.intentions_target() else {
+            self.close_intentions(cx);
+            return false;
+        };
+        if current.document != previous.document || current.key != previous.key {
+            self.close_intentions(cx);
+            return false;
+        }
+        if current != *previous {
+            self.intentions.as_mut().unwrap().at_bulb = false;
+            self.sync_language_server(cx);
+            self.request_intentions(current, cx);
+            return false;
+        }
+        true
+    }
+
+    fn preview_intention(&mut self, cx: &mut Context<Self>) {
+        let popup = self.intentions.as_mut().unwrap();
+        popup.delivery = None;
+        popup.accept_after_preview = false;
+        popup.reveal_selection();
+        popup.preview = PreviewState::Empty;
+        cx.notify();
+        let Some(entry) = popup.list.selected() else {
+            return;
+        };
+        if let Some(action) = &entry.eslint {
+            if popup.fetch.is_none()
+                && let Some(target) = popup.target.clone()
+            {
+                let action = action.clone();
+                self.preview_eslint(target, action, cx);
+            }
+            return;
+        }
+        if entry.choices.is_empty() {
+            return;
+        }
+        if entry.choices.len() > 1 {
+            popup.preview = PreviewState::Scope;
+            return;
+        }
+        let Some(target) = popup.target.clone() else {
+            return;
+        };
+        if popup.fetch.is_some() {
+            return;
+        }
+        let action = entry.choices[0].clone();
+        popup.preview = PreviewState::Loading;
+        popup.delivery = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_DELAY).await;
+            let Some(incoming) = this
+                .update(cx, |this, cx| {
+                    this.ensure_current_intentions(cx)
+                        .then(|| {
+                            this.intentions_request(
+                                &target,
+                                Query::Deliver {
+                                    action: action.clone(),
+                                    purpose: Purpose::Preview,
+                                },
+                            )
+                        })
+                        .flatten()
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let answer = incoming.await;
+            let task = this
+                .update(cx, |this, cx| {
+                    if !this.ensure_current_intentions(cx) {
+                        return None;
+                    }
+                    match answer {
+                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
+                            this.resolve_intention(delivered, &target, &action.title, cx)
+                        }
+                        _ => None,
+                    }
+                })
+                .ok()
+                .flatten();
+            let preview = match task {
+                Some(task) => match task.await {
+                    Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
+                    Err(error) => PreviewState::Error(error),
+                },
+                None => PreviewState::Unavailable,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.finish_intention_preview(&target, preview, cx);
+            });
+        }));
+    }
+
+    fn preview_eslint(&mut self, target: Target, action: EslintAction, cx: &mut Context<Self>) {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let sources = Sources::capture(&self.documents, |_| None);
+        let edit_target = target.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut plan = resolve_bytes(
+                &edit_target.key,
+                Some(edit_target.version),
+                vec![Change::new(action.fix.range, action.fix.text)],
+                &sources,
+                &root,
+            )?;
+            plan.label = action.title;
+            Ok::<_, crate::state::refactor::PlanError>(Prepared::new(plan))
+        });
+        let popup = self.intentions.as_mut().unwrap();
+        popup.preview = PreviewState::Loading;
+        popup.delivery = Some(cx.spawn(async move |this, cx| {
+            let preview = match task.await {
+                Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
+                Err(error) => PreviewState::Error(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.finish_intention_preview(&target, preview, cx);
+            });
+        }));
+    }
+
+    fn finish_intention_preview(
+        &mut self,
+        target: &Target,
+        preview: PreviewState,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ensure_current_intentions(cx)
+            && self
+                .intentions
+                .as_ref()
+                .and_then(|popup| popup.target.as_ref())
+                == Some(target)
+        {
+            let popup = self.intentions.as_mut().unwrap();
+            popup.preview = preview;
+            if popup.accept_after_preview && popup.input.composition().is_none() {
+                self.accept_intention(false, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn resolve_intention(
+        &self,
+        delivered: Delivered,
+        target: &Target,
+        label: &str,
+        cx: &Context<Self>,
+    ) -> Option<Task<Result<Prepared, String>>> {
+        let Delivered::Edit {
+            edit,
+            source,
+            rename,
+        } = delivered
+        else {
+            return None;
+        };
+        let connection = self.lsp_status.connection.as_ref()?;
+        let root = self.canonical_file_operation_root.clone()?;
+        let server = self.lsp_status.server?;
+        let encoding = match source {
+            EditSource::TsserverRequest => Encoding::Utf16,
+            _ => connection.encoding,
+        };
+        if self.intentions_target().as_ref() != Some(target) {
+            return None;
+        }
+        let sources = Sources::capture(&self.documents, |key| {
+            self.lsp_versions.get(&(server, key.clone())).copied()
+        });
+        let label = label.to_owned();
+        let target = target.clone();
+        Some(cx.background_executor().spawn(async move {
+            let mut plan =
+                resolve(&edit, encoding, &sources, &root).map_err(|error| error.to_string())?;
+            plan.source = source;
+            plan.label = label;
+            let rename = rename.and_then(|position| ExtractRename::new(target, position, &plan));
+            let mut prepared = Prepared::new(plan);
+            prepared.rename = rename;
+            Ok(prepared)
+        }))
+    }
+
+    fn accept_intention(&mut self, open_dock: bool, cx: &mut Context<Self>) {
+        self.sync_intentions(cx);
+        if !self.ensure_current_intentions(cx) {
+            return;
+        }
+        let popup = self.intentions.as_mut().unwrap();
+        if popup.fetch.is_some() || popup.input.composition().is_some() {
+            return;
+        }
+        let Some(entry) = popup.list.selected() else {
+            return;
+        };
+        if entry.choices.is_empty() && entry.eslint.is_none() {
+            let byte = popup.anchor;
+            self.close_intentions(cx);
+            self.begin_symbol_rename(byte, None, cx);
+            return;
+        }
+        match &popup.preview {
+            PreviewState::Loading => popup.accept_after_preview = true,
+            PreviewState::Scope => {
+                let choices = entry.choices.clone();
+                let mut list = ActionList::new(
+                    cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+                    true,
+                );
+                list.replace(choices, "");
+                popup.parent = Some((
+                    std::mem::take(&mut popup.input),
+                    std::mem::replace(&mut popup.list, list),
+                ));
+                self.preview_intention(cx);
+            }
+            PreviewState::Ready(prepared) => {
+                let plan = prepared.plan.clone();
+                let origin = prepared.origin(open_dock);
+                self.close_intentions(cx);
+                self.start_refactor(plan, origin, cx);
+            }
+            PreviewState::Unavailable | PreviewState::Empty => {
+                if let Some(target) = popup.target.clone()
+                    && let Some(action) = entry.choices.first().cloned()
+                {
+                    self.deliver_intention_for_apply(target, action, cx);
+                }
+            }
+            PreviewState::Error(error) => {
+                let error = error.clone();
+                self.close_intentions(cx);
+                self.intention_failed(error, cx);
+            }
+        }
+    }
+
+    fn deliver_intention_for_apply(
+        &mut self,
+        target: Target,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_intentions(cx);
+        if self.file_operation || self.save_batch.is_some() {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        self.refactor.cancel_pending_preview();
+        let title = action.title.clone();
+        let Some(incoming) = self.intentions_request(
+            &target,
+            Query::Deliver {
+                action,
+                purpose: Purpose::Apply,
+            },
+        ) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = incoming.await;
+            let task = this
+                .update(cx, |this, cx| {
+                    if this.intentions_target().as_ref() != Some(&target) {
+                        return None;
+                    }
+                    match result {
+                        Ok(Ok(Answer::Delivered(Delivered::Held))) => None,
+                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
+                            this.resolve_intention(delivered, &target, &title, cx)
+                        }
+                        Ok(Err(error)) => {
+                            this.intention_failed(error.to_string(), cx);
+                            None
+                        }
+                        _ => None,
+                    }
+                })
+                .ok()
+                .flatten();
+            if let Some(task) = task {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.intentions_target().as_ref() == Some(&target) {
+                        match result {
+                            Ok(prepared) => {
+                                let origin = prepared.origin(false);
+                                this.start_refactor(prepared.plan, origin, cx);
+                            }
+                            Err(error) => this.intention_failed(error, cx),
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn intention_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(Dialog::notice(
+            "Context action failed".into(),
+            message,
+        )));
+        cx.notify();
+    }
+
+    pub(crate) fn intentions_input_focused(&self) -> bool {
+        self.intentions_focused()
+            && self
+                .intentions
+                .as_ref()
+                .is_some_and(IntentionsPopup::filter_visible)
+    }
+
+    fn intentions_focused(&self) -> bool {
+        self.intentions.is_some()
+            && self.focus.owns(FocusRegion::Editor)
+            && self.dialog.is_none()
+            && self.clone_dialog.is_none()
+            && self.run_dialog.is_none()
+            && self.menu.is_none()
+            && self.line_input.is_none()
+            && !self.quit_started
+    }
+
+    pub(crate) fn sync_intentions(&mut self, cx: &mut Context<Self>) {
+        let Some(popup) = &mut self.intentions else {
+            return;
+        };
+        if self.documents.active != Some(popup.document) || !self.intentions_focused() {
+            self.close_intentions(cx);
+            return;
+        }
+        let popup = self.intentions.as_ref().unwrap();
+        if (popup.list.has_eslint()
+            || popup
+                .parent
+                .as_ref()
+                .is_some_and(|(_, list)| list.has_eslint()))
+            && !self.ensure_current_intentions(cx)
+        {
+            return;
+        }
+        let popup = self.intentions.as_mut().unwrap();
+        let query = popup.input.text();
+        if let Some(selection_changed) = popup.list.filter(&query) {
+            popup.accept_after_preview = false;
+            if selection_changed {
+                self.preview_intention(cx);
+            } else {
+                popup.reveal_selection();
+            }
+        }
+    }
+
+    pub(crate) fn close_intentions(&mut self, cx: &mut Context<Self>) {
+        if let Some(popup) = self.intentions.take() {
+            if popup.input.composition().is_some() {
+                self.input.composition_generation += 1;
+            }
+            self.input.line_bounds = None;
+            self.reset_caret(cx);
+        }
+    }
+
+    pub(crate) fn dismiss_intentions_at(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if let Some(popup) = &self.intentions {
+            let x = event.position.x.into();
+            let y = event.position.y.into();
+            if !popup.bounds.get().contains(x, y) && !popup.preview_bounds.get().contains(x, y) {
+                self.close_intentions(cx);
+            }
+        }
+    }
+
+    pub(crate) fn intentions_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.intentions_focused() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let composing = self
+            .intentions
+            .as_ref()
+            .unwrap()
+            .input
+            .composition()
+            .is_some();
+        if composing && matches!(key, "enter" | "escape" | "tab") {
+            self.intentions.as_mut().unwrap().accept_after_preview = false;
+            match key {
+                "enter" => self.commit_composition(),
+                "escape" => self.clear_composition(),
+                _ => (),
+            }
+            self.reset_caret(cx);
+        } else {
+            match key {
+                "enter" if event.keystroke.modifiers == Modifiers::default() => {
+                    self.accept_picker(window, cx);
+                }
+                "enter" => (),
+                "escape" => {
+                    let popup = self.intentions.as_mut().unwrap();
+                    if let Some((input, list)) = popup.parent.take() {
+                        popup.input = input;
+                        popup.list = list;
+                        self.preview_intention(cx);
+                    } else {
+                        self.close_intentions(cx);
+                    }
+                }
+                "up" | "down" | "pageup" | "pagedown" => {
+                    self.sync_intentions(cx);
+                    if self.ensure_current_intentions(cx)
+                        && self.intentions.as_mut().unwrap().list.move_selection(key)
+                    {
+                        self.preview_intention(cx);
+                    }
+                }
+                "tab" => (),
+                _ if event.keystroke.modifiers == Modifiers::default()
+                    && matches!(key, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                    && self
+                        .intentions
+                        .as_ref()
+                        .is_some_and(|p| p.mode == Mode::Refactor && !p.list.is_scope()) =>
+                {
+                    self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), window, cx);
+                }
+                _ if !self.intentions.as_ref().unwrap().filter_visible() => (),
+                _ if !self.line_input_key(event, cx) => return false,
+                _ => (),
+            }
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        true
+    }
+}
+
+impl Foundation {
+    fn accept_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_copy = self
+            .intentions
+            .as_ref()
+            .and_then(|popup| popup.list.selected())
+            .filter(|entry| matches!(entry.section, crate::state::intentions::Section::Project))
+            .map(|entry| entry.title == crate::state::refactor_menu::COPY_FILE_TITLE);
+        if let Some(copy) = project_copy {
+            if self.ensure_current_intentions(cx)
+                && let Some(popup) = self.intentions.as_ref()
+                && popup.fetch.is_none()
+                && popup.input.composition().is_none()
+                && let Some(doc) = self.documents.active()
+            {
+                let source = doc.path.clone();
+                self.close_intentions(cx);
+                if copy {
+                    self.open_copy_dialog(source, window, cx);
+                } else {
+                    self.open_move_dialog(source, window, cx);
+                }
+            }
+        } else {
+            self.accept_intention(false, cx);
+        }
+    }
+
+    fn accept_refactor_number(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_intentions(cx);
+        if !self.ensure_current_intentions(cx) {
+            return;
+        }
+        let popup = self.intentions.as_mut().unwrap();
+        if popup.fetch.is_some() || !popup.numbered() || popup.input.composition().is_some() {
+            return;
+        }
+        if let Some(entry) = popup.list.get(index) {
+            if popup.list.select(index, &entry.identity()) {
+                self.preview_intention(cx);
+            }
+            self.accept_picker(window, cx);
+        }
+    }
+
+    pub(crate) fn render_intentions(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<CaretOverlays> {
+        let popup = self.intentions.as_ref()?;
+        let (anchor, area) = if popup.at_bulb {
+            self.intention_bulb_bounds(a, window, cx)?
+        } else {
+            self.caret_anchor_rect(popup.anchor, window, cx)?
+        };
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let count = popup.list.rows.len();
+        let rows = count.max(1).min(s.metric.picker_max_rows as usize);
+        let filter = div()
+            .relative()
+            .flex_shrink_0()
+            .h(length(s.metric.picker_input_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .debug_selector(|| "intentions-filter".into())
+            .child(filter_input(cx.entity()));
+        let list = surface(a)
+            .id("intentions-popup")
+            .debug_selector(|| "intentions-popup".into())
+            .w(length(s.metric.intentions_width))
+            .when(popup.mode != Mode::Context, |el| {
+                el.child(
+                    div()
+                        .px(length(s.metric.menu_row_padding_x))
+                        .py(length(s.space.step_1))
+                        .text_color(color(c.text_secondary))
+                        .child(match popup.mode {
+                            Mode::Refactor if !popup.list.is_scope() => "Refactor This",
+                            Mode::Family(family) if !popup.list.is_scope() => {
+                                family.id().spec().title
+                            }
+                            _ => "Choose Scope",
+                        })
+                        .debug_selector(|| "refactor-picker-heading".into()),
+                )
+            })
+            .when(popup.filter_visible(), |el| el.child(filter))
+            .child(
+                div()
+                    .min_h(length(s.space.step_0))
+                    .h(length(rows as f32 * s.metric.picker_row_height))
+                    .when(count > 0, |el| {
+                        el.child(
+                            uniform_list(
+                                "intentions-list",
+                                count,
+                                cx.processor(|this, range: Range<usize>, _, cx| {
+                                    range
+                                        .map(|row| this.render_intention_row(row, cx))
+                                        .collect()
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&popup.scroll),
+                        )
+                    })
+                    .when(count == 0, |el| {
+                        el.child(self.intention_status(
+                            match (
+                                popup.mode,
+                                popup.fetch.is_some(),
+                                popup.input.text().is_empty(),
+                            ) {
+                                (Mode::Context, true, _) => "Looking for context actions…",
+                                (_, true, _) => "Looking for refactorings…",
+                                (Mode::Context, false, true) => "No context actions",
+                                (_, false, true) => "No refactorings at the caret",
+                                (_, false, false) => "No matching actions",
+                            },
+                            a,
+                        ))
+                    }),
+            );
+        Some(CaretOverlays {
+            signature: None,
+            completion: Some(AnchoredLayer {
+                anchor,
+                area,
+                prefer: Side::Below,
+                gap: s.metric.anchored_gap,
+                margin: s.space.step_2,
+                bounds: popup.bounds.clone(),
+                child: list.into_any_element(),
+            }),
+            documentation: self.render_intention_preview(popup, a, cx),
+            documentation_bounds: popup.preview_bounds.clone(),
+            panel_gap: s.space.step_1,
+        })
+    }
+
+    fn render_intention_row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
+        let popup = self.intentions.as_ref().unwrap();
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let element = div()
+            .h(length(s.metric.picker_row_height))
+            .w_full()
+            .flex()
+            .items_center()
+            .px(length(s.metric.menu_row_padding_x));
+        match popup.list.rows[row] {
+            Row::Section(section) => element
+                .debug_selector(move || format!("intentions-section-{row}"))
+                .text_color(color(c.text_muted))
+                .text_size(length(s.typography.ui_xs.size))
+                .child(if section == Section::Eslint && popup.list.eslint_loading {
+                    "ESLint…"
+                } else {
+                    section.title()
+                })
+                .into_any_element(),
+            Row::Action(index) => {
+                let identity = popup.list.entry(index).identity();
+                element
+                    .id(("intentions-action", row))
+                    .debug_selector(move || format!("intentions-action-{index}"))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(color(c.fill_hover)))
+                    .when(popup.list.selected_index() == Some(index), |el| {
+                        el.bg(color(c.fill_selected))
+                    })
+                    .child(div().min_w(length(s.space.step_0)).truncate().child(
+                        if popup.numbered() {
+                            format!("{}. {}", index + 1, popup.list.entry(index).title)
+                        } else {
+                            popup.list.entry(index).title.clone()
+                        },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.ensure_current_intentions(cx)
+                            && this
+                                .intentions
+                                .as_mut()
+                                .unwrap()
+                                .list
+                                .select(index, &identity)
+                        {
+                            this.preview_intention(cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn intention_status(&self, message: impl Into<gpui::SharedString>, a: &ThemeAdapter) -> Div {
+        div()
+            .px(length(a.scales.metric.menu_row_padding_x))
+            .py(length(a.scales.space.step_1))
+            .text_color(color(a.theme.color.text_muted))
+            .child(message.into())
+    }
+
+    fn render_intention_preview(
+        &self,
+        popup: &IntentionsPopup,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let pane = surface(a)
+            .id("intentions-preview")
+            .debug_selector(|| "intentions-preview".into())
+            .w(length(s.metric.intentions_preview_width));
+        let pane = match &popup.preview {
+            PreviewState::Empty => return None,
+            PreviewState::Scope => {
+                pane.child(self.intention_status("Choose a scope to preview the changes", a))
+            }
+            PreviewState::Loading => {
+                pane.child(self.intention_status("Loading change preview…", a))
+            }
+            PreviewState::Unavailable => pane.child(
+                self.intention_status(UNAVAILABLE, a)
+                    .debug_selector(|| "intentions-preview-unavailable".into()),
+            ),
+            PreviewState::Error(error) => pane.child(self.intention_status(error.clone(), a)),
+            PreviewState::Ready(prepared) if prepared.needs_dock() => {
+                let clicked = prepared.clone();
+                let count = prepared.affected_files;
+                let label = if count > 1 {
+                    format!("{count} files — Preview…")
+                } else {
+                    "Review changes…".into()
+                };
+                pane.child(
+                    div()
+                        .id("intentions-open-preview")
+                        .debug_selector(|| "intentions-open-preview".into())
+                        .p(length(s.space.step_2))
+                        .text_color(color(c.accent_fg))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(color(c.fill_hover)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.intentions.as_ref().is_some_and(|popup| {
+                                matches!(&popup.preview, PreviewState::Ready(current)
+                                    if Rc::ptr_eq(current, &clicked))
+                            }) {
+                                this.accept_intention(true, cx);
+                            }
+                        })),
+                )
+            }
+            PreviewState::Ready(prepared) if prepared.diff_rows > 0 => {
+                let file = &prepared.plan.files[0];
+                let path = file.key.path();
+                let path = self
+                    .project_root
+                    .as_ref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned();
+                let prepared = prepared.clone();
+                let row_count = prepared.diff_rows;
+                let visible = row_count.min(s.metric.picker_max_rows as usize);
+                let lines = prepared
+                    .model
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut()
+                    .diff(0)
+                    .and_then(|diff| diff.hunks.last())
+                    .map_or(0, |hunk| {
+                        (hunk.old_start + hunk.old_lines).max(hunk.new_start + hunk.new_lines)
+                            as usize
+                    });
+                let style = RowStyle::new(lines, a, cx);
+                pane.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(length(s.metric.menu_row_padding_x))
+                        .py(length(s.space.step_1))
+                        .truncate()
+                        .text_color(color(c.text_secondary))
+                        .child(path),
+                )
+                .child(
+                    uniform_list("intentions-diff", row_count, move |range, _, _| {
+                        let mut model = prepared.model.as_ref().unwrap().borrow_mut();
+                        let diff = model.diff(0).unwrap();
+                        range
+                            .map(|index| {
+                                let hunk =
+                                    prepared.offsets.partition_point(|offset| *offset <= index) - 1;
+                                let within = index - prepared.offsets[hunk];
+                                if within == 0 {
+                                    let hunk = &diff.hunks[hunk];
+                                    style.hunk_header(
+                                        index,
+                                        format!(
+                                            "@@ -{},{} +{},{} @@",
+                                            hunk.old_start,
+                                            hunk.old_lines,
+                                            hunk.new_start,
+                                            hunk.new_lines
+                                        ),
+                                        None,
+                                    )
+                                } else {
+                                    let line = &diff.rows[hunk][within - 1];
+                                    style.preview_row(
+                                        index,
+                                        line.row,
+                                        String::from_utf8_lossy(&line.text)
+                                            .trim_end_matches(['\r', '\n']),
+                                        None,
+                                    )
+                                }
+                            })
+                            .collect()
+                    })
+                    .h(length(visible as f32 * s.typography.code_md.line))
+                    .w_full()
+                    .font_family(a.code_family())
+                    .text_size(length(s.typography.code_md.size)),
+                )
+            }
+            PreviewState::Ready(_) => pane.child(self.intention_status("No text changes", a)),
+        };
+        Some(pane.into_any_element())
+    }
+}
+
+fn surface(a: &ThemeAdapter) -> Stateful<Div> {
+    div()
+        .id("intentions-surface")
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .max_w_full()
+        .max_h_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .rounded(length(a.scales.radius.md))
+        .bg(color(a.theme.color.surface_raised))
+        .border(length(a.theme.shadow.popover.ring.width))
+        .border_color(color(a.theme.shadow.popover.ring.color))
+        .shadow(shadow(a.theme.shadow.popover))
+}
+
+fn filter_input(owner: Entity<Foundation>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx: &mut App| {
+            let Some((focus, text_bounds)) = owner.update(cx, |view, cx| {
+                let popup = view.intentions.as_ref()?;
+                let bounds = paint_query(
+                    view,
+                    QueryPaint {
+                        input: &popup.input,
+                        placeholder: if popup.parent.is_some() {
+                            "Filter scopes"
+                        } else if popup.mode == Mode::Refactor {
+                            "Filter refactorings"
+                        } else {
+                            "Filter context actions"
+                        },
+                        scroll: &popup.query_scroll,
+                        target: measurement::Target::LineInput {
+                            session: view.popup_generation,
+                            revision: popup.input.revision,
+                            generation: view.input.composition_generation,
+                        },
+                    },
+                    bounds,
+                    window,
+                    cx,
+                );
+                view.input.line_bounds = Some(bounds);
+                Some((view.focus_handle.clone(), bounds))
+            }) else {
+                return;
+            };
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(text_bounds, owner.clone()),
+                cx,
+            );
+        },
+    )
+    .absolute()
+    .size_full()
+}

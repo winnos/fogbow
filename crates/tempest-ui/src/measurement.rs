@@ -1965,6 +1965,7 @@ fn publish_perf_problems(doc: &mut crate::state::documents::Document, message: &
                 source: Some("typescript".into()),
                 message: message.into(),
                 tags: Vec::new(),
+                data: None,
             })
             .collect(),
     };

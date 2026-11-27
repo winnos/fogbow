@@ -65,6 +65,7 @@ fn publish(
                     source: Some("typescript".into()),
                     message: format!("Problem {index}"),
                     tags: Vec::new(),
+                    data: None,
                 })
                 .collect(),
         };

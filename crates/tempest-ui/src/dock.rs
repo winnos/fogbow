@@ -37,6 +37,14 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == ToolWindowId::RefactorPreview
+            && self.dock.visible
+            && self.dock.active == id
+            && self.focus.owns(FocusRegion::Dock)
+        {
+            self.hide_tool_window(window, cx);
+            return;
+        }
         if id != self.dock.active || self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -52,6 +60,12 @@ impl Foundation {
     pub(crate) fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owned_focus = self.focus.owns(FocusRegion::Dock);
         self.deactivate_dock_panel(window, cx);
+        if self.dock.active == ToolWindowId::RefactorPreview {
+            // A switched-away preview still has a tab. Hiding it while active
+            // closes it and drops the held reply.
+            self.refactor.preview = None;
+            self.dock.active = ToolWindowId::Terminal;
+        }
         self.dock.hide(&mut self.focus);
         self.tooltips.hide_on_input();
         if owned_focus {
@@ -157,7 +171,10 @@ impl Foundation {
                     this.drag_dock(window, cx);
                 }),
             );
-        let tabs = TOOL_WINDOWS.iter().map(|spec| {
+        let available = TOOL_WINDOWS.iter().filter(|spec| {
+            spec.id != ToolWindowId::RefactorPreview || self.refactor.preview.is_some()
+        });
+        let tabs = available.map(|spec| {
             let id = spec.id;
             let selected = id == active;
             let tint = color(if selected {
