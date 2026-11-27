@@ -332,3 +332,39 @@ fn a_launch_with_no_folder_reaches_the_welcome_scene() {
     );
     assert!(scene.wait_for_exit().success());
 }
+
+#[test]
+fn breakpoint_scene_roots_outlive_the_ready_line() {
+    let Some(mut scene) = Scene::start("gutter-breakpoint-kinds") else {
+        return;
+    };
+    scene.wait_ready();
+    let root = fs::read_dir(&scene.runtime)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("tempest-breakpoint-scene-")
+        })
+        .unwrap_or_else(|| panic!("breakpoint fixture missing at ready\n{}", scene.log()));
+    let source = fs::read_to_string(root.join("breakpoints.js")).unwrap();
+    assert!(source.lines().count() >= 9);
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        root.join("breakpoints.js").is_file(),
+        "breakpoint fixture disappeared after ready"
+    );
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(
+        scene.wait_for_exit().success(),
+        "breakpoint scene failed to quit"
+    );
+    assert!(!root.exists(), "breakpoint fixture survived quit");
+}

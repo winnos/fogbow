@@ -149,6 +149,16 @@ pub fn start(
                 std::process::exit(1);
             }
         }
+        let breakpoint_scene = breakpoint_kind(scene);
+        let breakpoint_fixture = if let Some(kind) = breakpoint_scene {
+            Some(executor.spawn(async move { crate::breakpoint_fixture::build(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: breakpoint fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut breakpoint_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -443,6 +453,28 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && chrome_ready;
+            let breakpoint_ready = breakpoint_scene.zip(breakpoint_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.breakpoint_scene_ready(kind) {
+                        view.arrange_breakpoint_scene(kind, root, window, cx);
+                    }
+                    view.breakpoint_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    breakpoint_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *breakpoint_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && breakpoint_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -457,7 +489,7 @@ pub fn start(
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
                 }
-                let mut project_fixtures = [debug_fixture, test_fixture]
+                let mut project_fixtures = [debug_fixture, test_fixture, breakpoint_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
                 if project_fixtures.iter().any(Option::is_some)
                     && cx.update(|_, cx| {
@@ -585,6 +617,7 @@ fn arrange(
             Step::Debug(_) => {}
             Step::Tests(_) => {}
             Step::Chrome(_) => {}
+            Step::Breakpoints(_) => {}
         }
     }
 }
@@ -859,6 +892,13 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
         step,
         Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
     )
+}
+
+fn breakpoint_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::BreakpointScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Breakpoints(kind) => Some(*kind),
+        _ => None,
+    })
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -1768,5 +1808,19 @@ mod tests {
                 "{name}: (notifications, frame callbacks) after ready"
             );
         }
+    }
+    #[test]
+    fn breakpoint_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE},
+            state::scenes::BreakpointScene,
+        };
+        let scene = tempest_ui::state::scenes::find("gutter-breakpoint-kinds").unwrap();
+        let kind = breakpoint_kind(scene).expect("scene driver recognizes the breakpoint step");
+        assert_eq!(kind, BreakpointScene::GutterKinds);
+        let (_temporary, root) = crate::breakpoint_fixture::build(kind).unwrap();
+        let source = std::fs::read_to_string(root.join(KINDS_FILE)).unwrap();
+        assert_eq!(source, KINDS_SOURCE);
+        assert!(source.lines().count() >= 9);
     }
 }

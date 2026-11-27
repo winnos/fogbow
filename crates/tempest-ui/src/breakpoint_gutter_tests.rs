@@ -1044,3 +1044,64 @@ fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext
         assert_ne!(view.breakpoint_revision(), before_rename);
     });
 }
+
+#[gpui::test]
+fn the_kinds_scene_is_ready_and_paints_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE},
+        state::{scenes::BreakpointScene, theme::Appearance},
+    };
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (temp, owner, mut visual) = setup(cx, b"");
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::write(root.join(KINDS_FILE), KINDS_SOURCE).unwrap();
+        cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+        let kind = BreakpointScene::GutterKinds;
+        for _ in 0..3 {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    if !view.breakpoint_scene_ready(kind) {
+                        view.arrange_breakpoint_scene(kind, &root, window, cx);
+                    }
+                })
+            });
+            visual.run_until_parked();
+            paint(&mut visual);
+        }
+        assert!(owner.read_with(&visual, |view, _| view.breakpoint_scene_ready(kind)));
+        let painted = paint(&mut visual);
+        for (group, kind) in [
+            BreakpointKind::Line,
+            BreakpointKind::Conditional,
+            BreakpointKind::Logpoint,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (row, look) in [
+                BreakpointLook::Solid,
+                BreakpointLook::Ring,
+                BreakpointLook::Muted,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = group * 3 + row;
+                assert_eq!(painted.kinds[&row], kind);
+                assert_eq!(painted.breakpoints[&row], look);
+                let primitives = &painted.primitives[&row];
+                match kind {
+                    BreakpointKind::Line => {
+                        assert!(matches!(&primitives[..], [GlyphPrimitive::Quad(_)]))
+                    }
+                    BreakpointKind::Conditional => assert_eq!(primitives.len(), 3),
+                    BreakpointKind::Logpoint => {
+                        assert!(matches!(&primitives[..], [GlyphPrimitive::Path(_)]))
+                    }
+                }
+            }
+        }
+        assert_eq!(painted.kinds.len(), 9);
+        assert_primitives_inside_discs(&painted);
+    }
+}

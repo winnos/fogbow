@@ -6,6 +6,8 @@ mod search_fixture;
 
 mod debug_fixture;
 
+mod breakpoint_fixture;
+
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
 use signal_hook::{

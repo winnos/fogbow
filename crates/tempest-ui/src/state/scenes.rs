@@ -76,6 +76,7 @@ pub enum Step {
     Debug(DebugScene),
     Tests(TestScene),
     Chrome(ChromeScene),
+    Breakpoints(BreakpointScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -198,6 +199,11 @@ impl ChromeScene {
             Self::Welcome | Self::WelcomeSearch | Self::WelcomeEmpty
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointScene {
+    GutterKinds,
 }
 
 #[derive(Debug)]
@@ -1607,6 +1613,15 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::Chrome(ChromeScene::DockMaximized)],
     },
+    Scene {
+        name: "gutter-breakpoint-kinds",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::GutterKinds),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1899,5 +1914,16 @@ mod tests {
         ] {
             assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
         }
+    }
+    #[test]
+    fn the_gutter_breakpoint_kinds_scene_is_registered() {
+        let scene = find("gutter-breakpoint-kinds").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::Breakpoints(BreakpointScene::GutterKinds)
+            ]
+        );
     }
 }

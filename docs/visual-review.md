@@ -1169,3 +1169,9 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | Git | `git-worktree-trust`, `git-gutter-markers`, `git-hunk-popup`, `git-diff-side-by-side`, `git-diff-unified`, `git-merge-view`, `git-merge-resolved`, `git-branches-popup`, `git-branch-actions`, `git-branch-new`, `git-widget-off`, `git-sync-progress`, `git-sync-error`, `git-clone-dialog`, `git-clone-progress`, `git-clone-invalid`, `git-commit-window`, `git-commit-composing`, `git-commit-amend` |
 | Search | `find-in-files-results`, `find-in-files-empty`, `find-in-files-searching`, `find-in-files-telex`, `find-window-pinned-tabs`, `find-window-preview`, `replace-in-files-preview`, `replace-in-files-outcome`, `find-usages-results`, `find-usages-empty`, `usages-popup`, `usages-popup-analysing`, `search-everywhere-all`, `search-everywhere-classes`, `search-everywhere-text`, `search-everywhere-telex` |
 | Debug and Tests | `gutter-breakpoints`, `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`, `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`, `debug-hover-value`, `tests-gutter-icons`, `tests-gutter-menu`, `tests-window-results`, `tests-window-failed-output`, `tests-window-empty`, `tests-window-search-telex`, `tests-subject-chooser`, `tests-gutter-menu-debug`, `debug-test-paused` |
+
+## M3 JSON Schema and breakpoints review
+
+| Scene | Squall Dark | Squall Light | Check |
+| --- | --- | --- | --- |
+| `gutter-breakpoint-kinds` | pending-manager | pending-manager | Each of the three glyphs appears verified, unverified and disabled. Shape and fill distinguish the nine combinations within the original breakpoint bounds. |
