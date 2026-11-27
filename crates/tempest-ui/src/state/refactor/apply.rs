@@ -751,7 +751,7 @@ fn map_selections(selections: &SelectionSet, changes: &[Change]) -> SelectionSet
             }
             new += change.range.start - old + change.text().len();
             old = change.range.end;
-            if point <= old {
+            if !change.range.is_empty() && point <= old {
                 return new;
             }
         }

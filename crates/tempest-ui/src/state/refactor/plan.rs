@@ -952,11 +952,10 @@ impl Composition {
     fn add(&mut self, mut next: Vec<(Change, Option<String>)>) -> Result<(), PlanError> {
         let path = self.file.key.path();
         next.retain(|(change, _)| !change.range.is_empty() || !change.text().is_empty());
-        next.sort_by_key(|(change, _)| (change.range.start, change.range.end));
-        if next
-            .windows(2)
-            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
-        {
+        // Keep the server's order within a position: inserts may precede
+        // one replacement at that position in a single batch.
+        next.sort_by_key(|(change, _)| change.range.start);
+        if next.windows(2).any(batch_overlap) {
             return Err(PlanError::Overlap(path.to_owned()));
         }
         if next.is_empty() {
@@ -1001,16 +1000,19 @@ impl Composition {
             combined.push(item);
         }
         combined.extend(prior);
-        if combined
-            .windows(2)
-            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
-        {
+        if combined.windows(2).any(batch_overlap) {
             return Err(PlanError::Overlap(path.to_owned()));
         }
         (self.file.changes, self.file.annotations) = combined.into_iter().unzip();
         self.file.annotation = self.file.annotations.iter().find_map(Clone::clone);
         Ok(())
     }
+}
+
+fn batch_overlap(pair: &[(Change, Option<String>)]) -> bool {
+    let left = &pair[0].0.range;
+    let right = &pair[1].0.range;
+    !(left.is_empty() && left.start == right.start) && edits_conflict(left, right)
 }
 
 fn map_gap(range: &Range<usize>, original: usize, current: usize) -> Range<usize> {

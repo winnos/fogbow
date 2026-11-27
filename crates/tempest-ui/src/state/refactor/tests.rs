@@ -211,6 +211,46 @@ fn composes_sequential_edits_into_one_ordered_base_change_list() {
 }
 
 #[test]
+fn ordered_inserts_can_share_the_start_of_a_replacement() {
+    let project = Project::new();
+    let path = project.write("ordered.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(
+                &path,
+                vec![
+                    replace(0, 0, 0, "first "),
+                    replace(0, 0, 0, "second "),
+                    replace(0, 0, 3, "new"),
+                ],
+            )],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    let mut preview = Preview::new(plan.clone());
+    assert!(preview.toggle(2));
+    let selected = preview.plan();
+    assert_eq!(
+        selected.files[0].changes,
+        [Change::new(0..0, "first "), Change::new(0..3, "new")]
+    );
+    let mut history = record(plan, &mut documents);
+    assert_eq!(open_text(&documents, id), "first second new");
+    assert_eq!(fs::read(&path).unwrap(), b"first second new");
+    history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    history
+        .replay(&mut documents, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"first second new");
+}
+
+#[test]
 fn overlapping_edits_reject_the_entire_plan() {
     let project = Project::new();
     let path = project.write("overlap.ts", "a b c");
