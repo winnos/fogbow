@@ -399,7 +399,6 @@ expanded when recent projects are available.
 | `ResizeToolWindowRight` | Resize Tool Window Right | Unbound | Built |
 | `ResizeToolWindowUp` | Resize Tool Window Up | Unbound | Built |
 | `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
-
 | `CloseProject` | Close Project | Unbound | Built |
 <!-- /actions -->
 
