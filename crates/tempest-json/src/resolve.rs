@@ -20,13 +20,17 @@ use crate::{
 const MAX_LOCAL_SCHEMA_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LOCAL_REFERENCE_FILES: usize = 32;
 
-static CATALOGUE_PATTERNS: LazyLock<Vec<(GlobMatcher, &'static BundledSchema)>> =
+static CATALOGUE_PATTERNS: LazyLock<Vec<(&'static str, GlobMatcher, &'static BundledSchema)>> =
     LazyLock::new(|| {
         bundled()
             .iter()
             .flat_map(|schema| {
                 schema.file_patterns.iter().map(move |pattern| {
-                    (matcher(pattern).expect("bundled globs are valid"), schema)
+                    (
+                        *pattern,
+                        matcher(pattern).expect("bundled globs are valid"),
+                        schema,
+                    )
                 })
             })
             .collect()
@@ -114,12 +118,10 @@ impl Resolver {
             mapping_target(&mappings.user, name, relative, &mut resolved.diagnostics)
         {
             (uri.to_owned(), SchemaSource::UserMapping, 0..0)
-        } else if let Some(schema) = name.and_then(|name| {
-            CATALOGUE_PATTERNS
-                .iter()
-                .find(|(pattern, _)| pattern.is_match(name))
-                .map(|(_, schema)| *schema)
-        }) {
+        } else if let Some((_, _, schema)) = CATALOGUE_PATTERNS
+            .iter()
+            .find(|(pattern, matcher, _)| matches_path(pattern, matcher, name, relative))
+        {
             (schema.uri.to_owned(), SchemaSource::Catalogue, 0..0)
         } else {
             return resolved;
@@ -128,9 +130,10 @@ impl Resolver {
         self.register_bundle();
         resolved.source = Some(source);
         let display_uri = without_userinfo(&uri);
-        resolved.schema = if uri.starts_with("http://") || uri.starts_with("https://") {
-            let key = bundled_for_uri(&uri).map_or(uri.as_str(), |schema| schema.uri);
-            let schema = self.schemas.lookup(key);
+        resolved.schema = if let Some(schema) = bundled_for_uri(&uri) {
+            self.schemas.lookup(schema.uri)
+        } else if uri.starts_with("http://") || uri.starts_with("https://") {
+            let schema = self.schemas.lookup(&uri);
             if schema.is_none() && !is_meta_schema(&uri) {
                 resolved.diagnostics.push(diagnostic(
                     Severity::Info,
@@ -264,6 +267,20 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, globset::Error> {
         .map(|glob| glob.compile_matcher())
 }
 
+fn matches_path(
+    pattern: &str,
+    matcher: &GlobMatcher,
+    name: Option<&Path>,
+    relative: Option<&Path>,
+) -> bool {
+    let path = if pattern.contains('/') {
+        relative
+    } else {
+        name
+    };
+    path.is_some_and(|path| matcher.is_match(path))
+}
+
 fn mapping_target<'a>(
     mappings: &'a [Mapping],
     name: Option<&Path>,
@@ -280,12 +297,7 @@ fn mapping_target<'a>(
                 continue;
             }
         };
-        let path = if mapping.pattern.contains('/') {
-            relative
-        } else {
-            name
-        };
-        if !path.is_some_and(|path| matcher.is_match(path)) {
+        if !matches_path(&mapping.pattern, &matcher, name, relative) {
             continue;
         }
         let target = mapping.schema.as_str();
