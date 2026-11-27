@@ -3,7 +3,8 @@
 `tempest-json` is the native, gpui-free backend for recovering JSON, JSONC and
 JSON5 parsing, schema validation, completion and hover. It implements the
 JSON language support previously assigned to `vscode-json-language-server`
-in the feature spec. Editor wiring and an LSP front end are follow-up work.
+in the feature spec. Editor wiring for schema analysis and an LSP front end
+are follow-up work.
 
 ## Analyze one document snapshot
 
@@ -13,10 +14,25 @@ and `Mode::Json5` when the file format explicitly permits JSON5. JSONC accepts
 comments and trailing commas. JSON5 also accepts syntax such as single-quoted
 strings, unquoted property names and hexadecimal numbers.
 
-Extensionless `.eslintrc` and `.prettierrc` can contain YAML. Run the JSON
-path for these files only when the first token after whitespace, BOM and
-comments is `{` or `[`. The public `tokenize` function and `TokenKind` can
-help the caller identify that token.
+The editor chooses the dialect by filename and extension.
+
+| Dialect | Files |
+| --- | --- |
+| JSONC | `*.jsonc`, `tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`, `jsconfig.*.json`, `.vscode/*.json`, `.devcontainer.json`, `.devcontainer/devcontainer.json`, `.eslintrc.json`, `.eslintrc`, `.tempest/run.json` |
+| JSON5 | `*.json5`, `.babelrc` |
+| JSON | Other `*.json`, including the remaining `.tempest/*.json`, and `.prettierrc` |
+
+Tempest's resolved user `settings.json` and `keymap.json` paths use JSONC
+and retain the `json` registry ID.
+
+Extensionless `.eslintrc` and `.prettierrc` can contain YAML. The editor
+enables JSON highlighting when the first token after whitespace, a BOM
+and C-style comments is `{` or `[`. Other starting tokens leave the buffer
+as plain text. The comment command still uses the filename's rules.
+
+JSON and JSONC highlighting use the tree-sitter JSON grammar. JSON5
+highlighting uses the `tempest-json` tokenizer. JSON5 folding and bracket
+matching use the JSON grammar and can miss pairs in JSON5-specific syntax.
 
 Use one `Resolver` across edits to reuse compiled schemas. The source, ranges
 and cursor should be from the same document version. Local resolution can

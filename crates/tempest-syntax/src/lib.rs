@@ -129,7 +129,13 @@ pub fn languages() -> &'static [LanguageConfig] {
 }
 
 pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConfig> {
-    let extension = path.as_ref().extension()?.to_str()?;
+    let path = path.as_ref();
+    if let Some(dialect) = json_filename_override(path) {
+        return languages()
+            .iter()
+            .find(|language| language.id == dialect.id());
+    }
+    let extension = path.extension()?.to_str()?;
     if extension == "jsx" {
         return Some(&JSX);
     }
@@ -138,8 +144,134 @@ pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConf
         .find(|language| language.extensions.contains(&extension))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JsonDialect {
+    Json,
+    Jsonc,
+    Json5,
+}
+
+impl JsonDialect {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Jsonc => "jsonc",
+            Self::Json5 => "json5",
+        }
+    }
+}
+
+// Match the first rule. A directory pattern refers to the immediate parent.
+const JSON_FILENAME_OVERRIDES: &[(&str, JsonDialect)] = &[
+    (".tempest/run.json", JsonDialect::Jsonc),
+    (".tempest/*.json", JsonDialect::Json),
+    (".vscode/*.json", JsonDialect::Jsonc),
+    (".devcontainer/devcontainer.json", JsonDialect::Jsonc),
+    (".devcontainer.json", JsonDialect::Jsonc),
+    ("tsconfig.json", JsonDialect::Jsonc),
+    ("tsconfig.*.json", JsonDialect::Jsonc),
+    ("jsconfig.json", JsonDialect::Jsonc),
+    ("jsconfig.*.json", JsonDialect::Jsonc),
+    (".eslintrc.json", JsonDialect::Jsonc),
+    (".eslintrc", JsonDialect::Jsonc),
+    (".babelrc", JsonDialect::Json5),
+    (".prettierrc", JsonDialect::Json),
+];
+
+fn json_filename_override(path: &Path) -> Option<JsonDialect> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension != "json")
+    {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    let parent = path.parent().and_then(Path::file_name);
+    JSON_FILENAME_OVERRIDES
+        .iter()
+        .find_map(|&(pattern, dialect)| {
+            let basename = if let Some((directory, basename)) = pattern.split_once('/') {
+                if parent? != directory {
+                    return None;
+                }
+                basename
+            } else {
+                pattern
+            };
+            let matches = if let Some((prefix, suffix)) = basename.split_once('*') {
+                name.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.ends_with(suffix))
+            } else {
+                name == basename
+            };
+            matches.then_some(dialect)
+        })
+}
+
+/// Select the parser dialect for a path. Resolved user config identities can
+/// allow JSONC without changing the path-only registry entry.
+pub fn json_dialect(
+    path: impl AsRef<Path>,
+    config_paths: Option<&CommentConfigPaths>,
+) -> Option<JsonDialect> {
+    let path = path.as_ref();
+    if is_user_config(path, config_paths) {
+        return Some(JsonDialect::Jsonc);
+    }
+    match language_for_path(path)?.id {
+        "json" => Some(JsonDialect::Json),
+        "jsonc" => Some(JsonDialect::Jsonc),
+        "json5" => Some(JsonDialect::Json5),
+        _ => None,
+    }
+}
+
 pub fn is_json_family(id: &str) -> bool {
     matches!(id, "json" | "jsonc" | "json5")
+}
+
+pub fn json_needs_probe(path: impl AsRef<Path>) -> bool {
+    matches!(
+        path.as_ref().file_name().and_then(|name| name.to_str()),
+        Some(".eslintrc" | ".prettierrc")
+    )
+}
+
+/// Ambiguous extensionless configs use JSON only when their first token opens
+/// an object or array. Skip leading whitespace, BOMs and C-style comments.
+pub fn looks_like_json(text: &str) -> bool {
+    looks_like_json_chunks([text])
+}
+
+/// Probe a chunked buffer without flattening it or reading past the first token.
+pub fn looks_like_json_chunks<'a>(chunks: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut chars = chunks.into_iter().flat_map(str::chars);
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' | '[' => return true,
+            ch if ch.is_whitespace() || ch == '\u{feff}' => {}
+            '/' => match chars.next() {
+                Some('/') => {
+                    chars
+                        .by_ref()
+                        .find(|ch| matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}'));
+                }
+                Some('*') => {
+                    let mut star = false;
+                    if !chars.by_ref().any(|ch| {
+                        let end = star && ch == '/';
+                        star = ch == '*';
+                        end
+                    }) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -194,7 +326,11 @@ impl CommentConfigPaths {
     }
 }
 
-/// JSONC is enabled only for compiler configs and the two configured user files.
+fn is_user_config(path: &Path, config_paths: Option<&CommentConfigPaths>) -> bool {
+    config_paths.is_some_and(|config| config.paths.iter().any(|candidate| candidate == path))
+}
+
+/// Comment tokens for the path's language and the two configured user files.
 /// Querying a resolved snapshot never accesses the filesystem.
 pub fn comment_tokens_for_path(
     path: impl AsRef<Path>,
@@ -204,17 +340,7 @@ pub fn comment_tokens_for_path(
     if let Some(tokens) = language_for_path(path).and_then(|language| language.comment_tokens) {
         return Some(tokens);
     }
-    let compiler_config = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            ["tsconfig", "jsconfig"].iter().any(|stem| {
-                name == format!("{stem}.json")
-                    || (name.starts_with(&format!("{stem}.")) && name.ends_with(".json"))
-            })
-        });
-    let user_config = config_paths.is_some_and(|config| config.paths.iter().any(|p| p == path));
-    (compiler_config || user_config).then_some(SCRIPT_COMMENTS)
+    is_user_config(path, config_paths).then_some(SCRIPT_COMMENTS)
 }
 
 #[cfg(any(test, feature = "test-support"))]
