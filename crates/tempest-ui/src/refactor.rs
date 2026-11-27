@@ -493,10 +493,13 @@ impl Foundation {
                         this.rename_after_import_updates(rename, baseline, cx)
                     });
                     let Ok(done) = done else { return };
-                    result = done
+                    let (completed, renamed) = done
                         .await
-                        .unwrap_or_else(|_| Err("The rename did not finish".into()))
-                        .map(|rename| application.record_tree_rename(rename));
+                        .unwrap_or_else(|_| (None, Err("The rename did not finish".into())));
+                    if let Some(rename) = completed {
+                        application.record_tree_rename(rename);
+                    }
+                    result = renamed;
                 } else {
                     (application, result) = executor
                         .spawn(async move {

@@ -905,6 +905,30 @@ fn merge_resolution_tabs_block_workspace_writes_and_renames() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn renamed_files_carry_parked_breakpoints_through_undo_and_redo() {
+    let project = Project::new();
+    let old = project.write("old.ts", "before");
+    let new = project.root.join("new.ts");
+    let mut documents = Documents::default();
+    let mut breakpoints = crate::state::breakpoints::Lines::default();
+    breakpoints.toggle(0);
+    documents.breakpoints.park(old.clone(), breakpoints);
+    let mut history = record(project.resolve(vec![rename(&old, &new)]), &mut documents);
+    let parked_path =
+        |documents: &Documents| documents.breakpoints.parked().next().unwrap().0.to_owned();
+    assert_eq!(parked_path(&documents), new);
+    history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(parked_path(&documents), old);
+    history
+        .replay(&mut documents, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(parked_path(&documents), new);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn rename_and_text_edits_replay_with_the_open_document_retargeted() {
     let project = Project::new();
     let old = project.write("old.ts", "before");

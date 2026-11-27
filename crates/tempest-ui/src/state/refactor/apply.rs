@@ -961,6 +961,7 @@ pub(super) fn retarget<'a>(
     direction: Direction,
 ) -> Result<(), ApplyError> {
     let mut files = Vec::new();
+    let mut moved = Vec::new();
     for op in ops {
         let FsOp::Rename { from, to } = op else {
             continue;
@@ -970,6 +971,7 @@ pub(super) fn retarget<'a>(
         } else {
             (from, to)
         };
+        moved.push((old, new));
         for doc in &documents.tabs {
             let Some(key) = doc.key().filter(|_| doc.view.is_none()) else {
                 continue;
@@ -998,6 +1000,9 @@ pub(super) fn retarget<'a>(
         documents
             .retarget(id, disk)
             .ok_or_else(|| ApplyError::at(&path, "Could not retarget the document"))?;
+    }
+    for (old, new) in moved {
+        documents.breakpoints.rekey(old, new);
     }
     Ok(())
 }

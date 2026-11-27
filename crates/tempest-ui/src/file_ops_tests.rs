@@ -1938,6 +1938,47 @@ mod tree_import_updates {
     }
 
     #[gpui::test]
+    fn tree_rename_rolls_back_when_an_open_file_cannot_be_retargeted(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        server(cx, |work, fixture, id| {
+            let old = work.write("util.ts", "export {};");
+            let new = work.root.join("moved.ts");
+            let importer = work.root.join("open.ts");
+            let moved = work.open(&old);
+            set_response(
+                fixture,
+                vec![edit_file(
+                    &importer,
+                    OLD.trim_end().len() as u32,
+                    RENAMED.trim_end(),
+                    None,
+                )],
+            );
+            work.update(|view, _, _| {
+                view.test_after_rename = Some(|path| {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o200)).unwrap();
+                });
+            });
+            rename_inline(work, &old);
+            let published_path = if old.exists() { &old } else { &new };
+            fs::set_permissions(published_path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(old.is_file());
+            assert!(!new.exists());
+            assert_bytes(&old, "export {};");
+            assert_bytes(&importer, OLD);
+            assert_eq!(work.text(id), OLD);
+            work.read(|view, _| {
+                assert_eq!(view.documents.get(moved).unwrap().path, old);
+                assert!(
+                    view.workspace_history
+                        .newest(crate::state::refactor::Direction::Undo)
+                        .is_none()
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
     fn move_awaits_clean_source_save_and_retargets_the_open_tab(cx: &mut TestAppContext) {
         server(cx, |work, fixture, id| {
             let old = work.write("util.ts", "old");

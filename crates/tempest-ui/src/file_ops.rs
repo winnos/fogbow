@@ -91,7 +91,10 @@ pub(crate) struct TreeRename {
     warn_imports: bool,
 }
 
-type RenameResult = Result<crate::state::refactor::CompletedRename, String>;
+type RenameResult = (
+    Option<crate::state::refactor::CompletedRename>,
+    Result<(), String>,
+);
 type RenameReply = futures::channel::oneshot::Sender<RenameResult>;
 type RefactorRename = (crate::state::refactor::RenameBaseline, RenameReply);
 
@@ -696,13 +699,13 @@ impl Foundation {
                 this.restore_locked_files(locked);
                 let result = result.map(|(aliases, reopened, old, target, completed)| {
                     this.documents.breakpoints.rekey(&old, &target);
-                    this.finish_rename(aliases, reopened, cx);
+                    let retargeted = this.finish_rename(aliases, reopened, cx);
                     if old_path.parent() != new.parent() {
                         this.refresh_file_parent(&old_path, None, cx);
                     }
                     let directory = target.is_dir();
                     this.refresh_file_parent(&new, Some((new.clone(), directory)), cx);
-                    completed
+                    (completed, retargeted)
                 });
                 this.complete_tree_rename(reply, result, warn_imports, cx);
             });
@@ -715,7 +718,7 @@ impl Foundation {
         mut aliases: HashMap<DocumentKey, DocumentKey>,
         reopened: Vec<(DocumentId, ReopenedFile)>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         self.sync_navigation_history();
         let mut errors = Vec::new();
         let mut conflict = None;
@@ -731,17 +734,10 @@ impl Foundation {
             };
             let new = disk.key().clone();
             let Some(old) = self.documents.retarget(id, disk) else {
-                if self
-                    .documents
-                    .tabs
-                    .iter()
-                    .any(|doc| doc.id != id && doc.key() == Some(&new))
-                {
-                    errors.push(format!(
-                        "{}: The destination is already open",
-                        new.path().display()
-                    ));
-                }
+                errors.push(format!(
+                    "{}: Could not retarget the document",
+                    new.path().display()
+                ));
                 continue;
             };
             if changed_on_disk {
@@ -774,15 +770,10 @@ impl Foundation {
         {
             self.show_save_conflict(id, false);
         }
-        if !errors.is_empty() {
-            self.file_operation_notice(
-                "Renamed on disk but could not retarget open files",
-                errors.join(
-                    "
-",
-                ),
-                cx,
-            );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
         }
     }
 
@@ -1329,7 +1320,7 @@ impl Foundation {
     fn complete_tree_rename(
         &mut self,
         reply: Option<RenameReply>,
-        result: Result<Option<crate::state::refactor::CompletedRename>, String>,
+        result: Result<RenameResult, String>,
         warn_imports: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1337,6 +1328,8 @@ impl Foundation {
             self.file_operation = false;
         }
         self.release_rename_destination(cx);
+        let renamed_on_disk = result.is_ok();
+        let (completed, result) = result.unwrap_or_else(|error| (None, Err(error)));
         if result.is_ok() {
             self.navigation.invalidate();
             if warn_imports {
@@ -1344,9 +1337,14 @@ impl Foundation {
             }
         }
         if let Some(reply) = reply {
-            let _ = reply.send(result.map(|rename| rename.expect("checked tree rename")));
+            let _ = reply.send((completed, result));
         } else if let Err(error) = result {
-            self.file_operation_notice("Could not rename item", error, cx);
+            let title = if renamed_on_disk {
+                "Renamed on disk but could not retarget open files"
+            } else {
+                "Could not rename item"
+            };
+            self.file_operation_notice(title, error, cx);
         }
     }
 
