@@ -6,7 +6,10 @@ use crate::{
     state::{dock::ToolWindowId, recent_projects::Store, theme::Appearance},
     theme_adapter::{ThemeAdapter, length},
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, size};
+use gpui::{
+    ClipboardItem, Entity, EntityInputHandler, TestAppContext, VisualTestContext, WindowHandle,
+    size,
+};
 use gpui_component::Root;
 use std::{
     fs,
@@ -79,6 +82,58 @@ impl Workbench {
         });
         assert!(self.visual.debug_bounds("welcome").is_none());
     }
+
+    fn keys(&mut self, keys: &str) {
+        self.visual.simulate_keystrokes(keys);
+        self.visual.run_until_parked();
+    }
+
+    fn input(&mut self, text: &str) {
+        self.visual.simulate_input(text);
+        self.visual.run_until_parked();
+    }
+
+    fn mark(&mut self, text: &str) {
+        let view = self.view();
+        self.visual.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, text, None, window, cx);
+                let range = view.marked_text_range(window, cx).unwrap();
+                assert_eq!(range.end - range.start, text.encode_utf16().count());
+            });
+        });
+        self.visual.run_until_parked();
+        self.visual.update(|window, app| {
+            view.update(app, |view, cx| {
+                let mark = view.marked_text_range(window, cx).unwrap();
+                let field = view.input.line_bounds.unwrap();
+                let candidate = view.bounds_for_range(mark, field, window, cx).unwrap();
+                assert_eq!(candidate.origin.y, field.origin.y);
+                assert!(candidate.size.width > gpui::Pixels::ZERO);
+            });
+        });
+    }
+
+    fn assert_query(&mut self, committed: &str, visible: &str, marked: bool) {
+        self.view().read_with(&self.visual, |view, _| {
+            let query = &view.welcome.as_ref().unwrap().state.query;
+            assert_eq!(query.buffer.serialize(), committed);
+            assert_eq!(query.text(), visible);
+            assert_eq!(query.composition().is_some(), marked);
+        });
+    }
+
+    fn visible_names(&mut self) -> Vec<String> {
+        self.view().read_with(&self.visual, |view, cx| {
+            view.welcome
+                .as_ref()
+                .unwrap()
+                .rows(cx)
+                .into_iter()
+                .map(|row| row.name)
+                .collect()
+        })
+    }
 }
 
 #[gpui::test]
@@ -122,7 +177,7 @@ fn an_empty_store_shows_no_recent_projects(cx: &mut TestAppContext) {
             .as_ref()
             .unwrap()
             .state
-            .empty_message()),
+            .empty_message(false)),
         "No recent projects"
     );
     assert!(work.visual.debug_bounds("welcome-open-folder").is_some());
@@ -246,4 +301,122 @@ fn the_welcome_screen_neither_reads_nor_writes_a_layout(cx: &mut TestAppContext)
         assert!(view.dock_persistence.is_none());
     });
     assert!(!work.support.join("layout").exists());
+}
+
+#[gpui::test]
+fn the_search_field_marks_telex_text(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["project tiếng", "project other", "tiếng"]);
+    work.input("project ");
+    work.mark("tiếng");
+    work.assert_query("project ", "project tiếng", true);
+    assert_eq!(work.visible_names(), ["project tiếng"]);
+}
+
+#[gpui::test]
+fn enter_while_composing_commits_the_mark_and_does_not_open_a_project(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["tiếng"]);
+    work.mark("tiếng");
+    work.keys("enter");
+    work.assert_query("tiếng", "tiếng", false);
+    assert!(work.visual.debug_bounds("welcome").is_some());
+    work.keys("enter");
+    work.assert_project(&work.path("tiếng"));
+}
+
+#[gpui::test]
+fn enter_opens_the_selected_project(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["archive", "project-old", "project-new"]);
+    work.input("project");
+    work.keys("down enter");
+    work.assert_project(&work.path("project-old"));
+}
+
+#[gpui::test]
+fn escape_while_composing_clears_only_the_mark(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["project tiếng"]);
+    work.input("project ");
+    work.mark("tiếng");
+    work.keys("escape");
+    work.assert_query("project ", "project ", false);
+    assert!(work.visual.debug_bounds("welcome").is_some());
+}
+
+#[gpui::test]
+fn escape_clears_a_non_empty_query(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["project"]);
+    work.input("typo");
+    work.keys("escape escape");
+    work.assert_query("", "", false);
+    assert_eq!(work.visible_names(), ["project"]);
+}
+
+#[gpui::test]
+fn tab_commits_the_mark_before_moving_focus(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["tiếng"]);
+    work.mark("tiếng");
+    work.keys("tab");
+    work.assert_query("tiếng", "tiếng", false);
+    work.view().read_with(&work.visual, |view, _| {
+        assert_eq!(view.welcome.as_ref().unwrap().state.focused_link, Some(0));
+        assert!(view.text_target().is_none());
+    });
+    work.keys("enter");
+    assert!(
+        cx.did_prompt_for_paths(),
+        "Enter should activate Open Folder"
+    );
+    cx.simulate_path_prompt_response(|_| None);
+    work.visual.run_until_parked();
+    assert!(work.visual.debug_bounds("welcome").is_some());
+}
+
+#[gpui::test]
+fn a_pasted_newline_is_flattened(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &[]);
+    work.visual.update(|_, app| {
+        app.write_to_clipboard(ClipboardItem::new_string("first\r\nsecond\nthird".into()));
+    });
+    work.keys("cmd-v");
+    work.assert_query("first second third", "first second third", false);
+}
+
+#[gpui::test]
+fn up_and_down_move_the_selection_while_the_field_has_focus(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["project-old", "project-mid", "project-new"]);
+    work.input("project");
+    work.keys("down down up");
+    work.view().read_with(&work.visual, |view, _| {
+        assert!(view.welcome_search_focused());
+        assert_eq!(view.welcome.as_ref().unwrap().state.selected, 1);
+    });
+}
+
+#[gpui::test]
+fn a_query_with_no_match_shows_no_matching_projects(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["project"]);
+    work.input("missing");
+    assert!(work.visible_names().is_empty());
+    assert!(work.visual.debug_bounds("welcome-empty").is_some());
+    assert!(work.visual.debug_bounds("welcome-projects").is_none());
+    work.view().read_with(&work.visual, |view, _| {
+        assert_eq!(
+            view.welcome.as_ref().unwrap().state.empty_message(true),
+            "No matching projects"
+        );
+    });
+    work.keys("enter");
+    assert!(work.visual.debug_bounds("welcome").is_some());
+}
+
+#[gpui::test]
+fn the_filter_matches_name_and_parent_case_insensitively(cx: &mut TestAppContext) {
+    let names: Vec<_> = (0..49).map(|i| format!("filler-{i}")).collect();
+    let mut entries = vec!["Old-Team/Tempest"];
+    entries.extend(names.iter().map(String::as_str));
+    let mut work = Workbench::new(cx, &entries);
+    work.input("old-TEAM");
+    assert_eq!(work.visible_names(), ["Tempest"]);
+    work.keys("cmd-a");
+    work.input("tEMPEst");
+    assert_eq!(work.visible_names(), ["Tempest"]);
 }

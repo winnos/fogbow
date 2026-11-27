@@ -1231,6 +1231,9 @@ impl Foundation {
         if self.clone_dialog.is_some() {
             return self.clone_text();
         }
+        if self.welcome_search_focused() {
+            return self.welcome.as_ref().map(|welcome| &welcome.state.query);
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
@@ -1253,10 +1256,17 @@ impl Foundation {
         if self.find_window_text().is_some() {
             return self.find_window_text_mut();
         }
+        let welcome_search_focused = self.welcome_search_focused();
         if let Some(form) = &mut self.clone_dialog {
             return (self.dialog.is_none() && !self.project_prompt_open)
                 .then(|| form.model.focused_mut())
                 .flatten();
+        }
+        if welcome_search_focused {
+            return self
+                .welcome
+                .as_mut()
+                .map(|welcome| &mut welcome.state.query);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
