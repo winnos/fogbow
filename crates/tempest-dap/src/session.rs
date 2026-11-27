@@ -1,5 +1,8 @@
 use crate::connection::{Connection, Incoming};
-use crate::protocol::{EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread, Variable};
+use crate::protocol::{
+    Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread,
+    Variable,
+};
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -112,12 +115,21 @@ impl Emitter {
             let _ = sender.send(SessionEvent::Ended { reason });
         }
     }
+
+    fn capabilities(&self, session: SessionId, capabilities: &Capabilities) {
+        self.emit(SessionEvent::Capabilities {
+            session,
+            capabilities: capabilities.clone(),
+        });
+    }
 }
 
 struct SessionConnection {
     connection: Arc<Connection>,
     parent: Option<SessionId>,
     started: bool,
+    capabilities: Option<Capabilities>,
+    pending_capabilities: Vec<CapabilitiesUpdate>,
 }
 
 struct Shared {
@@ -146,6 +158,33 @@ impl Shared {
         let connections = std::mem::take(&mut *self.connections.lock().unwrap());
         for entry in connections.into_values() {
             entry.connection.close();
+        }
+    }
+
+    fn initialize_capabilities(&self, id: SessionId, mut capabilities: Capabilities) {
+        let mut connections = self.connections.lock().unwrap();
+        let Some(entry) = connections.get_mut(&id) else {
+            return;
+        };
+        self.emitter.capabilities(id, &capabilities);
+        // The supervisor can receive an event before the handshake handles the initialize reply.
+        for update in entry.pending_capabilities.drain(..) {
+            update.apply(&mut capabilities);
+            self.emitter.capabilities(id, &capabilities);
+        }
+        entry.capabilities = Some(capabilities);
+    }
+
+    fn update_capabilities(&self, id: SessionId, update: CapabilitiesUpdate) {
+        let mut connections = self.connections.lock().unwrap();
+        let Some(entry) = connections.get_mut(&id) else {
+            return;
+        };
+        if let Some(capabilities) = &mut entry.capabilities {
+            update.apply(capabilities);
+            self.emitter.capabilities(id, capabilities);
+        } else {
+            entry.pending_capabilities.push(update);
         }
     }
 }
@@ -228,6 +267,8 @@ impl Session {
                     connection: Arc::clone(&root),
                     parent: None,
                     started: true,
+                    capabilities: None,
+                    pending_capabilities: Vec::new(),
                 },
             )])),
             breakpoints: Mutex::new(
@@ -537,6 +578,10 @@ impl Supervisor {
                         return Some(self.disconnect_reason(EndReason::Terminated));
                     }
                     self.end_child(session);
+                } else if event == "capabilities" {
+                    if let Ok(update) = decode_field(body, "capabilities") {
+                        self.shared.update_capabilities(session, update);
+                    }
                 } else if let Some(event) = session_event(session, &event, &body) {
                     self.shared.emitter.emit(event);
                 }
@@ -632,6 +677,8 @@ impl Supervisor {
                             connection: Arc::clone(&connection),
                             parent: Some(parent),
                             started: false,
+                            capabilities: None,
+                            pending_capabilities: Vec::new(),
                         },
                     );
                 }
@@ -726,15 +773,25 @@ fn handshake(
     let check = || cancelled.map_or(Ok(()), check_cancelled);
     let wait = |pending: Pending<Value>| wait_for_startup(pending, cancelled);
     check()?;
-    wait(connection.request(
-        "initialize",
-        json!({
-            "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
-            "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-            "supportsStartDebuggingRequest": true,
-        }),
-        Ok,
-    ))?;
+    let capabilities = wait_for_startup(
+        connection.request(
+            "initialize",
+            json!({
+                "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
+                "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
+                "supportsStartDebuggingRequest": true,
+            }),
+            |body| {
+                if body.is_null() {
+                    Ok(Capabilities::default())
+                } else {
+                    decode_value(body)
+                }
+            },
+        ),
+        cancelled,
+    )?;
+    shared.initialize_capabilities(id, capabilities);
     for (source, list) in breakpoints {
         check()?;
         let breakpoints = wait_for_startup(
@@ -947,7 +1004,12 @@ mod tests {
     }
 
     fn event(events: &mpsc::Receiver<SessionEvent>) -> SessionEvent {
-        events.recv_timeout(WAIT).unwrap()
+        loop {
+            let event = events.recv_timeout(WAIT).unwrap();
+            if !matches!(event, SessionEvent::Capabilities { .. }) {
+                return event;
+            }
+        }
     }
 
     fn end_reason(events: &mpsc::Receiver<SessionEvent>) -> EndReason {
@@ -966,6 +1028,96 @@ mod tests {
         assert_eq!(
             events.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn initialize_capabilities_are_emitted_for_the_root_and_each_child() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsConditionalBreakpoints": true}));
+            fake.set_capabilities(1, json!({"supportsHitConditionalBreakpoints": true}));
+            fake.set_capabilities(2, json!({"supportsLogPoints": true}));
+        });
+        assert_eq!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities {
+                session: ROOT,
+                capabilities: Capabilities {
+                    conditional: true,
+                    ..Capabilities::default()
+                },
+            })
+        );
+
+        for (index, capabilities) in [
+            (
+                1,
+                Capabilities {
+                    hit_conditional: true,
+                    ..Capabilities::default()
+                },
+            ),
+            (
+                2,
+                Capabilities {
+                    log_points: true,
+                    ..Capabilities::default()
+                },
+            ),
+        ] {
+            let id = SessionId(index as u32);
+            start_child(&fake.connection(0));
+            assert!(matches!(
+                events.recv_timeout(WAIT),
+                Ok(SessionEvent::ChildStarted { session, parent: ROOT, .. }) if session == id
+            ));
+            assert_eq!(
+                events.recv_timeout(WAIT),
+                Ok(SessionEvent::Capabilities {
+                    session: id,
+                    capabilities
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_capabilities_event_updates_the_connection_and_is_emitted() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(
+                0,
+                json!({
+                    "supportsConditionalBreakpoints": true,
+                    "supportsLogPoints": true,
+                    "exceptionBreakpointFilters": [{"filter": "all", "label": "Caught"}],
+                }),
+            );
+        });
+        // Discard the initialization snapshot to inspect the next update.
+        assert!(matches!(
+            events.try_recv(),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        fake.connection(0).send_event(
+            "capabilities",
+            json!({
+                "capabilities": {
+                    "supportsLogPoints": false,
+                    "supportsHitConditionalBreakpoints": true,
+                    "exceptionBreakpointFilters": [],
+                },
+            }),
+        );
+        assert_eq!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities {
+                session: ROOT,
+                capabilities: Capabilities {
+                    conditional: true,
+                    hit_conditional: true,
+                    ..Capabilities::default()
+                },
+            })
         );
     }
 

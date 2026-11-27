@@ -75,16 +75,43 @@ impl SourceBreakpoint {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(from = "CapabilitiesUpdate")]
 pub struct Capabilities {
-    #[serde(rename = "supportsConditionalBreakpoints")]
     pub conditional: bool,
-    #[serde(rename = "supportsHitConditionalBreakpoints")]
     pub hit_conditional: bool,
-    #[serde(rename = "supportsLogPoints")]
     pub log_points: bool,
-    #[serde(rename = "exceptionBreakpointFilters")]
     pub exception_filters: Vec<ExceptionFilter>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CapabilitiesUpdate {
+    #[serde(rename = "supportsConditionalBreakpoints")]
+    conditional: Option<bool>,
+    #[serde(rename = "supportsHitConditionalBreakpoints")]
+    hit_conditional: Option<bool>,
+    #[serde(rename = "supportsLogPoints")]
+    log_points: Option<bool>,
+    #[serde(rename = "exceptionBreakpointFilters")]
+    exception_filters: Option<Vec<ExceptionFilter>>,
+}
+
+impl CapabilitiesUpdate {
+    pub(crate) fn apply(self, capabilities: &mut Capabilities) {
+        capabilities.conditional = self.conditional.unwrap_or(capabilities.conditional);
+        capabilities.hit_conditional = self.hit_conditional.unwrap_or(capabilities.hit_conditional);
+        capabilities.log_points = self.log_points.unwrap_or(capabilities.log_points);
+        if let Some(filters) = self.exception_filters {
+            capabilities.exception_filters = filters;
+        }
+    }
+}
+
+impl From<CapabilitiesUpdate> for Capabilities {
+    fn from(update: CapabilitiesUpdate) -> Self {
+        let mut capabilities = Self::default();
+        update.apply(&mut capabilities);
+        capabilities
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
