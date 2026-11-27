@@ -211,11 +211,13 @@ pub(super) struct SideLayout {
     pub(super) visible: bool,
     pub(super) extent: f32,
     pub(super) active: Option<ToolWindowId>,
+    pub(super) preserve_unknown_active: bool,
 }
 
 pub struct Docks {
     sides: [Dock; 3],
     placements: Vec<(ToolWindowId, Side)>,
+    preserve_unknown_active: [bool; 3],
     focused: Side,
     maximized: bool,
     hidden_sides: Option<[bool; 3]>,
@@ -230,6 +232,7 @@ impl Docks {
         Self {
             sides: [project, Dock::new(side_width), Dock::new(bottom_height)],
             placements: Vec::new(),
+            preserve_unknown_active: [false; 3],
             focused: Side::Bottom,
             maximized: false,
             hidden_sides: None,
@@ -341,6 +344,7 @@ impl Docks {
             if side != Side::Bottom {
                 self.maximized = false;
             }
+            self.preserve_unknown_active[side.index()] = false;
             let dock = &mut self.sides[side.index()];
             dock.visible = true;
             dock.active = id;
@@ -433,6 +437,7 @@ impl Docks {
             self.placements.push((id, side));
         }
         if was_active {
+            self.preserve_unknown_active[source.index()] = false;
             let layout = self.side_layout(source, &available);
             self.restore_side(source, layout);
         }
@@ -453,10 +458,12 @@ impl Docks {
             active,
             visible: active.is_some() && self.visible_on(side),
             extent: self.extent(side),
+            preserve_unknown_active: self.preserve_unknown_active[side.index()],
         }
     }
 
     fn restore_side(&mut self, side: Side, layout: SideLayout) {
+        self.preserve_unknown_active[side.index()] = layout.preserve_unknown_active;
         self.sides[side.index()].restore(Layout {
             visible: layout.visible,
             height: layout.extent,

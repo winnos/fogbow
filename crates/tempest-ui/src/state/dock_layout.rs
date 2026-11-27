@@ -101,6 +101,7 @@ impl LayoutWriter {
             if let Some(id) = row["active"].as_str() {
                 dock.active = window_id(id);
                 if dock.active.is_none() {
+                    dock.preserve_unknown_active = true;
                     self.unknown_active[side.index()] = Some(id.to_owned());
                 }
             }
@@ -114,6 +115,7 @@ impl LayoutWriter {
             let dock = &layout.sides[side.index()];
             let active = self.unknown_active[side.index()]
                 .as_deref()
+                .filter(|_| dock.preserve_unknown_active)
                 .or_else(|| dock.active.map(stable_id));
             let mut row = json!({ "visible": dock.visible, "size": dock.extent, "active": active });
             if side == Side::Bottom {
@@ -301,5 +303,29 @@ mod tests {
         writer.write(1, &old).unwrap();
         let (_, saved) = load(temp.path(), &root);
         assert_eq!(saved.unwrap(), latest);
+    }
+
+    #[test]
+    fn a_window_the_user_activates_replaces_an_unknown_active_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (writer, _) = load(temp.path(), &root);
+        seed(
+            &writer,
+            br#"{"version":1,"docks":{"right":{"active":"problems","visible":true}}}"#,
+        );
+        let (writer, saved) = load(temp.path(), &root);
+        let mut restored = docks();
+        restored.restore(saved.unwrap(), |_| true);
+        let mut focus = FocusState::default();
+        restored.move_to(ToolWindowId::Find, Side::Right, &mut focus, |_| true);
+        assert_eq!(restored.active_on(Side::Right), Some(ToolWindowId::Find));
+        writer.write(1, &restored.layout(|_| true)).unwrap();
+
+        let (_, saved) = load(temp.path(), &root);
+        let mut restarted = docks();
+        restarted.restore(saved.unwrap(), |_| true);
+        assert_eq!(restarted.side_of(ToolWindowId::Find), Side::Right);
+        assert_eq!(restarted.active_on(Side::Right), Some(ToolWindowId::Find));
     }
 }
