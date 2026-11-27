@@ -222,6 +222,7 @@ pub struct Docks {
     maximized: bool,
     hidden_sides: Option<[bool; 3]>,
     last_window: Option<ToolWindowId>,
+    last_run_window: Option<ToolWindowId>,
 }
 
 impl Docks {
@@ -237,6 +238,7 @@ impl Docks {
             maximized: false,
             hidden_sides: None,
             last_window: None,
+            last_run_window: None,
         }
     }
 
@@ -316,11 +318,18 @@ impl Docks {
         self.focused = side;
         if let Some(id) = self.active_on(side).filter(|&id| self.showing(id)) {
             self.last_window = Some(id);
+            if matches!(id, ToolWindowId::Run | ToolWindowId::Services) {
+                self.last_run_window = Some(id);
+            }
         }
     }
 
     pub fn last_window(&self) -> Option<ToolWindowId> {
         self.last_window
+    }
+
+    pub fn last_run_window(&self) -> Option<ToolWindowId> {
+        self.last_run_window
     }
 
     pub fn focused_side(&self, focus: &FocusState) -> Option<Side> {

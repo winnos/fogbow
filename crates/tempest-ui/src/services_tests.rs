@@ -218,3 +218,62 @@ fn the_services_scene_draws_once_in_both_themes(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn shared_run_actions_follow_focus_between_visible_run_and_services(cx: &mut TestAppContext) {
+    use crate::state::dock::Side;
+
+    let f = Fixture::new(cx, true);
+    arrange(&f, Step::Services, cx);
+    let view = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                let entries = view.runs.model.entries();
+                let (service, run) = (entries[0].id, entries[1].id);
+                view.runs.model.activate(run);
+                view.move_tool_window(ToolWindowId::Services, Side::Right, window, cx);
+                view.show_tool_window(ToolWindowId::Run, window, cx);
+                assert!(view.dock.showing(ToolWindowId::Services));
+                assert_eq!(view.action_run().map(|entry| entry.id), Some(run));
+                view.focus_editor(window, cx);
+                assert_eq!(view.action_run().map(|entry| entry.id), Some(run));
+                view.show_tool_window(ToolWindowId::Services, window, cx);
+                assert_eq!(view.action_run().map(|entry| entry.id), Some(service));
+                view.focus_editor(window, cx);
+                assert_eq!(view.action_run().map(|entry| entry.id), Some(service));
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_run_panel_stop_button_targets_its_own_run_with_services_visible(cx: &mut TestAppContext) {
+    use crate::state::dock::Side;
+
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let service = f.start("build", cx).unwrap();
+    let service_job = f.wait_for_job("build", 0, cx);
+    let run = f.start("test", cx).unwrap();
+    let run_job = f.wait_for_job("test", 0, cx);
+    let view = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.move_tool_window(ToolWindowId::Services, Side::Right, window, cx);
+            });
+        })
+        .unwrap();
+    assert_eq!(selected(&f, cx), Some(service));
+    click(&f, "run-stop", cx);
+    assert!(matches!(
+        f.state(run, cx),
+        State::Stopping | State::Exited(_)
+    ));
+    assert_eq!(f.state(service, cx), State::Running);
+    wait(cx, |cx| matches!(f.state(run, cx), State::Exited(_)));
+    run_job.assert_stopped();
+    cx.quit();
+    service_job.assert_stopped();
+}

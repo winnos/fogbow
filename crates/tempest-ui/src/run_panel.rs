@@ -19,7 +19,10 @@ use crate::{
 
 impl Foundation {
     pub(crate) fn action_run(&self) -> Option<&Run> {
-        if self.dock.showing(ToolWindowId::Services) {
+        if self.dock.showing(ToolWindowId::Services)
+            && (!self.dock.showing(ToolWindowId::Run)
+                || self.dock.last_run_window() == Some(ToolWindowId::Services))
+        {
             self.selected_service()
         } else {
             self.runs.model.current()
@@ -30,17 +33,20 @@ impl Foundation {
         run.state != State::Stopping && (self.can_start_run() || self.runs.scene.is_some())
     }
 
+    fn run_controls_context(&self, run: Option<&Run>, context: &mut ActionContext) {
+        context.run_can_stop = run.is_some_and(|run| run.state.can_stop());
+        context.run_has_url = run.is_some_and(|run| run.url.is_some());
+        context.run_can_rerun = run.is_some_and(|run| self.run_can_rerun(run));
+    }
+
     pub(crate) fn run_action_context(&self, context: &mut ActionContext) {
-        let current = self.action_run();
-        context.run_can_stop = current.is_some_and(|run| run.state.can_stop());
-        context.run_has_url = current.is_some_and(|run| run.url.is_some());
+        self.run_controls_context(self.action_run(), context);
         context.can_run_selected = self.can_start_run()
             && self.run_config_error.is_none()
             && self.run_configs.selected().is_some();
         context.temporary_selected = self.run_configs.load_error.is_none()
             && matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
             && self.run_configs.selected().is_some();
-        context.run_can_rerun = current.is_some_and(|run| self.run_can_rerun(run));
     }
 
     pub(crate) fn register_run_actions(
@@ -155,7 +161,9 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let now = self.run_clock(cx);
-        let context = self.action_context();
+        let mut context = self.action_context();
+        self.run_controls_context(Some(run), &mut context);
+        let run_id = run.id;
         let tabs = self.runs.model.entries().iter().map(|entry| {
             let id = entry.id;
             let ended = !matches!(
@@ -229,9 +237,12 @@ impl Foundation {
                 id,
                 Content::Action(action),
                 header_control(id, title, icon, enabled, a).when(enabled, |el| {
-                    el.on_click(move |_, window, cx| {
-                        window.dispatch_action(actions::action(action), cx)
-                    })
+                    el.on_click(cx.listener(move |this, _, _, cx| match action {
+                        ActionId::Stop => this.stop_run(run_id, cx),
+                        ActionId::Rerun => this.rerun(run_id, cx),
+                        ActionId::OpenInBrowser => this.open_run_url(run_id, cx),
+                        _ => unreachable!("Run panel control"),
+                    }))
                 }),
                 a,
             )
