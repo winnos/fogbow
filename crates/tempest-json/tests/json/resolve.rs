@@ -517,3 +517,78 @@ fn local_reference_loading_stops_at_the_file_limit() {
     assert_eq!(diagnostics[0].severity, Severity::Info);
     assert!(diagnostics[0].message.ends_with("/33.json"));
 }
+
+#[test]
+fn restricted_document_schemas_refuse_local_targets_outside_the_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let outside = directory.path().join("outside.json");
+    fs::write(&outside, r#"{"type":"number"}"#).unwrap();
+    fs::write(root.join("inside.json"), "{}").unwrap();
+    fs::write(
+        root.join("schema.json"),
+        r#"{"allOf":[{"$ref":"inside.json"},{"$ref":"../outside.json"}]}"#,
+    )
+    .unwrap();
+    let mut resolver = Resolver::new();
+    resolver.restrict_document_schemas(Some(root.clone()));
+    let path = Path::new("file.json");
+    let mappings = Mappings {
+        user: vec![mapping("file.json", outside.to_str().unwrap())],
+        ..Mappings::default()
+    };
+    let resolve = |resolver: &mut Resolver, source: &str| {
+        resolver.resolve(path, &root, &parse(source, Mode::Json), &mappings)
+    };
+    assert!(resolve(&mut resolver, "{}").schema.is_some());
+
+    let mut refused_paths = vec!["../outside.json"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
+        refused_paths.push("link.json");
+    }
+    for target in refused_paths {
+        let source = format!(r#"{{"$schema":"{target}"}}"#);
+        let result = resolve(&mut resolver, &source);
+        assert_eq!(result.source, Some(SchemaSource::Document));
+        assert!(result.schema.is_none(), "{result:?}");
+        assert_eq!(result.diagnostics.len(), 1, "{result:?}");
+        assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+        assert_eq!(
+            &source[result.diagnostics[0].range.clone()],
+            format!("\"{target}\"")
+        );
+        assert!(result.diagnostics[0].message.contains("outside"));
+    }
+
+    let source = r#"{"$schema":"schema.json"}"#;
+    let result = resolve(&mut resolver, source);
+    let schema = result.schema.expect("in-project root schema");
+    assert_eq!(result.diagnostics.len(), 1, "{result:?}");
+    assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+    assert!(result.diagnostics[0].message.contains("outside.json"));
+    let diagnostics = validate(resolver.schemas(), schema, &parse(source, Mode::Json));
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != Severity::Error),
+        "{diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("schema reference"))
+            .count(),
+        1,
+        "{diagnostics:?}"
+    );
+
+    resolver.restrict_document_schemas(None);
+    assert!(
+        resolve(&mut resolver, r#"{"$schema":"../outside.json"}"#)
+            .schema
+            .is_some()
+    );
+}
