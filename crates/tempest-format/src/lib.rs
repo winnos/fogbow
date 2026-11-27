@@ -75,3 +75,6 @@ mod eslint_worker;
 pub use eslint_worker::{
     EslintDiagnostic, EslintFix, EslintPosition, EslintReport, EslintWorker, EslintWorkerError,
 };
+
+pub use discovery::prettier_declared;
+pub use prettier::prettier_format_cancellable;

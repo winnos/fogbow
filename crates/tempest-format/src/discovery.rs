@@ -139,3 +139,17 @@ fn executable(path: &Path) -> Option<PathBuf> {
     }
     path.canonicalize().ok()
 }
+
+/// Check for a Prettier dependency inside the project without resolving or running it.
+pub fn prettier_declared(project_root: &Path, file: &Path) -> bool {
+    let Ok(root) = project_root.canonicalize() else {
+        return false;
+    };
+    let Ok(file) = project_file(&root, file) else {
+        return false;
+    };
+    file.ancestors()
+        .skip(1)
+        .take_while(|path| path.starts_with(&root))
+        .any(|path| declares_tool(path, Tool::Prettier))
+}
