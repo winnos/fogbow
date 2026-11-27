@@ -18,6 +18,7 @@ pub(crate) enum StepFailure {
     Stale,
     Unavailable(String),
     Failed(String),
+    NotApplicable(String),
 }
 
 impl ComputedEdit {

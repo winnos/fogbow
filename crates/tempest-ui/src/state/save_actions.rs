@@ -35,11 +35,15 @@ pub(crate) enum Outcome {
     Unchanged,
     Skipped(String),
     Failed(String),
-    Stopped,
+    Stopped(StopReason),
 }
 
-// The status surface reads these fields when it shows the completed run.
-#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    Cancelled,
+    FileChanged,
+}
+
 #[derive(Debug)]
 pub(crate) struct StepReport {
     pub(crate) step: Step,
@@ -48,14 +52,8 @@ pub(crate) struct StepReport {
 }
 
 pub(crate) enum State<R> {
-    Running {
-        step: Step,
-        run: R,
-    },
-    Done {
-        #[allow(dead_code)]
-        reports: Vec<StepReport>,
-    },
+    Running { step: Step, run: R },
+    Done { reports: Vec<StepReport> },
 }
 
 #[cfg(test)]

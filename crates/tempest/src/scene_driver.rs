@@ -167,9 +167,9 @@ pub fn start(
             }
             root
         });
-        let quality_fixture = if quality_scene.is_some() && live_worker_root.is_none() {
-            Some(executor.spawn(async { quality_fixture() }).await.unwrap_or_else(|error| {
-                eprintln!("tempest-scene-failed: Problems fixture: {error}");
+        let quality_fixture = if let Some(kind) = quality_scene && live_worker_root.is_none() {
+            Some(executor.spawn(async move { quality_fixture(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: code quality fixture: {error}");
                 std::process::exit(1);
             }))
         } else {
@@ -1070,12 +1070,29 @@ fn header_fixture(kind: ChromeScene) -> io::Result<(tempfile::TempDir, PathBuf)>
     Ok((temporary, root))
 }
 
-fn quality_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+fn quality_fixture(
+    kind: tempest_ui::state::quality_scenes::QualityScene,
+) -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    if matches!(
+        kind,
+        tempest_ui::state::quality_scenes::QualityScene::SaveActions(_)
+    ) {
+        return save_actions_fixture();
+    }
     let temporary = tempfile::Builder::new()
         .prefix("tempest-problems-")
         .tempdir()?;
     let root = temporary.path().canonicalize()?;
     tempest_ui::quality_scenes::prepare_problems_fixture(&root)?;
+    Ok((temporary, root))
+}
+
+fn save_actions_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-save-actions-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    tempest_ui::quality_scenes::prepare_save_actions_fixture(&root)?;
     Ok((temporary, root))
 }
 

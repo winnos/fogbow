@@ -1051,6 +1051,18 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([ReformatCode]).collect(),
         ),
+        (
+            ActionContext {
+                selection_count: 1,
+                save_actions_running: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .filter(|id| !matches!(id, CollapseSelections | UnselectLastOccurrence))
+                .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1151,6 +1163,7 @@ fn enabled_rule_table() {
             FixAllEslintProblems,
             ReformatCode,
             OptimizeImports,
+            CancelActionsOnSave,
         ]))
         .copied()
         .collect()
@@ -1460,6 +1473,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         FixAllEslintProblems,
         ReformatCode,
         OptimizeImports,
+        CancelActionsOnSave,
     ]
     .into_iter()
     .collect();

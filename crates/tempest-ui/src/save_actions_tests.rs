@@ -19,7 +19,7 @@ use crate::{
         dialog::Choice,
         documents::DocumentId,
         lsp::tests::{Fixture, assert_process_groups_stopped, process_group_alive, runtime},
-        save_actions::{Outcome, State, Step, StepReport},
+        save_actions::{Outcome, State, Step, StepReport, StopReason},
         settings::{self, Settings},
     },
 };
@@ -63,8 +63,12 @@ impl SaveTest {
         let root = fixture.root.canonicalize().unwrap();
         let script = fs::read_to_string(&fixture.server)
             .unwrap()
-            .replace("result=dict(capabilities={})", "result=dict(capabilities=dict(textDocumentSync=1, documentFormattingProvider=True, codeActionProvider=dict(codeActionKinds=['source.removeUnusedImports.ts', 'source.organizeImports.ts'])))")
+            .replace("result=dict(capabilities={})", "result=dict(capabilities=dict(textDocumentSync=1, documentFormattingProvider=True, completionProvider={}, signatureHelpProvider={}, codeActionProvider=dict(codeActionKinds=['source.removeUnusedImports.ts', 'source.organizeImports.ts'])))")
             .replace("    if method == 'textDocument/didSave':", r#"
+    if method == 'textDocument/completion':
+        send(dict(id=message['id'], result=[dict(label='example')]))
+    if method == 'textDocument/signatureHelp':
+        send(dict(id=message['id'], result=dict(signatures=[dict(label='example(value)')])))
     if method in ('textDocument/codeAction', 'textDocument/formatting'):
         step = message['params']['context']['only'][0] if method == 'textDocument/codeAction' else 'format'
         if step not in ('source.removeUnusedImports.ts', 'source.organizeImports', 'format'):
@@ -469,7 +473,10 @@ fn concurrent_typing(
     test.reports(|reports| {
         assert_eq!(reports.len(), earlier + 1);
         assert_eq!(reports[earlier].step, report);
-        assert_eq!(reports[earlier].outcome, Outcome::Stopped);
+        assert_eq!(
+            reports[earlier].outcome,
+            Outcome::Stopped(StopReason::FileChanged)
+        );
     });
 }
 
@@ -515,7 +522,7 @@ fn typing_during_cleanup_discards_the_result_and_keeps_the_typed_text(cx: &mut T
             let edit = cleanup.await;
             this.update(cx, |view, cx| {
                 if view.complete_save_step(id, edit.map(Some), cx) {
-                    view.finish_save_actions(id, false, cx);
+                    view.finish_save_actions(id, None, cx);
                 }
             })
             .unwrap();
@@ -529,7 +536,10 @@ fn typing_during_cleanup_discards_the_result_and_keeps_the_typed_text(cx: &mut T
     assert_eq!(test.work.text(id), format!("{RAW}{TYPED}"));
     test.reports(|reports| {
         assert_eq!(reports[0].step, Step::Cleanup);
-        assert_eq!(reports[0].outcome, Outcome::Stopped);
+        assert_eq!(
+            reports[0].outcome,
+            Outcome::Stopped(StopReason::FileChanged)
+        );
     });
 }
 
@@ -547,7 +557,10 @@ fn a_telex_mark_started_during_a_step_stops_the_pipeline_and_keeps_the_mark(
     test.saved(RAW);
     test.reports(|reports| {
         assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].outcome, Outcome::Stopped);
+        assert_eq!(
+            reports[0].outcome,
+            Outcome::Stopped(StopReason::FileChanged)
+        );
     });
     test.work.read(|view, _| {
         assert_eq!(view.input.composition_generation, generation);
@@ -721,7 +734,7 @@ fn cancel_skips_the_remaining_steps_and_saves_what_is_applied(cx: &mut TestAppCo
     test.saved(&format!("{SORTED}{FIXED}"));
     test.reports(|reports| {
         assert_eq!(reports.len(), 3);
-        assert_eq!(reports[2].outcome, Outcome::Stopped);
+        assert_eq!(reports[2].outcome, Outcome::Stopped(StopReason::Cancelled));
     });
     assert_process_groups_stopped(&[pids[0]]);
 }
@@ -760,7 +773,7 @@ fn cancelling_during_import_removal_prevents_both_passes_from_applying(cx: &mut 
         });
     assert_eq!(test.work.text(id), RAW);
     assert_eq!(filters(&test.fixture.messages()), [REMOVE]);
-    test.reports(|reports| assert_eq!(reports[0].outcome, Outcome::Stopped));
+    test.reports(|reports| assert_eq!(reports[0].outcome, Outcome::Stopped(StopReason::Cancelled)));
 }
 
 #[gpui::test]
@@ -914,3 +927,6 @@ fn quitting_during_eslint_fix_reaps_the_worker_and_applies_nothing_more(cx: &mut
     assert_eq!(test.disk(), RAW);
     assert_eq!(test.work.text(test.id), RAW);
 }
+
+#[path = "save_actions_status_tests.rs"]
+mod save_actions_status;

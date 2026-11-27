@@ -19,7 +19,8 @@ use crate::{
         documents::{Document, DocumentId},
         quality_edit::{ComputedEdit, EditVersion, StepFailure},
         reformat::cleanup_changes,
-        save_actions::{Outcome, State, Step, StepReport},
+        save_actions::{Outcome, State, Step, StepReport, StopReason},
+        test_subject::is_script_path,
     },
 };
 
@@ -50,6 +51,21 @@ pub(crate) struct Run {
     prettier: Option<CancelPrettier>,
     active: Rc<Cell<bool>>,
     _task: Task<()>,
+}
+
+impl Run {
+    fn new(key: DocumentKey, snapshot: Snapshot, started: Instant, task: Task<()>) -> Self {
+        Self {
+            key,
+            snapshot,
+            group: None,
+            reports: Vec::new(),
+            started,
+            prettier: None,
+            active: Rc::new(Cell::new(true)),
+            _task: task,
+        }
+    }
 }
 
 struct CancelPrettier(Arc<AtomicBool>);
@@ -107,22 +123,13 @@ impl Foundation {
                     return;
                 }
             }
-            let _ = this.update(cx, |view, cx| view.finish_save_actions(id, false, cx));
+            let _ = this.update(cx, |view, cx| view.finish_save_actions(id, None, cx));
         });
         self.save_actions.insert(
             id,
             State::Running {
                 step,
-                run: Run {
-                    key,
-                    snapshot,
-                    group: None,
-                    reports: Vec::new(),
-                    started: cx.background_executor().now(),
-                    prettier: None,
-                    active: Rc::new(Cell::new(true)),
-                    _task: task,
-                },
+                run: Run::new(key, snapshot, cx.background_executor().now(), task),
             },
         );
         cx.notify();
@@ -187,7 +194,7 @@ impl Foundation {
     }
 
     pub(crate) fn cancel_save_actions(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        self.finish_save_actions(id, true, cx);
+        self.finish_save_actions(id, Some(StopReason::Cancelled), cx);
     }
 
     fn begin_save_step(
@@ -206,10 +213,21 @@ impl Foundation {
         run.started = cx.background_executor().now();
         let version = run.snapshot.version;
         if !self.quality_edit_is_current(id, version) {
-            self.cancel_save_actions(id, cx);
+            self.finish_save_actions(id, Some(StopReason::FileChanged), cx);
             return None;
         }
         cx.notify();
+        if step != Step::Cleanup
+            && self
+                .documents
+                .get(id)
+                .is_some_and(|doc| !is_script_path(&doc.path))
+        {
+            return Some(Pending::Edit(Task::ready(Ok(ComputedEdit {
+                version,
+                changes: Vec::new(),
+            }))));
+        }
         match step {
             Step::OptimizeImports => {
                 let State::Running { run, .. } = &self.save_actions[&id] else {
@@ -304,7 +322,7 @@ impl Foundation {
         let duration = cx.background_executor().now().duration_since(run.started);
         let group = run.group;
         if !self.quality_edit_is_current(id, run.snapshot.version) {
-            self.cancel_save_actions(id, cx);
+            self.finish_save_actions(id, Some(StopReason::FileChanged), cx);
             return false;
         }
         let outcome = match result {
@@ -333,7 +351,12 @@ impl Foundation {
         true
     }
 
-    fn finish_save_actions(&mut self, id: DocumentId, stopped: bool, cx: &mut Context<Self>) {
+    fn finish_save_actions(
+        &mut self,
+        id: DocumentId,
+        stop: Option<StopReason>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.keep_save_actions(id, cx) {
             return;
         }
@@ -350,11 +373,11 @@ impl Foundation {
             ..
         } = run;
         drop((prettier, active, _task));
-        if stopped {
+        if let Some(reason) = stop {
             let duration = cx.background_executor().now().duration_since(started);
             reports.push(StepReport {
                 step,
-                outcome: Outcome::Stopped,
+                outcome: Outcome::Stopped(reason),
                 duration,
             });
         }
@@ -369,9 +392,44 @@ fn failure(error: StepFailure) -> Outcome {
         StepFailure::Unavailable(reason) => Outcome::Skipped(reason),
         StepFailure::Failed(reason) => Outcome::Failed(reason),
         StepFailure::Stale => Outcome::Failed("The tool no longer has a current response".into()),
+        StepFailure::NotApplicable(_) => Outcome::Unchanged,
     }
 }
 
 #[cfg(all(test, unix))]
 #[path = "save_actions_tests.rs"]
 mod tests;
+
+impl Foundation {
+    pub(crate) fn clear_save_actions_report(&mut self, id: DocumentId) {
+        if matches!(self.save_actions.get(&id), Some(State::Done { .. })) {
+            self.save_actions.remove(&id);
+        }
+    }
+
+    pub(crate) fn inject_running_save_actions_scene(
+        &mut self,
+        id: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.documents.get(id).and_then(Document::key).cloned() else {
+            return;
+        };
+        let Some(snapshot) = Snapshot::capture(self, id) else {
+            return;
+        };
+        self.save_actions.insert(
+            id,
+            State::Running {
+                step: Step::Reformat,
+                run: Run::new(
+                    key,
+                    snapshot,
+                    cx.background_executor().now(),
+                    Task::ready(()),
+                ),
+            },
+        );
+        cx.notify();
+    }
+}

@@ -1964,6 +1964,50 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::PrettierLive, Step::FocusEditor],
     },
+    Scene {
+        name: "save-actions-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Running,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-failed",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Failed,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-stopped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Stopped,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-report",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Report,
+            )),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

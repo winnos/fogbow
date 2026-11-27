@@ -424,6 +424,7 @@ impl Foundation {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
+        let pipeline_write = matches!(kind, SaveKind::Pipeline { .. });
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
                 let task = cx
@@ -470,6 +471,9 @@ impl Foundation {
                         this.language_server_saved(id, cx);
                         this.eslint_document_saved(id, cx);
                         this.request_git_status();
+                        if clean && !pipeline_write {
+                            this.clear_save_actions_report(id);
+                        }
                         if close && clean {
                             this.documents.close(id);
                         }

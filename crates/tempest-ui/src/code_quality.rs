@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use futures::{FutureExt, channel::oneshot, future::BoxFuture};
-use gpui::{Context, Div, Task, div, prelude::*};
+use gpui::{AnyElement, Context, Task, div, prelude::*};
 
 use crate::{
     eslint::Eslint,
@@ -83,7 +83,11 @@ impl Foundation {
         cx.notify();
     }
 
-    pub(crate) fn quality_status(&self, a: &ThemeAdapter) -> Option<Div> {
+    pub(crate) fn quality_status(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> impl IntoIterator<Item = AnyElement> {
         let text = self
             .code_quality
             .notice
@@ -95,14 +99,16 @@ impl Foundation {
                     .stopped
                     .as_ref()
                     .map(|reason| format!("ESLint stopped: {reason}"))
-            })?;
-        Some(
+            });
+        let notice = text.map(|text| {
             div()
                 .debug_selector(|| "quality-status".into())
                 .min_w(length(a.scales.space.step_0))
                 .text_ellipsis()
                 .text_color(color(a.theme.color.text_secondary))
-                .child(text),
-        )
+                .child(text)
+                .into_any_element()
+        });
+        self.save_actions_status(a, cx).into_iter().chain(notice)
     }
 }

@@ -227,6 +227,7 @@ macro_rules! action_table {
             FixAllEslintProblems, "FixAllEslintProblems", "Fix All ESLint Problems", None, None, 3, Some(eslint_fix), true;
             ReformatCode, "ReformatCode", "Reformat Code", None, key("l", ALT | CMD), 3, Some(reformat), true;
             OptimizeImports, "OptimizeImports", "Optimize Imports", None, key("o", CTRL | ALT), 3, Some(optimize_imports), true;
+            CancelActionsOnSave, "CancelActionsOnSave", "Cancel Actions on Save", None, None, 3, Some(save_actions_running), true;
         }
     };
 }

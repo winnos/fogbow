@@ -185,6 +185,9 @@ impl Foundation {
                         ToolError::Unavailable(Unavailable::Untrusted) => {
                             StepFailure::Unavailable(PRETTIER_UNTRUSTED.into())
                         }
+                        ToolError::Unavailable(reason @ Unavailable::NotDeclared) => {
+                            StepFailure::NotApplicable(reason.to_string())
+                        }
                         ToolError::Unavailable(reason) => {
                             StepFailure::Unavailable(reason.to_string())
                         }
@@ -334,7 +337,11 @@ impl Foundation {
                 match result {
                     Ok(_) => (),
                     Err(StepFailure::Stale) => this.quality_notice(CHANGED.into(), cx),
-                    Err(StepFailure::Unavailable(reason) | StepFailure::Failed(reason)) => {
+                    Err(
+                        StepFailure::Unavailable(reason)
+                        | StepFailure::Failed(reason)
+                        | StepFailure::NotApplicable(reason),
+                    ) => {
                         this.quality_notice(reason, cx);
                     }
                 }

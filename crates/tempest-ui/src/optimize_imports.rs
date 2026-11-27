@@ -366,7 +366,11 @@ impl Foundation {
                 match result {
                     Ok(()) => (),
                     Err(StepFailure::Stale) => view.quality_notice(CHANGED.into(), cx),
-                    Err(StepFailure::Unavailable(reason) | StepFailure::Failed(reason)) => {
+                    Err(
+                        StepFailure::Unavailable(reason)
+                        | StepFailure::Failed(reason)
+                        | StepFailure::NotApplicable(reason),
+                    ) => {
                         view.quality_notice(reason, cx);
                     }
                 }

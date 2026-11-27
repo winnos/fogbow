@@ -1325,3 +1325,24 @@ ends at the inside edge of the 40 pt right stripe. The Project tree lives
 in the left dock. The Problems button is the last button in the bottom
 tool window group. Wait for the native scene-ready line before recording the
 settled view.
+
+### Actions on save scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `save-actions-running` | pending-manager | pending-manager | The status bar shows “Running actions on save…” and a close icon. The scene reaches idle. |
+| `save-actions-failed` | pending-manager | pending-manager | A warning appears in the status bar while the editor stays open. |
+| `save-actions-stopped` | pending-manager | pending-manager | The warning explains that the file changed. |
+| `save-actions-report` | pending-manager | pending-manager | The notice lists the steps in order with an outcome and a duration for each. |
+
+### Actions on save bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Actions on save segment | Check that the close icon remains legible beside the running label and that the warning text uses the warning color in both themes. | pending-manager |
+
+### Actions on save live input
+
+| Input | Action | State |
+|---|---|---|
+| Editor and status bar | During a slow save, cancel with × and repeat with the Command Palette. During another run, open completion and press Escape to close it. Compose tiếng with Gõ Nhanh and press Escape during a held step to check that the input method receives the key. Run a failing step and click its warning to see the report. | pending-user |

@@ -6,7 +6,9 @@ use std::{
 
 use gpui::{Context, Div, Stateful, Task, prelude::*};
 use serde_json::json;
-use tempest_format::{EslintReport, EslintWorkerError, Severity, Tool, discover, eslint_config};
+use tempest_format::{
+    EslintReport, EslintWorkerError, Severity, Tool, Unavailable, discover, eslint_config,
+};
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
     lifecycle::{Encoding, ServerId},
@@ -34,6 +36,7 @@ pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
 const LINT_LIMIT: Duration = Duration::from_secs(75);
 pub(crate) const FIX_LIMIT: Duration = Duration::from_secs(10);
 const UNTRUSTED: &str = "This folder is not trusted. Reopen it and choose Trust to run ESLint.";
+const NOT_CONFIGURED: &str = "ESLint is not configured";
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
@@ -230,7 +233,7 @@ impl Foundation {
                     .await
                     .map_err(EslintWorkerError::Failed)
                     .and_then(|result| result),
-                Err(StepFailure::Unavailable(_)) => Ok(None),
+                Err(StepFailure::Unavailable(_) | StepFailure::NotApplicable(_)) => Ok(None),
                 Err(StepFailure::Failed(message)) => Err(EslintWorkerError::Failed(message)),
                 Err(StepFailure::Stale) => Err(EslintWorkerError::Superseded),
             };
@@ -403,20 +406,20 @@ impl Foundation {
         let retirement = eslint.retiring.clone();
         let generation = eslint.generation;
         let configured = cx.background_executor().spawn(async move {
-            eslint_config(&probe.root, key.path()).is_some()
-                && discover(
-                    Tool::Eslint,
-                    &probe.root,
-                    key.path(),
-                    true,
-                    Some(&probe.path),
-                )
-                .is_ok()
+            if eslint_config(&probe.root, key.path()).is_none() {
+                return Err(StepFailure::NotApplicable(NOT_CONFIGURED.into()));
+            }
+            discover(
+                Tool::Eslint,
+                &probe.root,
+                key.path(),
+                true,
+                Some(&probe.path),
+            )
+            .map_err(eslint_unavailable)
         });
         cx.spawn(async move |this, cx| {
-            if !configured.await {
-                return Err(StepFailure::Unavailable("ESLint is not configured".into()));
-            }
+            configured.await?;
             if let Some(exit) = retirement {
                 exit.await;
             }
@@ -493,12 +496,12 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         let Some(scope) = self.eslint_scope() else {
-            let reason = if self.server_trust() != Some(true) {
-                UNTRUSTED
+            let failure = if self.server_trust() != Some(true) {
+                StepFailure::Unavailable(UNTRUSTED.into())
             } else {
-                "ESLint is disabled"
+                StepFailure::NotApplicable("ESLint is disabled".into())
             };
-            return Task::ready(Err(StepFailure::Unavailable(reason.into())));
+            return Task::ready(Err(failure));
         };
         let Some((snapshot, version)) = self
             .documents
@@ -507,7 +510,7 @@ impl Foundation {
             .and_then(Snapshot::new)
             .zip(self.quality_edit_version(id))
         else {
-            return Task::ready(Err(StepFailure::Unavailable(
+            return Task::ready(Err(StepFailure::NotApplicable(
                 "ESLint is not configured for this file".into(),
             )));
         };
@@ -519,9 +522,9 @@ impl Foundation {
                     let fixed = worker
                         .fix(snapshot.key.path(), &snapshot.buffer.to_string(), FIX_LIMIT)
                         .map_err(|error| match error {
-                            EslintWorkerError::Unavailable(_)
-                            | EslintWorkerError::NotConfigured => {
-                                StepFailure::Unavailable(error.to_string())
+                            EslintWorkerError::Unavailable(reason) => eslint_unavailable(reason),
+                            EslintWorkerError::NotConfigured => {
+                                StepFailure::NotApplicable(NOT_CONFIGURED.into())
                             }
                             _ => StepFailure::Failed(error.to_string()),
                         })?;
@@ -576,7 +579,11 @@ impl Foundation {
                     Err(StepFailure::Stale) => {
                         "ESLint fixes were not applied: the file changed".into()
                     }
-                    Err(StepFailure::Unavailable(reason) | StepFailure::Failed(reason)) => reason,
+                    Err(
+                        StepFailure::Unavailable(reason)
+                        | StepFailure::Failed(reason)
+                        | StepFailure::NotApplicable(reason),
+                    ) => reason,
                 };
                 this.quality_notice(message, cx);
             });
@@ -596,5 +603,14 @@ impl Foundation {
             .ok()?
             .client
             .pid()
+    }
+}
+
+fn eslint_unavailable(reason: Unavailable) -> StepFailure {
+    match reason {
+        Unavailable::NotDeclared | Unavailable::OutsideProject => {
+            StepFailure::NotApplicable(reason.to_string())
+        }
+        _ => StepFailure::Unavailable(reason.to_string()),
     }
 }

@@ -171,6 +171,7 @@ pub struct ActionContext {
     pub problems_window_focused: bool,
     pub eslint_active: bool,
     pub can_reformat: bool,
+    pub save_actions_running: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -656,4 +657,8 @@ fn reformat(c: &ActionContext) -> bool {
 
 fn optimize_imports(c: &ActionContext) -> bool {
     text_command(c) && c.server_ready && c.can_code_action
+}
+
+fn save_actions_running(c: &ActionContext) -> bool {
+    caret_plain(c) && c.selection_count == 1 && c.save_actions_running
 }

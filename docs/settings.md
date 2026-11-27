@@ -423,6 +423,7 @@ expanded when recent projects are available.
 | `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
 | `ReformatCode` | Reformat Code | `alt-cmd-l` | Built |
 | `OptimizeImports` | Optimize Imports | `ctrl-alt-o` | Built |
+| `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 
 <!-- /actions -->
 
@@ -599,3 +600,14 @@ pending result and saves the snapshot from the last applied step. Your later
 edits stay in the editor for the next save. An unavailable or failed step is
 recorded and the run continues. TypeScript requests use the language server's
 request timeout. ESLint Fix and Prettier each have a 10-second limit.
+
+While the actions run, the status bar shows **Running actions on save…**.
+Click **×** there, or choose **Cancel Actions on Save** in the Command Palette
+(⇧⌘P), to stop the run for the active file. Tempest saves the snapshot from
+the last applied step. Any later edits stay in the editor for the next save.
+Escape remains available to the editor and the active input method.
+
+A failed, skipped or stopped action shows a warning in the status bar.
+Click it to see each recorded step, its outcome and how long it took.
+The next clean save clears the warning. An action that does not apply to the
+file or project leaves the status bar clear.

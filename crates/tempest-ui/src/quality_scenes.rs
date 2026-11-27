@@ -10,7 +10,8 @@ use crate::{
         dock::ToolWindowId,
         problems_window::{Filter, Tab},
         project_problems::Status,
-        quality_scenes::QualityScene,
+        quality_scenes::{QualityScene, SaveActionsScene},
+        save_actions::{Outcome, State, Step, StepReport, StopReason},
     },
 };
 
@@ -57,6 +58,10 @@ impl Foundation {
             let reason = tempest_format::Unavailable::ToolMissing(tempest_format::Tool::Prettier);
             self.code_quality.notice = Some((reason.to_string(), None));
             cx.notify();
+            return;
+        }
+        if let QualityScene::SaveActions(kind) = kind {
+            self.arrange_save_actions_scene(kind, root, window, cx);
             return;
         }
         if self.project_root.as_deref() != Some(root) {
@@ -180,6 +185,7 @@ impl Foundation {
             | QualityScene::EslintProblems => Tab::Project,
             QualityScene::EslintHover | QualityScene::Notice | QualityScene::WorkerLive => return,
             QualityScene::PrettierNotice => return,
+            QualityScene::SaveActions(_) => return,
         };
         if kind == QualityScene::Filtered {
             model.filters.toggle(Filter::Warnings);
@@ -206,6 +212,7 @@ impl Foundation {
                         .any(|code| code == "no-unused-vars");
             }
             QualityScene::PrettierNotice => return self.code_quality.notice.is_some(),
+            QualityScene::SaveActions(kind) => return self.save_actions_scene_ready(kind),
             _ => {}
         }
         let model = &self.problems_window.model;
@@ -236,6 +243,7 @@ impl Foundation {
                     false
                 }
                 QualityScene::PrettierNotice => false,
+                QualityScene::SaveActions(_) => false,
             }
     }
 
@@ -286,5 +294,99 @@ fn entry(
         source: Some("typescript".into()),
         code: Some(code.into()),
         message: message.into(),
+    }
+}
+
+const SAVE_ACTIONS_FILE: &str = "src/checkout.ts";
+
+pub fn prepare_save_actions_fixture(root: &Path) -> io::Result<()> {
+    fs::create_dir(root.join("src"))?;
+    fs::write(
+        root.join(SAVE_ACTIONS_FILE),
+        "export function subtotal(unitPrice: number, quantity: number) {\n  return unitPrice * quantity;\n}\n",
+    )
+}
+
+impl Foundation {
+    fn arrange_save_actions_scene(
+        &mut self,
+        kind: SaveActionsScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = root.join(SAVE_ACTIONS_FILE);
+        if self.project_root.as_deref() != Some(root) {
+            self.folder_trust = None;
+            self.open_project(root.to_owned(), cx);
+            window.set_window_title(&crate::project_switch::window_title(root));
+            self.open_document(path, cx);
+            return;
+        }
+        let Some(id) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+            .filter(|_| self.documents_ready() && self.active_syntax_ready())
+            .map(|doc| doc.id)
+        else {
+            return;
+        };
+        use std::time::Duration;
+        let report = |step, outcome, ms| StepReport {
+            step,
+            outcome,
+            duration: Duration::from_millis(ms),
+        };
+        let reports = match kind {
+            SaveActionsScene::Running => {
+                self.inject_running_save_actions_scene(id, cx);
+                return;
+            }
+            SaveActionsScene::Failed | SaveActionsScene::Report => vec![
+                report(Step::OptimizeImports, Outcome::Applied, 38),
+                report(
+                    Step::EslintFix,
+                    Outcome::Failed("Invalid ESLint configuration".into()),
+                    64,
+                ),
+                report(Step::Reformat, Outcome::Applied, 26),
+                report(Step::Cleanup, Outcome::Unchanged, 1),
+            ],
+            SaveActionsScene::Stopped => vec![
+                report(Step::OptimizeImports, Outcome::Applied, 34),
+                report(
+                    Step::Reformat,
+                    Outcome::Stopped(StopReason::FileChanged),
+                    91,
+                ),
+            ],
+        };
+        self.save_actions.insert(id, State::Done { reports });
+        if kind == SaveActionsScene::Report {
+            self.open_save_actions_report(cx);
+        }
+        cx.notify();
+    }
+
+    fn save_actions_scene_ready(&self, kind: SaveActionsScene) -> bool {
+        let state = self
+            .documents
+            .active
+            .and_then(|id| self.save_actions.get(&id));
+        match (kind, state) {
+            (SaveActionsScene::Running, Some(State::Running { .. })) => true,
+            (SaveActionsScene::Failed, Some(State::Done { reports })) => reports
+                .iter()
+                .any(|report| matches!(report.outcome, Outcome::Failed(_))),
+            (SaveActionsScene::Stopped, Some(State::Done { reports })) => reports
+                .iter()
+                .any(|report| report.outcome == Outcome::Stopped(StopReason::FileChanged)),
+            (SaveActionsScene::Report, Some(State::Done { .. })) => self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.title == crate::save_actions_status::REPORT_TITLE),
+            _ => false,
+        }
     }
 }

@@ -1693,6 +1693,7 @@ impl Foundation {
         self.problems_window_action_context(&mut context);
         self.eslint_action_context(&mut context);
         self.reformat_action_context(&mut context);
+        self.save_actions_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1918,6 +1919,7 @@ impl Render for Foundation {
             .map(|el| crate::optimize_imports::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
+            .map(|el| crate::save_actions_status::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2748,7 +2750,7 @@ impl Render for Foundation {
                                     .text_ellipsis()
                                     .child(message)
                             }))
-                            .children(self.quality_status(a))
+                            .children(self.quality_status(a, cx))
                             .children(self.test_subject_status().map(|text| {
                                 div()
                                     .debug_selector(|| "test-subject-status".into())
