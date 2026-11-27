@@ -6,11 +6,11 @@ use std::{
 use tempest_dap::{
     DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
     SessionId, SessionState,
-    protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable},
+    protocol::{Breakpoint, EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread, Variable},
 };
 
 use super::{
-    breakpoints::BreakpointRows,
+    breakpoints::{BreakpointRequests, BreakpointRows},
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -134,7 +134,7 @@ pub struct LaunchRequest {
     pub target: LaunchKind,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    pub breakpoints: Vec<(PathBuf, Vec<u32>)>,
+    pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +142,7 @@ pub enum DebugCommand {
     Launch(LaunchRequest),
     SetBreakpoints {
         path: PathBuf,
-        lines: Vec<u32>,
+        breakpoints: Vec<SourceBreakpoint>,
         revision: u64,
     },
     Resume {
@@ -272,7 +272,7 @@ pub struct DebugController {
     launch_id: u64,
     restart_pending: bool,
     dirty_paths: BTreeSet<PathBuf>,
-    sources: BTreeMap<PathBuf, Vec<u32>>,
+    sources: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
     source_rows: BTreeMap<PathBuf, BreakpointRows>,
     source_revisions: BTreeMap<PathBuf, u64>,
     confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
@@ -342,7 +342,7 @@ impl DebugController {
                 .into_iter()
                 .flatten()
                 .enumerate()
-                .map(|(index, line)| (*line, index))
+                .map(|(index, breakpoint)| (breakpoint.line, index))
                 .collect();
             self.confirmed_lines
                 .entry(source.clone())
@@ -626,46 +626,69 @@ impl DebugController {
     }
 
     pub fn breakpoints_changed(&mut self, path: PathBuf, lines: Vec<u32>) -> Vec<DebugCommand> {
-        self.update_source(path, lines, None);
+        self.update_source(
+            path,
+            lines.into_iter().map(SourceBreakpoint::line).collect(),
+            None,
+        );
         Vec::new()
     }
 
-    fn update_source(&mut self, path: PathBuf, lines: Vec<u32>, rows: Option<BreakpointRows>) {
+    fn update_source(
+        &mut self,
+        path: PathBuf,
+        breakpoints: Vec<SourceBreakpoint>,
+        rows: Option<BreakpointRows>,
+    ) {
+        let previous = self
+            .sources
+            .get(&path)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let tracked = self.source_rows.get(&path).zip(rows.as_ref());
-        if self.live()
-            && (self
-                .sources
-                .get(&path)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                != lines
-                || tracked.is_some_and(|(old, new)| old != new))
+        if self.live() && (previous != breakpoints || tracked.is_some_and(|(old, new)| old != new))
         {
             self.dirty_paths.insert(path.clone());
             *self.source_revisions.entry(path.clone()).or_default() += 1;
             if let Some(confirmed) = self.confirmed_lines.get_mut(&path) {
                 if let Some((old, new)) = tracked {
                     // Keep each adapter's reply index attached to the breakpoint that requested it.
-                    let old_lines: BTreeMap<_, _> =
-                        old.iter().map(|&(line, id)| (id, line)).collect();
+                    let by_id: BTreeMap<_, _> = old
+                        .iter()
+                        .zip(previous)
+                        .map(|(&(_, id), breakpoint)| (id, breakpoint))
+                        .collect();
                     for request in confirmed.values_mut() {
                         *request = new
                             .iter()
-                            .filter_map(|(line, id)| {
-                                Some((*line, *request.get(old_lines.get(id)?)?))
+                            .zip(&breakpoints)
+                            .filter_map(|(&(line, id), breakpoint)| {
+                                let old = by_id.get(&id)?;
+                                if old.condition != breakpoint.condition
+                                    || old.hit_condition != breakpoint.hit_condition
+                                    || old.log_message != breakpoint.log_message
+                                {
+                                    return None;
+                                }
+                                Some((line, *request.get(&old.line)?))
                             })
                             .collect();
                     }
                 } else {
                     for request in confirmed.values_mut() {
-                        request.retain(|line, _| lines.contains(line));
+                        request.retain(|line, _| {
+                            previous
+                                .iter()
+                                .find(|bp| bp.line == *line)
+                                .is_some_and(|bp| breakpoints.contains(bp))
+                        });
                     }
                 }
             }
-            if lines.is_empty() {
+            if breakpoints.is_empty() {
                 self.sources.remove(&path);
             } else {
-                self.sources.insert(path.clone(), lines);
+                self.sources.insert(path.clone(), breakpoints);
             }
         }
         if let Some(rows) = rows {
@@ -675,7 +698,7 @@ impl DebugController {
         }
     }
 
-    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRows)>) {
+    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRequests)>) {
         // The editor supplies the sources in path order, including parked files.
         let removed: Vec<_> = self
             .sources
@@ -688,11 +711,12 @@ impl DebugController {
             .cloned()
             .collect();
         for path in removed {
-            self.breakpoints_changed(path, Vec::new());
+            self.update_source(path, Vec::new(), None);
         }
         for (path, rows) in sources {
-            let lines = rows.iter().map(|(line, _)| *line).collect();
-            self.update_source(path, lines, Some(rows));
+            let ids = rows.iter().map(|(bp, id)| (bp.line, *id)).collect();
+            let breakpoints = rows.into_iter().map(|(bp, _)| bp).collect();
+            self.update_source(path, breakpoints, Some(ids));
         }
     }
 
@@ -703,11 +727,11 @@ impl DebugController {
         std::mem::take(&mut self.dirty_paths)
             .into_iter()
             .map(|path| {
-                let lines = self.sources.get(&path).cloned().unwrap_or_default();
+                let breakpoints = self.sources.get(&path).cloned().unwrap_or_default();
                 let revision = self.source_revision(&path);
                 DebugCommand::SetBreakpoints {
                     path,
-                    lines,
+                    breakpoints,
                     revision,
                 }
             })
@@ -1089,7 +1113,7 @@ impl DebugController {
         if !self.live() {
             return None;
         }
-        let line = *self.sources.get(path)?.get(index)?;
+        let line = self.sources.get(path)?.get(index)?.line;
         let confirmed = self.confirmed_lines.get(path)?;
         self.state
             .sessions
@@ -1119,8 +1143,11 @@ mod tests {
             args: vec!["arg".into()],
             cwd: "/project".into(),
             breakpoints: vec![
-                ("/project/app.js".into(), vec![2, 4]),
-                ("/project/lib.js".into(), vec![6]),
+                (
+                    "/project/app.js".into(),
+                    vec![SourceBreakpoint::line(2), SourceBreakpoint::line(4)],
+                ),
+                ("/project/lib.js".into(), vec![SourceBreakpoint::line(6)]),
             ],
         }
     }
@@ -1351,7 +1378,7 @@ mod tests {
         assert_eq!(controller.phase, Phase::Ending);
         controller.breakpoints_changed("/project/lib.js".into(), vec![9]);
         let mut expected = request();
-        expected.breakpoints = vec![("/project/lib.js".into(), vec![9])];
+        expected.breakpoints = vec![("/project/lib.js".into(), vec![SourceBreakpoint::line(9)])];
         assert_eq!(
             controller.event(&end()),
             vec![DebugCommand::Launch(expected)]
@@ -1458,12 +1485,12 @@ mod tests {
             vec![
                 DebugCommand::SetBreakpoints {
                     path,
-                    lines: vec![],
+                    breakpoints: vec![],
                     revision: 2,
                 },
                 DebugCommand::SetBreakpoints {
                     path: "/project/lib.js".into(),
-                    lines: vec![8],
+                    breakpoints: vec![SourceBreakpoint::line(8)],
                     revision: 1,
                 },
             ]
@@ -2020,5 +2047,105 @@ mod tests {
             panic!("the current watch reply applies");
         };
         assert_eq!(row.value, "new");
+    }
+    #[test]
+    fn launch_carries_breakpoint_options() {
+        let mut request = request();
+        let source = request.breakpoints[0].0.clone();
+        let breakpoint = &mut request.breakpoints[0].1[0];
+        breakpoint.condition = Some("ready".into());
+        breakpoint.hit_condition = Some("3".into());
+        breakpoint.log_message = Some("Value: {value}".into());
+        let mut controller = DebugController::default();
+        assert_eq!(
+            controller.launch(request.clone()),
+            [DebugCommand::Launch(request.clone())]
+        );
+
+        // The live snapshot is also the source of truth for a restart.
+        controller.update_source(source, request.breakpoints[0].1.clone(), None);
+        assert!(controller.flush().is_empty());
+        controller.reply(DebugReply::Started);
+        assert!(
+            controller.flush().is_empty(),
+            "the launch options were already sent"
+        );
+        controller.act(DebugAction::Restart);
+        assert_eq!(
+            controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected
+            }),
+            [DebugCommand::Launch(request)]
+        );
+    }
+
+    #[test]
+    fn an_options_only_edit_while_live_resends_that_source_once() {
+        use crate::state::breakpoints::{Lines, Options};
+        let mut controller = running();
+        let path = PathBuf::from("/project/app.js");
+        let other = PathBuf::from("/project/lib.js");
+        let mut lines = Lines::default();
+        lines.toggle(1);
+        lines.toggle(3);
+        let mut other_lines = Lines::default();
+        other_lines.toggle(5);
+        let sync = |controller: &mut DebugController, lines: &Lines| {
+            controller.sync_breakpoint_sources(vec![
+                (path.clone(), lines.enabled_requests().collect()),
+                (other.clone(), other_lines.enabled_requests().collect()),
+            ]);
+        };
+        sync(&mut controller, &lines);
+        assert!(controller.flush().is_empty());
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: path.clone(),
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(true));
+        lines.set_options(
+            1,
+            Options {
+                condition: Some("ready".into()),
+                ..Options::default()
+            },
+        );
+        sync(&mut controller, &lines);
+        lines.set_options(
+            1,
+            Options {
+                hit_condition: Some("2".into()),
+                ..Options::default()
+            },
+        );
+        sync(&mut controller, &lines);
+        let mut hit = SourceBreakpoint::line(2);
+        hit.hit_condition = Some("2".into());
+        assert_eq!(
+            controller.flush(),
+            [DebugCommand::SetBreakpoints {
+                path: path.clone(),
+                breakpoints: vec![hit, SourceBreakpoint::line(4)],
+                revision: 2,
+            }]
+        );
+        sync(&mut controller, &lines);
+        assert!(controller.flush().is_empty());
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: path.clone(),
+            revision: 1,
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), None);
+        assert_eq!(controller.verified(&path, 1), Some(true));
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: path.clone(),
+            revision: 2,
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(true));
     }
 }

@@ -620,12 +620,14 @@ fn verification_follows_each_breakpoint_when_adjacent_rows_move(cx: &mut TestApp
     );
     owner.update(&mut visual, |view, cx| {
         let Some(DebugCommand::SetBreakpoints {
-            revision, lines, ..
+            revision,
+            breakpoints,
+            ..
         }) = view.debug_commands().last()
         else {
             panic!("expected a live breakpoint update");
         };
-        assert_eq!(lines, &[3, 4]);
+        assert!(breakpoints.iter().map(|bp| bp.line).eq([3, 4]));
         view.debug_inject(
             SessionEvent::BreakpointsRevision {
                 session: SessionId::ROOT,
@@ -815,4 +817,47 @@ fn a_breakpoint_disc_and_git_bar_on_the_same_row_have_distinct_targets(cx: &mut 
         );
     });
     assert_eq!(rows(&owner, &visual).len(), 1);
+}
+
+#[gpui::test]
+fn options_survive_close_and_reopen(cx: &mut TestAppContext) {
+    use crate::state::breakpoints::Options;
+    use tempest_dap::protocol::SourceBreakpoint;
+
+    let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("a.ts");
+    let options = Options {
+        condition: Some("ready".into()),
+        hit_condition: Some("2".into()),
+        log_message: Some("hit {value}".into()),
+    };
+    let expected = SourceBreakpoint {
+        line: 2,
+        condition: options.condition.clone(),
+        hit_condition: options.hit_condition.clone(),
+        log_message: options.log_message.clone(),
+    };
+    owner.update(&mut visual, |view, cx| {
+        view.open_project(root, cx);
+        view.toggle_breakpoint_at(1, cx);
+        let id = view.documents.active.unwrap();
+        let lines = &mut view.documents.get_mut(id).unwrap().breakpoints;
+        lines.set_options(1, options.clone());
+        view.close_document(id, cx);
+    });
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.breakpoint_requests(),
+            [(path.clone(), vec![expected.clone()])]
+        );
+    });
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let row = view.documents.active().unwrap().breakpoints.at(1).unwrap();
+        assert_eq!(row.options, options);
+        assert!(row.enabled);
+        assert_eq!(view.breakpoint_requests(), [(path, vec![expected])]);
+    });
 }

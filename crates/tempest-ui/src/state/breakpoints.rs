@@ -13,6 +13,7 @@ pub(crate) struct BreakpointId(u64);
 static NEXT_BREAKPOINT_ID: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) type BreakpointRows = Vec<(u32, BreakpointId)>;
+pub(crate) type BreakpointRequests = Vec<(SourceBreakpoint, BreakpointId)>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Options {

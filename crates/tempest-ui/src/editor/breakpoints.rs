@@ -2,7 +2,7 @@ use super::{changes, shape};
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, BreakpointRows, Lines},
+        breakpoints::{BreakpointLook, BreakpointRequests, Lines},
         documents::Document,
         editor::GutterLanes,
     },
@@ -11,7 +11,8 @@ use crate::{
 use gpui::{
     App, BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tempest_dap::protocol::SourceBreakpoint;
 
 pub(super) fn numbers_bounds(
     x: Pixels,
@@ -278,35 +279,44 @@ impl Foundation {
 
     /// Enabled, one-based rows for the current project's open and closed sources.
     pub fn breakpoint_sources(&self) -> Vec<(PathBuf, Vec<u32>)> {
-        self.breakpoint_source_rows()
-            .into_iter()
-            .map(|(path, rows)| (path, rows.into_iter().map(|(line, _)| line).collect()))
-            .collect()
+        self.collect_breakpoint_sources(Lines::enabled_lines)
     }
 
-    pub(crate) fn breakpoint_source_rows(&self) -> Vec<(PathBuf, BreakpointRows)> {
-        let Some(root) = self
+    pub(crate) fn breakpoint_requests(&self) -> Vec<(PathBuf, Vec<SourceBreakpoint>)> {
+        self.collect_breakpoint_sources(|lines| lines.requests().collect())
+    }
+
+    pub(crate) fn breakpoint_source_rows(&self) -> Vec<(PathBuf, BreakpointRequests)> {
+        self.collect_breakpoint_sources(|lines| lines.enabled_requests().collect())
+    }
+
+    fn collect_breakpoint_sources<T>(
+        &self,
+        rows: impl Fn(&Lines) -> Vec<T>,
+    ) -> Vec<(PathBuf, Vec<T>)> {
+        let mut sources: Vec<_> = self
+            .project_breakpoint_lines()
+            .filter_map(|(path, lines)| {
+                let rows = rows(lines);
+                (!rows.is_empty()).then(|| (path.to_owned(), rows))
+            })
+            .collect();
+        sources.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        sources
+    }
+
+    pub(crate) fn project_breakpoint_lines(&self) -> impl Iterator<Item = (&Path, &Lines)> {
+        let root = self
             .canonical_file_operation_root
-            .as_ref()
-            .or(self.project_root.as_ref())
-        else {
-            return Vec::new();
-        };
+            .as_deref()
+            .or(self.project_root.as_deref());
         let open = self
             .documents
             .tabs
             .iter()
             .filter(|doc| doc.supports_breakpoints())
             .filter_map(|doc| Some((doc.key()?.path(), &doc.breakpoints)));
-        let mut sources: Vec<_> = open
-            .chain(self.documents.breakpoints.parked())
-            .filter(|(path, _)| path.starts_with(root))
-            .filter_map(|(path, lines)| {
-                let rows: Vec<_> = lines.enabled().collect();
-                (!rows.is_empty()).then(|| (path.to_owned(), rows))
-            })
-            .collect();
-        sources.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        sources
+        open.chain(self.documents.breakpoints.parked())
+            .filter(move |(path, _)| root.is_some_and(|root| path.starts_with(root)))
     }
 }

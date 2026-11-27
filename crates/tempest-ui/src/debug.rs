@@ -19,7 +19,7 @@ use futures::{
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
     EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent,
-    SessionShutdown, locate, protocol::SourceBreakpoint,
+    SessionShutdown, locate,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -277,7 +277,7 @@ impl Foundation {
                             target,
                             args,
                             cwd,
-                            breakpoints: this.breakpoint_sources(),
+                            breakpoints: this.breakpoint_requests(),
                         };
                         this.start_debug(request, window, cx);
                     }
@@ -752,21 +752,13 @@ fn launch_session(
             cwd: &request.cwd,
             stop_on_entry: false,
             path_env: &path_env,
-            breakpoints: request
-                .breakpoints
-                .into_iter()
-                .map(|(path, lines)| (path, source_breakpoints(lines)))
-                .collect(),
+            breakpoints: request.breakpoints.into_iter().collect(),
             exception_filters: Vec::new(),
         },
         &trust,
         cancelled,
     )
     .map_err(|error| error.to_string())
-}
-
-fn source_breakpoints(lines: Vec<u32>) -> Vec<SourceBreakpoint> {
-    lines.into_iter().map(SourceBreakpoint::line).collect()
 }
 
 fn run_session(
@@ -806,12 +798,10 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
     let (ticket, thread, action, pending) = match command {
         SetBreakpoints {
             path,
-            lines,
+            breakpoints,
             revision,
         } => {
-            if let Err(error) =
-                session.set_breakpoints_revisioned(&path, source_breakpoints(lines), revision)
-            {
+            if let Err(error) = session.set_breakpoints_revisioned(&path, breakpoints, revision) {
                 updates.reply(DebugReply::BreakpointsFailed {
                     path,
                     revision,

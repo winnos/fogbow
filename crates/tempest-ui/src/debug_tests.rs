@@ -84,7 +84,10 @@ fn the_launch_carries_enabled_breakpoints_only(cx: &mut TestAppContext) {
         };
         assert_eq!(
             request.breakpoints,
-            [(fixture.project.join("app.js"), vec![2])]
+            [(
+                fixture.project.join("app.js"),
+                vec![tempest_dap::protocol::SourceBreakpoint::line(2)]
+            )]
         );
     });
 }
@@ -1403,17 +1406,17 @@ fn toggling_a_breakpoint_while_live_resends_that_file_once(cx: &mut TestAppConte
     band(&mut visual);
     band(&mut visual);
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands(), [DebugCommand::Launch(_), DebugCommand::SetBreakpoints { path: sent, lines, .. }] if *sent == path && lines == &[3]));
+        assert!(matches!(view.debug_commands(), [DebugCommand::Launch(_), DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }] if *sent == path && breakpoints.iter().map(|bp| bp.line).eq([3])));
     });
     visual.simulate_keystrokes("escape cmd-up enter");
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines, .. }) if *sent == path && lines == &[4]));
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }) if *sent == path && breakpoints.iter().map(|bp| bp.line).eq([4])));
     });
     view.update(&mut visual, |view, cx| view.toggle_breakpoint_at(3, cx));
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines, .. }) if *sent == path && lines.is_empty()));
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }) if *sent == path && breakpoints.is_empty()));
         assert_eq!(view.debug_commands().len(), 4);
     });
 }
@@ -1711,8 +1714,10 @@ fn undo_and_redo_while_live_resend_the_breakpoint_at_its_current_line(cx: &mut T
         band(visual);
         view.read_with(visual, |view, _| match view.debug_commands().last() {
             Some(DebugCommand::SetBreakpoints {
-                path: sent, lines, ..
-            }) if *sent == path => lines.clone(),
+                path: sent,
+                breakpoints,
+                ..
+            }) if *sent == path => breakpoints.iter().map(|bp| bp.line).collect::<Vec<_>>(),
             other => panic!("expected breakpoints for app.js, got {other:?}"),
         })
     };
