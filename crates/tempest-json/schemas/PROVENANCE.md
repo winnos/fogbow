@@ -27,3 +27,10 @@ The last two hashes cover the respective upstream byte sequences in the combined
 | --- | --- | --- | --- | --- |
 | `Apache-2.0.md#license` | `LICENSE` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` | Apache-2.0 |
 | `Apache-2.0.md#schemastore-notice` | `NOTICE` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `8ef971b09c8988fab0872f534432611ba90611ed93da61cb9cf2722c69a570ef` | Apache-2.0 |
+
+The Babel schema is an unmodified copy of the [pinned upstream file](https://raw.githubusercontent.com/SchemaStore/schemastore/d4e0bf0bc80630e48840338fa808edab91ae7537/src/schemas/json/babelrc.json).
+
+The three VS Code schemas are original Tempest schemas. Their fields follow
+the published format references for [debug configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration),
+[tasks](https://code.visualstudio.com/docs/reference/tasks-appendix) and
+[extension recommendations](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_workspace-recommended-extensions).
