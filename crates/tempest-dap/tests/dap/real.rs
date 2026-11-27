@@ -721,3 +721,113 @@ fn real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process() {
     session.disconnect().unwrap();
     trace.ended(EndReason::Disconnected);
 }
+
+#[test]
+fn a_hit_condition_stops_on_the_requested_hit() {
+    let Some((js_debug, path)) = prerequisites("a_hit_condition_stops_on_the_requested_hit") else {
+        return;
+    };
+    let project = Project::new();
+    let program = project.root.join("app.js");
+    let breakpoint = SourceBreakpoint {
+        hit_condition: Some("2".into()),
+        ..SourceBreakpoint::line(7)
+    };
+    let (session, mut trace) = project.launch(
+        &js_debug,
+        &path,
+        &program,
+        vec![(program.clone(), vec![breakpoint])],
+    );
+    let child = trace.child();
+    let (thread, _) = trace.stopped(child, Some("breakpoint"));
+    let frame = top_frame(&session, child, thread, &mut trace);
+    let hit = session
+        .evaluate(child, Some(frame.id), "i")
+        .wait(REQUEST_TIMEOUT)
+        .unwrap();
+    assert_eq!((frame.line, hit.result.as_str()), (7, "1"));
+    let capabilities = &trace.state.session(child).unwrap().capabilities;
+    assert!(
+        capabilities.conditional && capabilities.hit_conditional && capabilities.log_points,
+        "{capabilities:?}"
+    );
+}
+
+#[test]
+fn the_uncaught_exception_filter_stops_on_the_throw() {
+    let Some((js_debug, path)) = prerequisites("the_uncaught_exception_filter_stops_on_the_throw")
+    else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let program = root.join("throw.js");
+    std::fs::write(
+        &program,
+        "try { throw new Error('caught'); } catch {}\nthrow new Error('uncaught');\n",
+    )
+    .unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    let (session, events) = Session::launch(
+        &js_debug,
+        LaunchConfig {
+            project_root: &root,
+            target: LaunchTarget::Program(&program),
+            args: &[],
+            cwd: &root,
+            stop_on_entry: false,
+            path_env: &path,
+            breakpoints: Vec::new(),
+            exception_filters: vec!["uncaught".into()],
+        },
+        &trust,
+    )
+    .unwrap();
+
+    let mut trace = EventTrace::new(events);
+    let child = trace.child();
+    let stop = trace.wait_for(EVENT_TIMEOUT, "exception or session end", |event, _| {
+        matches!(event, SessionEvent::Stopped { session, .. } if *session == child)
+            || matches!(event, SessionEvent::Ended { .. })
+    });
+    let SessionEvent::Stopped {
+        thread_id: Some(thread),
+        reason,
+        ..
+    } = stop
+    else {
+        panic!("expected an uncaught exception stop, got {stop:?}");
+    };
+    assert_eq!(reason, "exception");
+    let frame = top_frame(&session, child, thread, &mut trace);
+    assert_eq!(frame.line, 2);
+    assert_eq!(
+        frame
+            .source
+            .and_then(|source| source.path)
+            .map(PathBuf::from),
+        Some(program)
+    );
+
+    let filters = &trace
+        .state
+        .session(child)
+        .unwrap()
+        .capabilities
+        .exception_filters;
+    assert!(
+        filters
+            .iter()
+            .any(|filter| filter.filter == "all" && filter.label == "Caught Exceptions"),
+        "{filters:?}"
+    );
+    assert!(
+        filters
+            .iter()
+            .any(|filter| filter.filter == "uncaught" && filter.label == "Uncaught Exceptions"),
+        "{filters:?}"
+    );
+}
