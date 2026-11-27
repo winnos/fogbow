@@ -1180,19 +1180,26 @@ impl Foundation {
             return false;
         }
         let root = self.canonical_file_operation_root.clone().unwrap();
-        self.run_config_packages = vec![Package {
-            dir: root.clone(),
-            name: Some("ts-sample".into()),
-            scripts: vec![Script {
-                name: "dev".into(),
-                command: "vite".into(),
-            }],
-        }];
+        let package = self
+            .run_config_packages
+            .iter()
+            .find(|package| package.scripts.iter().any(|script| script.name == "dev"))
+            .cloned()
+            .unwrap_or_else(|| Package {
+                dir: root.clone(),
+                name: Some("ts-sample".into()),
+                scripts: vec![Script {
+                    name: "dev".into(),
+                    command: "vite".into(),
+                }],
+            });
+        let package_dir = package.dir.clone();
+        self.run_config_packages = vec![package];
         self.run_configs.saved = vec![
             RunConfiguration {
                 name: "dev".into(),
                 target: Target::Script {
-                    package_dir: root.clone(),
+                    package_dir,
                     script: "dev".into(),
                 },
             },
@@ -1204,7 +1211,7 @@ impl Foundation {
                     } else {
                         "npm run typecheck".into()
                     },
-                    cwd: root,
+                    cwd: root.clone(),
                 },
             },
         ];
@@ -1213,7 +1220,7 @@ impl Foundation {
         let managers = self
             .run_config_packages
             .iter()
-            .map(|package| (package.dir.clone(), detect(&package.dir, &package.dir)))
+            .map(|package| (package.dir.clone(), detect(&package.dir, &root)))
             .collect();
         self.show_run_dialog(false, managers, window, cx);
         let form = self.run_dialog.as_mut().unwrap();

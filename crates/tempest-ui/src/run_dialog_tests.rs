@@ -658,3 +658,31 @@ fn the_script_field_and_choices_name_the_manager_before_selection(cx: &mut TestA
         );
     });
 }
+
+#[gpui::test]
+fn run_dialog_scene_detects_the_workspace_manager_for_a_member(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    let member = app.root.join("packages/site");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(app.root.join("pnpm-lock.yaml"), "").unwrap();
+    fs::write(
+        member.join("package.json"),
+        r#"{"name":"site","scripts":{"dev":"vite"}}"#,
+    )
+    .unwrap();
+    let root = app.root.clone();
+    app.update(|view, _, cx| view.open_project(root, cx));
+    app.update(|view, window, cx| {
+        assert!(!view.arrange_run_dialog_scene(Step::RunDialogScript, window, cx));
+    });
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels[0].rows[0].title(), "site · pnpm");
+    });
+}
