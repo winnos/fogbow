@@ -101,7 +101,17 @@ pub async fn request(
         .await?;
     match result {
         Value::Null => Ok(Vec::new()),
-        Value::Array(actions) => actions.into_iter().map(parse).collect(),
+        Value::Array(actions) => Ok(actions
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, raw)| match parse(raw) {
+                Ok(action) => Some(action),
+                Err(_) => {
+                    eprintln!("tempest-lsp: skipped malformed code action at index {index}");
+                    None
+                }
+            })
+            .collect()),
         _ => Err(Error::Protocol(
             "expected a code action array or null".into(),
         )),
@@ -381,6 +391,47 @@ mod tests {
                         .await
                         .unwrap()
                         .is_empty()
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn malformed_code_action_does_not_hide_its_valid_neighbors() {
+        let point = Position {
+            line: 0,
+            character: 0,
+        };
+        let range = Range {
+            start: point,
+            end: point,
+        };
+        exchange(
+            vec![
+                Expect(
+                    json!({"jsonrpc":"2.0","id":1,"method":"textDocument/codeAction","params":{
+                        "textDocument":{"uri":URI},"range":range,"context":{"diagnostics":[],"triggerKind":1}
+                    }}),
+                ),
+                Send(reply(
+                    1,
+                    json!([
+                        {"title":"First","kind":"quickfix"},
+                        {"title":"Invalid","edit":{"documentChanges":false}},
+                        {"title":"Last","kind":"refactor.extract.constant"}
+                    ]),
+                )),
+            ],
+            async move |connection| {
+                let actions = request(connection, URI, range, &[], &[], Trigger::Invoked)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    actions
+                        .iter()
+                        .map(|row| row.title.as_str())
+                        .collect::<Vec<_>>(),
+                    ["First", "Last"]
                 );
             },
         );
