@@ -48,9 +48,11 @@ def capture(destination, scene, appearance, identity, inherited):
     # Keep the fixture path adversarial and the separately cleaned runtime ASCII.
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir=base) as directory, \
             tempfile.TemporaryDirectory(prefix='tempest-runtime-', dir=base) as runtime_directory:
-        work = Path(directory)
-        fixture = work / 'ts-sample'
-        shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        args = [identity['binary']]
+        if scene not in ('welcome', 'welcome-search', 'welcome-empty'):
+            fixture = Path(directory) / 'ts-sample'
+            shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+            args.append(str(fixture))
         settings = {'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
         if scene.startswith('completion-') or scene == 'snippet-session':
             protocol_path = destination / f'{scene}-{appearance}.lsp.jsonl'
@@ -60,7 +62,7 @@ def capture(destination, scene, appearance, identity, inherited):
         provenance = {**identity, 'inherited_names': inherited, 'settings': settings}
         log_path.with_suffix('.environment.json').write_text(json.dumps(provenance, indent=2) + '\n')
         with log_path.with_suffix('.stdout').open('xb') as out, log_path.with_suffix('.stderr').open('xb') as err:
-            process = subprocess.Popen([identity['binary'], str(fixture)],
+            process = subprocess.Popen(args,
                                        env={**os.environ, **settings}, stdout=out, stderr=err)
             try:
                 deadline = time.monotonic() + 35

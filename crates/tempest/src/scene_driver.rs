@@ -874,6 +874,9 @@ fn advance_chrome_scene(
     window: &mut Window,
     cx: &mut gpui::Context<Foundation>,
 ) -> bool {
+    if kind.is_welcome() {
+        return view.arrange_chrome_scene(kind, window, cx);
+    }
     if view.trust_dialog_visible() {
         view.answer_folder_trust(true, cx);
     }
@@ -899,6 +902,9 @@ pub fn chrome_fixture(kind: ChromeScene) -> io::Result<Option<(tempfile::TempDir
         | ChromeScene::HeaderOverflowMenu
         | ChromeScene::HeaderProjectMenu
         | ChromeScene::HeaderRunning => header_fixture(kind)?,
+        ChromeScene::Welcome | ChromeScene::WelcomeSearch | ChromeScene::WelcomeEmpty => {
+            return Ok(None);
+        }
     };
     Ok(Some((temporary, root)))
 }
@@ -1604,5 +1610,38 @@ mod tests {
         let mut visual = wait_for_chrome_scene(kind, window, cx);
         assert!(visual.debug_bounds("toolbar-stop").is_some());
         assert!(visual.debug_bounds("dock-tab-run").is_none());
+    }
+
+    #[gpui::test]
+    fn welcome_scenes_skip_the_trust_gate_and_need_no_root(cx: &mut gpui::TestAppContext) {
+        for (name, list, search_result) in [
+            ("welcome", "welcome-projects", None),
+            ("welcome-search", "welcome-projects", Some("welcome-row-1")),
+            ("welcome-empty", "welcome-empty", None),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            assert!(chrome_fixture(kind).unwrap().is_none());
+            let support = tempfile::tempdir().unwrap();
+            if kind != ChromeScene::WelcomeEmpty {
+                tempest_ui::chrome_scenes::seed_chrome_recents(support.path()).unwrap();
+            }
+            let window = open_chrome_test_window(
+                cx,
+                None,
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            assert!(visual.debug_bounds(list).is_some(), "{name} missing {list}");
+            assert!(visual.debug_bounds("stripe").is_none());
+            assert!(visual.debug_bounds("stripe-right").is_none());
+            if let Some(result) = search_result {
+                assert!(visual.debug_bounds(result).is_some());
+                assert!(visual.debug_bounds("welcome-row-2").is_none());
+            }
+            assert_eq!(view.read_with(cx, |view, _| view.server_trust()), None);
+            assert!(!support.path().join("layout").exists());
+        }
     }
 }

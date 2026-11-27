@@ -183,6 +183,18 @@ pub enum ChromeScene {
     HeaderOverflowMenu,
     HeaderProjectMenu,
     HeaderRunning,
+    Welcome,
+    WelcomeSearch,
+    WelcomeEmpty,
+}
+
+impl ChromeScene {
+    pub fn is_welcome(self) -> bool {
+        matches!(
+            self,
+            Self::Welcome | Self::WelcomeSearch | Self::WelcomeEmpty
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -1556,6 +1568,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::Chrome(ChromeScene::HeaderRunning)],
     },
+    Scene {
+        name: "welcome",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::Welcome)],
+    },
+    Scene {
+        name: "welcome-search",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::WelcomeSearch)],
+    },
+    Scene {
+        name: "welcome-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::WelcomeEmpty)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1839,6 +1869,9 @@ mod tests {
             ("header-overflow-menu", ChromeScene::HeaderOverflowMenu),
             ("header-project-menu", ChromeScene::HeaderProjectMenu),
             ("header-running", ChromeScene::HeaderRunning),
+            ("welcome", ChromeScene::Welcome),
+            ("welcome-search", ChromeScene::WelcomeSearch),
+            ("welcome-empty", ChromeScene::WelcomeEmpty),
         ] {
             assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
         }

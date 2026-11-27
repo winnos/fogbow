@@ -704,6 +704,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         process.poll.return_value = None
         expected_widths = {
             'shell': 1440, 'header-narrow': 640, 'header-overflow-menu': 640,
+            'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
         }
         scene = None
 
@@ -711,8 +712,11 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             nonlocal scene
             self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
             scene = options['env']['TEMPEST_SCENE']
-            self.assertEqual(len(args), 2)
-            self.assertTrue(Path(args[1]).is_dir())
+            if scene.startswith('welcome'):
+                self.assertEqual(len(args), 1)
+            else:
+                self.assertEqual(len(args), 2)
+                self.assertTrue(Path(args[1]).is_dir())
             options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
             options['stderr'].flush()
             return process

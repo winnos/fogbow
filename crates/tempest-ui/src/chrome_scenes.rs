@@ -1,6 +1,6 @@
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Size, Window, point,
-    size,
+    Context, EntityInputHandler, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    Size, Window, point, size,
 };
 use std::{io, path::Path};
 
@@ -66,6 +66,9 @@ impl Foundation {
             | ChromeScene::HeaderOverflowMenu
             | ChromeScene::HeaderProjectMenu
             | ChromeScene::HeaderRunning => self.arrange_header_scene(kind, window, cx),
+            ChromeScene::Welcome | ChromeScene::WelcomeSearch | ChromeScene::WelcomeEmpty => {
+                self.arrange_welcome_scene(kind, window, cx)
+            }
         }
     }
 
@@ -193,5 +196,38 @@ impl Foundation {
                 .iter()
                 .any(|row| row.action == Some(action))
         })
+    }
+
+    fn arrange_welcome_scene(
+        &mut self,
+        kind: ChromeScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.welcome_visible() {
+            return false;
+        }
+        let welcome = self.welcome.as_ref().unwrap();
+        if kind == ChromeScene::WelcomeSearch && welcome.state.query.composition().is_none() {
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        }
+        self.hold_scene_caret(cx);
+        let welcome = self.welcome.as_ref().unwrap();
+        let rows = welcome.rows(cx);
+        match kind {
+            ChromeScene::Welcome => rows.len() == 14,
+            ChromeScene::WelcomeSearch => {
+                welcome.state.query.composition().is_some()
+                    && welcome.state.query.text() == "tiếng"
+                    && rows
+                        .iter()
+                        .map(|row| row.name.as_str())
+                        .eq(["tiếng Việt", "từ điển tiếng Việt"])
+            }
+            ChromeScene::WelcomeEmpty => {
+                crate::project_switch::recent_projects(cx).is_empty() && rows.is_empty()
+            }
+            _ => unreachable!("not a welcome scene"),
+        }
     }
 }

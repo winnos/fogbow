@@ -25,17 +25,6 @@ fn main() {
         println!("{}", tempest_ui::state::scenes::names().join("\n"));
         return;
     }
-    let project = std::env::args_os().nth(1).map(|path| {
-        let project = std::fs::canonicalize(path).unwrap_or_else(|error| {
-            eprintln!("Cannot open project folder: {error}");
-            std::process::exit(2);
-        });
-        if !project.is_dir() {
-            eprintln!("Project path must be a folder");
-            std::process::exit(2);
-        }
-        project
-    });
     let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
         tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -43,6 +32,21 @@ fn main() {
         })
     });
     let chrome = scene.and_then(scene_driver::chrome_kind);
+    let welcome_scene = chrome.is_some_and(tempest_ui::state::scenes::ChromeScene::is_welcome);
+    let project = std::env::args_os()
+        .nth(1)
+        .filter(|_| !welcome_scene)
+        .map(|path| {
+            let project = std::fs::canonicalize(path).unwrap_or_else(|error| {
+                eprintln!("Cannot open project folder: {error}");
+                std::process::exit(2);
+            });
+            if !project.is_dir() {
+                eprintln!("Project path must be a folder");
+                std::process::exit(2);
+            }
+            project
+        });
     let chrome_fixture = chrome.and_then(|kind| {
         scene_driver::chrome_fixture(kind).unwrap_or_else(|error| {
             eprintln!("tempest-scene-failed: chrome fixture: {error}");
@@ -72,7 +76,10 @@ fn main() {
             .join("Library/Application Support/Tempest")
         });
     use tempest_ui::state::scenes::ChromeScene;
-    if chrome == Some(ChromeScene::HeaderProjectMenu) {
+    if matches!(
+        chrome,
+        Some(ChromeScene::HeaderProjectMenu | ChromeScene::Welcome | ChromeScene::WelcomeSearch)
+    ) {
         tempest_ui::chrome_scenes::seed_chrome_recents(&trust_directory).unwrap_or_else(|error| {
             eprintln!("tempest-scene-failed: chrome recents: {error}");
             std::process::exit(1);
@@ -201,7 +208,7 @@ fn main() {
                 };
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
-                let scene = scene.filter(|_| has_project);
+                let scene = scene.filter(|_| has_project || welcome_scene);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
                     scene_driver::start(window, view.clone(), scene, trust_directory, cx);
                 }
