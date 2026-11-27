@@ -188,6 +188,22 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: "Refactor",
+        rows: &[
+            A(RefactorThis),
+            A(RenameSymbol),
+            S,
+            A(ExtractVariable),
+            A(ExtractConstant),
+            A(ExtractFunction),
+            A(ExtractTypeAlias),
+            A(ExtractInterface),
+            A(InlineSymbol),
+            A(ConvertExport),
+            A(ConvertParametersToObject),
+        ],
+    },
+    Menu {
         title: "Run",
         rows: &[
             A(RunSelected),
@@ -222,11 +238,11 @@ mod tests {
         }
     }
     #[test]
-    fn menu_model_has_the_eight_menus_in_order() {
+    fn menu_model_has_the_nine_menus_in_order() {
         assert_eq!(
             MENUS.iter().map(|m| m.title).collect::<Vec<_>>(),
             [
-                "Tempest", "File", "Edit", "View", "Navigate", "Run", "Window", "Help"
+                "Tempest", "File", "Edit", "View", "Navigate", "Refactor", "Run", "Window", "Help"
             ]
         );
         assert!(matches!(
@@ -330,6 +346,16 @@ mod tests {
                 NextProblem,
                 PreviousProblem,
                 SearchEverywhere,
+                RefactorThis,
+                RenameSymbol,
+                ExtractVariable,
+                ExtractConstant,
+                ExtractFunction,
+                ExtractTypeAlias,
+                ExtractInterface,
+                InlineSymbol,
+                ConvertExport,
+                ConvertParametersToObject,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -377,5 +403,45 @@ mod tests {
                 _ => (),
             });
         }
+    }
+
+    #[test]
+    fn refactor_menu_families_follow_fresh_cache_or_coarse_availability() {
+        use crate::state::refactor_menu::Family;
+
+        let menu = MENUS.iter().find(|menu| menu.title == "Refactor").unwrap();
+        let ids: Vec<_> = menu
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                A(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [RefactorThis, RenameSymbol]
+                .into_iter()
+                .chain(Family::ALL.map(Family::id))
+                .collect::<Vec<_>>()
+        );
+
+        let mut context = ActionContext {
+            has_active_tab: true,
+            editor_focused: true,
+            document_writable: true,
+            server_ready: true,
+            can_code_action: true,
+            can_rename_symbol: true,
+            ..Default::default()
+        };
+        assert!(ids.iter().all(|id| id.spec().enabled(&context, true)));
+        context.refactor_families = Some(Family::Function.bit() | Family::Export.bit());
+        assert_eq!(
+            ids.into_iter()
+                .filter(|id| id.spec().enabled(&context, true))
+                .collect::<Vec<_>>(),
+            [RefactorThis, RenameSymbol, ExtractFunction, ConvertExport],
+        );
     }
 }

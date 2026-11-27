@@ -230,3 +230,5 @@ mod intentions_tests;
 
 mod intention_bulb;
 mod rename;
+
+pub(crate) mod refactor_popup;

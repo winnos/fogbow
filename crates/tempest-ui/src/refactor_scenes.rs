@@ -24,6 +24,13 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let dialog = match scene {
+            RefactorScene::RefactorThis
+            | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorScopeChooser
+            | RefactorScene::RefactorUnavailable => {
+                self.arrange_intentions_scene(scene, window, cx);
+                return;
+            }
             RefactorScene::RenameInPlace
             | RefactorScene::RenameInPlaceTelex
             | RefactorScene::RenameDialog
@@ -65,6 +72,20 @@ impl Foundation {
 
     pub fn refactor_scene_ready(&self, scene: RefactorScene) -> bool {
         let choice = match scene {
+            RefactorScene::RefactorThis
+            | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorScopeChooser => {
+                return self
+                    .intentions
+                    .as_ref()
+                    .is_some_and(|popup| popup.refactor_scene_ready());
+            }
+            RefactorScene::RefactorUnavailable => {
+                return self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.title == "Inline");
+            }
             RefactorScene::RenameInPlace
             | RefactorScene::RenameInPlaceTelex
             | RefactorScene::RenameDialog
@@ -210,6 +231,68 @@ impl Foundation {
             command: None,
             raw: Arc::new(serde_json::Value::Null),
         };
+        use crate::{
+            refactor_popup::Mode,
+            state::{intentions::ActionList, refactor_menu::Family},
+        };
+        match scene {
+            RefactorScene::RefactorUnavailable => {
+                self.refactor_unavailable(Family::Inline, cx);
+                return true;
+            }
+            RefactorScene::RefactorThis
+            | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorScopeChooser => {
+                popup.mode = Mode::Refactor;
+                let function = "refactor.extract.function";
+                if scene == RefactorScene::RefactorScopeChooser {
+                    popup.list = ActionList::new(
+                        cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+                        true,
+                    );
+                    popup.list.replace(
+                        vec![
+                            action(function, "Extract to inner function", false),
+                            action(function, "Extract to enclosing function", false),
+                            action(function, "Extract to module scope", false),
+                        ],
+                        "",
+                    );
+                } else {
+                    popup.list.refactor_families = true;
+                    popup.list.rename = true;
+                    popup.list.replace(
+                        vec![
+                            action("refactor.extract.constant", "Extract to constant", false),
+                            action(function, "Extract to function", false),
+                            action("refactor.extract.type", "Extract to type alias", false),
+                            action(
+                                "refactor.rewrite.function.arrow",
+                                "Convert to arrow function",
+                                false,
+                            ),
+                        ],
+                        "",
+                    );
+                }
+                if scene == RefactorScene::RefactorThisTelex {
+                    let input = &mut popup.input;
+                    input.composition = Some(Composition::replace(
+                        &input.buffer,
+                        &input.selections,
+                        (InputIdentity::LineInput, input.revision),
+                        None,
+                        None,
+                        "tiếng",
+                        None,
+                    ));
+                }
+                self.intentions = Some(popup);
+                self.reset_caret(cx);
+                return true;
+            }
+            _ => {}
+        }
         let actions = match scene {
             RefactorScene::IntentionsTelex => {
                 let input = &mut popup.input;

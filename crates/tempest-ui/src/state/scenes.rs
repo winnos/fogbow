@@ -1656,6 +1656,42 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::RenameUnavailable),
         ],
     },
+    Scene {
+        name: "refactor-this",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThis),
+        ],
+    },
+    Scene {
+        name: "refactor-this-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThisTelex),
+        ],
+    },
+    Scene {
+        name: "refactor-scope-chooser",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorScopeChooser),
+        ],
+    },
+    Scene {
+        name: "refactor-unavailable",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorUnavailable),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

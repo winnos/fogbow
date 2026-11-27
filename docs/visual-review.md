@@ -1179,3 +1179,18 @@ Review these scenes in Squall Dark and Squall Light.
 | `rename-unavailable` | The explanation is legible and anchored beside the original caret. |
 
 With Gõ Nhanh in Telex mode, start separate compositions for Enter, Escape and Tab in the editor and in the dialog. Enter commits the marked text and keeps rename active. Escape clears the mark and keeps rename active. Tab preserves the mark and focus.
+
+
+### Refactor This
+
+Capture these scenes in both Squall themes.
+
+| Scene | Visual check |
+| --- | --- |
+| `refactor-this` | The caret anchors a titled list with numbered, grouped refactorings. |
+| `refactor-this-filter-telex` | The filter shows marked “tiếng” with the input caret. |
+| `refactor-scope-chooser` | The scope names are legible and the current scope is highlighted. |
+| `refactor-unavailable` | The Inline notice explains that the current function cannot be inlined. |
+
+Open the native Refactor menu between Navigate and Run. Check that the family
+rows reflect availability at the current selection.

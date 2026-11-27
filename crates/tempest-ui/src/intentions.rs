@@ -5,7 +5,8 @@ use crate::{
     diff_view::RowStyle,
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
-    refactor::Origin,
+    refactor::{ExtractRename, Origin},
+    refactor_popup::Mode,
     state::{
         actions::{ActionContext, ActionId},
         anchored::Side,
@@ -48,6 +49,7 @@ pub(crate) struct IntentionsPopup {
     document: DocumentId,
     anchor: usize,
     at_bulb: bool,
+    pub(crate) mode: Mode,
     target: Option<Target>,
     pub(crate) input: LineInput,
     pub(crate) list: ActionList,
@@ -74,6 +76,7 @@ pub(crate) enum PreviewState {
 }
 
 pub(crate) struct Prepared {
+    rename: Option<ExtractRename>,
     pub(crate) plan: EditPlan,
     pub(crate) model: Option<RefCell<Preview>>,
     offsets: Vec<usize>,
@@ -116,12 +119,20 @@ impl Prepared {
             None
         };
         Self {
+            rename: None,
             plan,
             model,
             offsets,
             diff_rows,
             affected_files,
         }
+    }
+
+    fn origin(&self, open_dock: bool) -> Origin {
+        let mut origin = Origin::new(&self.plan.label);
+        origin.preview = open_dock || self.needs_dock();
+        origin.continuation = self.rename.clone();
+        origin
     }
 
     fn needs_dock(&self) -> bool {
@@ -135,6 +146,7 @@ impl IntentionsPopup {
             document,
             anchor,
             at_bulb: false,
+            mode: Mode::Context,
             target: None,
             input: LineInput::default(),
             list: ActionList::new(max_rows, false),
@@ -148,6 +160,21 @@ impl IntentionsPopup {
             bounds: Rc::default(),
             preview_bounds: Rc::default(),
         }
+    }
+
+    fn filter_visible(&self) -> bool {
+        self.mode == Mode::Context || self.mode == Mode::Refactor && !self.list.is_scope()
+    }
+
+    pub(crate) fn numbered(&self) -> bool {
+        self.mode == Mode::Refactor
+            && !self.list.is_scope()
+            && self.list.loaded
+            && self.fetch.is_none()
+    }
+
+    pub(crate) fn refactor_scene_ready(&self) -> bool {
+        self.bounds.get().width > 0.
     }
 
     fn reveal_selection(&self) {
@@ -211,6 +238,25 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_caret_actions(Mode::Context, at_bulb, window, cx);
+    }
+
+    pub(crate) fn open_refactor_picker(
+        &mut self,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_caret_actions(mode, false, window, cx);
+    }
+
+    fn open_caret_actions(
+        &mut self,
+        mode: Mode,
+        at_bulb: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.flush_pending_command(cx);
         self.break_edit_run();
         self.sync_language_server(cx);
@@ -225,11 +271,23 @@ impl Foundation {
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
         );
         popup.at_bulb = at_bulb;
-        popup.list.rename = self.rename_target().is_some();
-        if let Some(actions) = self.cached_intentions(&target)
-            && actions.iter().any(Action::is_supported)
+        popup.mode = mode;
+        popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
+        popup.list.refactor_families = mode == Mode::Refactor;
+        if !matches!(mode, Mode::Family(_))
+            && let Some(actions) = self.cached_intentions(&target)
         {
-            popup.list.replace(actions.to_vec(), "");
+            let actions: Vec<_> = actions
+                .iter()
+                .filter(|action| match mode {
+                    Mode::Context => action.is_supported(),
+                    _ => crate::state::refactor_menu::is_refactoring(action),
+                })
+                .cloned()
+                .collect();
+            if !actions.is_empty() {
+                popup.list.replace(actions, "");
+            }
         }
         self.intentions = Some(popup);
         self.input.line_bounds = None;
@@ -255,9 +313,14 @@ impl Foundation {
     }
 
     fn request_intentions(&mut self, target: Target, cx: &mut Context<Self>) {
+        let mode = self.intentions.as_ref().unwrap().mode;
         let query = Query::CodeActions {
             range: target.selection.range(),
-            only: Vec::new(),
+            only: if mode == Mode::Context {
+                Vec::new()
+            } else {
+                vec!["refactor".into()]
+            },
             trigger: Trigger::Invoked,
         };
         let Some(incoming) = self.intentions_request(&target, query) else {
@@ -291,14 +354,52 @@ impl Foundation {
                 }
                 match response {
                     Ok(Ok(Answer::CodeActions(actions))) => {
-                        this.refresh_intention_bulb(&target, &actions);
-                        this.adopt_intentions(actions, cx);
+                        if mode == Mode::Context {
+                            this.refresh_intention_bulb(&target, &actions);
+                        }
+                        this.receive_caret_actions(mode, target, actions, cx);
                     }
-                    _ => this.adopt_intentions(Vec::new(), cx),
+                    Ok(Err(error)) if matches!(mode, Mode::Family(_)) => {
+                        this.close_intentions(cx);
+                        this.intention_failed(error.to_string(), cx);
+                    }
+                    _ => this.receive_caret_actions(mode, target, Vec::new(), cx),
                 }
             });
         }));
         cx.notify();
+    }
+
+    fn receive_caret_actions(
+        &mut self,
+        mode: Mode,
+        target: Target,
+        mut actions: Vec<Action>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Mode::Family(family) = mode {
+            let mut choices = family.choices(actions);
+            match choices.len() {
+                0 => {
+                    self.close_intentions(cx);
+                    self.refactor_unavailable(family, cx);
+                }
+                1 => self.deliver_intention_for_apply(target, choices.remove(0), cx),
+                _ => {
+                    let popup = self.intentions.as_mut().unwrap();
+                    popup.list = ActionList::new(
+                        cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+                        true,
+                    );
+                    self.adopt_intentions(choices, cx);
+                }
+            }
+            return;
+        }
+        if mode == Mode::Refactor {
+            actions.retain(crate::state::refactor_menu::is_refactoring);
+        }
+        self.adopt_intentions(actions, cx);
     }
 
     pub(crate) fn adopt_intentions(&mut self, actions: Vec<Action>, cx: &mut Context<Self>) {
@@ -427,7 +528,12 @@ impl Foundation {
         label: &str,
         cx: &Context<Self>,
     ) -> Option<Task<Result<Prepared, String>>> {
-        let Delivered::Edit { edit, source, .. } = delivered else {
+        let Delivered::Edit {
+            edit,
+            source,
+            rename,
+        } = delivered
+        else {
             return None;
         };
         let connection = self.lsp_status.connection.as_ref()?;
@@ -444,12 +550,16 @@ impl Foundation {
             self.lsp_versions.get(&(server, key.clone())).copied()
         });
         let label = label.to_owned();
+        let target = target.clone();
         Some(cx.background_executor().spawn(async move {
             let mut plan =
                 resolve(&edit, encoding, &sources, &root).map_err(|error| error.to_string())?;
             plan.source = source;
             plan.label = label;
-            Ok(Prepared::new(plan))
+            let rename = rename.and_then(|position| ExtractRename::new(target, position, &plan));
+            let mut prepared = Prepared::new(plan);
+            prepared.rename = rename;
+            Ok(prepared)
         }))
     }
 
@@ -488,8 +598,7 @@ impl Foundation {
             }
             PreviewState::Ready(prepared) => {
                 let plan = prepared.plan.clone();
-                let mut origin = Origin::new(&plan.label);
-                origin.preview = open_dock || prepared.needs_dock();
+                let origin = prepared.origin(open_dock);
                 self.close_intentions(cx);
                 self.start_refactor(plan, origin, cx);
             }
@@ -556,8 +665,7 @@ impl Foundation {
                     if this.intentions_target().as_ref() == Some(&target) {
                         match result {
                             Ok(prepared) => {
-                                let mut origin = Origin::new(title);
-                                origin.preview = prepared.needs_dock();
+                                let origin = prepared.origin(false);
                                 this.start_refactor(prepared.plan, origin, cx);
                             }
                             Err(error) => this.intention_failed(error, cx),
@@ -578,6 +686,14 @@ impl Foundation {
     }
 
     pub(crate) fn intentions_input_focused(&self) -> bool {
+        self.intentions_focused()
+            && self
+                .intentions
+                .as_ref()
+                .is_some_and(IntentionsPopup::filter_visible)
+    }
+
+    fn intentions_focused(&self) -> bool {
         self.intentions.is_some()
             && self.focus.owns(FocusRegion::Editor)
             && self.dialog.is_none()
@@ -592,7 +708,7 @@ impl Foundation {
         let Some(popup) = &mut self.intentions else {
             return;
         };
-        if self.documents.active != Some(popup.document) || !self.intentions_input_focused() {
+        if self.documents.active != Some(popup.document) || !self.intentions_focused() {
             self.close_intentions(cx);
             return;
         }
@@ -634,7 +750,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.intentions_input_focused() {
+        if !self.intentions_focused() {
             return false;
         }
         let key = event.keystroke.key.as_str();
@@ -678,6 +794,16 @@ impl Foundation {
                     }
                 }
                 "tab" => (),
+                _ if event.keystroke.modifiers == Modifiers::default()
+                    && matches!(key, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                    && self
+                        .intentions
+                        .as_ref()
+                        .is_some_and(|p| p.mode == Mode::Refactor && !p.list.is_scope()) =>
+                {
+                    self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), cx);
+                }
+                _ if !self.intentions.as_ref().unwrap().filter_visible() => (),
                 _ if !self.line_input_key(event, cx) => return false,
                 _ => (),
             }
@@ -688,6 +814,23 @@ impl Foundation {
 }
 
 impl Foundation {
+    fn accept_refactor_number(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.sync_intentions(cx);
+        if !self.ensure_current_intentions(cx) {
+            return;
+        }
+        let popup = self.intentions.as_mut().unwrap();
+        if popup.fetch.is_some() || !popup.numbered() || popup.input.composition().is_some() {
+            return;
+        }
+        if let Some(entry) = popup.list.get(index) {
+            if popup.list.select(index, &entry.identity()) {
+                self.preview_intention(cx);
+            }
+            self.accept_intention(false, cx);
+        }
+    }
+
     pub(crate) fn render_intentions(
         &self,
         a: &ThemeAdapter,
@@ -716,7 +859,23 @@ impl Foundation {
             .id("intentions-popup")
             .debug_selector(|| "intentions-popup".into())
             .w(length(s.metric.intentions_width))
-            .child(filter)
+            .when(popup.mode != Mode::Context, |el| {
+                el.child(
+                    div()
+                        .px(length(s.metric.menu_row_padding_x))
+                        .py(length(s.space.step_1))
+                        .text_color(color(c.text_secondary))
+                        .child(match popup.mode {
+                            Mode::Refactor if !popup.list.is_scope() => "Refactor This",
+                            Mode::Family(family) if !popup.list.is_scope() => {
+                                family.id().spec().title
+                            }
+                            _ => "Choose Scope",
+                        })
+                        .debug_selector(|| "refactor-picker-heading".into()),
+                )
+            })
+            .when(popup.filter_visible(), |el| el.child(filter))
             .child(
                 div()
                     .min_h(length(s.space.step_0))
@@ -738,12 +897,16 @@ impl Foundation {
                     })
                     .when(count == 0, |el| {
                         el.child(self.intention_status(
-                            if popup.fetch.is_some() {
-                                "Looking for context actions…"
-                            } else if popup.input.text().is_empty() {
-                                "No context actions"
-                            } else {
-                                "No matching actions"
+                            match (
+                                popup.mode,
+                                popup.fetch.is_some(),
+                                popup.input.text().is_empty(),
+                            ) {
+                                (Mode::Context, true, _) => "Looking for context actions…",
+                                (_, true, _) => "Looking for refactorings…",
+                                (Mode::Context, false, true) => "No context actions",
+                                (_, false, true) => "No refactorings at the caret",
+                                (_, false, false) => "No matching actions",
                             },
                             a,
                         ))
@@ -794,12 +957,13 @@ impl Foundation {
                     .when(popup.list.selected_index() == Some(index), |el| {
                         el.bg(color(c.fill_selected))
                     })
-                    .child(
-                        div()
-                            .min_w(length(s.space.step_0))
-                            .truncate()
-                            .child(popup.list.entry(index).title.clone()),
-                    )
+                    .child(div().min_w(length(s.space.step_0)).truncate().child(
+                        if popup.numbered() {
+                            format!("{}. {}", index + 1, popup.list.entry(index).title)
+                        } else {
+                            popup.list.entry(index).title.clone()
+                        },
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.ensure_current_intentions(cx)
                             && this
@@ -987,6 +1151,8 @@ fn filter_input(owner: Entity<Foundation>) -> impl IntoElement {
                         input: &popup.input,
                         placeholder: if popup.parent.is_some() {
                             "Filter scopes"
+                        } else if popup.mode == Mode::Refactor {
+                            "Filter refactorings"
                         } else {
                             "Filter context actions"
                         },

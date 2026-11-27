@@ -7,7 +7,8 @@ use crate::{
         dialog::{Choice, Dialog},
         documents::DocumentId,
         focus::FocusRegion,
-        lsp::Event,
+        intention_bulb::Target,
+        lsp::{Event, workspace_edit_offsets},
         refactor::{Application, Conflict, Direction, EditPlan, Entry, FsOp, Sources, resolve},
     },
 };
@@ -16,14 +17,92 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
-use tempest_lsp::{code_action::EditSource, rpc::Responder};
+use tempest_lsp::{
+    code_action::EditSource,
+    lifecycle::Encoding,
+    rpc::Responder,
+    sync::{Position, Range},
+};
+use tempest_text::Change;
 
-type Continuation = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
+#[derive(Clone)]
+pub(crate) struct ExtractRename {
+    target: Target,
+    position: Position,
+    changes: Vec<Change>,
+}
+
+impl ExtractRename {
+    pub(crate) fn new(target: Target, position: Position, plan: &EditPlan) -> Option<Self> {
+        let changes = plan
+            .files
+            .iter()
+            .find(|file| file.key.path() == target.key.path())?
+            .changes
+            .clone();
+        Some(Self {
+            target,
+            position,
+            changes,
+        })
+    }
+
+    fn applies_to(&self, plan: &EditPlan) -> bool {
+        plan.ops.is_empty()
+            && plan.files.iter().any(|file| {
+                file.key.path() == self.target.key.path() && file.changes == self.changes
+            })
+    }
+
+    fn begin(self, view: &mut Foundation, from_preview: bool, cx: &mut Context<Foundation>) {
+        let Some(target) = view.rename_target() else {
+            return;
+        };
+        if target.document != self.target.document
+            || target.key != self.target.key
+            || target.epoch != self.target.epoch
+            || target.generation != self.target.generation
+        {
+            return;
+        }
+        let document = view.documents.active().unwrap();
+        let Some(buffer) = document.buffer.as_ref() else {
+            return;
+        };
+        let Some(range) = workspace_edit_offsets(
+            buffer,
+            Encoding::Utf16,
+            std::iter::once(Range {
+                start: self.position,
+                end: self.position,
+            }),
+        )
+        .and_then(|offsets| offsets.into_iter().next()) else {
+            return;
+        };
+        let version = document.history.version();
+        if view
+            .workspace_history
+            .candidate(target.document, version, Direction::Undo)
+            .is_none()
+        {
+            return;
+        }
+        if from_preview
+            && view.dock.active == crate::state::dock::ToolWindowId::RefactorPreview
+            && view.focus.owns(FocusRegion::Dock)
+        {
+            view.focus.set(FocusRegion::Editor);
+        }
+        view.begin_extract_rename(range.start, version, view.workspace_history.revision(), cx);
+    }
+}
 
 pub(crate) struct Origin {
     pub(crate) label: String,
     pub(crate) preview: bool,
-    pub(crate) continuation: Option<Continuation>,
+    pub(crate) continuation: Option<ExtractRename>,
+    pub(crate) continue_history: Option<u64>,
     held: Option<HeldEdit>,
 }
 
@@ -39,6 +118,7 @@ impl Origin {
             label: label.into(),
             preview: false,
             continuation: None,
+            continue_history: None,
             held: None,
         }
     }
@@ -272,6 +352,10 @@ impl Foundation {
             .map(|file| file.key.path().to_owned())
             .chain(resources.iter().cloned())
             .collect();
+        let can_continue_rename = origin
+            .continuation
+            .as_ref()
+            .is_some_and(|rename| rename.applies_to(&plan));
         let before = self.refactor_documents();
         let now = self.input_now();
         let application = match Application::begin(plan, &mut self.documents, now) {
@@ -343,11 +427,18 @@ impl Foundation {
                 this.finish_refactor_gate();
                 match result {
                     Ok(()) => {
-                        this.workspace_history.record(application.finish());
+                        let entry = application.finish();
+                        if origin.continue_history == Some(this.workspace_history.revision()) {
+                            this.workspace_history.continue_entry(entry);
+                        } else {
+                            this.workspace_history.record(entry);
+                        }
                         this.refresh_refactor(&before, &resources, false, cx);
                         origin.answer(Ok(()));
-                        if let Some(continuation) = origin.continuation.take() {
-                            continuation(this, cx);
+                        if can_continue_rename
+                            && let Some(continuation) = origin.continuation.take()
+                        {
+                            continuation.begin(this, from_preview, cx);
                         }
                     }
                     Err(error) => {

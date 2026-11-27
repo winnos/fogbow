@@ -570,12 +570,18 @@ fn replay_open(
 pub struct WorkspaceHistory {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    revision: u64,
 }
 impl WorkspaceHistory {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn record(&mut self, entry: Entry) {
         if entry.touched_paths().next().is_some() {
             self.undo.push(entry);
             self.redo.clear();
+            self.revision += 1;
         }
     }
 
@@ -614,6 +620,7 @@ impl WorkspaceHistory {
             }
         }
         self.redo.clear();
+        self.revision += 1;
         true
     }
 
@@ -677,6 +684,7 @@ impl WorkspaceHistory {
             }
         }
         to.push(from.pop().unwrap());
+        self.revision += 1;
         Ok(report.conflicts)
     }
 }

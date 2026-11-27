@@ -231,6 +231,14 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         TerminalSelectAll,
         NextDockTab,
         PreviousDockTab,
+        ExtractVariable,
+        ExtractConstant,
+        ExtractFunction,
+        ExtractTypeAlias,
+        ExtractInterface,
+        InlineSymbol,
+        ConvertExport,
+        ConvertParametersToObject,
     ]
     .into_iter()
     .collect();
@@ -953,7 +961,21 @@ fn enabled_rule_table() {
                 can_code_action: true,
                 ..ready()
             },
-            live.iter().copied().chain([ShowContextActions]).collect(),
+            live.iter()
+                .copied()
+                .chain([
+                    ShowContextActions,
+                    RefactorThis,
+                    ExtractVariable,
+                    ExtractConstant,
+                    ExtractFunction,
+                    ExtractTypeAlias,
+                    ExtractInterface,
+                    InlineSymbol,
+                    ConvertExport,
+                    ConvertParametersToObject,
+                ])
+                .collect(),
         ),
         (
             ActionContext {
@@ -1040,6 +1062,15 @@ fn enabled_rule_table() {
             RefactorPreview,
             ShowContextActions,
             RenameSymbol,
+            RefactorThis,
+            ExtractVariable,
+            ExtractConstant,
+            ExtractFunction,
+            ExtractTypeAlias,
+            ExtractInterface,
+            InlineSymbol,
+            ConvertExport,
+            ConvertParametersToObject,
         ]))
         .copied()
         .collect()
@@ -1327,6 +1358,15 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RefactorPreview,
         ShowContextActions,
         RenameSymbol,
+        RefactorThis,
+        ExtractVariable,
+        ExtractConstant,
+        ExtractFunction,
+        ExtractTypeAlias,
+        ExtractInterface,
+        InlineSymbol,
+        ConvertExport,
+        ConvertParametersToObject,
     ]
     .into_iter()
     .collect();

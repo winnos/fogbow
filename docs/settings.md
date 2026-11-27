@@ -395,8 +395,24 @@ expanded when recent projects are available.
 | `RefactorPreview` | Refactor Preview | `Unbound` | Built |
 | `ShowContextActions` | Show Context Actions | `alt-enter` | Built |
 | `RenameSymbol` | Rename Symbol… | `shift-f6` | Built |
+| `RefactorThis` | Refactor This… | `ctrl-t` | Built |
+| `ExtractVariable` | Extract Variable… | `alt-cmd-v` | Built |
+| `ExtractConstant` | Extract Constant… | `alt-cmd-c` | Built |
+| `ExtractFunction` | Extract Function… | `alt-cmd-m` | Built |
+| `ExtractTypeAlias` | Extract Type Alias… | `Unbound` | Built |
+| `ExtractInterface` | Extract Interface… | `Unbound` | Built |
+| `InlineSymbol` | Inline… | `alt-cmd-n` | Built |
+| `ConvertExport` | Convert Default or Named Export | `Unbound` | Built |
+| `ConvertParametersToObject` | Convert Parameters to Destructured Object | `Unbound` | Built |
 
 <!-- /actions -->
+
+Open Refactor This with ⌃T in the editor or from the Command Palette. Type to
+filter the available refactorings, use ↑ and ↓ to select one, or press a number
+from 1 through 9 once the results arrive. When a refactoring has several scopes, choose one before applying.
+⌥⌘V extracts into the innermost available variable scope, ⌥⌘C into the outermost
+constant scope, and ⌥⌘M opens the function scope chooser when there are several
+choices. ⌥⌘N inlines a variable when the language server supplies the edit.
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 

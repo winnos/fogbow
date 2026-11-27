@@ -118,3 +118,5 @@ pub(crate) mod intentions;
 pub(crate) mod intention_bulb;
 
 pub(crate) mod rename;
+
+pub(crate) mod refactor_menu;

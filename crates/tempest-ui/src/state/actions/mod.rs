@@ -159,6 +159,7 @@ pub struct ActionContext {
     pub can_rename_symbol: bool,
     pub symbol_rename_active: bool,
     pub rename_dialog_text: bool,
+    pub refactor_families: Option<u8>,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -558,4 +559,46 @@ fn code_action(c: &ActionContext) -> bool {
 
 fn rename_symbol(c: &ActionContext) -> bool {
     text_plain(c) && c.document_writable && c.can_rename_symbol
+}
+
+fn refactor_this(c: &ActionContext) -> bool {
+    code_action(c) && !c.symbol_rename_active
+}
+
+fn refactor_family(c: &ActionContext, family: super::refactor_menu::Family) -> bool {
+    refactor_this(c)
+        && c.refactor_families
+            .is_none_or(|mask| mask & family.bit() != 0)
+}
+
+fn extract_variable(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Variable)
+}
+
+fn extract_constant(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Constant)
+}
+
+fn extract_function(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Function)
+}
+
+fn extract_type_alias(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::TypeAlias)
+}
+
+fn extract_interface(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Interface)
+}
+
+fn inline_symbol(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Inline)
+}
+
+fn convert_export(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Export)
+}
+
+fn convert_parameters(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Destructure)
 }

@@ -17,4 +17,8 @@ pub enum RefactorScene {
     RenameDialog,
     RenameDialogTelex,
     RenameUnavailable,
+    RefactorThis,
+    RefactorThisTelex,
+    RefactorScopeChooser,
+    RefactorUnavailable,
 }

@@ -47,6 +47,7 @@ struct Pending {
     target: Target,
     byte: usize,
     task: Option<Task<()>>,
+    continue_history: Option<u64>,
 }
 
 struct Linked {
@@ -56,6 +57,7 @@ struct Linked {
     server: Option<ServerId>,
     protocol: i32,
     request: Option<Task<()>>,
+    continue_history: Option<u64>,
 }
 
 struct NameDialog {
@@ -178,6 +180,26 @@ impl Foundation {
         history_version: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        self.begin_rename(byte, history_version, None, cx);
+    }
+
+    pub(crate) fn begin_extract_rename(
+        &mut self,
+        byte: usize,
+        history_version: u64,
+        history_revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_rename(byte, Some(history_version), Some(history_revision), cx);
+    }
+
+    fn begin_rename(
+        &mut self,
+        byte: usize,
+        history_version: Option<u64>,
+        continue_history: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editor_focused() || self.composition().is_some() || self.rename.linked.is_some() {
             return;
         }
@@ -199,6 +221,7 @@ impl Foundation {
             target,
             byte,
             task: None,
+            continue_history,
         });
         self.sync_language_server(cx);
         self.sync_symbol_rename(cx);
@@ -250,6 +273,7 @@ impl Foundation {
         };
         let target = pending.target.clone();
         let byte = pending.byte;
+        let continue_history = pending.continue_history;
         if !self.editor_focused()
             || self.composition().is_some()
             || self.rename_target().as_ref() != Some(&target)
@@ -334,6 +358,7 @@ impl Foundation {
                                 server: Some(server),
                                 protocol,
                                 request: None,
+                                continue_history,
                             });
                             if let Some(name) = dialog_name {
                                 this.open_symbol_rename_dialog(&name, cx);
@@ -447,6 +472,7 @@ impl Foundation {
                     let task = linked.request.take()?;
                     let mut target = linked.target.clone();
                     let server = linked.server;
+                    let continue_history = linked.continue_history;
                     let label = format!("Rename {}", linked.session.original);
                     target.version = this.release_symbol_rename(linked, cx)?;
                     let (edit, encoding) = match answer {
@@ -473,12 +499,22 @@ impl Foundation {
                         byte: target.selection.head,
                         target: target.clone(),
                         task: Some(task),
+                        continue_history,
                     });
-                    Some((edit, encoding, root, sources, target, label))
+                    Some((
+                        edit,
+                        encoding,
+                        root,
+                        sources,
+                        target,
+                        label,
+                        continue_history,
+                    ))
                 })
                 .ok()
                 .flatten();
-            let Some((edit, encoding, root, sources, target, label)) = pending else {
+            let Some((edit, encoding, root, sources, target, label, continue_history)) = pending
+            else {
                 return;
             };
             let multi_file = multiple_files(&edit);
@@ -504,6 +540,7 @@ impl Foundation {
                     Ok(plan) => {
                         let mut origin = Origin::new(label);
                         origin.preview = preview || multi_file;
+                        origin.continue_history = continue_history;
                         this.start_refactor(plan, origin, cx);
                     }
                     Err(error) => {
@@ -866,6 +903,7 @@ impl Foundation {
                 server: None,
                 protocol: 0,
                 request: None,
+                continue_history: None,
             });
             if matches!(scene, RenameDialog | RenameDialogTelex) {
                 self.open_symbol_rename_dialog(&name, cx);

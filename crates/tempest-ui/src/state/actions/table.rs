@@ -205,6 +205,15 @@ macro_rules! action_table {
             RefactorPreview, "RefactorPreview", "Refactor Preview", None, None, 3, Some(refactor_preview_open), true;
             ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(code_action), true;
             RenameSymbol, "RenameSymbol", "Rename Symbol…", None, key("f6", SHIFT), 3, Some(rename_symbol), true;
+            RefactorThis, "RefactorThis", "Refactor This…", None, key("t", CTRL), 3, Some(refactor_this), true;
+            ExtractVariable, "ExtractVariable", "Extract Variable…", None, key("v", ALT | CMD), 3, Some(extract_variable), false;
+            ExtractConstant, "ExtractConstant", "Extract Constant…", None, key("c", ALT | CMD), 3, Some(extract_constant), false;
+            ExtractFunction, "ExtractFunction", "Extract Function…", None, key("m", ALT | CMD), 3, Some(extract_function), false;
+            ExtractTypeAlias, "ExtractTypeAlias", "Extract Type Alias…", None, None, 3, Some(extract_type_alias), false;
+            ExtractInterface, "ExtractInterface", "Extract Interface…", None, None, 3, Some(extract_interface), false;
+            InlineSymbol, "InlineSymbol", "Inline…", None, key("n", ALT | CMD), 3, Some(inline_symbol), false;
+            ConvertExport, "ConvertExport", "Convert Default or Named Export", None, None, 3, Some(convert_export), false;
+            ConvertParametersToObject, "ConvertParametersToObject", "Convert Parameters to Destructured Object", None, None, 3, Some(convert_parameters), false;
         }
     };
 }

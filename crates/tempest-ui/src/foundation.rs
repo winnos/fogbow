@@ -1727,6 +1727,7 @@ impl Foundation {
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         self.refactor_action_context(&mut context);
+        self.refactor_menu_context(&mut context);
         context.can_rename_symbol = self.rename_target().is_some();
         context.rename_dialog_text = self.rename.text().is_some();
         context.symbol_rename_active = self
@@ -1956,6 +1957,7 @@ impl Render for Foundation {
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| crate::intentions::register(el, &context, cx))
             .map(|el| crate::rename::register(el, &context, cx))
+            .map(|el| crate::refactor_popup::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -2665,6 +2667,7 @@ impl Render for Foundation {
                     || this.find_window_key(event, window, cx)
                     || this.refactor_preview_key(event, window, cx)
                     || this.intentions_key(event, window, cx)
+                    || this.unavailable_refactor_key(event, window, cx)
                     || this.symbol_rename_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {

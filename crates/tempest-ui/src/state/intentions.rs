@@ -82,7 +82,7 @@ impl Entry {
     }
 }
 
-fn entries(actions: &[Action], collapse: bool) -> Vec<Entry> {
+fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut ordered: Vec<_> = actions
         .iter()
@@ -123,7 +123,11 @@ fn entries(actions: &[Action], collapse: bool) -> Vec<Entry> {
             }
         }
         entries.push(Entry {
-            title: action.title.clone(),
+            title: if label_families && collapse {
+                family(action).unwrap_or(&action.title).to_owned()
+            } else {
+                action.title.clone()
+            },
             section: Section::of(action),
             choices: vec![action.clone()],
         });
@@ -145,6 +149,7 @@ pub(crate) struct ActionList {
     scopes: bool,
     lost_selection: bool,
     pub(crate) rename: bool,
+    pub(crate) refactor_families: bool,
 }
 
 impl ActionList {
@@ -157,12 +162,13 @@ impl ActionList {
             scopes,
             lost_selection: false,
             rename: false,
+            refactor_families: false,
         }
     }
 
     pub(crate) fn replace(&mut self, actions: Vec<Action>, query: &str) {
         let selected = self.selected().map(Entry::identity);
-        self.entries = entries(&actions, !self.scopes);
+        self.entries = entries(&actions, !self.scopes, self.refactor_families);
         if self.rename {
             self.entries.push(Entry {
                 title: super::actions::ActionId::RenameSymbol.spec().title.into(),
@@ -246,6 +252,17 @@ impl ActionList {
             .filter(|(_, hit)| self.entries[hit.index].matches_identity(identity));
         let (row, _) = matches.next()?;
         matches.next().is_none().then_some(row)
+    }
+
+    pub(crate) fn is_scope(&self) -> bool {
+        self.scopes
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&Entry> {
+        self.picker
+            .filtered
+            .get(index)
+            .map(|hit| &self.entries[hit.index])
     }
 
     pub(crate) fn entry(&self, index: usize) -> &Entry {
