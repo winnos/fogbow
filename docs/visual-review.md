@@ -1114,3 +1114,58 @@ Approve, Fix or pending-user.
 | While paused, select a single-line expression and press ⌥⌘F8. Expand an object. Hover a member, resume and check the card closes. Repeat with hover disabled. | pending-user |
 | Open a test file with Git changes. Click the number, run icon, Git bar and chevron on the same line and check each control. Compose “tiếng” and check the candidate position before opening the Run menu. | pending-user |
 | Compose “tiếng” in Tests search and check the candidate position and live matches. Press Enter to commit the mark and Escape on a new mark to restore the previous query. Test paste and return to the editor. | pending-user |
+
+## M4 window chrome review
+
+### Scene inventory
+
+| Scene | Size in points | Dark original | Light original | Visual check |
+|---|---|---|---|---|
+| `npm-scripts-managers` | 1440×900 | pending-manager | pending-manager | The right dock shows pnpm, Yarn Berry and npm on separate package headers. |
+| `run-config-manager` | 1440×900 | pending-manager | pending-manager | The configuration editor shows the selected package’s Yarn Berry label and its command preview. |
+| `header-widgets` | 1440×900 | pending-manager | pending-manager | The project, branch and selected configuration are visible in one row. |
+| `header-narrow` | 640×900 | pending-manager | pending-manager | Long labels truncate and the overflow chevron fits on the same row. |
+| `header-overflow-menu` | 640×900 | pending-manager | pending-manager | The menu opens below the chevron and lists the collapsed widgets. |
+| `header-project-menu` | 1440×900 | pending-manager | pending-manager | Ten inline recents include the marked current project above the Open Folder, Clone Repository and Close Project actions. |
+| `header-running` | 1440×900 | pending-manager | pending-manager | The selected configuration shows Rerun and Stop with the Run dock hidden. |
+| `welcome` | 1440×900 | pending-manager | pending-manager | The search field and the recent-project list sit above the four welcome actions. |
+| `welcome-search` | 1440×900 | pending-manager | pending-manager | The active search shows the Telex mark “tiếng” and two matching projects. |
+| `welcome-empty` | 1440×900 | pending-manager | pending-manager | The empty list says “No recent projects” and the project actions are available. |
+| `docks-three-sides` | 1440×900 | pending-manager | pending-manager | Project, npm Scripts and Terminal are visible together on the left, right and bottom. |
+| `stripe-move-menu` | 1440×900 | pending-manager | pending-manager | The menu beside the Project stripe icon shows Hide and Move to. |
+| `dock-maximized` | 1440×900 | pending-manager | pending-manager | Terminal fills the workbench body and the restore control remains available. |
+
+### Bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Header | Project, branch, run configuration and controls stay in one row. At 640 points, long labels truncate without covering the traffic lights and the overflow chevron stays reachable. | pending-manager |
+| Header menus and running controls | Overflow rows remain readable and anchored to the chevron. The highlighted current project and all three project actions are reachable. Rerun and Stop are distinct. | pending-manager |
+| Stripes and docks | Both stripes extend through the workbench body. The left and right dock boundaries align with the editor, and the bottom dock tabs and controls remain readable. The stripe context menu is anchored to its icon. | pending-manager |
+| Maximized bottom dock | Terminal occupies the body between the header and status bar. The restore control and stripes remain accessible. | pending-manager |
+| Welcome | The list scrolls through all 14 seeded rows. Check the search mark, selected match, “No matching projects” when a live query misses, and “No recent projects” on an empty launch. The welcome actions stay visible. | pending-manager |
+| Package managers | Manager labels remain legible beside the package names and paths. The picker labels agree with the Scripts dock, and the command preview reflects the selected manager. | pending-manager |
+
+### Live input checklist
+
+| Action or observation | User result |
+|---|---|
+| Compose “tiếng” in welcome search using Gõ Nhanh / Telex. Check the native candidate position and live filtering. During separate compositions, try Enter, Escape and Tab. Confirm Enter commits before opening a project, Escape cancels only the mark, and Tab commits before advancing focus. | pending-user |
+| Drag a tool window icon between stripes and check placement, highlight and focus. | pending-user |
+| Try ⌘⇧' and ⌃⌥+arrows with Terminal focused and with focus outside Terminal. Check maximize and resize behavior for each context. | pending-user |
+| Start a dev server and choose Close Project. Check that the welcome screen appears in the same window and no child process survives. Relaunch the project and check the saved placements, sizes and selected windows. | pending-user |
+
+### Existing scene baselines
+
+Re-record these workbench scenes in both themes. The full-height stripes and always-visible right stripe shift the workbench by one 40-point stripe. The four scenes in the first row also show changed content.
+
+| Existing captures | Scenes |
+|---|---|
+| Changed package headers and project menus | `npm-scripts`, `npm-scripts-untrusted`, `menu-project`, `menu-open-recent` |
+| Editing and language | `hover-doc`, `signature`, `usages`, `file-structure`, `file-structure-query`, `workspace-symbols`, `targets`, `problems`, `deprecated`, `find-bar`, `replace`, `find-no-results`, `find-invalid-regex`, `find-in-selection`, `multi-caret`, `fold-collapsed`, `fold-closer-on-body-row`, `fold-chevrons-hover`, `fold-nested`, `fold-jsx-imports-comment`, `fold-diagnostic`, `fold-selection`, `fold-telex`, `fold-caret-placeholder`, `fold-zoom`, `occurrences` |
+| Pickers and completion | `settings-error`, `palette`, `quick-open`, `recent-files`, `go-to-line`, `switcher`, `completion-member`, `completion-doc`, `completion-doc-narrow`, `completion-flip`, `completion-with-signature`, `completion-auto-import`, `completion-deprecated`, `completion-long`, `completion-telex`, `completion-multi-caret`, `snippet-session`, `completion-tsx`, `completion-empty` |
+| Workbench, tree, menus and dialogs | `status-not-found`, `dialog-trust`, `syntax-tsx`, `large-file`, `tooltip-disabled`, `menu-context-tab`, `menu-context-editor`, `menu-context-tree`, `dialog-quit`, `dialog-conflict`, `dialog-dirty-close`, `project-hidden`, `shell`, `tooltip-live`, `main`, `tree-stress`, `tree-long-name`, `tree-new-file`, `tree-rename`, `tree-rename-telex`, `tree-rename-error`, `status-file`, `status-file-readonly`, `typescript-picker`, `typescript-picker-untrusted`, `dialog-trash`, `tree-reveal` |
+| Docks, Terminal, Run and Scripts | `dock-empty`, `dock-terminal`, `dock-terminal-untrusted`, `dock-terminal-telex`, `dock-terminal-selection`, `run-running`, `run-failed`, `run-dialog-script`, `run-dialog-command-invalid`, `run-dialog-telex`, `run-selector-menu`, `run-dev-server`, `services` |
+| Git | `git-worktree-trust`, `git-gutter-markers`, `git-hunk-popup`, `git-diff-side-by-side`, `git-diff-unified`, `git-merge-view`, `git-merge-resolved`, `git-branches-popup`, `git-branch-actions`, `git-branch-new`, `git-widget-off`, `git-sync-progress`, `git-sync-error`, `git-clone-dialog`, `git-clone-progress`, `git-clone-invalid`, `git-commit-window`, `git-commit-composing`, `git-commit-amend` |
+| Search | `find-in-files-results`, `find-in-files-empty`, `find-in-files-searching`, `find-in-files-telex`, `find-window-pinned-tabs`, `find-window-preview`, `replace-in-files-preview`, `replace-in-files-outcome`, `find-usages-results`, `find-usages-empty`, `usages-popup`, `usages-popup-analysing`, `search-everywhere-all`, `search-everywhere-classes`, `search-everywhere-text`, `search-everywhere-telex` |
+| Debug and Tests | `gutter-breakpoints`, `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`, `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`, `debug-hover-value`, `tests-gutter-icons`, `tests-gutter-menu`, `tests-window-results`, `tests-window-failed-output`, `tests-window-empty`, `tests-window-search-telex`, `tests-subject-chooser`, `tests-gutter-menu-debug`, `debug-test-paused` |
