@@ -459,3 +459,20 @@ fn a_repository_cloned_from_the_welcome_screen_opens_in_the_window(cx: &mut Test
     assert!(destination.join("README.md").is_file());
     assert_eq!(Store::load(work.support.clone()).paths(), [destination]);
 }
+
+#[gpui::test]
+fn visual_finding_c1_welcome_status_has_no_project_status(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &["tiếng"]);
+    for state in ["welcome", "welcome-search", "welcome-empty"] {
+        if state == "welcome-search" {
+            work.mark("tiếng");
+        } else if state == "welcome-empty" {
+            work = Workbench::new(&mut cx.new_app(), &[]);
+        }
+        assert!(work.visual.debug_bounds("statusbar").is_some());
+        assert!(
+            work.visual.debug_bounds("language-server-status").is_none(),
+            "{state} must not show language-server or trust status"
+        );
+    }
+}
