@@ -65,3 +65,13 @@ impl process::Output {
 
 mod tsc;
 pub use tsc::{TscDiagnostic, TscError, TscLocation, check_typescript_project, parse_tsc_output};
+
+mod eslint_config;
+pub use eslint_config::{EslintConfig, eslint_config};
+
+#[cfg(unix)]
+mod eslint_worker;
+#[cfg(unix)]
+pub use eslint_worker::{
+    EslintDiagnostic, EslintFix, EslintPosition, EslintReport, EslintWorker, EslintWorkerError,
+};

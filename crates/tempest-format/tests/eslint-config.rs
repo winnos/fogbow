@@ -1,0 +1,108 @@
+use std::{fs, path::Path};
+
+use tempest_format::{EslintConfig, eslint_config};
+
+mod config {
+    use super::*;
+
+    #[test]
+    fn flat_config_is_found_from_the_file_directory_up_to_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(dir.path().join("package.json"), "{}").unwrap();
+        for name in ["js", "mjs", "cjs", "ts", "mts", "cts"] {
+            let config = src.join(format!("eslint.config.{name}"));
+            fs::write(&config, "throw Error('discovery must not run this')").unwrap();
+            assert_eq!(
+                eslint_config(dir.path(), Path::new("src/nested/a.js")),
+                Some(EslintConfig::Flat),
+                "{name}"
+            );
+            fs::remove_file(config).unwrap();
+        }
+    }
+
+    #[test]
+    fn flat_wins_over_legacy_in_the_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("eslint.config.mjs"), "").unwrap();
+        fs::write(dir.path().join(".eslintrc.json"), "{}").unwrap();
+        assert_eq!(
+            eslint_config(dir.path(), Path::new("a.js")),
+            Some(EslintConfig::Flat)
+        );
+    }
+
+    #[test]
+    fn eslintrc_variants_and_package_json_eslintconfig_mean_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            ".eslintrc",
+            ".eslintrc.js",
+            ".eslintrc.cjs",
+            ".eslintrc.yaml",
+            ".eslintrc.yml",
+            ".eslintrc.json",
+            "package.json",
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, r#"{"eslintConfig":{}}"#).unwrap();
+            assert_eq!(
+                eslint_config(dir.path(), Path::new("a.js")),
+                Some(EslintConfig::Legacy),
+                "{name}"
+            );
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_config_means_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"devDependencies":{"eslint":"10.14.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(eslint_config(dir.path(), Path::new("a.js")), None);
+    }
+
+    #[test]
+    fn detection_stops_at_the_project_root() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::write(parent.path().join("eslint.config.js"), "").unwrap();
+        let dir = parent.path().join("project");
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(eslint_config(&dir, Path::new("a.js")), None);
+        assert_eq!(eslint_config(&dir, &parent.path().join("a.js")), None);
+    }
+
+    #[test]
+    fn a_root_flat_config_covers_a_sub_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("packages/web");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), "{}").unwrap();
+        fs::write(dir.path().join("eslint.config.mjs"), "").unwrap();
+        assert_eq!(
+            eslint_config(dir.path(), &package.join("a.js")),
+            Some(EslintConfig::Flat)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_project_uses_the_canonical_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("eslint.config.cjs"), "").unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(project, &alias).unwrap();
+        assert_eq!(
+            eslint_config(&alias, &alias.join("a.js")),
+            Some(EslintConfig::Flat)
+        );
+    }
+}

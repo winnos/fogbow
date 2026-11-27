@@ -46,3 +46,28 @@ The check covers the root config's TypeScript program. Solution-style configs
 which list only project references require a separate build-mode check
 (`tsc -b`) to visit the referenced projects. TypeScript may write
 `.tsbuildinfo` when incremental or composite compilation is enabled.
+
+## ESLint worker
+
+`EslintWorker` lints unsaved text using a trusted project's local ESLint package
+and reports zero-based lines and UTF-16 columns. Fix returns the resulting text
+and diagnostics in that text's coordinates. Apply the snapshot as changed line
+hunks to preserve breakpoints and other state on unchanged lines.
+
+Detection walks from the file's directory up to the project root, so a root
+config covers nested packages. The nearest package manifest sets ESLint's
+working directory. Flat configuration takes priority over legacy at the same
+directory. Legacy projects need a version of ESLint with `.eslintrc` support,
+such as ESLint 9. ESLint 10 reports a migration diagnostic for a legacy config.
+
+A caller deadline, such as the 10-second save step, ends the wait and leaves
+the worker running. The hang watchdog allows 60 seconds for a new ESLint
+instance to load configuration and 30 seconds for later requests to that
+instance. A crash or hang kills and reaps the process group. The worker can
+restart once and logs the reason and its bounded stderr tail. Restarting the
+worker resets that allowance. Per-call tools such as `tsc` can outlive an editor
+crash or SIGKILL until they exit.
+
+The next request reloads the cached instance after a config or package manifest
+changes on disk. The editor can also invalidate it after a config save.
+Prepare the opt-in real worker tests with [prepare.sh](../fixtures/ts-sample/prepare.sh).
