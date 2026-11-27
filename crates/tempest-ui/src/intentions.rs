@@ -3,7 +3,7 @@ use crate::{
     actions,
     anchored::{AnchoredLayer, CaretOverlays},
     diff_view::RowStyle,
-    eslint_actions::{self, EslintAction},
+    eslint_actions,
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
     refactor::{ExtractRename, Origin, PendingAction},
@@ -15,7 +15,7 @@ use crate::{
         documents::DocumentId,
         focus::FocusRegion,
         intention_bulb::Target,
-        intentions::{ActionList, Row, Section},
+        intentions::{ActionList, EslintAction, Row, Section},
         line_input::LineInput,
         lsp::{Answer, Command, Query, REFACTOR_PREVIEW_WAITING},
         measurement,
@@ -33,9 +33,13 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -62,13 +66,45 @@ pub(crate) struct IntentionsPopup {
     pub(crate) preview: PreviewState,
     fetch: Option<Task<()>>,
     versions: Option<Rc<SourceVersions>>,
-    eslint_fetch: Option<Task<()>>,
     delivery: Option<Task<()>>,
     accept_after_preview: bool,
     scroll: UniformListScrollHandle,
     query_scroll: Cell<f32>,
     bounds: Rc<Cell<Rect>>,
     preview_bounds: Rc<Cell<Rect>>,
+}
+
+#[derive(Default)]
+pub(crate) struct IntentionsEslint {
+    cached: HashMap<DocumentId, (EslintVersion, eslint_actions::Actions)>,
+    running: Option<EslintRun>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct EslintVersion {
+    epoch: u64,
+    key: tempest_project::DocumentKey,
+    version: u64,
+}
+
+struct EslintRun {
+    document: DocumentId,
+    version: EslintVersion,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for EslintRun {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl IntentionsEslint {
+    fn cancel(&self) {
+        if let Some(run) = &self.running {
+            run.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -164,7 +200,6 @@ impl IntentionsPopup {
             preview: PreviewState::Empty,
             fetch: None,
             versions: None,
-            eslint_fetch: None,
             delivery: None,
             accept_after_preview: false,
             scroll: UniformListScrollHandle::new(),
@@ -319,6 +354,8 @@ impl Foundation {
         self.request_intentions(target.clone(), cx);
         if !matches!(mode, Mode::Family(_)) {
             self.request_eslint(target, cx);
+        } else {
+            self.intentions_eslint.cancel();
         }
     }
 
@@ -335,9 +372,44 @@ impl Foundation {
         ) else {
             return;
         };
+        let version = EslintVersion {
+            epoch: target.epoch,
+            key: target.key,
+            version: target.version,
+        };
+        self.intentions_eslint.cached.retain(|id, (cached, _)| {
+            cached.epoch == self.lsp_epoch
+                && self
+                    .documents
+                    .get(*id)
+                    .is_some_and(|doc| doc.version == cached.version)
+        });
+        if let Some((cached, actions)) = self.intentions_eslint.cached.get(&target.document)
+            && cached == &version
+        {
+            let actions = actions.for_line(buffer.byte_to_line(target.selection.head));
+            self.install_eslint_actions(actions, cx);
+            return;
+        }
+        let list = popup
+            .parent
+            .as_mut()
+            .map_or(&mut popup.list, |(_, list)| list);
+        if !list.eslint_loading {
+            list.begin_eslint();
+        }
+        if let Some(run) = &self.intentions_eslint.running {
+            if run.document != target.document || run.version != version {
+                self.intentions_eslint.cancel();
+            }
+            // A cancelled child must finish terminating before another run starts.
+            return;
+        }
         let buffer = buffer.snapshot();
         let path_env = self.lsp_environment.path.clone();
-        let input = target.clone();
+        let path = version.key.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
         let (reply, incoming) = oneshot::channel();
         // Keep a slow process off the executor that serves editor work.
         if thread::Builder::new()
@@ -346,44 +418,65 @@ impl Foundation {
                 let actions = eslint_actions::load(
                     &tempest_format::Document {
                         project_root: &root,
-                        path: input.key.path(),
+                        path: path.path(),
                         text: &buffer.serialize(),
                         trusted: true,
                         path_env: Some(&path_env),
                     },
                     &buffer,
-                    input.selection.head,
-                    || reply.is_closed(),
+                    &worker_cancelled,
                 );
                 let _ = reply.send(actions);
             })
             .is_err()
         {
+            self.install_eslint_actions(Vec::new(), cx);
             return;
         }
-        popup.list.begin_eslint();
-        popup.eslint_fetch = Some(cx.spawn(async move |this, cx| {
+        self.intentions_eslint.running = Some(EslintRun {
+            document: target.document,
+            version,
+            cancelled,
+        });
+        cx.spawn(async move |this, cx| {
             let actions = incoming.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if this
+                if let Some(run) = this.intentions_eslint.running.take()
+                    && !run.cancelled.load(Ordering::Relaxed)
+                {
+                    this.intentions_eslint
+                        .cached
+                        .insert(run.document, (run.version.clone(), actions));
+                }
+                let waiting = this
                     .intentions
                     .as_ref()
-                    .and_then(|popup| popup.target.as_ref())
-                    != Some(&target)
-                    || !this.ensure_current_intentions(cx)
+                    .filter(|popup| {
+                        popup.list.eslint_loading
+                            || popup
+                                .parent
+                                .as_ref()
+                                .is_some_and(|(_, list)| list.eslint_loading)
+                    })
+                    .and_then(|popup| popup.target.clone());
+                if let Some(target) = waiting
+                    && this.ensure_current_intentions(cx)
                 {
-                    return;
+                    this.request_eslint(target, cx);
                 }
-                let popup = this.intentions.as_mut().unwrap();
-                popup.eslint_fetch = None;
-                if let Some((input, list)) = &mut popup.parent {
-                    list.replace_eslint(actions, &input.text());
-                } else if popup.list.replace_eslint(actions, &popup.input.text()) {
-                    this.preview_intention(cx);
-                }
-                cx.notify();
             });
-        }));
+        })
+        .detach();
+    }
+
+    fn install_eslint_actions(&mut self, actions: Vec<EslintAction>, cx: &mut Context<Self>) {
+        let popup = self.intentions.as_mut().unwrap();
+        if let Some((input, list)) = &mut popup.parent {
+            list.replace_eslint(actions, &input.text());
+        } else if popup.list.replace_eslint(actions, &popup.input.text()) {
+            self.preview_intention(cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn intentions_request(
@@ -424,7 +517,6 @@ impl Foundation {
             popup.input = input;
             popup.list = list;
         }
-        popup.eslint_fetch = None;
         if popup.list.has_eslint() {
             popup.list.replace_eslint(Vec::new(), &popup.input.text());
         }
@@ -522,6 +614,7 @@ impl Foundation {
             return false;
         }
         if current != *previous {
+            self.intentions_eslint.cancel();
             self.intentions.as_mut().unwrap().at_bulb = false;
             self.sync_language_server(cx);
             self.request_intentions(current, cx);
@@ -995,6 +1088,7 @@ impl Foundation {
 
     pub(crate) fn close_intentions(&mut self, cx: &mut Context<Self>) {
         if let Some(popup) = self.intentions.take() {
+            self.intentions_eslint.cancel();
             if popup.input.composition().is_some() {
                 self.input.composition_generation += 1;
             }

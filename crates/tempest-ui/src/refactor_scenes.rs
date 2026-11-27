@@ -349,7 +349,7 @@ impl Foundation {
         };
         popup.list.replace(actions, &popup.input.text());
         let eslint_edit = if scene == RefactorScene::IntentionsEslint {
-            use crate::eslint_actions::{EslintAction, FIX_ALL};
+            use crate::{eslint_actions::FIX_ALL, state::intentions::EslintAction};
             let edit = tempest_format::TextEdit {
                 range: anchor..anchor + "export function namedExample()".len(),
                 text: "export const namedExample = () =>".into(),

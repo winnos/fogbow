@@ -15,6 +15,7 @@ use crate::{
 use gpui::TestAppContext;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use tempest_format::TextEdit;
 use tempest_text::{Change, EditKind, Transaction};
 
 const SOURCE: &str = "\u{feff}let first = 1;\r\nlet second = 2;\r\n";
@@ -36,6 +37,7 @@ case " $* " in
     ;;
   *)
     /bin/cat > lint-input
+    printf '%s\n' "$$" >> eslint-lint-pids
     while [ -f eslint-wait ]; do /bin/sleep 0.02; done
     /bin/cat eslint-lint.json
     ;;
@@ -131,6 +133,67 @@ fn wait_for_preview(work: &mut Workbench) {
                 PreviewState::Ready(_)
             )
         })
+    });
+}
+
+fn lint_pids(work: &Workbench) -> Vec<libc::pid_t> {
+    fs::read_to_string(work.root.join("eslint-lint-pids"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.parse().ok())
+        .collect()
+}
+
+#[gpui::test]
+fn opening_the_picker_again_reuses_pending_and_completed_lint(cx: &mut TestAppContext) {
+    run(cx, |work, _, _| {
+        install_tool(work);
+        let hold = work.write("eslint-wait", "");
+        work.keys("alt-enter");
+        work.until("first lint process started", |work| {
+            !lint_pids(work).is_empty()
+        });
+        work.update(|view, window, cx| view.open_intentions(window, cx));
+        fs::remove_file(hold).unwrap();
+        wait_for_eslint(work);
+        assert_eq!(
+            lint_pids(work).len(),
+            1,
+            "reopening duplicated pending lint"
+        );
+        assert!(titles(work).iter().any(|title| title == FIRST_FIX));
+
+        work.keys("escape down alt-enter");
+        wait_for_eslint(work);
+        let titles = titles(work);
+        assert!(titles.iter().all(|title| title != FIRST_FIX));
+        assert!(
+            titles
+                .iter()
+                .any(|title| title.contains("Use const for second"))
+        );
+        assert_eq!(
+            lint_pids(work).len(),
+            1,
+            "reopening duplicated completed lint"
+        );
+    });
+}
+
+#[gpui::test]
+fn dismissing_the_picker_terminates_the_running_lint_process(cx: &mut TestAppContext) {
+    run(cx, |work, _, _| {
+        install_tool(work);
+        work.write("eslint-wait", "");
+        work.keys("alt-enter");
+        work.until("lint process started", |work| !lint_pids(work).is_empty());
+        let pid = lint_pids(work)[0];
+        work.keys("escape");
+        assert!(work.read(|view, _| view.intentions.is_none()));
+        work.until("lint process survived picker dismissal", |_| {
+            let result = unsafe { libc::kill(pid, 0) };
+            result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        });
     });
 }
 

@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, ffi::OsStr, ops::Range, time::Duration};
+use std::{cell::OnceCell, ffi::OsStr, ops::Range, sync::atomic::AtomicBool, time::Duration};
 
 use serde::Deserialize;
 use tempest_text::Buffer;
@@ -43,13 +43,31 @@ pub struct Fixed {
 
 /// Lint on the calling thread. Run on a background executor.
 pub fn eslint_lint(document: &Document<'_>, timeout: Duration) -> Result<LintReport, ToolError> {
-    let output = run_eslint(document, timeout, false)?;
+    eslint_lint_cancellable(document, timeout, &AtomicBool::new(false))
+}
+
+/// Lint on the calling thread and stop the subprocess when cancelled.
+pub fn eslint_lint_cancellable(
+    document: &Document<'_>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<LintReport, ToolError> {
+    let output = run_eslint(document, timeout, false, cancelled)?;
     parse_results(&output.stdout, document.text).map(|(report, _)| report)
 }
 
 /// Let ESLint fix the supplied snapshot and return one edit and remaining diagnostics.
 pub fn eslint_fix(document: &Document<'_>, timeout: Duration) -> Result<Fixed, ToolError> {
-    let output = run_eslint(document, timeout, true)?;
+    eslint_fix_cancellable(document, timeout, &AtomicBool::new(false))
+}
+
+/// Compute fixes on the calling thread and stop the subprocess when cancelled.
+pub fn eslint_fix_cancellable(
+    document: &Document<'_>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Fixed, ToolError> {
+    let output = run_eslint(document, timeout, true, cancelled)?;
     fixed_result(&output.stdout, document.text)
 }
 
@@ -66,6 +84,7 @@ fn run_eslint(
     document: &Document<'_>,
     timeout: Duration,
     fix: bool,
+    cancelled: &AtomicBool,
 ) -> Result<process::Output, ToolError> {
     let (tool, path) = document.resolve(Tool::Eslint)?;
     let mut args = vec![
@@ -79,11 +98,12 @@ fn run_eslint(
     if fix {
         args.push(OsStr::new("--fix-dry-run"));
     }
-    check_output(process::run(
+    check_output(process::run_cancellable(
         &tool,
         &args,
         document.text.as_bytes(),
         timeout,
+        cancelled,
     )?)
 }
 
@@ -442,7 +462,13 @@ mod tests {
             trusted: true,
             path_env: None,
         };
-        let output = run_eslint(&document, support::REAL_TOOL_TIMEOUT, false).unwrap();
+        let output = run_eslint(
+            &document,
+            support::REAL_TOOL_TIMEOUT,
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(output.code, Some(1));
         let report = eslint_lint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
         let start = text.find("missing").unwrap();
