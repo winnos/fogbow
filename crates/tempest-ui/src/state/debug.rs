@@ -990,6 +990,10 @@ impl DebugController {
         self.breakpoint(path, enabled_index)?.line
     }
 
+    pub fn message(&self, path: &Path, enabled_index: usize) -> Option<&str> {
+        self.breakpoint(path, enabled_index)?.message.as_deref()
+    }
+
     pub fn console(&self) -> impl Iterator<Item = &OutputEntry> {
         self.console.iter()
     }
@@ -1109,7 +1113,7 @@ impl DebugController {
         self.source_revisions.get(path).copied().unwrap_or_default()
     }
 
-    fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
+    pub(crate) fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
         if !self.live() {
             return None;
         }
@@ -2147,5 +2151,29 @@ mod tests {
             breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
         });
         assert_eq!(controller.verified(&path, 0), Some(true));
+    }
+    #[test]
+    fn a_padded_unsupported_reply_keeps_request_order_and_exposes_its_message() {
+        use tempest_dap::protocol::UNSUPPORTED_LOG_POINTS;
+
+        let mut request = request();
+        request.breakpoints[0].1[0].log_message = Some("Value: {value}".into());
+        let path = request.breakpoints[0].0.clone();
+        let mut controller = DebugController::default();
+        controller.launch(request);
+        let mut unsupported = breakpoint(2, false);
+        unsupported.id = None;
+        unsupported.message = Some(UNSUPPORTED_LOG_POINTS.into());
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: path.clone(),
+            breakpoints: vec![unsupported, breakpoint(7, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(false));
+        assert_eq!(controller.resolved_line(&path, 0), Some(2));
+        assert_eq!(controller.message(&path, 0), Some(UNSUPPORTED_LOG_POINTS));
+        assert_eq!(controller.verified(&path, 1), Some(true));
+        assert_eq!(controller.resolved_line(&path, 1), Some(7));
+        assert_eq!(controller.message(&path, 1), None);
     }
 }

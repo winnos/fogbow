@@ -242,7 +242,7 @@ struct DisplayRow {
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
     breakpoint: Option<BreakpointLook>,
-    breakpoint_resolved_line: Option<u32>,
+    breakpoint_tooltip: Option<String>,
     paused: bool,
     test_status: Option<tempest_test::Status>,
 }
@@ -1688,13 +1688,13 @@ impl Element for EditorElement {
                     .zip(requested_line)
                     .and_then(|((key, lines), line)| {
                         let enabled_index = lines.binary_search(&line).ok()?;
+                        let reply = controller.breakpoint(key.path(), enabled_index);
                         Some((
-                            controller
-                                .verified(key.path(), enabled_index)
-                                .unwrap_or(false),
-                            controller
-                                .resolved_line(key.path(), enabled_index)
+                            reply.is_some_and(|bp| bp.verified),
+                            reply
+                                .and_then(|bp| bp.line)
                                 .filter(|resolved| *resolved != line),
+                            reply.and_then(|bp| bp.message.as_deref()),
                         ))
                     });
                 DisplayRow {
@@ -1708,9 +1708,19 @@ impl Element for EditorElement {
                         Some(tests.gutter_status(file, test))
                     }),
                     breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
-                        breakpoint_look(line.enabled, verification.map(|(verified, _)| verified))
+                        breakpoint_look(line.enabled, verification.map(|(verified, _, _)| verified))
                     }),
-                    breakpoint_resolved_line: verification.and_then(|(_, resolved)| resolved),
+                    breakpoint_tooltip: verification.and_then(|(_, resolved, message)| {
+                        match (resolved, message) {
+                            (Some(line), Some(message)) => {
+                                Some(format!("{message} (Breakpoint resolved to line {line})"))
+                            }
+                            (Some(line), None) => {
+                                Some(format!("Breakpoint resolved to line {line}"))
+                            }
+                            (None, message) => message.map(str::to_owned),
+                        }
+                    }),
                     paused: paused_row == Some(index),
                     change: change_markers.and_then(|markers| {
                         let mut change = changes::row_change(
@@ -2304,10 +2314,10 @@ impl Element for EditorElement {
                             window,
                             row.index,
                         );
-                        if let Some(resolved) = row.breakpoint_resolved_line {
+                        if let Some(message) = &row.breakpoint_tooltip {
                             breakpoint_tooltips.push((
                                 row.index,
-                                resolved,
+                                message.clone(),
                                 number_bounds.intersect(&bounds),
                             ));
                         }
@@ -2421,12 +2431,10 @@ impl Element for EditorElement {
         self.owner.update(cx, |this, _| {
             this.input.bounds = Some((self.document, bounds));
             this.diagnostic_targets = diagnostic_targets;
-            for (row, line, bounds) in breakpoint_tooltips {
+            for (row, message, bounds) in breakpoint_tooltips {
                 this.tooltips.anchor_bounds(
                     format!("breakpoint-row-{row}"),
-                    crate::state::tooltip::Content::Text(format!(
-                        "Breakpoint resolved to line {line}"
-                    )),
+                    crate::state::tooltip::Content::Text(message),
                     bounds,
                 );
             }

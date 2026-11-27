@@ -479,17 +479,24 @@ fn stop_interrupts_a_held_live_breakpoint_request(cx: &mut TestAppContext) {
     adapter.assert_stopped();
 }
 
-fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+fn start_node_adapter(cx: &mut TestAppContext, server: &str) -> (Fixture, SilentAdapter) {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
     let node = tempest_process::find_executable(OsStr::new("node"), &path_env)
         .expect("Node is required by the fake DAP adapter");
-    let (fixture, adapter) = start_fake_adapter(
+    start_fake_adapter(
         cx,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec '{}' \"$@\"\n",
             node.display(),
         ),
-        HELD_BREAKPOINT_ADAPTER,
+        server,
+    )
+}
+
+fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+    let (fixture, adapter) = start_node_adapter(
+        cx,
+        &breakpoint_adapter("fs.writeFileSync('set-breakpoints-held', 'held'); continue;"),
     );
     let view = fixture.view(cx);
     Foundation::debug_wait_for(
@@ -507,7 +514,8 @@ fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAda
     (fixture, adapter)
 }
 
-const HELD_BREAKPOINT_ADAPTER: &str = r#"
+fn breakpoint_adapter(on_breakpoints: &str) -> String {
+    r#"
 const fs = require('node:fs');
 const net = require('node:net');
 let seq = 0;
@@ -523,20 +531,22 @@ const server = net.createServer(socket => {
       if (input.length < next) return;
       const request = JSON.parse(input.subarray(end + 4, next));
       input = input.subarray(next);
+      let response = {};
       if (request.command === 'setBreakpoints') {
-        fs.writeFileSync('set-breakpoints-held', 'held');
-        continue;
+        /* setBreakpoints handler */
       }
       const body = JSON.stringify({
         seq: ++seq, type: 'response', request_seq: request.seq,
-        success: true, command: request.command, body: {}
+        success: true, command: request.command, body: response
       });
       socket.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
     }
   });
 });
 server.listen(process.argv[2], () => console.log('Debug server listening at ' + process.argv[2]));
-"#;
+"#
+    .replace("/* setBreakpoints handler */", on_breakpoints)
+}
 
 #[gpui::test]
 fn real_js_debug_expands_a_variable_and_evaluates_a_watch(cx: &mut TestAppContext) {
@@ -1725,4 +1735,70 @@ fn undo_and_redo_while_live_resend_the_breakpoint_at_its_current_line(cx: &mut T
     assert_eq!(sent(&mut visual, "escape cmd-up enter"), [4]);
     assert_eq!(sent(&mut visual, "cmd-z"), [3]);
     assert_eq!(sent(&mut visual, "cmd-shift-z"), [4]);
+}
+
+#[gpui::test]
+fn a_logpoint_on_an_adapter_without_log_points_is_not_sent_and_shows_unsupported(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::breakpoints::Options;
+    use tempest_dap::protocol::UNSUPPORTED_LOG_POINTS;
+
+    let script = breakpoint_adapter(
+        r#"
+        const sent = request.arguments.breakpoints;
+        fs.writeFileSync('set-breakpoints-sent', JSON.stringify(sent));
+        response = {breakpoints: sent.map(bp => ({line: bp.line, verified: true}))};
+    "#,
+    );
+    let (fixture, adapter) = start_node_adapter(cx, &script);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        view.toggle_breakpoint_at(2, cx);
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().breakpoints.set_options(
+            1,
+            Options {
+                log_message: Some("Value: {value}".into()),
+                ..Options::default()
+            },
+        );
+        view.sync_debug_breakpoints(cx);
+    });
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.verified(&path, 1).is_some(),
+        WORKER_TIMEOUT,
+    );
+
+    let sent: serde_json::Value =
+        serde_json::from_str(&fake_adapter_marker(&fixture, "set-breakpoints-sent")).unwrap();
+    assert_eq!(sent, serde_json::json!([{"line": 3}]));
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    band(&mut visual);
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug.controller.verified(&path, 0), Some(false));
+        assert_eq!(view.debug.controller.verified(&path, 1), Some(true));
+        assert_eq!(
+            view.debug.controller.message(&path, 0),
+            Some(UNSUPPORTED_LOG_POINTS)
+        );
+        assert_eq!(
+            view.tooltips
+                .content_for("breakpoint-row-1")
+                .map(|content| content.lines()),
+            Some(vec![UNSUPPORTED_LOG_POINTS.to_owned()])
+        );
+    });
+    cx.quit();
+    adapter.assert_stopped();
 }
