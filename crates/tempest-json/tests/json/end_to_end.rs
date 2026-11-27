@@ -169,3 +169,45 @@ fn commented_tsconfig_with_trailing_commas_validates_cleanly_and_completes_enum_
         key_items.iter().map(|item| &item.label).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn the_vscode_launch_schema_flags_a_wrong_type_and_completes_request_values() {
+    let mut resolver = Resolver::new();
+    let root = Path::new("/project");
+    let path = Path::new(".vscode/launch.json");
+    let source = r#"{
+        // Launch one program.
+        "configurations":[{"type":"node","request":"launch","name":"Run","program":7}],
+    }"#;
+    let document = parse(source, Mode::Jsonc);
+    assert!(document.diagnostics().is_empty());
+    let resolved = resolver.resolve(path, root, &document, &Mappings::default());
+    assert_eq!(resolved.source, Some(SchemaSource::Catalogue));
+    assert!(resolved.diagnostics.is_empty());
+    let id = resolved.schema.unwrap();
+    let diagnostics = validate(resolver.schemas(), id, &document);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("type"));
+    assert_eq!(&source[diagnostics[0].range.clone()], "7");
+
+    let items = complete(
+        resolver.schemas(),
+        id,
+        &document,
+        source.find("launch\"").unwrap(),
+    );
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        [r#""launch""#, r#""attach""#]
+    );
+    assert!(items.iter().all(|item| {
+        item.kind == CompletionKind::Value
+            && item
+                .documentation
+                .as_ref()
+                .is_some_and(|doc| !doc.text.is_empty())
+    }));
+}

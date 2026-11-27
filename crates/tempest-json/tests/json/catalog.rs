@@ -170,6 +170,21 @@ fn vendor_alias_uris_resolve_to_their_bundled_schema() {
             "http://json.schemastore.org/prettierrc",
             "https://www.schemastore.org/prettierrc.json",
         ),
+        (
+            "babelrc",
+            "https://www.schemastore.org/babelrc",
+            "https://json.schemastore.org/babelrc.json",
+        ),
+        (
+            "vscode-launch",
+            "vscode://schemas/launch",
+            "tempest://schemas/vscode-launch.json",
+        ),
+        (
+            "vscode-tasks",
+            "vscode://schemas/tasks",
+            "tempest://schemas/vscode-tasks.json",
+        ),
     ] {
         let by_uri = bundled_for_uri(uri).unwrap();
         assert_eq!(by_uri.name, name);
@@ -186,7 +201,7 @@ fn vendor_alias_uris_resolve_to_their_bundled_schema() {
 
 #[test]
 fn bundled_by_name_accepts_short_names_with_and_without_json() {
-    for name in ["package", "tsconfig", "prettierrc"] {
+    for name in ["package", "tsconfig", "babelrc", "vscode-extensions"] {
         let schema = bundled_by_name(name).unwrap();
         assert_eq!(schema.name, name);
         assert!(std::ptr::eq(

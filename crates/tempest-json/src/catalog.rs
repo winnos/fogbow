@@ -54,6 +54,34 @@ const SCHEMAS: &[BundledSchema] = &[
         file_patterns: &[],
         text: include_str!("../schemas/partial-eslint-plugins.json"),
     },
+    BundledSchema {
+        name: "babelrc",
+        aliases: &["https://www.schemastore.org/babelrc"],
+        uri: "https://json.schemastore.org/babelrc.json",
+        file_patterns: &[".babelrc", ".babelrc.json", "babel.config.json"],
+        text: include_str!("../schemas/babelrc.json"),
+    },
+    BundledSchema {
+        name: "vscode-launch",
+        aliases: &["vscode://schemas/launch"],
+        uri: "tempest://schemas/vscode-launch.json",
+        file_patterns: &[".vscode/launch.json"],
+        text: include_str!("../schemas/vscode-launch.json"),
+    },
+    BundledSchema {
+        name: "vscode-tasks",
+        aliases: &["vscode://schemas/tasks"],
+        uri: "tempest://schemas/vscode-tasks.json",
+        file_patterns: &[".vscode/tasks.json"],
+        text: include_str!("../schemas/vscode-tasks.json"),
+    },
+    BundledSchema {
+        name: "vscode-extensions",
+        aliases: &[],
+        uri: "tempest://schemas/vscode-extensions.json",
+        file_patterns: &[".vscode/extensions.json"],
+        text: include_str!("../schemas/vscode-extensions.json"),
+    },
 ];
 
 pub fn bundled() -> &'static [BundledSchema] {
