@@ -55,6 +55,7 @@ pub enum Command {
     },
     Save(DocumentKey),
     Close(DocumentKey),
+    Trace(String),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -614,6 +615,7 @@ fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
                 serde_json::json!({"direction":format!("{direction:?}"), "message":message})
             }
             TraceRecord::Stderr(text) => serde_json::json!({"stderr":text}),
+            TraceRecord::Client(text) => serde_json::json!({"client":text}),
         };
         if let Err(error) = writeln!(file.lock().unwrap(), "{value}") {
             eprintln!("tempest-lsp-log-failed: {error}");
@@ -648,6 +650,7 @@ async fn run(
     let apply_commands = Arc::new(ApplyCommands::default());
     let command_observer = apply_commands.clone();
     let sink = options.trace.take();
+    let command_trace = sink.clone();
     options.trace = Some(Arc::new(move |record| {
         command_observer.observe(&record);
         if let Some(sink) = &sink {
@@ -671,6 +674,7 @@ async fn run(
         events,
         environment.request_timeout,
         apply_commands,
+        command_trace,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
         // Give queued save notifications time to reach the server. Keep most
@@ -687,6 +691,7 @@ async fn sync_documents(
     events: mpsc::UnboundedSender<Event>,
     request_timeout: std::time::Duration,
     apply_commands: Arc<ApplyCommands>,
+    command_trace: Option<TraceSink>,
 ) {
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
@@ -881,6 +886,12 @@ async fn sync_documents(
                         versions.remove(&key);
                         diagnostics.remove(&key);
                         documents.close(&key).await
+                    }
+                    Command::Trace(text) => {
+                        if let Some(trace) = &command_trace {
+                            trace(TraceRecord::Client(text));
+                        }
+                        Ok(())
                     }
                 };
                 if let Err(error) = result {

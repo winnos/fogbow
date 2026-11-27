@@ -1019,6 +1019,7 @@ fn enabled_rule_table() {
                     InlineSymbol,
                     ConvertExport,
                     ConvertParametersToObject,
+                    OptimizeImports,
                 ])
                 .collect(),
         ),
@@ -1149,6 +1150,7 @@ fn enabled_rule_table() {
             CopyFile,
             FixAllEslintProblems,
             ReformatCode,
+            OptimizeImports,
         ]))
         .copied()
         .collect()
@@ -1457,6 +1459,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CopyFile,
         FixAllEslintProblems,
         ReformatCode,
+        OptimizeImports,
     ]
     .into_iter()
     .collect();

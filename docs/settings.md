@@ -419,6 +419,7 @@ expanded when recent projects are available.
 | `CopyFile` | Copy… | `Unbound` | Built |
 | `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
 | `ReformatCode` | Reformat Code | `alt-cmd-l` | Built |
+| `OptimizeImports` | Optimize Imports | `ctrl-alt-o` | Built |
 
 <!-- /actions -->
 
@@ -578,3 +579,6 @@ the file's folder up to the project root lists `prettier` with a string version
 in `dependencies` or `devDependencies`. A Prettier configuration file is optional.
 The TypeScript formatter handles files without a declaration and all files when
 the setting is off.
+
+Press ⌃⌥O or choose **Edit → Optimize Imports** to organize imports in the
+active JavaScript or TypeScript editor.

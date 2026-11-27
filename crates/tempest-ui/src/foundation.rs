@@ -1909,6 +1909,7 @@ impl Render for Foundation {
             .map(|el| crate::problems_window::register(el, &context, cx))
             .map(|el| crate::eslint::register(el, &context, cx))
             .map(|el| crate::reformat::register(el, &context, cx))
+            .map(|el| crate::optimize_imports::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(

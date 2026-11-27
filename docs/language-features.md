@@ -199,3 +199,11 @@ Usage answers keep at most 20,000 ranges. File Structure keeps at most 50,000
 symbols and adds the disabled row `First 50000 symbols` if truncated.
 Workspace search keeps at most 500 results in server order. Large-file mode
 starts above 20,000,000 bytes; see [large files](../README.md#large-projects-and-measurements).
+
+## Optimize Imports
+
+Press ⌃⌥O or choose **Edit → Optimize Imports** in a writable JavaScript or
+TypeScript editor with a ready language server. Tempest asks the server to
+remove unused imports, then sort and merge the remaining imports. With a
+server that only offers sorting and merging, Tempest runs that pass alone.
+The command edits the active file and one Undo restores the original imports.

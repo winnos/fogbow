@@ -226,6 +226,7 @@ macro_rules! action_table {
             CopyFile, "CopyFile", "Copy…", None, None, 3, Some(tree_item_selected), false;
             FixAllEslintProblems, "FixAllEslintProblems", "Fix All ESLint Problems", None, None, 3, Some(eslint_fix), true;
             ReformatCode, "ReformatCode", "Reformat Code", None, key("l", ALT | CMD), 3, Some(reformat), true;
+            OptimizeImports, "OptimizeImports", "Optimize Imports", None, key("o", CTRL | ALT), 3, Some(optimize_imports), true;
         }
     };
 }

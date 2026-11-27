@@ -47,6 +47,7 @@ pub enum TraceRecord {
         message: Value,
     },
     Stderr(String),
+    Client(String),
 }
 pub type TraceSink = Arc<dyn Fn(TraceRecord) + Send + Sync>;
 type Handler = Arc<dyn Fn(Value, Value, &Arc<State>) -> Result<(), Error> + Send + Sync>;

@@ -6,7 +6,9 @@ use std::{
 };
 use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
-use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
+use tempest_text::{
+    AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoGroupToken, UndoHistory,
+};
 
 pub type DocumentId = u64;
 
@@ -20,6 +22,7 @@ pub enum DocumentEdit<'a> {
     Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
+    Joined(&'a Transaction, &'a mut Option<UndoGroupToken>),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -161,7 +164,7 @@ impl Document {
         kind: EditKind,
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
-        let edit = edit.into();
+        let mut edit = edit.into();
         let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
@@ -200,6 +203,13 @@ impl Document {
                 .map(|record| vec![record]),
             DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
+            DocumentEdit::Joined(tx, ref mut group) => self
+                .history
+                .apply_joined(**group, tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
         }
         .map_err(|e| e.to_string())?;
         self.pairs.edited(&records);
@@ -271,6 +281,19 @@ impl Document {
             }
         }
         Ok(records)
+    }
+
+    pub(crate) fn apply_joined(
+        &mut self,
+        transaction: &Transaction,
+        mut group: Option<UndoGroupToken>,
+    ) -> Result<Option<UndoGroupToken>, String> {
+        self.apply(
+            DocumentEdit::Joined(transaction, &mut group),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )?;
+        Ok(group)
     }
 
     pub(crate) fn replace_merge_buffer(&mut self, buffer: Buffer) -> Result<(), String> {

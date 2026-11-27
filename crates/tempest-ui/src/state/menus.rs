@@ -140,6 +140,7 @@ pub const MENUS: &[Menu] = &[
             S,
             A(FixAllEslintProblems),
             A(ReformatCode),
+            A(OptimizeImports),
         ],
     },
     Menu {
@@ -324,6 +325,7 @@ mod tests {
                 ToggleComment,
                 FixAllEslintProblems,
                 ReformatCode,
+                OptimizeImports,
                 Project,
                 Structure,
                 Git,

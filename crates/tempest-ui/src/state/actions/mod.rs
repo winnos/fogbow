@@ -653,3 +653,7 @@ fn eslint_fix(c: &ActionContext) -> bool {
 fn reformat(c: &ActionContext) -> bool {
     text_command(c) && c.can_reformat && !c.symbol_rename_active
 }
+
+fn optimize_imports(c: &ActionContext) -> bool {
+    text_command(c) && c.server_ready && c.can_code_action
+}
