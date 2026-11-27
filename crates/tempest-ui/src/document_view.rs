@@ -262,6 +262,7 @@ impl Foundation {
             self.dialog = Some(Dialog::dirty(id, &doc.name(), path));
             self.tooltips.hide_on_input();
         }
+        self.sync_language_server(cx);
         self.ensure_active_tab_visible();
         cx.notify();
     }

@@ -8,14 +8,14 @@ use crate::{
         documents::DocumentId,
         focus::FocusRegion,
         intention_bulb::Target,
-        lsp::{Event, workspace_edit_offsets},
+        lsp::{ApplyOwner, ApplyResponder, Event, workspace_edit_offsets},
         refactor::{
             Application, Conflict, Direction, EditPlan, Entry, FsOp, SourceVersions, Sources,
             resolve,
         },
     },
 };
-use gpui::{Context, Window};
+use gpui::{Context, Task, Window};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -24,7 +24,6 @@ use std::{
 use tempest_lsp::{
     code_action::EditSource,
     lifecycle::Encoding,
-    rpc::Responder,
     sync::{Position, Range},
 };
 use tempest_text::Change;
@@ -106,15 +105,24 @@ pub(crate) struct Origin {
     pub(crate) preview: bool,
     pub(crate) continuation: Option<ExtractRename>,
     pub(crate) continue_history: Option<u64>,
+    pub(crate) followup: Option<(Target, tempest_lsp::command::Command)>,
     held: Option<HeldEdit>,
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
     pub(crate) warn_copy_imports: bool,
 }
 
 struct HeldEdit {
-    epoch: u64,
-    generation: u64,
-    responder: Responder,
+    owner: ApplyOwner,
+    target: Target,
+    responder: ApplyResponder,
+}
+
+pub(crate) struct PendingAction {
+    pub(crate) id: u64,
+    pub(crate) target: Rc<Target>,
+    pub(crate) versions: Rc<SourceVersions>,
+    pub(crate) continue_history: Option<u64>,
+    pub(crate) task: Task<()>,
 }
 
 impl Origin {
@@ -124,6 +132,7 @@ impl Origin {
             preview: false,
             continuation: None,
             continue_history: None,
+            followup: None,
             held: None,
             tree_rename: None,
             warn_copy_imports: false,
@@ -147,9 +156,9 @@ pub(crate) struct RefactorState {
     applying: bool,
     paths: Vec<PathBuf>,
     documents: Vec<DocumentId>,
-    pub(crate) apply_versions: Option<Rc<SourceVersions>>,
+    pub(crate) pending_action: Option<PendingAction>,
     pub(crate) preview: Option<RefactorPreview>,
-    request_id: u64,
+    pub(crate) request_id: u64,
     #[cfg(test)]
     after_disk_write: Option<fn(&mut Foundation, &mut Context<Foundation>)>,
 }
@@ -165,6 +174,11 @@ impl RefactorState {
     }
 
     pub(crate) fn cancel_pending_preview(&mut self) {
+        self.clear_preview();
+        self.pending_action = None;
+    }
+
+    fn clear_preview(&mut self) {
         self.preview = None;
         self.request_id += 1;
     }
@@ -179,45 +193,100 @@ impl Foundation {
         })
     }
 
+    pub(crate) fn action_document_is_live(&self, target: &Target) -> bool {
+        self.lsp_epoch == target.epoch
+            && self
+                .lsp_status
+                .connection
+                .as_ref()
+                .is_some_and(|c| c.generation == target.generation)
+            && self
+                .documents
+                .get(target.document)
+                .is_some_and(|doc| doc.key() == Some(&target.key))
+    }
+
+    pub(crate) fn invalidate_held_preview(&mut self) {
+        let origin_closed = self
+            .refactor
+            .pending_action
+            .as_ref()
+            .is_some_and(|pending| !self.action_document_is_live(&pending.target));
+        let preview_invalid = self.refactor.preview.as_ref().is_some_and(|preview| {
+            preview
+                .origin
+                .as_ref()
+                .and_then(|origin| origin.held.as_ref())
+                .is_some_and(|held| {
+                    !held.responder.is_pending() || preview.has_closed_member(&self.documents)
+                })
+        });
+        if origin_closed || preview_invalid {
+            self.refactor.cancel_pending_preview();
+        }
+    }
+
     pub(crate) fn receive_apply_edit(&mut self, event: Event, cx: &mut Context<Self>) {
-        let Event::ApplyEdit {
+        if let Event::ApplyEdit { responder, .. } = event {
+            responder.respond(Ok(serde_json::json!({
+                "applied": false, "failureReason": "No current refactoring command is awaiting edits"
+            })));
+            return;
+        }
+        let Event::HeldApplyEdit {
             server,
-            generation,
             encoding,
             label,
             edit,
             responder,
-            unsolicited,
+            owner,
+            ..
         } = event
         else {
             return;
         };
-        if unsolicited {
-            answer(responder, Err("No refactoring command is awaiting edits"));
+        let Some(pending) = self.refactor.pending_action.as_ref().filter(|pending| {
+            let target = &pending.target;
+            owner.owner_id == pending.id
+                && owner.key == target.key
+                && owner.generation == target.generation
+                && owner.version == target.version
+                && self.action_document_is_live(target)
+                && self
+                    .documents
+                    .get(target.document)
+                    .is_some_and(|doc| doc.version == owner.version)
+        }) else {
+            answer(
+                responder,
+                Err("No current refactoring command is awaiting edits"),
+            );
             return;
-        }
+        };
+        let versions = pending.versions.clone();
+        let target = (*pending.target).clone();
+        let continue_history = pending.continue_history;
         let Some(root) = self.canonical_file_operation_root.clone() else {
             answer(responder, Err("No project is open"));
             return;
         };
         let mut origin = Origin::new(label.unwrap_or_else(|| "Refactor".into()));
+        origin.continue_history = continue_history;
         origin.held = Some(HeldEdit {
-            epoch: self.lsp_epoch,
-            generation,
+            owner,
+            target,
             responder,
         });
         if self.refactor_blocked(&mut origin, cx) {
             return;
         }
-        self.refactor.cancel_pending_preview();
+        self.refactor.clear_preview();
         let request_id = self.refactor.request_id;
         cx.notify();
-        let mut sources = Sources::capture(&self.documents, |key| {
+        let sources = Sources::capture(&self.documents, |key| {
             self.lsp_versions.get(&(server, key.clone())).copied()
-        });
-        if let Some(versions) = &self.refactor.apply_versions {
-            sources = sources.at_request(versions, None);
-        }
+        })
+        .at_request(&versions, None);
         let task = cx
             .background_executor()
             .spawn(async move { resolve(&edit, encoding, &sources, &root) });
@@ -261,7 +330,19 @@ impl Foundation {
         gate_held: bool,
         cx: &mut Context<Self>,
     ) {
-        self.refactor.cancel_pending_preview();
+        if origin.is_held() {
+            if plan.files.iter().any(|file| {
+                matches!(file.target, crate::state::refactor::Target::Open { id, .. }
+                    if self.documents.get(id).is_none())
+            }) {
+                let mut origin = origin;
+                origin.answer(Err("A document in the refactoring preview closed"));
+                return;
+            }
+            self.refactor.clear_preview();
+        } else {
+            self.refactor.cancel_pending_preview();
+        }
         plan.label.clone_from(&origin.label);
         // The planner's non-blocking conflict rows are change confirmations.
         if origin.preview
@@ -288,14 +369,19 @@ impl Foundation {
 
     fn refactor_blocked(&mut self, origin: &mut Origin, cx: &mut Context<Self>) -> bool {
         if origin.held.as_ref().is_some_and(|held| {
-            self.lsp_epoch != held.epoch
+            !held.responder.is_pending()
+                || !self.action_document_is_live(&held.target)
                 || self
-                    .lsp_status
-                    .connection
+                    .refactor
+                    .pending_action
                     .as_ref()
-                    .is_none_or(|c| c.generation != held.generation)
+                    .is_none_or(|pending| *pending.target != held.target)
+                || self
+                    .documents
+                    .get(held.target.document)
+                    .is_none_or(|doc| doc.version != held.owner.version)
         }) {
-            origin.answer(Err("The language server connection changed"));
+            origin.answer(Err("The refactoring request is no longer current"));
             return true;
         }
         if self.file_operation
@@ -399,6 +485,28 @@ impl Foundation {
         from_preview: bool,
         cx: &mut Context<Self>,
     ) {
+        if origin.followup.is_some() && !plan.ops.is_empty() {
+            self.refactor_failed(
+                origin,
+                "A follow-up command for resource changes is unsupported".into(),
+                cx,
+            );
+            return;
+        }
+        if origin.is_held()
+            && let Some(revision) = origin.continue_history
+            && !self
+                .workspace_history
+                .can_continue_plan(revision, &plan, &self.documents)
+        {
+            self.refactor.preview = None;
+            self.refactor_failed(
+                origin,
+                "The follow-up edits cannot join the original undo entry".into(),
+                cx,
+            );
+            return;
+        }
         self.file_operation = true;
         self.refactor.applying = true;
         self.clear_menu(cx);
@@ -516,6 +624,7 @@ impl Foundation {
                 match result {
                     Ok(()) => {
                         let entry = application.finish();
+                        let previous_revision = this.workspace_history.revision();
                         if origin.continue_history == Some(this.workspace_history.revision()) {
                             this.workspace_history.continue_entry(entry);
                         } else {
@@ -527,6 +636,15 @@ impl Foundation {
                             this.show_tree_import_notice(cx);
                         }
                         origin.answer(Ok(()));
+                        if let Some((target, command)) = origin.followup.take() {
+                            let revision = this.workspace_history.revision();
+                            this.run_intention_followup(
+                                target,
+                                command,
+                                (revision != previous_revision).then_some(revision),
+                                cx,
+                            );
+                        }
                         if can_continue_rename
                             && let Some(continuation) = origin.continuation.take()
                         {
@@ -836,7 +954,7 @@ impl Foundation {
     }
 }
 
-fn answer(responder: Responder, result: Result<(), &str>) {
+fn answer(responder: ApplyResponder, result: Result<(), &str>) {
     let value = match result {
         Ok(()) => serde_json::json!({"applied": true}),
         Err(reason) => serde_json::json!({"applied": false, "failureReason": reason}),

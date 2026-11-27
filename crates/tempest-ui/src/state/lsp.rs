@@ -1,13 +1,14 @@
 //! Session commands own snapshots; all I/O and serialization runs on its runtime thread.
 use futures::future::{Either, select};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     ffi::OsString,
     io::Write,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
-use tempest_lsp::rpc::{Direction, Responder};
+use tempest_lsp::rpc::{Direction, Error, Responder, ResponseError};
 use tempest_lsp::sync::{Position, Range};
 use tempest_lsp::{
     code_action, diagnostics::Diagnostic, file_ops, rename, workspace_edit::WorkspaceEdit,
@@ -25,7 +26,7 @@ use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
 use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, error::Elapsed};
+use tokio::time::Instant;
 
 pub enum Command {
     Open {
@@ -71,6 +72,7 @@ pub struct UsageTarget {
 
 pub use tempest_lsp::references::REFERENCE_LIMIT as USAGE_LIMIT;
 pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
+pub(crate) const REFACTOR_PREVIEW_WAITING: &str = "A refactoring preview is waiting";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -407,6 +409,14 @@ pub enum Query {
         action: code_action::Action,
         purpose: code_action::Purpose,
     },
+    ApplyAction {
+        action: code_action::Action,
+        owner_id: u64,
+    },
+    Followup {
+        command: tempest_lsp::command::Command,
+        owner_id: u64,
+    },
     PrepareRename {
         byte: usize,
     },
@@ -505,6 +515,14 @@ pub enum Event {
         edit: WorkspaceEdit,
         responder: Responder,
         unsolicited: bool,
+    },
+    HeldApplyEdit {
+        server: ServerId,
+        encoding: Encoding,
+        label: Option<String>,
+        edit: WorkspaceEdit,
+        responder: ApplyResponder,
+        owner: ApplyOwner,
     },
     RenameRequest {
         server: ServerId,
@@ -816,13 +834,23 @@ async fn sync_documents(
                         {
                             let timeout = request_timeout;
                             let apply_commands = apply_commands.clone();
-                            let apply = matches!(
-                                query,
+                            let owner_id = match &query {
+                                Query::ApplyAction { owner_id, .. }
+                                | Query::Followup { owner_id, .. } => Some(*owner_id),
                                 Query::Deliver {
                                     purpose: code_action::Purpose::Apply,
                                     ..
-                                }
-                            );
+                                } => Some(0),
+                                _ => None,
+                            };
+                            let origin =
+                                key.clone().zip(owner_id).map(|(key, owner_id)| ApplyOwner {
+                                    key,
+                                    version,
+                                    generation,
+                                    owner_id,
+                                    request_id: 0,
+                                });
                             let diagnostics = match (&query, &key, &snapshot) {
                                 (Query::CodeActions { range, .. }, Some(key), Some(buffer)) => {
                                     let line = buffer.byte_to_line(range.start);
@@ -848,20 +876,17 @@ async fn sync_documents(
                                     &diagnostics,
                                 );
                                 let timed = async {
-                                    if apply {
-                                        apply_commands.deliver(timeout, request).await
+                                    if let Some(origin) = origin {
+                                        apply_commands.deliver(timeout, origin, request).await?
                                     } else {
-                                        tokio::time::timeout(timeout, request).await
+                                        tokio::time::timeout(timeout, request)
+                                            .await
+                                            .map_err(|_| request_timeout_error())?
                                     }
                                 };
                                 let result =
                                     match select(Box::pin(timed), Box::pin(reply.closed())).await {
-                                        Either::Left((Ok(result), _)) => result,
-                                        Either::Left((Err(_), _)) => {
-                                            Err(tempest_lsp::rpc::Error::Protocol(
-                                                LANGUAGE_REQUEST_TIMEOUT.into(),
-                                            ))
-                                        }
+                                        Either::Left((result, _)) => result,
                                         Either::Right(_) => return,
                                     };
                                 let _ = reply.send(result);
@@ -873,6 +898,7 @@ async fn sync_documents(
                     }
                     Command::Save(key) => documents.save(&key).await,
                     Command::Close(key) => {
+                        apply_commands.refuse(|pending| pending.owner.key == key);
                         versions.remove(&key);
                         diagnostics.remove(&key);
                         documents.close(&key).await
@@ -909,7 +935,10 @@ async fn sync_documents(
                                 continue;
                             }
                         }
-                        _ => documents.disconnected(),
+                        _ => {
+                            apply_commands.refuse(|_| true);
+                            documents.disconnected();
+                        }
                     }
                     if connection.is_none() {
                         diagnostics.clear();
@@ -929,17 +958,33 @@ async fn sync_documents(
                     edit,
                     responder,
                 } => {
-                    if let Some(connection) = current_connection(&documents, server) {
-                        let unsolicited = !apply_commands.hold();
-                        let _ = events.send(Event::ApplyEdit {
-                            server: id,
-                            generation: connection.generation,
-                            encoding: connection.encoding,
-                            label,
-                            edit,
+                    if let Some(connection) = current_connection(&documents, server)
+                        && responder.belongs_to(&connection.router)
+                    {
+                        let event = match apply_commands.hold(
                             responder,
-                            unsolicited,
-                        });
+                            connection.generation,
+                            &versions,
+                        ) {
+                            ApplyReply::Owned(owner, responder) => Event::HeldApplyEdit {
+                                server: id,
+                                encoding: connection.encoding,
+                                label,
+                                edit,
+                                responder,
+                                owner,
+                            },
+                            ApplyReply::Unsolicited(responder) => Event::ApplyEdit {
+                                server: id,
+                                generation: connection.generation,
+                                encoding: connection.encoding,
+                                label,
+                                edit,
+                                responder,
+                                unsolicited: true,
+                            },
+                        };
+                        let _ = events.send(event);
                     }
                 }
                 ServerEvent::RenameRequest {
@@ -948,7 +993,9 @@ async fn sync_documents(
                     position,
                     responder,
                 } => {
-                    if let Some(connection) = current_connection(&documents, server) {
+                    if let Some(connection) = current_connection(&documents, server)
+                        && responder.belongs_to(&connection.router)
+                    {
                         let _ = events.send(Event::RenameRequest {
                             server: id,
                             generation: connection.generation,
@@ -1284,6 +1331,13 @@ async fn request_at_version(
         Query::Deliver { action, purpose } => {
             Answer::Delivered(code_action::deliver(connection, &uri, &action, purpose).await?)
         }
+        Query::ApplyAction { action, .. } => Answer::Delivered(
+            code_action::deliver(connection, &uri, &action, code_action::Purpose::Apply).await?,
+        ),
+        Query::Followup { command, .. } => {
+            code_action::execute_followup(connection, &command).await?;
+            Answer::Delivered(code_action::Delivered::Held)
+        }
         Query::PrepareRename { byte } => {
             Answer::PrepareRename(rename::prepare(connection, &uri, position(byte)).await?)
         }
@@ -1435,6 +1489,62 @@ fn intersects_line(range: Range, line: usize) -> bool {
             || (range.end.line == line && (range.end.character != 0 || range.start.line == line)))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyOwner {
+    pub key: DocumentKey,
+    pub version: u64,
+    pub generation: u64,
+    pub request_id: u64,
+    pub owner_id: u64,
+}
+
+/// Owns an applyEdit response while the corresponding command is waiting.
+pub struct ApplyResponder(Arc<Mutex<Option<Responder>>>, ApplyWait);
+
+struct ApplyWait {
+    phase: watch::Sender<ApplyPhase>,
+    timeout: std::time::Duration,
+}
+
+enum ApplyReply {
+    Owned(ApplyOwner, ApplyResponder),
+    Unsolicited(Responder),
+}
+
+impl ApplyResponder {
+    pub fn respond(self, result: Result<Value, ResponseError>) {
+        if let Some(responder) = self.0.lock().unwrap().take() {
+            responder.respond(result);
+        }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+
+impl Drop for ApplyResponder {
+    fn drop(&mut self) {
+        drop(self.0.lock().unwrap().take());
+        let wait = &self.1;
+        wait.phase.send_if_modified(|phase| {
+            if matches!(phase, ApplyPhase::Held) {
+                *phase = ApplyPhase::Waiting(Instant::now() + wait.timeout);
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ApplyPhase {
+    Waiting(Instant),
+    Held,
+    Refused(Instant),
+}
+
 #[derive(Default)]
 struct ApplyCommands {
     serial: tokio::sync::Mutex<()>,
@@ -1443,8 +1553,32 @@ struct ApplyCommands {
 
 struct PendingApply {
     execute_id: Option<u64>,
-    deadline: Instant,
-    held: watch::Sender<bool>,
+    owner: ApplyOwner,
+    timeout: std::time::Duration,
+    phase: watch::Sender<ApplyPhase>,
+    responder: Option<Weak<Mutex<Option<Responder>>>>,
+}
+
+impl PendingApply {
+    fn drop_response(&self) {
+        if let Some(response) = self.responder.as_ref().and_then(Weak::upgrade) {
+            drop(response.lock().unwrap().take());
+        }
+    }
+}
+
+struct ApplySlot<'a>(&'a Mutex<Option<PendingApply>>);
+
+impl Drop for ApplySlot<'_> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.0.lock().unwrap().take() {
+            pending.drop_response();
+        }
+    }
+}
+
+fn request_timeout_error() -> Error {
+    Error::Protocol(LANGUAGE_REQUEST_TIMEOUT.into())
 }
 
 impl ApplyCommands {
@@ -1452,10 +1586,10 @@ impl ApplyCommands {
         let TraceRecord::Message { direction, message } = record else {
             return;
         };
-        let Some(id) = message.get("id").and_then(serde_json::Value::as_u64) else {
+        let Some(id) = message.get("id").and_then(Value::as_u64) else {
             return;
         };
-        let method = message.get("method").and_then(serde_json::Value::as_str);
+        let method = message.get("method").and_then(Value::as_str);
         let executing = *direction == Direction::Sent
             && method == Some("workspace/executeCommand")
             && message["params"]["command"] != "typescript.tsserverRequest";
@@ -1465,10 +1599,9 @@ impl ApplyCommands {
         if !executing && !completed {
             return;
         }
-        // Delivery can resolve or fetch TypeScript edits before it executes a command.
-        // Observe the actual command on the wire so those requests cannot hold the timer.
+        // Resolve and tsserver lookups cannot own an applyEdit.
         if let Some(pending) = self.pending.lock().unwrap().as_mut() {
-            if executing && !pending.held.is_closed() {
+            if executing {
                 pending.execute_id = Some(id);
             } else if completed && pending.execute_id == Some(id) {
                 pending.execute_id = None;
@@ -1476,42 +1609,111 @@ impl ApplyCommands {
         }
     }
 
-    fn hold(&self) -> bool {
+    fn hold(
+        &self,
+        response: Responder,
+        generation: u64,
+        versions: &HashMap<DocumentKey, u64>,
+    ) -> ApplyReply {
+        let mut pending = self.pending.lock().unwrap();
+        let available = pending.as_ref().is_some_and(|pending| {
+            matches!(*pending.phase.borrow(), ApplyPhase::Waiting(deadline) if Instant::now() < deadline)
+        });
+        if available
+            && let Some(pending) = pending.as_mut()
+            && let Some(request_id) = pending.execute_id
+            && pending.owner.generation == generation
+            && versions.get(&pending.owner.key) == Some(&pending.owner.version)
+        {
+            let response = Arc::new(Mutex::new(Some(response)));
+            pending.responder = Some(Arc::downgrade(&response));
+            pending.phase.send_replace(ApplyPhase::Held);
+            let mut owner = pending.owner.clone();
+            owner.request_id = request_id;
+            let wait = ApplyWait {
+                phase: pending.phase.clone(),
+                timeout: pending.timeout,
+            };
+            return ApplyReply::Owned(owner, ApplyResponder(response, wait));
+        }
+        ApplyReply::Unsolicited(response)
+    }
+
+    fn refuse(&self, belongs: impl FnOnce(&PendingApply) -> bool) {
+        if let Some(pending) = self.pending.lock().unwrap().as_ref()
+            && belongs(pending)
+        {
+            pending
+                .phase
+                .send_replace(ApplyPhase::Refused(Instant::now() + pending.timeout));
+            pending.drop_response();
+        }
+    }
+
+    fn preview_waiting(&self) -> bool {
         self.pending
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|pending| {
-                pending.execute_id.is_some()
-                    && (*pending.held.borrow() || Instant::now() < pending.deadline)
-                    && pending.held.send(true).is_ok()
-            })
+            .is_some_and(|pending| matches!(*pending.phase.borrow(), ApplyPhase::Held))
     }
 
     async fn deliver<T>(
         &self,
         timeout: std::time::Duration,
+        owner: ApplyOwner,
         request: impl Future<Output = T>,
-    ) -> Result<T, Elapsed> {
-        // ApplyEdit carries no parent request ID. Allow one apply delivery at a time.
+    ) -> Result<T, Error> {
+        // applyEdit carries no parent ID. Keep one executeCommand in flight.
         let deadline = Instant::now() + timeout;
-        let _slot = tokio::time::timeout_at(deadline, self.serial.lock()).await?;
-        let (held, mut arrived) = watch::channel(false);
-        *self.pending.lock().unwrap() = Some(PendingApply {
-            execute_id: None,
-            deadline,
-            held,
-        });
-        let mut request = std::pin::pin!(request);
-        let before_edit = async {
-            match select(&mut request, Box::pin(arrived.changed())).await {
-                Either::Left((result, _)) => Some(result),
-                Either::Right(_) => None,
+        let _serial = match self.serial.try_lock() {
+            Ok(slot) => slot,
+            Err(_) => {
+                let waiting = || Error::Protocol(REFACTOR_PREVIEW_WAITING.into());
+                if self.preview_waiting() {
+                    return Err(waiting());
+                }
+                tokio::time::timeout_at(deadline, self.serial.lock())
+                    .await
+                    .map_err(|_| {
+                        if self.preview_waiting() {
+                            waiting()
+                        } else {
+                            request_timeout_error()
+                        }
+                    })?
             }
         };
-        match tokio::time::timeout_at(deadline, before_edit).await? {
-            Some(result) => Ok(result),
-            None => Ok(request.await),
+        let (phase, mut state) = watch::channel(ApplyPhase::Waiting(deadline));
+        *self.pending.lock().unwrap() = Some(PendingApply {
+            execute_id: None,
+            owner,
+            timeout,
+            phase,
+            responder: None,
+        });
+        let _pending = ApplySlot(&self.pending);
+        let mut request = std::pin::pin!(request);
+        loop {
+            let phase = *state.borrow_and_update();
+            let changed = async {
+                match phase {
+                    ApplyPhase::Held => {
+                        let _ = state.changed().await;
+                        Ok(())
+                    }
+                    ApplyPhase::Waiting(deadline) | ApplyPhase::Refused(deadline) => {
+                        tokio::time::timeout_at(deadline, state.changed())
+                            .await
+                            .map(|_| ())
+                            .map_err(|_| request_timeout_error())
+                    }
+                }
+            };
+            match select(&mut request, Box::pin(changed)).await {
+                Either::Left((result, _)) => return Ok(result),
+                Either::Right((result, _)) => result?,
+            }
         }
     }
 }

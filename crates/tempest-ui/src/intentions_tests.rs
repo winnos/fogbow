@@ -54,7 +54,7 @@ fn fixture(
         let source = fs::read_to_string(&server.server).unwrap().replace(
             "capabilities=dict(executeCommandProvider=dict(commands=['_typescript.applyFixAllCodeAction']))",
             "capabilities=dict(codeActionProvider=dict(resolveProvider=True), \
-             executeCommandProvider=dict(commands=['_typescript.applyRefactoring', 'typescript.tsserverRequest']))",
+             executeCommandProvider=dict(commands=['_typescript.applyRefactoring', 'typescript.tsserverRequest', 'example.followup']))",
         );
         fs::write(&server.server, source).unwrap();
         test(work, server, &clock);
@@ -819,4 +819,40 @@ fn scope_chooser_escape_clears_the_filter_mark_and_stays_open(cx: &mut TestAppCo
 #[gpui::test]
 fn scope_chooser_tab_keeps_the_filter_mark(cx: &mut TestAppContext) {
     check_scope_chooser_ime(cx, "tab", "tiếng", true);
+}
+
+#[gpui::test]
+fn advertised_followup_runs_after_the_primary_commit_and_shares_undo(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let path = work.write("source.ts", TEXT);
+        let mut action = inline(&path, "Fix declaration", "quickfix", "let");
+        action["command"] = json!({"title":"Finish the fix","command":"example.followup"});
+        data(server, "actions", json!([action]));
+        data(
+            server,
+            "edit",
+            json!({
+                "documentChanges":[edit_file(&path, 3, "var", None)]
+            }),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        ready(work, clock);
+        assert!(commands(server, "example.followup").is_empty());
+        work.keys("enter");
+        work.until("follow-up did not stage its edit", |work| {
+            work.read(|view, _| view.refactor.preview.is_some() && view.dock.visible)
+        });
+        assert_eq!(work.text(id), "let old = old;\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "let old = old;\n");
+        work.keys("cmd-enter");
+        assert_eq!(work.apply_response(server), json!({"applied":true}));
+        assert_eq!(work.text(id), "var old = old;\n");
+        assert_eq!(commands(server, "example.followup").len(), 1);
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), TEXT);
+        assert_eq!(fs::read_to_string(&path).unwrap(), TEXT);
+        work.keys("shift-cmd-z");
+        assert_eq!(work.text(id), "var old = old;\n");
+    });
 }

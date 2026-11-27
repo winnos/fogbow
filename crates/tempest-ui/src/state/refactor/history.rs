@@ -678,6 +678,42 @@ impl WorkspaceHistory {
         }
     }
 
+    pub(crate) fn can_continue_plan(
+        &self,
+        revision: u64,
+        plan: &super::EditPlan,
+        documents: &Documents,
+    ) -> bool {
+        self.revision == revision
+            && self.undo.last().is_some_and(|previous| {
+                previous.root == plan.root
+                    && previous.resources.is_empty()
+                    && plan.ops.is_empty()
+                    && plan.files.iter().all(|file| {
+                        let Some(old) = previous
+                            .files
+                            .iter()
+                            .find(|old| old.path == file.key.path())
+                        else {
+                            return true;
+                        };
+                        let before = file.before.serialize();
+                        old.after.as_ref() == before.as_bytes()
+                            && match (&old.open, &file.target) {
+                                (Some(old), super::Target::Open { id, .. }) => {
+                                    old.id == *id
+                                        && old.saved == file.open_mtime.is_some()
+                                        && documents
+                                            .get(*id)
+                                            .is_some_and(|doc| old.after == doc.history.version())
+                                }
+                                (None, super::Target::Disk { .. }) => true,
+                                _ => false,
+                            }
+                    })
+            })
+    }
+
     /// Continue the last transaction (extract followed immediately by rename).
     /// Fall back to recording a separate step when intervening edits broke it.
     pub fn continue_entry(&mut self, mut next: Entry) -> bool {

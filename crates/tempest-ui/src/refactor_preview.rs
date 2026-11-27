@@ -67,6 +67,13 @@ impl RefactorPreview {
         }));
     }
 
+    pub(crate) fn has_closed_member(&self, documents: &crate::state::documents::Documents) -> bool {
+        self.model.borrow().baseline().files.iter().any(|file| {
+            matches!(file.target, crate::state::refactor::Target::Open { id, .. }
+                if documents.get(id).is_none())
+        })
+    }
+
     pub(crate) fn can_apply(&self) -> bool {
         if self.working || self.stale.is_some() {
             return false;
@@ -186,6 +193,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.invalidate_held_preview();
         if let Some(panel) = &mut self.refactor.preview {
             panel.notice_open_changes(&self.documents);
             if std::mem::take(&mut panel.focus_on_open) {

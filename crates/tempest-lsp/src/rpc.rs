@@ -387,6 +387,11 @@ impl PartialEq for Responder {
 }
 
 impl Responder {
+    /// Check whether the responder came from this exact transport.
+    pub fn belongs_to(&self, router: &Router) -> bool {
+        self.state.ptr_eq(&Arc::downgrade(&router.state))
+    }
+
     pub fn respond(mut self, result: Result<Value, ResponseError>) {
         if let Some((id, _)) = self.pending.take()
             && let Some(state) = self.state.upgrade()

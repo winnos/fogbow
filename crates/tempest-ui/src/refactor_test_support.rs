@@ -4,7 +4,7 @@ use crate::{
     state::{
         documents::DocumentId,
         lsp::{
-            Answer, Command, Query,
+            Query,
             tests::{Fixture, assert_process_groups_stopped, runtime},
         },
         refactor::{EditPlan, Sources, resolve},
@@ -23,11 +23,9 @@ use std::{
 use tempest_lsp::{
     code_action::{Action, Purpose},
     lifecycle::Encoding,
-    rpc::Error,
     sync::path_to_uri,
     workspace_edit,
 };
-use tokio::sync::oneshot;
 
 const COMMAND: &str = "_typescript.applyFixAllCodeAction";
 
@@ -166,7 +164,7 @@ impl Workbench {
         });
     }
 
-    pub(crate) fn command(&mut self) -> oneshot::Receiver<Result<Answer, Error>> {
+    pub(crate) fn command(&mut self) {
         self.until("language server did not acknowledge the document", |work| {
             work.read(|view, _| {
                 let doc = view.documents.active().unwrap();
@@ -176,34 +174,41 @@ impl Workbench {
                     })
             })
         });
-        self.read(|view, _| {
+        self.update(|view, _, cx| {
             let doc = view.documents.active().unwrap();
-            let (reply, answer) = oneshot::channel();
-            let title = "Fix all".to_string();
-            let command = tempest_lsp::command::Command {
-                title: title.clone(),
-                command: COMMAND.into(),
-                arguments: None,
-            };
-            view.lsp_session.as_ref().unwrap().send(Command::Request {
-                key: doc.key().cloned(),
-                version: doc.version,
+            let target = crate::state::intention_bulb::Target {
+                epoch: view.lsp_epoch,
                 generation: view.lsp_status.connection.as_ref().unwrap().generation,
-                query: Query::Deliver {
+                document: doc.id,
+                version: doc.version,
+                key: doc.key().unwrap().clone(),
+                selection: *doc.selections.selections.first().unwrap(),
+            };
+            let version = std::rc::Rc::new(view.refactor_sources().versions());
+            let title = "Fix all".to_string();
+            view.start_intention_delivery(
+                target,
+                version,
+                title.clone(),
+                Query::Deliver {
                     action: Action {
+                        command: Some(tempest_lsp::command::Command {
+                            title: title.clone(),
+                            command: COMMAND.into(),
+                            arguments: None,
+                        }),
                         title,
                         kind: Some("quickfix".into()),
                         preferred: false,
                         edit: None,
-                        command: Some(command),
                         raw: Arc::new(json!({})),
                     },
                     purpose: Purpose::Apply,
                 },
-                reply,
-            });
-            answer
-        })
+                None,
+                cx,
+            );
+        });
     }
 
     pub(crate) fn apply_response(&mut self, fixture: &Fixture) -> Value {

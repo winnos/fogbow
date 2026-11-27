@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
     state::{
-        lsp::Answer,
         refactor_scenes::RefactorScene,
         scenes::{Step, find},
     },
@@ -10,7 +9,6 @@ use crate::{
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::fs;
-use tempest_lsp::code_action::Delivered;
 use tempest_text::{EditCommand, EditKind};
 
 fn changes(edits: Vec<Value>) -> Value {
@@ -70,23 +68,13 @@ fn pushed_edit_undo_and_redo_restore_all_three_disk_files(cx: &mut TestAppContex
             edit_file(&second, 3, "new", None),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let mut command = work.command();
+        work.command();
         wait_for_preview(work);
         assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
         work.keys("cmd-enter");
         assert_eq!(work.apply_response(fixture), json!({"applied": true}));
-        work.until("the apply command did not finish", |_| {
-            match command.try_recv() {
-                Ok(result) => {
-                    assert!(matches!(
-                        result.unwrap(),
-                        Answer::Delivered(Delivered::Held)
-                    ));
-                    true
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
-                Err(error) => panic!("{error}"),
-            }
+        work.until("the apply command did not finish", |work| {
+            work.read(|view, _| view.refactor.pending_action.is_none())
         });
         let before = [
             (&open as &Path, b"old\n" as &[u8]),
@@ -265,7 +253,7 @@ fn cancel_and_annotation_exclusion_leave_unchecked_members_untouched(cx: &mut Te
             request.to_string(),
         )
         .unwrap();
-        let mut command = work.command();
+        work.command();
         wait_for_preview(work);
         assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
         work.click("refactor-preview-cancel");
@@ -274,8 +262,8 @@ fn cancel_and_annotation_exclusion_leave_unchecked_members_untouched(cx: &mut Te
             json!({"applied": false, "failureReason": "cancelled"})
         );
         assert_disk(&[(&open, b"old"), (&conflicted, b"old")]);
-        work.until("cancelled command did not finish", |_| {
-            command.try_recv().is_ok()
+        work.until("cancelled command did not finish", |work| {
+            work.read(|view, _| view.refactor.pending_action.is_none())
         });
 
         let plan = work.plan(request);
@@ -304,7 +292,7 @@ fn pushed_edit_refuses_disk_change_after_resolution(cx: &mut TestAppContext) {
             edit_file(&disk, 3, "new", None),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let _command = work.command();
+        work.command();
         wait_for_preview(work);
         let prior_mtime = fs::metadata(&disk).unwrap().modified().unwrap();
         let external = b"old\r\nnext \n";
@@ -360,16 +348,19 @@ fn held_preview_rejects_a_restarted_session_even_at_the_same_generation(cx: &mut
             edit_file(&annotated, 3, "new", Some("review")),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let _command = work.command();
+        work.command();
         wait_for_preview(work);
         // A new session can reuse generation 1. Keep the old transport alive to
         // observe the refusal that would otherwise be dropped during shutdown.
-        work.update(|view, _, _| view.lsp_epoch += 1);
-        work.keys("cmd-enter");
+        work.update(|view, _, cx| {
+            view.lsp_epoch += 1;
+            view.sync_language_server(cx);
+        });
+        assert!(work.read(|view, _| view.refactor.preview.is_none()));
         assert_eq!(
             work.apply_response(fixture),
             json!({
-                "applied": false, "failureReason": "The language server connection changed"
+                "applied": false, "failureReason": "cancelled"
             })
         );
         assert_eq!(work.text(id), "old");
@@ -392,7 +383,7 @@ fn unsolicited_push_answers_false_and_writes_nothing(cx: &mut TestAppContext) {
         assert_eq!(
             work.apply_response(fixture),
             json!({
-                "applied": false, "failureReason": "No refactoring command is awaiting edits"
+                "applied": false, "failureReason": "No current refactoring command is awaiting edits"
             })
         );
         assert_eq!(work.text(id), "old");
@@ -757,4 +748,26 @@ fn conflict_scenes_render_their_choice_dialogs_in_both_squall_themes(cx: &mut Te
             assert!(work.bounds("dialog-body").is_some(), "{title}");
         }
     }
+}
+
+#[gpui::test]
+fn closing_an_open_preview_member_refuses_the_held_edit(cx: &mut TestAppContext) {
+    with_server(cx, held_script(), |work, fixture| {
+        let sibling = work.write("sibling.ts", "old");
+        let origin = work.write("origin.ts", "old");
+        let member_id = work.open(&sibling);
+        let origin_id = work.open(&origin);
+        let edit = changes(vec![edit_file(&sibling, 3, "new", None)]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, _, cx| view.close_document(member_id, cx));
+        let result = work.apply_response(fixture);
+        assert_eq!(result["applied"], false);
+        assert!(work.read(
+            |view, _| view.refactor.preview.is_none() && view.refactor.pending_action.is_none()
+        ));
+        assert_eq!(work.text(origin_id), "old");
+        assert_disk(&[(&origin, b"old"), (&sibling, b"old")]);
+    });
 }

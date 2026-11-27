@@ -132,6 +132,12 @@ pub enum Delivered {
         /// Position in the initiating document after applying the edit.
         rename: Option<Position>,
     },
+    /// Commit the edit before executing the advertised command.
+    EditThenCommand {
+        edit: WorkspaceEdit,
+        source: EditSource,
+        command: Command,
+    },
     /// Apply-only. The edit arrived as a separate lifecycle ApplyEdit event.
     Held,
     PreviewUnavailable,
@@ -140,7 +146,7 @@ pub enum Delivered {
 impl Delivered {
     pub fn source(&self) -> Option<EditSource> {
         match self {
-            Self::Edit { source, .. } => Some(*source),
+            Self::Edit { source, .. } | Self::EditThenCommand { source, .. } => Some(*source),
             Self::Held => Some(EditSource::HeldApplyEdit),
             Self::PreviewUnavailable => None,
         }
@@ -181,15 +187,9 @@ pub async fn deliver(
     if !action.is_supported() {
         return Err(Error::Unsupported);
     }
-    if let Some(edit) = &action.edit {
-        return Ok(Delivered::Edit {
-            edit: edit.clone(),
-            source: EditSource::Inline,
-            rename: None,
-        });
-    }
     let resolved;
-    let action = if action.command.is_none()
+    let (action, source) = if action.edit.is_none()
+        && (action.command.is_none() || !action.raw["data"].is_null())
         && connection
             .capabilities
             .code_action
@@ -200,24 +200,30 @@ pub async fn deliver(
         if !resolved.is_supported() {
             return Err(Error::Unsupported);
         }
-        if let Some(edit) = resolved.edit {
-            return Ok(Delivered::Edit {
-                edit,
-                source: EditSource::Resolved,
-                rename: None,
-            });
-        }
-        &resolved
+        (&resolved, EditSource::Resolved)
     } else {
-        action
+        (action, EditSource::Inline)
     };
-    let advertised = |name| {
-        connection
-            .capabilities
-            .execute_commands
-            .iter()
-            .any(|command| command == name)
-    };
+    if let Some(edit) = &action.edit {
+        return match &action.command {
+            Some(command) if followup_supported(&connection, command) => {
+                Ok(Delivered::EditThenCommand {
+                    edit: edit.clone(),
+                    source,
+                    command: command.clone(),
+                })
+            }
+            Some(_) => Err(Error::Protocol(
+                "The code action's follow-up command is unsupported".into(),
+            )),
+            None => Ok(Delivered::Edit {
+                edit: edit.clone(),
+                source,
+                rename: None,
+            }),
+        };
+    }
+    let advertised = |name| advertised(&connection, name);
     if let Some(command) = &action.command {
         let allowed = match command.command.as_str() {
             APPLY_REFACTORING if action.kind.as_deref().is_some_and(is_refactor_kind) => {
@@ -253,6 +259,29 @@ pub async fn deliver(
         Purpose::Preview => Ok(Delivered::PreviewUnavailable),
         Purpose::Apply => Err(Error::Unsupported),
     }
+}
+
+fn advertised(connection: &Connection, name: &str) -> bool {
+    connection
+        .capabilities
+        .execute_commands
+        .iter()
+        .any(|command| command == name)
+}
+
+fn followup_supported(connection: &Connection, command: &Command) -> bool {
+    !matches!(
+        command.command.as_str(),
+        APPLY_REFACTORING | "typescript.tsserverRequest"
+    ) && advertised(connection, &command.command)
+}
+
+/// Execute the follow-up of an already committed code action.
+pub async fn execute_followup(connection: Connection, command: &Command) -> Result<(), Error> {
+    if !followup_supported(&connection, command) {
+        return Err(Error::Unsupported);
+    }
+    command::execute(connection, command).await.map(|_| ())
 }
 
 fn existing_file_uri(path: &Path) -> Result<String, Error> {
@@ -353,6 +382,66 @@ mod tests {
                         .unwrap()
                         .is_empty()
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn inline_code_action_keeps_its_advertised_followup() {
+        let action = parse(
+            json!({"title":"Fix", "kind":"quickfix", "edit":{"changes":{URI:[]}},
+                "command":{"title":"Continue", "command":"example.followup", "arguments":[7]}
+            }),
+        )
+        .unwrap();
+        exchange(vec![], async move |mut connection| {
+            Arc::make_mut(&mut connection.capabilities).execute_commands =
+                vec!["example.followup".into()];
+            let result = deliver(connection, URI, &action, Purpose::Preview)
+                .await
+                .unwrap();
+            assert!(
+                matches!(result, Delivered::EditThenCommand { command, source: EditSource::Inline, .. }
+                if command.command == "example.followup" && command.arguments == Some(vec![json!(7)]))
+            );
+        });
+    }
+
+    #[test]
+    fn an_unadvertised_followup_cannot_be_silently_omitted() {
+        let action = parse(
+            json!({"title":"Fix", "kind":"quickfix", "edit":{"changes":{URI:[]}},
+                "command":{"title":"Continue", "command":"example.followup"}
+            }),
+        )
+        .unwrap();
+        exchange(vec![], async move |connection| {
+            assert!(matches!(
+                deliver(connection, URI, &action, Purpose::Apply).await,
+                Err(Error::Protocol(message)) if message.contains("follow-up command is unsupported")
+            ));
+        });
+    }
+
+    #[test]
+    fn data_backed_command_resolves_before_it_can_execute() {
+        let raw = json!({"title":"Fix","kind":"quickfix","data":{"id":1},
+            "command":{"title":"Continue","command":"example.followup"}});
+        let mut resolved = raw.clone();
+        resolved["edit"] = json!({"changes":{URI:[]}});
+        exchange(
+            vec![
+                Expect(json!({"jsonrpc":"2.0","id":1,"method":"codeAction/resolve","params":raw})),
+                Send(reply(1, resolved)),
+            ],
+            async move |mut connection| {
+                let caps = Arc::make_mut(&mut connection.capabilities);
+                caps.code_action = Some(crate::capabilities::CodeActionOptions { resolve: true });
+                caps.execute_commands = vec!["example.followup".into()];
+                let result = deliver(connection, URI, &parse(raw).unwrap(), Purpose::Preview)
+                    .await
+                    .unwrap();
+                assert_eq!(result.source(), Some(EditSource::Resolved));
             },
         );
     }

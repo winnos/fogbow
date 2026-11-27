@@ -63,7 +63,9 @@ impl Foundation {
         if self.dock.active == ToolWindowId::RefactorPreview {
             // A switched-away preview still has a tab. Hiding it while active
             // closes it and drops the held reply.
-            self.refactor.preview = None;
+            if self.refactor.preview.is_some() {
+                self.refactor.cancel_pending_preview();
+            }
             self.dock.active = ToolWindowId::Terminal;
         }
         self.dock.hide(&mut self.focus);

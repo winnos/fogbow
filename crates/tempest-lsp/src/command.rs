@@ -13,7 +13,7 @@ use std::{
 };
 use url::Url;
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Command {
     pub title: String,
     pub command: String,

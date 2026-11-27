@@ -6,7 +6,7 @@ use crate::{
     eslint_actions::{self, EslintAction},
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
-    refactor::{ExtractRename, Origin},
+    refactor::{ExtractRename, Origin, PendingAction},
     refactor_popup::Mode,
     state::{
         actions::{ActionContext, ActionId},
@@ -17,7 +17,7 @@ use crate::{
         intention_bulb::Target,
         intentions::{ActionList, Row, Section},
         line_input::LineInput,
-        lsp::{Answer, Command, Query},
+        lsp::{Answer, Command, Query, REFACTOR_PREVIEW_WAITING},
         measurement,
         refactor::{
             EditPlan, FsOp, Preview, SourceVersions, Sources, resolve_bytes, resolve_with_source,
@@ -84,6 +84,7 @@ pub(crate) enum PreviewState {
 
 pub(crate) struct Prepared {
     rename: Option<ExtractRename>,
+    followup: Option<(Target, tempest_lsp::command::Command)>,
     pub(crate) plan: EditPlan,
     pub(crate) model: Option<RefCell<Preview>>,
     offsets: Vec<usize>,
@@ -127,6 +128,7 @@ impl Prepared {
         };
         Self {
             rename: None,
+            followup: None,
             plan,
             model,
             offsets,
@@ -139,6 +141,7 @@ impl Prepared {
         let mut origin = Origin::new(&self.plan.label);
         origin.preview = open_dock || self.needs_dock();
         origin.continuation = self.rename.clone();
+        origin.followup = self.followup.clone();
         origin
     }
 
@@ -586,36 +589,27 @@ impl Foundation {
                 return;
             };
             let answer = incoming.await;
-            if let Ok(Err(error)) = &answer {
-                let _ = this.update(cx, |this, cx| {
-                    this.finish_intention_preview(
-                        &target,
-                        PreviewState::Error(error.to_string()),
-                        cx,
-                    );
-                });
-                return;
-            }
-            let task = this
-                .update(cx, |this, cx| {
-                    if !this.ensure_current_intentions(cx) {
-                        return None;
-                    }
-                    match answer {
-                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
+            let preview = match answer {
+                Ok(Ok(Answer::Delivered(delivered))) => {
+                    let task = this
+                        .update(cx, |this, cx| {
+                            if !this.ensure_current_intentions(cx) {
+                                return None;
+                            }
                             this.resolve_intention(delivered, &target, &action.title, &versions, cx)
-                        }
-                        _ => None,
+                        })
+                        .ok()
+                        .flatten();
+                    match task {
+                        Some(task) => match task.await {
+                            Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
+                            Err(error) => PreviewState::Error(error),
+                        },
+                        None => PreviewState::Unavailable,
                     }
-                })
-                .ok()
-                .flatten();
-            let preview = match task {
-                Some(task) => match task.await {
-                    Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
-                    Err(error) => PreviewState::Error(error),
-                },
-                None => PreviewState::Unavailable,
+                }
+                Ok(Err(error)) => PreviewState::Error(error.to_string()),
+                _ => PreviewState::Unavailable,
             };
             let _ = this.update(cx, |this, cx| {
                 this.finish_intention_preview(&target, preview, cx);
@@ -683,13 +677,18 @@ impl Foundation {
         versions: &SourceVersions,
         cx: &Context<Self>,
     ) -> Option<Task<Result<Prepared, String>>> {
-        let Delivered::Edit {
-            edit,
-            source,
-            rename,
-        } = delivered
-        else {
-            return None;
+        let (edit, source, rename, followup) = match delivered {
+            Delivered::Edit {
+                edit,
+                source,
+                rename,
+            } => (edit, source, rename, None),
+            Delivered::EditThenCommand {
+                edit,
+                source,
+                command,
+            } => (edit, source, None, Some((target.clone(), command))),
+            _ => return None,
         };
         let connection = self.lsp_status.connection.as_ref()?;
         let root = self.canonical_file_operation_root.clone()?;
@@ -706,10 +705,14 @@ impl Foundation {
         Some(cx.background_executor().spawn(async move {
             let mut plan = resolve_with_source(&edit, encoding, &sources, &root, source)
                 .map_err(|error| error.to_string())?;
+            if followup.is_some() && !plan.ops.is_empty() {
+                return Err("A follow-up command for resource changes is unsupported".into());
+            }
             plan.label = label;
             let rename = rename.and_then(|position| ExtractRename::new(target, position, &plan));
             let mut prepared = Prepared::new(plan);
             prepared.rename = rename;
+            prepared.followup = followup;
             Ok(prepared)
         }))
     }
@@ -781,58 +784,123 @@ impl Foundation {
             .filter(|_| action.edit.is_some())
             .unwrap_or_else(|| Rc::new(self.refactor_sources().versions()));
         self.close_intentions(cx);
-        if self.file_operation
-            || self.save_batch.is_some()
-            || self.refactor.apply_versions.is_some()
-        {
-            self.refactor_busy_notice(cx);
-            return;
-        }
-        self.refactor.cancel_pending_preview();
         let title = action.title.clone();
-        let Some(incoming) = self.intentions_request(
-            &target,
+        self.start_intention_delivery(
+            target,
+            versions,
+            title,
             Query::Deliver {
                 action,
                 purpose: Purpose::Apply,
             },
-        ) else {
+            None,
+            cx,
+        );
+    }
+
+    pub(crate) fn run_intention_followup(
+        &mut self,
+        mut target: Target,
+        command: tempest_lsp::command::Command,
+        revision: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.action_document_is_live(&target) {
+            self.intention_failed(
+                "The follow-up command's document is no longer open".into(),
+                cx,
+            );
+            return;
+        }
+        target.version = self.documents.get(target.document).unwrap().version;
+        let versions = Rc::new(self.refactor_sources().versions());
+        let title = command.title.clone();
+        self.start_intention_delivery(
+            target,
+            versions,
+            title,
+            Query::Followup {
+                command,
+                owner_id: 0,
+            },
+            revision,
+            cx,
+        );
+    }
+
+    pub(crate) fn start_intention_delivery(
+        &mut self,
+        target: Target,
+        versions: Rc<SourceVersions>,
+        title: String,
+        query: Query,
+        continue_history: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refactor.pending_action.is_some() {
+            self.intention_failed(REFACTOR_PREVIEW_WAITING.into(), cx);
+            return;
+        }
+        if self.file_operation || self.save_batch.is_some() {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        self.refactor.cancel_pending_preview();
+        let id = self.refactor.request_id;
+        let query = match query {
+            Query::Deliver { action, .. } => Query::ApplyAction {
+                action,
+                owner_id: id,
+            },
+            Query::Followup { command, .. } => Query::Followup {
+                command,
+                owner_id: id,
+            },
+            _ => unreachable!("expected a code action request"),
+        };
+        let Some(incoming) = self.intentions_request(&target, query) else {
             return;
         };
-        self.refactor.apply_versions = Some(versions.clone());
-        cx.spawn(async move |this, cx| {
+        let target = Rc::new(target);
+        let request_target = target.clone();
+        let request_versions = versions.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let target = request_target;
             let result = incoming.await;
             let task = this
                 .update(cx, |this, cx| {
-                    if this
-                        .refactor
-                        .apply_versions
-                        .as_ref()
-                        .is_some_and(|pending| Rc::ptr_eq(pending, &versions))
-                    {
-                        this.refactor.apply_versions = None;
-                    }
-                    if this.intentions_target().as_ref() != Some(&target) {
+                    if !this.is_current_intention_delivery(&target) {
                         return None;
                     }
-                    match result {
-                        Ok(Ok(Answer::Delivered(Delivered::Held))) => None,
-                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
-                            this.resolve_intention(delivered, &target, &title, &versions, cx)
-                        }
+                    let task = match result {
+                        Ok(Ok(Answer::Delivered(delivered))) => this.resolve_intention(
+                            delivered,
+                            &target,
+                            &title,
+                            &request_versions,
+                            cx,
+                        ),
                         Ok(Err(error)) => {
                             this.intention_failed(error.to_string(), cx);
                             None
                         }
                         _ => None,
+                    };
+                    if task.is_none() {
+                        this.finish_intention_delivery();
                     }
+                    task
                 })
                 .ok()
                 .flatten();
             if let Some(task) = task {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.intentions_target().as_ref() == Some(&target) {
+                    if !this.is_current_intention_delivery(&target) {
+                        return;
+                    }
+                    this.finish_intention_delivery();
+                    if this.intentions_target().as_ref() == Some(target.as_ref()) {
                         match result {
                             Ok(prepared) => {
                                 let origin = prepared.origin(false);
@@ -843,8 +911,28 @@ impl Foundation {
                     }
                 });
             }
-        })
-        .detach();
+        });
+        self.refactor.pending_action = Some(PendingAction {
+            id,
+            target,
+            versions,
+            continue_history,
+            task,
+        });
+    }
+
+    fn is_current_intention_delivery(&self, target: &Rc<Target>) -> bool {
+        self.refactor
+            .pending_action
+            .as_ref()
+            .is_some_and(|pending| Rc::ptr_eq(&pending.target, target))
+    }
+
+    fn finish_intention_delivery(&mut self) {
+        if let Some(pending) = self.refactor.pending_action.take() {
+            pending.task.detach();
+        }
+        self.invalidate_held_preview();
     }
 
     fn intention_failed(&mut self, message: String, cx: &mut Context<Self>) {
