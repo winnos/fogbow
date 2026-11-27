@@ -263,6 +263,8 @@
     "tests.tree.width": 360,
     "gutter.run-padding-left": 4,
     "dock.editor.min-width": 320,
-    "dock.resize.step": 24
+    "dock.resize.step": 24,
+    "toolbar.project.min-width": 72,
+    "toolbar.vcs.min-width": 64
   }
 }

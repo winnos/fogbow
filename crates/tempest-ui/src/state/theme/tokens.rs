@@ -371,6 +371,8 @@ tokens!(Metric {
     gutter_run_padding_left: f32 => "gutter.run-padding-left",
     dock_editor_min_width: f32 => "dock.editor.min-width",
     dock_resize_step: f32 => "dock.resize.step",
+    toolbar_project_min_width: f32 => "toolbar.project.min-width",
+    toolbar_vcs_min_width: f32 => "toolbar.vcs.min-width",
 
 });
 
