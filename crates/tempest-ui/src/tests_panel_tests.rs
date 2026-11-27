@@ -63,7 +63,7 @@ fn install_runner(fixture: &Fixture) {
 fn the_tests_window_opens_when_a_run_starts(cx: &mut TestAppContext) {
     let (fixture, owner) = runner_fixture(cx);
     owner.update(cx, |view, cx| {
-        assert!(!view.dock.visible);
+        assert!(!view.dock.visible_on(crate::state::dock::Side::Bottom));
         view.run_tests(Scope::File(fixture.project.join(RESULTS_FILE)), cx)
             .unwrap();
     });
@@ -72,7 +72,7 @@ fn the_tests_window_opens_when_a_run_starts(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("dock-tab-tests").is_some());
     assert!(visual.debug_bounds("tests-tree").is_some());
     owner.read_with(&visual, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::Tests);
+        assert!(view.dock.showing(ToolWindowId::Tests));
         assert!(view.tests.state.running);
     });
 }
@@ -633,7 +633,7 @@ fn the_tests_toolbar_debug_button_debugs_the_selected_test(cx: &mut TestAppConte
             panic!("expected one debug launch: {:?}", view.debug_commands());
         };
         assert_eq!(&request.args[2..4], ["-t", "^pricing totals the order$"]);
-        assert_eq!(view.dock.active, ToolWindowId::Debug);
+        assert!(view.dock.showing(ToolWindowId::Debug));
         assert_eq!(view.tests.state.tree, previous);
     });
 }
@@ -802,7 +802,7 @@ fn the_debug_button_is_disabled_while_a_session_is_live(cx: &mut TestAppContext)
     click(&mut visual, "tests-debug");
     owner.read_with(&visual, |view, _| {
         assert_eq!(view.debug_commands().len(), 1);
-        assert_eq!(view.dock.active, ToolWindowId::Tests);
+        assert!(view.dock.showing(ToolWindowId::Tests));
     });
 }
 

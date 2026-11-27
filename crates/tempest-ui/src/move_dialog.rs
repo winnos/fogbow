@@ -84,7 +84,9 @@ fn selected_input(initial: &str) -> LineInput {
 
 impl Foundation {
     pub(crate) fn selected_move_source(&self, cx: &App) -> Option<PathBuf> {
-        if !self.focus.owns(FocusRegion::Tree) || !self.panel.visible {
+        if !self.focus.owns(FocusRegion::Tree)
+            || !self.dock.showing(crate::state::dock::ToolWindowId::Project)
+        {
             return None;
         }
         let tree = self.project.as_ref()?.read(cx);

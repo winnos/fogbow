@@ -275,8 +275,7 @@ fn a_run_streams_output_into_its_tab_in_colour(cx: &mut TestAppContext) {
             .any(|cell| cell.text == 'g' && cell.fg == Paint::Ansi(2))
     );
     f.view(cx).read_with(cx, |view, _| {
-        assert!(view.dock.visible);
-        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock.showing(ToolWindowId::Run));
         assert_eq!(view.runs.model.current().unwrap().id, id);
     });
     cx.quit();
@@ -788,7 +787,7 @@ mod selector {
         cx.simulate_keystrokes(f.window.into(), "shift-f10");
         let job = f.wait_for_job("build", 0, cx);
         f.view(cx).read_with(cx, |view, _| {
-            assert_eq!(view.dock.active, ToolWindowId::Run);
+            assert!(view.dock.showing(ToolWindowId::Run));
             let run = view.runs.model.current().unwrap();
             assert_eq!(run.identity, Identity::Saved("Build project".into()));
             assert_eq!(run.label, "Build project");
@@ -1244,4 +1243,138 @@ mod lifetime_and_trust {
             "{during} view updates for one unpainted stream"
         );
     }
+}
+
+#[gpui::test]
+fn header_stop_stops_the_selected_configuration_not_the_active_tab(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let selected = f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    let active = f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    select_build_for_toolbar(&f, cx);
+    assert_eq!(
+        f.view(cx)
+            .read_with(cx, |view, _| view.runs.model.current().unwrap().id),
+        active
+    );
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    visual.run_until_parked();
+    assert_eq!(
+        f.view(cx).read_with(cx, |view, _| view
+            .tooltips
+            .content_for("toolbar-run")
+            .unwrap()
+            .lines()),
+        ["Rerun build"]
+    );
+    click_toolbar_run_control(&mut visual, "toolbar-stop");
+    wait(cx, |cx| matches!(f.state(selected, cx), State::Exited(_)));
+    build.assert_stopped();
+    assert!(!test.stopped());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("toolbar-stop").is_none());
+    assert!(visual.debug_bounds("toolbar-run").is_some());
+    assert_eq!(
+        f.view(cx).read_with(cx, |view, _| view
+            .tooltips
+            .content_for("toolbar-run")
+            .unwrap()
+            .lines()),
+        ["Run Configuration (⇧F10)"]
+    );
+    cx.quit();
+    test.assert_stopped();
+}
+
+#[gpui::test]
+fn header_rerun_restarts_the_selected_configuration(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    select_build_for_toolbar(&f, cx);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    click_toolbar_run_control(&mut visual, "toolbar-run");
+    let restarted = f.wait_for_job("build", 1, cx);
+    build.assert_stopped();
+    assert!(!test.stopped());
+    assert_eq!(f.leaders("test").len(), 1);
+    cx.quit();
+    test.assert_stopped();
+    restarted.assert_stopped();
+}
+
+fn select_build_for_toolbar(f: &Fixture, cx: &mut TestAppContext) {
+    f.view(cx).update(cx, |view, cx| {
+        view.run_configs.record_script(Target::Script {
+            package_dir: f.project.clone(),
+            script: "build".into(),
+        });
+        view.recheck_run_selection();
+        cx.notify();
+    });
+}
+
+fn click_toolbar_run_control(visual: &mut gpui::VisualTestContext, target: &'static str) {
+    visual.run_until_parked();
+    let bounds = visual.debug_bounds(target).expect(target);
+    visual.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_mouse_up(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn header_rerun_uses_the_edited_saved_configuration_target(cx: &mut TestAppContext) {
+    use crate::state::run_configs::Selection;
+    use tempest_run::RunConfiguration;
+
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let view = f.view(cx);
+    let script = |name: &str| Target::Script {
+        package_dir: f.project.clone(),
+        script: name.into(),
+    };
+    view.update(cx, |view, cx| {
+        view.run_configs.saved = vec![RunConfiguration {
+            name: "Task".into(),
+            target: script("build"),
+        }];
+        view.run_configs.selected = Some(Selection::Saved(0));
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    visual.run_until_parked();
+    visual.dispatch_action(actions::RunSelected);
+    let original = f.wait_for_job("build", 0, cx);
+    view.update(cx, |view, cx| {
+        view.run_configs.saved[0].target = script("test");
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    click_toolbar_run_control(&mut visual, "toolbar-run");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.runs.model.get(RunId(0)).unwrap().target,
+            script("test")
+        );
+    });
+    let restarted = f.wait_for_job("test", 0, cx);
+    original.assert_stopped();
+    assert_eq!(f.leaders("build").len(), 1);
+    cx.quit();
+    restarted.assert_stopped();
 }

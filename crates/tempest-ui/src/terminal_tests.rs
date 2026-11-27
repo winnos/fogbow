@@ -438,7 +438,11 @@ fn resizing_the_dock_resizes_the_emulator_and_the_pty(cx: &mut TestAppContext) {
     f.window
         .update(cx, |_, window, cx| {
             owner.update(cx, |view, cx| {
-                view.resize_dock(view.dock.height - 80., cx.global::<ThemeAdapter>(), window);
+                view.resize_dock(
+                    view.dock.extent(crate::state::dock::Side::Bottom) - 80.,
+                    cx.global::<ThemeAdapter>(),
+                    window,
+                );
                 cx.notify();
             });
         })
@@ -483,7 +487,7 @@ fn a_restored_dock_on_terminal_starts_no_shell_after_a_project_switch(cx: &mut T
     });
     f.draw(cx);
     f.view(cx).read_with(cx, |view, _| {
-        assert!(view.dock.visible && view.dock.active == ToolWindowId::Terminal);
+        assert!(view.dock.showing(ToolWindowId::Terminal));
     });
     assert_eq!(f.session_count(cx), 0);
     assert!(!destination.exists());
@@ -550,5 +554,33 @@ fn a_device_attributes_query_is_answered_on_the_pty(cx: &mut TestAppContext) {
     wait(cx, |_| {
         fs::read(marker.with_extension("reply")).is_ok_and(|reply| reply == b"\x1b[?6c")
     });
+    f.quit(cx);
+}
+
+#[gpui::test]
+fn ctrl_alt_arrows_reach_the_shell_inside_terminal(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, true);
+    let marker = f.inject(
+        r#"
+        stty raw -echo
+        touch "$1.ready"
+        exec dd bs=1 count=24 of="$1.arrows" 2>/dev/null
+        "#,
+        cx,
+    );
+    f.open(cx);
+    wait(cx, |_| marker.with_extension("ready").exists());
+    let extent = |cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            view.dock.extent(crate::state::dock::Side::Bottom)
+        })
+    };
+    let height = extent(cx);
+    f.keys("ctrl-alt-left ctrl-alt-right ctrl-alt-up ctrl-alt-down", cx);
+    wait(cx, |_| {
+        fs::read(marker.with_extension("arrows"))
+            .is_ok_and(|bytes| bytes == b"\x1b[1;7D\x1b[1;7C\x1b[1;7A\x1b[1;7B")
+    });
+    assert_eq!(extent(cx), height);
     f.quit(cx);
 }

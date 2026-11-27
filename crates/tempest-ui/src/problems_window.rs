@@ -6,7 +6,6 @@ use crate::{
         diagnostics::Severity,
         dock::ToolWindowId,
         documents::DocumentId,
-        focus::FocusRegion,
         problems_window::{
             DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
         },
@@ -42,11 +41,11 @@ pub(crate) fn register(
 
 impl Foundation {
     pub(crate) fn problems_window_showing(&self) -> bool {
-        self.dock.visible && self.dock.active == ToolWindowId::Problems
+        self.dock.showing(ToolWindowId::Problems)
     }
 
     pub(crate) fn problems_window_action_context(&self, context: &mut ActionContext) {
-        context.problems_window_focused = self.problems_window_showing() && self.dock_focused();
+        context.problems_window_focused = self.tool_window_focused(ToolWindowId::Problems);
     }
 
     fn problems_server_generation(&self) -> ServerGeneration {
@@ -158,8 +157,7 @@ impl Foundation {
     }
 
     fn focus_problems_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_region(FocusRegion::Dock, window, cx);
-        window.notify_text_input_changed(&self.focus_handle);
+        self.focus_tool_window(ToolWindowId::Problems, window, cx);
     }
 
     fn activate_problem(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {

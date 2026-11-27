@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    state::dock::{TOOL_WINDOWS, ToolWindowId},
+    state::dock::{Side, TOOL_WINDOWS, ToolWindowId},
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
@@ -8,7 +8,14 @@ use gpui::{prelude::*, *};
 pub(crate) fn empty_panel(id: ToolWindowId, a: &ThemeAdapter) -> AnyElement {
     let spec = TOOL_WINDOWS.iter().find(|spec| spec.id == id).unwrap();
     div()
-        .debug_selector(|| "dock-empty".into())
+        .debug_selector(move || {
+            if id == ToolWindowId::Project {
+                "project-empty"
+            } else {
+                "dock-empty"
+            }
+            .into()
+        })
         .flex()
         .flex_1()
         .items_center()
@@ -45,6 +52,7 @@ pub(crate) fn terminal_notice(a: &ThemeAdapter) -> impl IntoElement {
 pub(crate) fn panel(
     view: &Foundation,
     id: ToolWindowId,
+    side: Side,
     dock_height: f32,
     a: &ThemeAdapter,
     cx: &Context<Foundation>,
@@ -57,14 +65,26 @@ pub(crate) fn panel(
         ToolWindowId::Commit => view.commit_view(a, cx),
         ToolWindowId::Find => {
             let metric = &a.scales.metric;
-            let panel_height = dock_height
-                - metric.dock_resize_handle
-                - metric.dock_tabstrip_height
-                - a.scales.border.hairline;
+            let panel_height = dock_height - metric.dock_tabstrip_height - a.scales.border.hairline;
+            let panel_height = if side == Side::Bottom && !view.dock.maximized() {
+                panel_height - metric.dock_resize_handle
+            } else {
+                panel_height
+            };
             view.find_window_view(panel_height, a, cx)
         }
         ToolWindowId::Debug => view.debug_view(a, cx),
         ToolWindowId::Tests => view.tests_view(a, cx),
+        ToolWindowId::Project => div()
+            .id("project-region")
+            .debug_selector(|| "project-region".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(a.scales.space.step_0))
+            .children(view.project.clone())
+            .when(view.project.is_none(), |el| el.child(empty_panel(id, a)))
+            .into_any_element(),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
         ToolWindowId::Problems => view.problems_window_view(a, cx),
     }
@@ -83,6 +103,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Find => view.commit_find_field_mark(window, cx),
         ToolWindowId::Debug => {}
         ToolWindowId::Tests => {}
+        ToolWindowId::Project => {}
         ToolWindowId::RefactorPreview => {}
         ToolWindowId::Problems => {}
     }
@@ -93,16 +114,25 @@ pub(crate) fn console_key(
     key: &Keystroke,
     cx: &mut Context<Foundation>,
 ) -> bool {
-    let run = match view.dock.active {
-        ToolWindowId::Run => view.runs.model.current(),
-        ToolWindowId::Services => view.selected_service(),
-        ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
-        ToolWindowId::Commit => None,
-        ToolWindowId::Find => None,
-        ToolWindowId::Debug => None,
-        ToolWindowId::Tests => None,
-        ToolWindowId::RefactorPreview => None,
-        ToolWindowId::Problems => None,
+    let run = match view
+        .dock
+        .focused_side(&view.focus)
+        .and_then(|side| view.dock.active_on(side))
+    {
+        Some(ToolWindowId::Run) => view.runs.model.current(),
+        Some(ToolWindowId::Services) => view.selected_service(),
+        Some(
+            ToolWindowId::Terminal
+            | ToolWindowId::NpmScripts
+            | ToolWindowId::Commit
+            | ToolWindowId::Find
+            | ToolWindowId::Debug
+            | ToolWindowId::Tests
+            | ToolWindowId::Project
+            | ToolWindowId::RefactorPreview
+            | ToolWindowId::Problems,
+        )
+        | None => None,
     };
     let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
         return false;

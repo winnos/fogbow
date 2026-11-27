@@ -440,7 +440,12 @@ fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut Test
             assert_eq!(work.text(id), TEXT);
             work.keys("enter");
             work.until("held edit should open the dock preview", |work| {
-                work.read(|view, _| view.refactor.preview.is_some() && view.dock.visible)
+                work.read(|view, _| {
+                    view.refactor.preview.is_some()
+                        && view
+                            .dock
+                            .showing(crate::state::dock::ToolWindowId::RefactorPreview)
+                })
             });
             assert_eq!(commands(server, APPLY_REFACTOR).len(), index + 1);
             assert_eq!(work.text(id), TEXT);
@@ -599,8 +604,8 @@ fn multi_file_preview_link_opens_the_existing_refactor_tab(cx: &mut TestAppConte
         work.click("intentions-open-preview");
         work.until("Refactor Preview did not open", |work| {
             work.read(|view, _| {
-                view.dock.visible
-                    && view.dock.active == crate::state::dock::ToolWindowId::RefactorPreview
+                view.dock
+                    .showing(crate::state::dock::ToolWindowId::RefactorPreview)
             })
         });
         assert_eq!(work.text(id), TEXT);

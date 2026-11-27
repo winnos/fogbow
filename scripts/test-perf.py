@@ -702,9 +702,21 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         fixture.mkdir(parents=True)
         process = MagicMock(pid=42)
         process.poll.return_value = None
+        expected_widths = {
+            'shell': 1440, 'header-narrow': 640, 'header-overflow-menu': 640,
+            'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
+        }
+        scene = None
 
         def start(args, **options):
+            nonlocal scene
             self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
+            scene = options['env']['TEMPEST_SCENE']
+            if scene.startswith('welcome'):
+                self.assertEqual(len(args), 1)
+            else:
+                self.assertEqual(len(args), 2)
+                self.assertTrue(Path(args[1]).is_dir())
             options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
             options['stderr'].flush()
             return process
@@ -712,25 +724,31 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         def command(args, **options):
             if args[1] == '--list-scenes':
                 self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
-                return 'shell\n'
-            return json.dumps({'window': 7, 'pid': 42, 'bounds': {'Width': 1440, 'Height': 900}})
+                return '\n'.join(expected_widths)
+            width = expected_widths[scene]
+            if args[0] == '/usr/bin/sips':
+                return f'pixelWidth: {width * 2}\npixelHeight: 1800\n'
+            return json.dumps({'window': 7, 'pid': 42, 'bounds': {'X': 0, 'Y': 0, 'Width': width, 'Height': 900}})
 
         def capture(args, **options):
             Path(args[-1]).touch()
             return MagicMock(returncode=0)
 
-        with self.patch.object(sys, 'argv', ['shots.py', 'selected', 'shell']), \
+        with self.patch.object(sys, 'argv', ['shots.py', 'selected', *expected_widths]), \
                 self.patch.object(shots, 'ROOT', self.root), \
                 self.patch.object(shots.subprocess, 'check_output', side_effect=command), \
                 self.patch.object(shots.subprocess, 'Popen', side_effect=start), \
                 self.patch.object(shots.subprocess, 'run', side_effect=capture), \
-                self.patch.object(shots, 'check_size', return_value=(2880, 1800)):
+                self.patch.object(shots.shutil, 'copytree', wraps=shots.shutil.copytree) as copytree:
             shots.main()
-        path = self.root / 'target/shots/selected/shell-dark.capture.json'
-        metadata = json.loads(path.read_text())
-        self.assertEqual(metadata['binary'], str(Path('/bin/sh').resolve()))
-        self.assertEqual(metadata['sha256'], perf.binary_digest(Path('/bin/sh')))
-        self.assertEqual(metadata['pixels'], [2880, 1800])
+        self.assertEqual(copytree.call_count, 6)
+        for scene, width in expected_widths.items():
+            for appearance in ['dark', 'light']:
+                path = self.root / f'target/shots/selected/{scene}-{appearance}.capture.json'
+                metadata = json.loads(path.read_text())
+                self.assertEqual(metadata['binary'], str(Path('/bin/sh').resolve()))
+                self.assertEqual(metadata['sha256'], perf.binary_digest(Path('/bin/sh')))
+                self.assertEqual(metadata['pixels'], [width * 2, 1800])
 
 
 class GuardTests(unittest.TestCase):

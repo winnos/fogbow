@@ -955,6 +955,47 @@ fn enabled_rule_table() {
         ),
         (
             ActionContext {
+                bottom_dock_visible: true,
+                ..ready()
+            },
+            live.iter().copied().chain([MaximizeToolWindow]).collect(),
+        ),
+        (
+            ActionContext {
+                side_dock_focused: true,
+                can_toggle_tool_windows: true,
+                can_jump_to_tool_window: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    HideAllToolWindows,
+                    JumpToLastToolWindow,
+                    ResizeToolWindowLeft,
+                    ResizeToolWindowRight,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                bottom_dock_focused: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ResizeToolWindowUp, ResizeToolWindowDown])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_close_project: true,
+                ..ready()
+            },
+            live.iter().copied().chain([CloseProject]).collect(),
+        ),
+        (
+            ActionContext {
                 refactor_preview_open: true,
                 ..ready()
             },
@@ -1084,6 +1125,14 @@ fn enabled_rule_table() {
             RerunTests,
             RerunFailedTests,
             GoToTestOrSubject,
+            MaximizeToolWindow,
+            HideAllToolWindows,
+            JumpToLastToolWindow,
+            ResizeToolWindowLeft,
+            ResizeToolWindowRight,
+            ResizeToolWindowUp,
+            ResizeToolWindowDown,
+            CloseProject,
             RefactorPreview,
             ShowContextActions,
             RenameSymbol,
@@ -1384,6 +1433,14 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RerunTests,
         RerunFailedTests,
         GoToTestOrSubject,
+        MaximizeToolWindow,
+        HideAllToolWindows,
+        JumpToLastToolWindow,
+        ResizeToolWindowLeft,
+        ResizeToolWindowRight,
+        ResizeToolWindowUp,
+        ResizeToolWindowDown,
+        CloseProject,
         RefactorPreview,
         ShowContextActions,
         RenameSymbol,
@@ -1521,4 +1578,39 @@ fn editor_rule_families_follow_the_action_during_composition() {
             command && text
         );
     }
+}
+
+#[test]
+fn maximise_is_disabled_while_the_bottom_dock_is_hidden() {
+    let context = ActionContext {
+        dock_visible: true,
+        ..ActionContext::default()
+    };
+    assert!(!ActionId::MaximizeToolWindow.spec().enabled(&context, true));
+}
+
+#[test]
+fn f12_and_cmd_shift_f12_still_navigate() {
+    for (id, key) in [
+        (ActionId::GoToDefinition, "f12"),
+        (ActionId::GoToTypeDefinition, "shift-cmd-f12"),
+        (ActionId::ActualSize, "cmd-0"),
+        (ActionId::Commit, "cmd-k"),
+    ] {
+        assert_eq!(id.spec().shortcut.unwrap().keystroke(), key);
+    }
+}
+
+#[test]
+fn close_project_is_an_unbound_palette_action_requiring_an_idle_project() {
+    let spec = ActionId::CloseProject.spec();
+    assert!(spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.can_close_project = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
 }

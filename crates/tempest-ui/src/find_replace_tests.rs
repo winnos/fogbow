@@ -640,8 +640,12 @@ fn replace_only_reruns_keep_anchored_exclusions_after_external_edits(cx: &mut Te
         let session = view.find_window.window.active().unwrap();
         assert!(status_text(session, false).contains("1 exclusion dropped because files changed"));
     });
-    work.update(|view, _, cx| {
-        view.dock.height = cx.global::<ThemeAdapter>().scales.metric.dock_height_min;
+    work.update(|view, window, cx| {
+        view.resize_dock(
+            cx.global::<ThemeAdapter>().scales.metric.dock_height_min,
+            cx.global::<ThemeAdapter>(),
+            window,
+        );
         cx.notify();
     });
     work.visual.run_until_parked();

@@ -13,7 +13,6 @@ use crate::{
         actions::{ActionContext, ActionId},
         debug::{DebugAction, watch_id},
         dock::ToolWindowId,
-        focus::FocusRegion,
         line_input::LineInput,
         measurement::Target,
         virtual_tree::Key,
@@ -129,7 +128,7 @@ impl Foundation {
                 .child(title)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.debug.tab = tab;
-                    this.focus_region(FocusRegion::Dock, window, cx);
+                    this.focus_tool_window(ToolWindowId::Debug, window, cx);
                 }))
         });
         div()
@@ -282,7 +281,7 @@ impl Foundation {
                                     let commands =
                                         this.debug.controller.select_thread(session_id, thread_id);
                                     this.send_debug_commands(commands, cx);
-                                    this.focus_region(FocusRegion::Dock, window, cx);
+                                    this.focus_tool_window(ToolWindowId::Debug, window, cx);
                                 }))
                         }),
                 )
@@ -354,7 +353,7 @@ impl Foundation {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let commands = this.debug.controller.select_frame(id);
                                 this.send_debug_commands(commands, cx);
-                                this.focus_region(FocusRegion::Dock, window, cx);
+                                this.focus_tool_window(ToolWindowId::Debug, window, cx);
                             }))
                     }),
             )
@@ -593,7 +592,7 @@ impl Foundation {
 
     fn focus_debug_variable(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.debug.controller.variables.select(Some(key));
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Debug, window, cx);
         window.focus(&self.debug.variables_focus, cx);
     }
 
@@ -680,8 +679,7 @@ impl Foundation {
     }
 
     pub(crate) fn watch_editor_focused(&self) -> bool {
-        self.dock_focused()
-            && self.dock.active == ToolWindowId::Debug
+        self.tool_window_focused(ToolWindowId::Debug)
             && self.debug.tab == DebugTab::Debugger
             && self.run_dialog.is_none()
             && self.clone_dialog.is_none()
@@ -732,7 +730,7 @@ impl Foundation {
     }
 
     fn focus_watch_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Debug, window, cx);
         let editor = self.debug.watch_editor.as_mut().unwrap();
         editor.focused = true;
         self.input.line_bounds = editor.bounds.get();
@@ -743,7 +741,7 @@ impl Foundation {
 
     fn remove_watch(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.debug.controller.remove_watch(id);
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Debug, window, cx);
         if self
             .debug
             .watch_editor

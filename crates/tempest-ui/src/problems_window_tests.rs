@@ -12,7 +12,7 @@ use crate::{
     foundation::Foundation,
     input::tests::{setup, state},
     problems_window::ROWS_RENDERED,
-    state::{dock::ToolWindowId, problems_window::Tab},
+    state::problems_window::Tab,
 };
 
 const SOURCE: &[u8] = b"abc\ndef\nghi\n";
@@ -111,6 +111,16 @@ fn the_stripe_button_opens_problems(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE);
     click(&mut visual, "stripe-problems", 1);
     assert!(visual.debug_bounds("dock-tab-problems").is_some());
+    let right_stripe = visual.debug_bounds("stripe-right").unwrap();
+    let editor = visual.debug_bounds("editor-column").unwrap();
+    assert_eq!(editor.right(), right_stripe.left());
+    let stripe_width = visual.update(|_, cx| {
+        cx.global::<crate::theme_adapter::ThemeAdapter>()
+            .scales
+            .metric
+            .stripe_width
+    });
+    assert_eq!(f32::from(right_stripe.size.width), stripe_width);
     owner.read_with(&visual, |view, _| assert!(view.problems_window_showing()));
 }
 
@@ -300,17 +310,12 @@ fn problems_window_showing_is_true_only_for_a_visible_dock_on_the_problems_tab(
     cx: &mut TestAppContext,
 ) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE);
-    owner.update(&mut visual, |view, _| {
-        for (visible, active, showing) in [
-            (false, ToolWindowId::Problems, false),
-            (true, ToolWindowId::Run, false),
-            (true, ToolWindowId::Problems, true),
-        ] {
-            view.dock.visible = visible;
-            view.dock.active = active;
+    for (keys, showing) in [("cmd-6 cmd-6", false), ("cmd-4", false), ("cmd-6", true)] {
+        press(&mut visual, keys);
+        owner.read_with(&visual, |view, _| {
             assert_eq!(view.problems_window_showing(), showing);
-        }
-    });
+        });
+    }
 }
 
 #[gpui::test]

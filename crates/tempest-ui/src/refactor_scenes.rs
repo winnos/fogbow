@@ -109,8 +109,7 @@ impl Foundation {
             RefactorScene::Preview
             | RefactorScene::PreviewConflicts
             | RefactorScene::PreviewStale => {
-                return self.dock.visible
-                    && self.dock.active == ToolWindowId::RefactorPreview
+                return self.dock.showing(ToolWindowId::RefactorPreview)
                     && self.refactor.preview.is_some();
             }
             RefactorScene::Intentions

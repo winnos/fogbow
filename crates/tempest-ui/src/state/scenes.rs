@@ -75,6 +75,7 @@ pub enum Step {
     Search(SearchScene),
     Debug(DebugScene),
     Tests(TestScene),
+    Chrome(ChromeScene),
     Refactor(super::refactor_scenes::RefactorScene),
     Quality(super::quality_scenes::QualityScene),
     PrettierLive,
@@ -174,6 +175,32 @@ pub enum TestScene {
     WindowSearchTelex,
     SubjectChooser,
     GutterMenuDebug,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeScene {
+    NpmScriptsManagers,
+    RunConfigManager,
+    HeaderWidgets,
+    HeaderNarrow,
+    HeaderOverflowMenu,
+    HeaderProjectMenu,
+    HeaderRunning,
+    Welcome,
+    WelcomeSearch,
+    WelcomeEmpty,
+    DocksThreeSides,
+    StripeMoveMenu,
+    DockMaximized,
+}
+
+impl ChromeScene {
+    pub fn is_welcome(self) -> bool {
+        matches!(
+            self,
+            Self::Welcome | Self::WelcomeSearch | Self::WelcomeEmpty
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -1506,6 +1533,84 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
     },
     Scene {
+        name: "npm-scripts-managers",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::NpmScriptsManagers)],
+    },
+    Scene {
+        name: "run-config-manager",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::RunConfigManager)],
+    },
+    Scene {
+        name: "header-widgets",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderWidgets)],
+    },
+    Scene {
+        name: "header-narrow",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderNarrow)],
+    },
+    Scene {
+        name: "header-overflow-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderOverflowMenu)],
+    },
+    Scene {
+        name: "header-project-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderProjectMenu)],
+    },
+    Scene {
+        name: "header-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderRunning)],
+    },
+    Scene {
+        name: "welcome",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::Welcome)],
+    },
+    Scene {
+        name: "welcome-search",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::WelcomeSearch)],
+    },
+    Scene {
+        name: "welcome-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::WelcomeEmpty)],
+    },
+    Scene {
+        name: "docks-three-sides",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::DocksThreeSides)],
+    },
+    Scene {
+        name: "stripe-move-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::StripeMoveMenu)],
+    },
+    Scene {
+        name: "dock-maximized",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::DockMaximized)],
+    },
+    Scene {
         name: "refactor-conflicts",
         tree_required: false,
         tooltip_required: false,
@@ -2130,6 +2235,27 @@ mod tests {
             find("debug-test-paused").unwrap().steps,
             &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
         );
+    }
+
+    #[test]
+    fn chrome_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("npm-scripts-managers", ChromeScene::NpmScriptsManagers),
+            ("run-config-manager", ChromeScene::RunConfigManager),
+            ("header-widgets", ChromeScene::HeaderWidgets),
+            ("header-narrow", ChromeScene::HeaderNarrow),
+            ("header-overflow-menu", ChromeScene::HeaderOverflowMenu),
+            ("header-project-menu", ChromeScene::HeaderProjectMenu),
+            ("header-running", ChromeScene::HeaderRunning),
+            ("welcome", ChromeScene::Welcome),
+            ("welcome-search", ChromeScene::WelcomeSearch),
+            ("welcome-empty", ChromeScene::WelcomeEmpty),
+            ("docks-three-sides", ChromeScene::DocksThreeSides),
+            ("stripe-move-menu", ChromeScene::StripeMoveMenu),
+            ("dock-maximized", ChromeScene::DockMaximized),
+        ] {
+            assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
+        }
     }
 
     #[test]

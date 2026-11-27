@@ -218,6 +218,12 @@ mod test_subject;
 #[cfg(test)]
 mod test_subject_tests;
 
+mod welcome;
+#[cfg(test)]
+mod welcome_tests;
+
+pub mod chrome_scenes;
+
 mod refactor;
 mod refactor_preview;
 mod refactor_scenes;

@@ -21,7 +21,7 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench, PathBuf) {
     fs::write(&source, "export const value = 1;").unwrap();
     let mut work = Workbench::new(&root, cx);
     work.update(|view, window, cx| {
-        if !view.panel.visible {
+        if !view.dock.showing(crate::state::dock::ToolWindowId::Project) {
             view.toggle_project(window, cx);
         }
     });

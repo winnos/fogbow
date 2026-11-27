@@ -108,6 +108,7 @@ pub const MENUS: &[Menu] = &[
             S,
             A(CloseTab),
             A(CloseWindow),
+            A(CloseProject),
         ],
     },
     Menu {
@@ -307,6 +308,7 @@ mod tests {
                 SaveAll,
                 CloseTab,
                 CloseWindow,
+                CloseProject,
                 Undo,
                 Redo,
                 Cut,

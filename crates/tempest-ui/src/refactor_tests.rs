@@ -53,7 +53,11 @@ fn buttons(work: &Workbench, expected: &[&str]) {
 
 fn wait_for_preview(work: &mut Workbench) {
     work.until("refactor preview did not open", |work| {
-        work.read(|view, _| view.dock.visible && view.refactor.preview.is_some())
+        work.read(|view, _| {
+            view.dock
+                .showing(crate::state::dock::ToolWindowId::RefactorPreview)
+                && view.refactor.preview.is_some()
+        })
     });
 }
 

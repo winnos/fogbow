@@ -113,6 +113,7 @@ impl Foundation {
             self.flush_pending_command(cx);
         }
         self.break_edit_run();
+        self.restore_editor_from_dock(cx);
         let Some(request) = self.documents.request_open(path, None) else {
             if let Some(id) = self.documents.active {
                 self.maybe_open_merge(id, cx);

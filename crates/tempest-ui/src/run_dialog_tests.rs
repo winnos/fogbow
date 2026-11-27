@@ -528,3 +528,161 @@ fn the_dialog_scenes_render_in_both_themes_and_arrange_once(cx: &mut TestAppCont
         assert!(!app.root.join(CONFIG_PATH).exists());
     }
 }
+
+#[gpui::test]
+fn package_choices_name_the_manager_and_show_the_script_preview(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"name":"example","packageManager":"yarn@4.1.0","scripts":{"build site":"vite build"}}"#,
+    )
+    .unwrap();
+    app.open();
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_none()
+    );
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels[0].rows[0].title(), "example · Yarn Berry");
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_some()
+    );
+
+    let detected = tempest_run::detect(&app.root, &app.root);
+    let preview = crate::run_dialog::command_preview(Some(detected), Some("build site")).unwrap();
+    let (program, args) = tempest_run::command_line(detected.manager, "build site").unwrap();
+    assert_eq!(
+        shlex::split(&preview).unwrap(),
+        std::iter::once(program.to_owned())
+            .chain(args.into_iter().map(|arg| arg.into_string().unwrap()))
+            .collect::<Vec<_>>()
+    );
+    assert!(crate::run_dialog::command_preview(Some(detected), None).is_none());
+}
+
+#[gpui::test]
+fn package_labels_stay_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    let alias = app.root.with_file_name("alias");
+    let member = app.root.join("packages/site");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        member.join("package.json"),
+        r#"{"packageManager":"pnpm@10.0.0","scripts":{"build":"vite build"}}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&app.root, &alias).unwrap();
+    app.update(|view, _, cx| view.open_project(alias, cx));
+    app.open();
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().any(|row| row.title() == "packages/site · pnpm"));
+    });
+    app.visual.simulate_keystrokes("down down enter");
+    app.visual.run_until_parked();
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn the_script_field_and_choices_name_the_manager_before_selection(cx: &mut TestAppContext) {
+    use crate::state::run_dialog::Dialog;
+
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"name":"example","packageManager":"yarn@4.1.0","scripts":{"dev":"vite","build":"vite build"}}"#,
+    )
+    .unwrap();
+    app.open();
+    app.click("run-dialog-add");
+    let root = app.root.clone();
+    app.update(|view, _, cx| {
+        view.run_dialog.as_mut().unwrap().model = Dialog::new(
+            &[RunConfiguration {
+                name: "Pick a script".into(),
+                target: Target::Script {
+                    package_dir: root.clone(),
+                    script: String::new(),
+                },
+            }],
+            Some(0),
+            &root,
+        );
+        cx.notify();
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_none()
+    );
+    app.click("run-dialog-choice-2");
+    app.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[0].title(), "dev · Yarn Berry");
+        assert_eq!(rows[1].title(), "build · Yarn Berry");
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-script-manager")
+            .is_some()
+    );
+    app.visual.simulate_keystrokes("down enter");
+    app.read(|view, _| {
+        assert_eq!(
+            view.run_dialog
+                .as_ref()
+                .unwrap()
+                .model
+                .current()
+                .unwrap()
+                .script(),
+            Some("dev")
+        );
+    });
+}
+
+#[gpui::test]
+fn run_dialog_scene_detects_the_workspace_manager_for_a_member(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    let member = app.root.join("packages/site");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(app.root.join("pnpm-lock.yaml"), "").unwrap();
+    fs::write(
+        member.join("package.json"),
+        r#"{"name":"site","scripts":{"dev":"vite"}}"#,
+    )
+    .unwrap();
+    let root = app.root.clone();
+    app.update(|view, _, cx| view.open_project(root, cx));
+    app.update(|view, window, cx| {
+        assert!(!view.arrange_run_dialog_scene(Step::RunDialogScript, window, cx));
+    });
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels[0].rows[0].title(), "site · pnpm");
+    });
+}

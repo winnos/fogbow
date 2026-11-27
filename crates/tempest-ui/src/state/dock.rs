@@ -1,4 +1,4 @@
-//! Layout and focus rules shared by the bottom tool windows.
+//! Layout and focus rules shared by the tool window host.
 use super::{
     actions::ActionId,
     focus::{FocusRegion, FocusState},
@@ -14,6 +14,7 @@ pub enum ToolWindowId {
     Find,
     Debug,
     Tests,
+    Project,
     RefactorPreview,
     Problems,
 }
@@ -84,6 +85,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         empty: "No test results",
     },
     ToolWindowSpec {
+        id: ToolWindowId::Project,
+        action: ActionId::Project,
+        title: "Project",
+        target: "dock-tab-project",
+        empty: "No project open",
+    },
+    ToolWindowSpec {
         id: ToolWindowId::RefactorPreview,
         action: ActionId::RefactorPreview,
         title: "Refactor Preview",
@@ -99,6 +107,7 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
     },
 ];
 
+#[derive(Clone, Copy)]
 pub struct Limits {
     pub min: f32,
     pub editor_min: f32,
@@ -120,9 +129,9 @@ pub struct Layout {
 }
 
 pub struct Dock {
-    pub visible: bool,
-    pub height: f32,
-    pub active: ToolWindowId,
+    visible: bool,
+    height: f32,
+    active: ToolWindowId,
 }
 
 impl Dock {
@@ -167,6 +176,362 @@ impl Dock {
         self.visible = layout.visible;
         self.height = layout.height;
         self.active = layout.active;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
+
+    pub(super) fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    fn opposite(self) -> Option<Self> {
+        match self {
+            Self::Left => Some(Self::Right),
+            Self::Right => Some(Self::Left),
+            Self::Bottom => None,
+        }
+    }
+}
+
+const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
+    (ToolWindowId::Project, Side::Left),
+    (ToolWindowId::NpmScripts, Side::Right),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocksLayout {
+    pub(super) sides: [SideLayout; 3],
+    pub(super) placements: Vec<(ToolWindowId, Side)>,
+    pub(super) maximized: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SideLayout {
+    pub(super) visible: bool,
+    pub(super) extent: f32,
+    pub(super) active: Option<ToolWindowId>,
+    pub(super) preserve_unknown_active: bool,
+}
+
+pub struct Docks {
+    sides: [Dock; 3],
+    placements: Vec<(ToolWindowId, Side)>,
+    preserve_unknown_active: [bool; 3],
+    focused: Side,
+    maximized: bool,
+    hidden_sides: Option<[bool; 3]>,
+    last_window: Option<ToolWindowId>,
+    last_run_window: Option<ToolWindowId>,
+}
+
+impl Docks {
+    pub fn new(side_width: f32, bottom_height: f32) -> Self {
+        let mut project = Dock::new(side_width);
+        project.active = ToolWindowId::Project;
+        project.visible = true;
+        Self {
+            sides: [project, Dock::new(side_width), Dock::new(bottom_height)],
+            placements: Vec::new(),
+            preserve_unknown_active: [false; 3],
+            focused: Side::Bottom,
+            maximized: false,
+            hidden_sides: None,
+            last_window: None,
+            last_run_window: None,
+        }
+    }
+
+    pub(super) fn default_side(id: ToolWindowId) -> Side {
+        DEFAULT_SIDES
+            .iter()
+            .find_map(|&(window, side)| (id == window).then_some(side))
+            .unwrap_or(Side::Bottom)
+    }
+
+    pub fn side_of(&self, id: ToolWindowId) -> Side {
+        self.placements
+            .iter()
+            .find_map(|&(window, side)| (id == window).then_some(side))
+            .unwrap_or_else(|| Self::default_side(id))
+    }
+
+    pub fn active_on(&self, side: Side) -> Option<ToolWindowId> {
+        let id = self.sides[side.index()].active;
+        (self.side_of(id) == side).then_some(id)
+    }
+
+    pub fn visible_on(&self, side: Side) -> bool {
+        self.sides[side.index()].visible
+    }
+
+    pub fn any_visible(&self) -> bool {
+        Side::ALL.into_iter().any(|side| self.visible_on(side))
+    }
+
+    pub fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    pub fn toggle_maximized(&mut self) {
+        self.set_maximized(!self.maximized);
+    }
+
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized && self.visible_on(Side::Bottom);
+    }
+
+    pub fn extent(&self, side: Side) -> f32 {
+        self.sides[side.index()].height
+    }
+
+    /// The viewport width is the space inside the stripes.
+    pub fn drawn_extent(&self, id: ToolWindowId, viewport: f32, limits: Limits) -> f32 {
+        let viewport = viewport.max(0.);
+        let side = self.side_of(id);
+        let Some(other) = side.opposite() else {
+            return viewport;
+        };
+        if !self.visible_on(other) {
+            return limits.clamp(self.extent(side), viewport);
+        }
+        let budget = (viewport - limits.editor_min).max(0.);
+        let base = limits.min.min(budget / 2.);
+        let extra = (self.extent(side) - base).max(0.);
+        let other_extra = (self.extent(other) - base).max(0.);
+        let free = budget - 2. * base;
+        if extra + other_extra > free {
+            base + free * (extra / (extra + other_extra))
+        } else {
+            base + extra
+        }
+    }
+
+    pub fn showing(&self, id: ToolWindowId) -> bool {
+        let side = self.side_of(id);
+        (side == Side::Bottom || !self.maximized)
+            && self.visible_on(side)
+            && self.active_on(side) == Some(id)
+    }
+
+    pub fn focus_side(&mut self, side: Side) {
+        self.focused = side;
+        if let Some(id) = self.active_on(side).filter(|&id| self.showing(id)) {
+            self.last_window = Some(id);
+            if matches!(id, ToolWindowId::Run | ToolWindowId::Services) {
+                self.last_run_window = Some(id);
+            }
+        }
+    }
+
+    pub fn last_window(&self) -> Option<ToolWindowId> {
+        self.last_window
+    }
+
+    pub fn last_run_window(&self) -> Option<ToolWindowId> {
+        self.last_run_window
+    }
+
+    pub fn focused_side(&self, focus: &FocusState) -> Option<Side> {
+        match focus.owner() {
+            FocusRegion::Dock => Some(self.focused),
+            FocusRegion::Tree if self.showing(ToolWindowId::Project) => {
+                Some(self.side_of(ToolWindowId::Project))
+            }
+            _ => None,
+        }
+    }
+
+    /// Activate a window and return whether the persisted layout changed.
+    pub fn show(
+        &mut self,
+        id: ToolWindowId,
+        focus: &mut FocusState,
+        available: impl Fn(ToolWindowId) -> bool,
+    ) -> bool {
+        if !available(id) {
+            return false;
+        }
+        let changed = !self.showing(id);
+        let side = self.side_of(id);
+        if side != Side::Bottom {
+            self.maximized = false;
+        }
+        let replaced_unknown_active =
+            std::mem::take(&mut self.preserve_unknown_active[side.index()]);
+        let dock = &mut self.sides[side.index()];
+        dock.visible = true;
+        dock.active = id;
+        self.focus_side(side);
+        focus.set(if id == ToolWindowId::Project {
+            FocusRegion::Tree
+        } else {
+            FocusRegion::Dock
+        });
+        changed || replaced_unknown_active
+    }
+
+    pub fn toggle(
+        &mut self,
+        id: ToolWindowId,
+        focus: &mut FocusState,
+        available: impl Fn(ToolWindowId) -> bool,
+    ) {
+        let side = self.side_of(id);
+        if self.showing(id)
+            && (id == ToolWindowId::Project || self.focused_side(focus) == Some(side))
+        {
+            self.hide(side, focus);
+        } else {
+            self.show(id, focus, available);
+        }
+    }
+
+    pub fn hide_focused(&mut self, focus: &mut FocusState) {
+        self.hide(self.focused_side(focus).unwrap_or(Side::Bottom), focus);
+    }
+
+    pub fn hide(&mut self, side: Side, focus: &mut FocusState) {
+        let owned_focus = self.focused_side(focus) == Some(side);
+        self.sides[side.index()].visible = false;
+        if side == Side::Bottom {
+            self.maximized = false;
+        }
+        if owned_focus {
+            focus.set(FocusRegion::Editor);
+        }
+    }
+
+    pub fn can_toggle_all(&self) -> bool {
+        self.any_visible() || self.hidden_sides.is_some()
+    }
+
+    pub fn toggle_all(&mut self, focus: &mut FocusState, available: impl Fn(ToolWindowId) -> bool) {
+        if self.any_visible() {
+            self.hidden_sides = Some(Side::ALL.map(|side| self.visible_on(side)));
+            for side in Side::ALL {
+                self.hide(side, focus);
+            }
+        } else if let Some(hidden) = self.hidden_sides.take() {
+            for (side, visible) in Side::ALL.into_iter().zip(hidden) {
+                let mut layout = self.side_layout(side, &available);
+                layout.visible = visible && layout.active.is_some();
+                self.restore_side(side, layout);
+            }
+        }
+    }
+
+    pub fn resize(&mut self, side: Side, extent: f32, body: f32, limits: Limits) {
+        let body = match side.opposite().filter(|&other| self.visible_on(other)) {
+            Some(other) => {
+                let id = self
+                    .active_on(other)
+                    .expect("a visible dock has an active window");
+                body - self.drawn_extent(id, body, limits)
+            }
+            None => body,
+        };
+        self.sides[side.index()].resize(extent, body, limits);
+    }
+
+    pub fn move_to(
+        &mut self,
+        id: ToolWindowId,
+        side: Side,
+        focus: &mut FocusState,
+        available: impl Fn(ToolWindowId) -> bool,
+    ) {
+        let source = self.side_of(id);
+        if source == side || !available(id) {
+            return;
+        }
+        let was_active = self.active_on(source) == Some(id);
+        self.placements.retain(|&(window, _)| window != id);
+        if side != Self::default_side(id) {
+            self.placements.push((id, side));
+        }
+        if was_active {
+            self.preserve_unknown_active[source.index()] = false;
+            let layout = self.side_layout(source, &available);
+            self.restore_side(source, layout);
+        }
+        self.show(id, focus, available);
+    }
+
+    pub(crate) fn replace_unavailable_on(
+        &mut self,
+        side: Side,
+        available: impl Fn(ToolWindowId) -> bool,
+    ) {
+        let layout = self.side_layout(side, &available);
+        self.restore_side(side, layout);
+    }
+
+    fn side_layout(&self, side: Side, available: &impl Fn(ToolWindowId) -> bool) -> SideLayout {
+        let active = self
+            .active_on(side)
+            .filter(|&id| available(id))
+            .or_else(|| {
+                TOOL_WINDOWS
+                    .iter()
+                    .map(|spec| spec.id)
+                    .find(|&id| self.side_of(id) == side && available(id))
+            });
+        SideLayout {
+            active,
+            visible: active.is_some() && self.visible_on(side),
+            extent: self.extent(side),
+            preserve_unknown_active: self.preserve_unknown_active[side.index()],
+        }
+    }
+
+    fn restore_side(&mut self, side: Side, layout: SideLayout) {
+        self.preserve_unknown_active[side.index()] = layout.preserve_unknown_active;
+        self.sides[side.index()].restore(Layout {
+            visible: layout.visible,
+            height: layout.extent,
+            active: layout.active.unwrap_or(ToolWindowId::Terminal),
+        });
+    }
+
+    pub fn layout(&self, available: impl Fn(ToolWindowId) -> bool) -> DocksLayout {
+        DocksLayout {
+            sides: Side::ALL.map(|side| self.side_layout(side, &available)),
+            placements: TOOL_WINDOWS
+                .iter()
+                .filter_map(|spec| {
+                    let side = self.side_of(spec.id);
+                    (side != Self::default_side(spec.id)).then_some((spec.id, side))
+                })
+                .collect(),
+            maximized: self.maximized,
+        }
+    }
+
+    pub fn restore(&mut self, layout: DocksLayout, available: impl Fn(ToolWindowId) -> bool) {
+        self.placements = layout.placements;
+        for side in Side::ALL {
+            self.restore_side(side, layout.sides[side.index()]);
+            let layout = self.side_layout(side, &available);
+            self.restore_side(side, layout);
+        }
+        self.set_maximized(layout.maximized);
     }
 }
 
@@ -274,7 +639,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 10);
+        assert_eq!(TOOL_WINDOWS.len(), 11);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -283,5 +648,91 @@ mod tests {
                 assert_ne!(spec.target, earlier.target);
             }
         }
+    }
+
+    #[test]
+    fn a_window_is_showing_only_when_its_side_is_visible_and_it_is_active() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        assert!(!docks.showing(ToolWindowId::Terminal));
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Run));
+        assert!(!docks.showing(ToolWindowId::Terminal));
+        docks.hide_focused(&mut focus);
+        assert!(!docks.showing(ToolWindowId::Run));
+    }
+
+    #[test]
+    fn toggling_the_focused_showing_window_hides_its_side() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.toggle(ToolWindowId::Run, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Run));
+        docks.toggle(ToolWindowId::Run, &mut focus, |_| true);
+        assert!(!docks.showing(ToolWindowId::Run));
+        assert!(focus.owns(FocusRegion::Editor));
+    }
+
+    #[test]
+    fn show_never_toggles_a_window_off() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Run));
+        assert!(focus.owns(FocusRegion::Dock));
+    }
+
+    #[test]
+    fn an_unavailable_window_is_skipped_when_showing_saving_and_restoring() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        let available = |id| id != ToolWindowId::Run;
+        docks.show(ToolWindowId::Run, &mut focus, available);
+        assert!(!docks.visible_on(Side::Bottom));
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        assert_eq!(
+            docks.layout(available).sides[Side::Bottom.index()].active,
+            Some(ToolWindowId::Terminal)
+        );
+        let layout = docks.layout(|_| true);
+        docks.restore(layout, available);
+        assert!(docks.showing(ToolWindowId::Terminal));
+        assert!(!docks.showing(ToolWindowId::Run));
+    }
+
+    #[test]
+    fn an_id_with_no_default_side_lands_on_the_bottom() {
+        let docks = Docks::new(248., 304.);
+        assert_eq!(docks.side_of(ToolWindowId::Project), Side::Left);
+        assert_eq!(docks.side_of(ToolWindowId::Terminal), Side::Bottom);
+    }
+
+    #[test]
+    fn moving_a_window_makes_it_active_on_the_new_side() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.move_to(ToolWindowId::Run, Side::Right, &mut focus, |_| true);
+        assert_eq!(docks.side_of(ToolWindowId::Run), Side::Right);
+        assert!(docks.showing(ToolWindowId::Run));
+        assert_eq!(docks.focused_side(&focus), Some(Side::Right));
+    }
+
+    #[test]
+    fn the_side_it_left_falls_back_to_its_first_window() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        docks.move_to(ToolWindowId::Run, Side::Right, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Terminal));
+    }
+
+    #[test]
+    fn a_side_left_empty_is_hidden() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
+        assert!(!docks.visible_on(Side::Left));
+        assert_eq!(docks.active_on(Side::Left), None);
     }
 }

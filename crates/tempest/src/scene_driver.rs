@@ -3,9 +3,15 @@ use gpui::{
     profiler::{self, FrameEvent, FrameTimingCollector},
 };
 use std::{
+    fs, io,
+    path::PathBuf,
     process::Command,
     sync::mpsc,
     time::{Duration, Instant},
+};
+use tempest_ui::{
+    foundation::Foundation,
+    state::scenes::{ChromeScene, Scene},
 };
 use tempest_ui::{
     measurement,
@@ -125,6 +131,8 @@ pub fn start(
             None
         };
         let mut test_ready_frame = None;
+        let chrome = chrome_kind(scene);
+        let mut chrome_ready_frame = None;
         if test_scene == Some(tempest_ui::state::scenes::TestScene::SubjectChooser)
             && let Some((_, root)) = &test_fixture
         {
@@ -214,6 +222,9 @@ pub fn start(
             }
             if !steps_arranged && foreground {
                 steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if chrome.is_some() {
+                        return true;
+                    }
                     if workbench_step.is_some_and(workbench_trusted) && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
                     }
@@ -470,6 +481,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && test_ready;
+            let chrome_ready = chrome.is_none_or(|kind| {
+                let ready = foreground && cx.update(|window, cx| view.update(cx, |view, cx| {
+                    advance_chrome_scene(kind, view, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    chrome_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *chrome_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && chrome_ready;
             let arranged = arranged && refactor_ready;
             let quality_root = live_worker_root.as_ref().or_else(|| quality_fixture.as_ref().map(|(_, root)| root));
             let quality_ready = quality_scene.zip(quality_root).is_none_or(|(kind, root)| {
@@ -652,6 +679,7 @@ fn arrange(
             Step::Search(_) => {}
             Step::Debug(_) => {}
             Step::Tests(_) => {}
+            Step::Chrome(_) => {}
             Step::Refactor(_) => {}
             Step::Quality(_) => {}
             Step::PrettierLive => view.open_document(root.join("prettier.ts"), cx),
@@ -930,6 +958,118 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
         Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
     )
 }
+
+pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Chrome(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_chrome_scene(
+    kind: ChromeScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if kind.is_welcome() {
+        return view.arrange_chrome_scene(kind, window, cx);
+    }
+    if view.trust_dialog_visible() {
+        view.answer_folder_trust(true, cx);
+    }
+    view.server_trust() == Some(true) && view.arrange_chrome_scene(kind, window, cx)
+}
+
+pub fn keep_chrome_fixture(temporary: tempfile::TempDir, cx: &mut App) {
+    let mut temporary = Some(temporary);
+    cx.on_app_quit(move |_| {
+        let temporary = temporary.take();
+        async move { drop(temporary) }
+    })
+    .detach();
+}
+
+pub fn chrome_fixture(kind: ChromeScene) -> io::Result<Option<(tempfile::TempDir, PathBuf)>> {
+    let (temporary, root) = match kind {
+        ChromeScene::NpmScriptsManagers | ChromeScene::RunConfigManager => {
+            package_manager_fixture()?
+        }
+        ChromeScene::HeaderWidgets
+        | ChromeScene::HeaderNarrow
+        | ChromeScene::HeaderOverflowMenu
+        | ChromeScene::HeaderProjectMenu
+        | ChromeScene::HeaderRunning => header_fixture(kind)?,
+        ChromeScene::Welcome | ChromeScene::WelcomeSearch | ChromeScene::WelcomeEmpty => {
+            return Ok(None);
+        }
+        ChromeScene::DocksThreeSides | ChromeScene::StripeMoveMenu | ChromeScene::DockMaximized => {
+            package_manager_fixture()?
+        }
+    };
+    Ok(Some((temporary, root)))
+}
+
+fn package_manager_fixture() -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-chrome-scene-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?.join("frontend-workspace");
+    fs::create_dir_all(root.join(".tempest"))?;
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"frontend-workspace","workspaces":["packages/web","packages/design","packages/tools"]}"#,
+    )?;
+    for (name, manager, script) in [
+        ("web", "pnpm@10.0.0", "dev"),
+        ("design", "yarn@4.0.0", "build"),
+        ("tools", "npm@11.0.0", "check"),
+    ] {
+        let package = root.join("packages").join(name);
+        fs::create_dir_all(&package)?;
+        fs::write(
+            package.join("package.json"),
+            format!(
+                r#"{{"name":"{name}","packageManager":"{manager}","scripts":{{"{script}":"node --version"}}}}"#
+            ),
+        )?;
+    }
+    fs::write(
+        root.join(".tempest/run.json"),
+        r#"{"configurations":[{"name":"Build design","type":"script","package":"packages/design","script":"build"}]}"#,
+    )?;
+    Ok((temporary, root))
+}
+
+fn header_fixture(kind: ChromeScene) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-header-scene-")
+        .tempdir()?;
+    let narrow = matches!(
+        kind,
+        ChromeScene::HeaderNarrow | ChromeScene::HeaderOverflowMenu
+    );
+    let (folder, branch, configuration) = if narrow {
+        (
+            "international-frontend-workspace-with-a-long-project-name",
+            "feature/internationalize-the-frontend-workspace-header",
+            "Start the international frontend development server",
+        )
+    } else {
+        ("atlas-web", "feature/header", "Development server")
+    };
+    let root = temporary.path().canonicalize()?.join(folder);
+    crate::git_fixture::build_header(&root, branch)?;
+    fs::create_dir(root.join(".tempest"))?;
+    fs::write(
+        root.join(".tempest/run.json"),
+        format!(
+            r#"{{"configurations":[{{"name":"{configuration}","type":"command","command":"exec /bin/sleep 120","cwd":"."}}]}}"#
+        ),
+    )?;
+    Ok((temporary, root))
+}
+
 fn quality_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
     let temporary = tempfile::Builder::new()
         .prefix("tempest-problems-")
@@ -1425,5 +1565,316 @@ mod tests {
             std::fs::read_to_string(root.join(DEBUG_TEST_FILE)).unwrap(),
             DEBUG_TEST_SOURCE
         );
+    }
+
+    fn open_chrome_test_window(
+        cx: &mut gpui::TestAppContext,
+        root: Option<&std::path::Path>,
+        directory: &std::path::Path,
+        size: gpui::Size<gpui::Pixels>,
+    ) -> gpui::WindowHandle<Foundation> {
+        use tempest_ui::{project_switch, state::theme::Appearance, theme_adapter};
+
+        cx.executor().allow_parking();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+            project_switch::install_for_launch(directory.into(), root, |_| {}, app);
+            app.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                        gpui::Point::default(),
+                        size,
+                    ))),
+                    ..Default::default()
+                },
+                |window, app| match root {
+                    Some(root) => project_switch::build_root(
+                        window,
+                        app,
+                        root.into(),
+                        None,
+                        directory.into(),
+                        Ok(Default::default()),
+                    ),
+                    None => project_switch::build_welcome_root(
+                        window,
+                        app,
+                        directory.into(),
+                        Ok(Default::default()),
+                    ),
+                },
+            )
+            .unwrap()
+        })
+    }
+
+    fn wait_for_chrome_scene(
+        kind: ChromeScene,
+        window: gpui::WindowHandle<Foundation>,
+        cx: &mut gpui::TestAppContext,
+    ) -> gpui::VisualTestContext {
+        let view = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            visual.run_until_parked();
+            let ready = visual.update(|window, app| {
+                view.update(app, |view, cx| advance_chrome_scene(kind, view, window, cx))
+            });
+            if ready {
+                visual.run_until_parked();
+                return visual;
+            }
+            assert!(Instant::now() < deadline, "{kind:?} did not become ready");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn package_manager_scenes_use_the_driver_fixture(cx: &mut gpui::TestAppContext) {
+        for (name, selectors) in [
+            (
+                "npm-scripts-managers",
+                &["npm-manager-0", "npm-manager-2", "npm-manager-4"][..],
+            ),
+            (
+                "run-config-manager",
+                &["run-dialog-command-preview", "run-dialog-choice-1"][..],
+            ),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+            let support = tempfile::tempdir().unwrap();
+            cx.update(|app| keep_chrome_fixture(temporary, app));
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            for selector in selectors {
+                assert!(
+                    visual.debug_bounds(selector).is_some(),
+                    "missing {selector}"
+                );
+            }
+            assert!(root.join("packages/design/package.json").is_file());
+        }
+    }
+
+    #[gpui::test]
+    fn the_package_manager_fixture_outlives_the_ready_line(cx: &mut gpui::TestAppContext) {
+        let (temporary, root) = package_manager_fixture().unwrap();
+        cx.update(|app| keep_chrome_fixture(temporary, app));
+        cx.run_until_parked();
+        assert!(root.join(".tempest/run.json").is_file());
+    }
+
+    #[gpui::test]
+    fn header_scenes_wait_for_the_branch_and_the_selected_configuration(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::chrome_scenes::{scene_capture_size, seed_chrome_recents};
+
+        for (name, selector) in [
+            ("header-widgets", "toolbar-vcs"),
+            ("header-narrow", "toolbar-overflow"),
+            ("header-overflow-menu", "menu-row-0-0"),
+            ("header-project-menu", "menu-annotation-0-0"),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+            let support = tempfile::tempdir().unwrap();
+            if kind == ChromeScene::HeaderProjectMenu {
+                seed_chrome_recents(support.path()).unwrap();
+            }
+            cx.update(|app| keep_chrome_fixture(temporary, app));
+            let window =
+                open_chrome_test_window(cx, Some(&root), support.path(), scene_capture_size(name));
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{name}: missing {selector}"
+            );
+            assert!(
+                root.join(".git/HEAD").is_file(),
+                "{name}: fixture at readiness"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_header_running_scene_does_not_show_the_run_tab(cx: &mut gpui::TestAppContext) {
+        let kind = ChromeScene::HeaderRunning;
+        let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        cx.update(|app| keep_chrome_fixture(temporary, app));
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let mut visual = wait_for_chrome_scene(kind, window, cx);
+        assert!(visual.debug_bounds("toolbar-stop").is_some());
+        assert!(visual.debug_bounds("dock-tab-run").is_none());
+    }
+
+    #[gpui::test]
+    fn welcome_scenes_skip_the_trust_gate_and_need_no_root(cx: &mut gpui::TestAppContext) {
+        for (name, list, search_result) in [
+            ("welcome", "welcome-projects", None),
+            ("welcome-search", "welcome-projects", Some("welcome-row-1")),
+            ("welcome-empty", "welcome-empty", None),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            assert!(chrome_fixture(kind).unwrap().is_none());
+            let support = tempfile::tempdir().unwrap();
+            if kind != ChromeScene::WelcomeEmpty {
+                tempest_ui::chrome_scenes::seed_chrome_recents(support.path()).unwrap();
+            }
+            let window = open_chrome_test_window(
+                cx,
+                None,
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            assert!(visual.debug_bounds(list).is_some(), "{name} missing {list}");
+            assert!(visual.debug_bounds("stripe").is_none());
+            assert!(visual.debug_bounds("stripe-right").is_none());
+            if let Some(result) = search_result {
+                assert!(visual.debug_bounds(result).is_some());
+                assert!(visual.debug_bounds("welcome-row-2").is_none());
+            }
+            assert_eq!(view.read_with(cx, |view, _| view.server_trust()), None);
+            assert!(!support.path().join("layout").exists());
+        }
+    }
+
+    #[gpui::test]
+    fn docking_scenes_wait_for_the_arranged_layout(cx: &mut gpui::TestAppContext) {
+        for (name, selectors) in [
+            (
+                "docks-three-sides",
+                &["dock-left", "dock-right", "dock", "dock-tab-terminal"][..],
+            ),
+            ("stripe-move-menu", &["menu-row-0-0", "menu-row-0-1"][..]),
+            ("dock-maximized", &["dock", "dock-maximize"][..]),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+            let support = tempfile::tempdir().unwrap();
+            cx.update(|app| keep_chrome_fixture(temporary, app));
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            for selector in selectors {
+                assert!(
+                    visual.debug_bounds(selector).is_some(),
+                    "{name}: missing {selector}"
+                );
+            }
+            if kind == ChromeScene::DockMaximized {
+                let dock = visual.debug_bounds("dock").unwrap();
+                assert!(dock.size.height > tempest_ui::theme_adapter::length(800.));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn docking_scenes_do_not_read_or_write_the_users_layout(cx: &mut gpui::TestAppContext) {
+        let (temporary, root) = chrome_fixture(ChromeScene::DocksThreeSides)
+            .unwrap()
+            .unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let user_support = tempfile::tempdir().unwrap();
+        let user_layout = user_support.path().join("layout/v1/layout.json");
+        fs::create_dir_all(user_layout.parent().unwrap()).unwrap();
+        fs::write(&user_layout, "user layout").unwrap();
+        cx.update(|app| keep_chrome_fixture(temporary, app));
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let visual = wait_for_chrome_scene(ChromeScene::DocksThreeSides, window, cx);
+        visual.executor().advance_clock(Duration::from_millis(201));
+        visual.run_until_parked();
+        assert_eq!(
+            fs::read_dir(support.path().join("layout/v1"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(fs::read_to_string(user_layout).unwrap(), "user layout");
+    }
+
+    #[gpui::test]
+    fn chrome_scenes_stop_redrawing_once_ready(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        use tempest_ui::chrome_scenes::{scene_capture_size, seed_chrome_recents};
+
+        for name in [
+            "npm-scripts-managers",
+            "run-config-manager",
+            "header-widgets",
+            "header-narrow",
+            "header-overflow-menu",
+            "header-project-menu",
+            "header-running",
+            "welcome",
+            "welcome-search",
+            "welcome-empty",
+            "docks-three-sides",
+            "stripe-move-menu",
+            "dock-maximized",
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let fixture = chrome_fixture(kind).unwrap();
+            let support = tempfile::tempdir().unwrap();
+            if matches!(name, "welcome" | "welcome-search" | "header-project-menu") {
+                seed_chrome_recents(support.path()).unwrap();
+            }
+            let root = fixture.as_ref().map(|(_, root)| root.clone());
+            if let Some((temporary, _)) = fixture {
+                cx.update(|app| keep_chrome_fixture(temporary, app));
+            }
+            let window = open_chrome_test_window(
+                cx,
+                root.as_deref(),
+                support.path(),
+                scene_capture_size(name),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            let notified = Rc::new(Cell::new(0));
+            let counter = notified.clone();
+            visual.update(|_, app| {
+                app.observe(&view, move |_, _| counter.set(counter.get() + 1))
+                    .detach()
+            });
+            let mut frames = 0;
+            for _ in 0..30 {
+                visual.executor().advance_clock(Duration::from_millis(100));
+                visual.run_until_parked();
+                frames += visual.update(|window, app| window.simulate_next_frame(app));
+                visual.run_until_parked();
+            }
+            assert_eq!(
+                (notified.get(), frames),
+                (0, 0),
+                "{name}: (notifications, frame callbacks) after ready"
+            );
+        }
     }
 }

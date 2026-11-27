@@ -158,9 +158,21 @@ If the value is missing or unrecognized, it checks lockfiles in this order.
 3. bun.lock, then bun.lockb
 4. package-lock.json, then npm-shrinkwrap.json
 
-The first match wins and the fallback is npm. `command_line` passes the
-script name as one argument after run. It rejects empty names and names that
-start with a dash. [Selection implementation](../crates/tempest-run/src/manager.rs)
+The nearest declaration or lockfile wins. If the walk finds neither,
+`.yarnrc.yml` or `.pnp.cjs` selects Yarn Berry. Without a match, Tempest uses npm.
+
+A Yarn declaration with major version 2 or later selects Berry. Version 1
+and unversioned declarations select Classic. For `yarn.lock`, Tempest checks
+the lockfile's directory for `.yarnrc.yml`, `.pnp.cjs` or `.pnp.loader.mjs`, then
+checks the first 1 KiB of the lockfile for a `__metadata:` header. Any of these
+signals selects Berry. The Yarn v1 header, an empty lockfile and an
+unrecognized header select Classic.
+
+Both Yarn flavors use `yarn run <script>`. Tempest passes the script name as
+a single argument and rejects empty names and names that start with a dash.
+The npm Scripts package headers and the Run Configurations Package picker
+show the detected manager. The Script field shows the command for the chosen
+script. [Selection implementation](../crates/tempest-run/src/manager.rs)
 
 ## Running a script
 

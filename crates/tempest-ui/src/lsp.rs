@@ -226,6 +226,9 @@ impl Foundation {
         self.lsp_status.connection.as_ref().map(|c| c.process_id)
     }
     pub(crate) fn server_status(&self, a: &crate::theme_adapter::ThemeAdapter) -> AnyElement {
+        if self.is_projectless_workbench() {
+            return div().into_any_element();
+        }
         use crate::theme_adapter::{color, length};
         let (mark, text) = self.lsp_status.presentation(self.server_trust());
         let tint = match mark {

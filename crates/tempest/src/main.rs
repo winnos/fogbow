@@ -25,25 +25,41 @@ fn main() {
         println!("{}", tempest_ui::state::scenes::names().join("\n"));
         return;
     }
-    let Some(project) = std::env::args_os().nth(1) else {
-        eprintln!("Usage: tempest <folder>");
-        std::process::exit(2);
-    };
-    let project = std::fs::canonicalize(&project).unwrap_or_else(|error| {
-        eprintln!("Cannot open project folder: {error}");
-        std::process::exit(2);
-    });
-    if !project.is_dir() {
-        eprintln!("Project path must be a folder");
-        std::process::exit(2);
-    }
-    let title = project_switch::window_title(&project);
     let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
         tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);
         })
     });
+    let chrome = scene.and_then(scene_driver::chrome_kind);
+    let welcome_scene = chrome.is_some_and(tempest_ui::state::scenes::ChromeScene::is_welcome);
+    let project = std::env::args_os()
+        .nth(1)
+        .filter(|_| !welcome_scene)
+        .map(|path| {
+            let project = std::fs::canonicalize(path).unwrap_or_else(|error| {
+                eprintln!("Cannot open project folder: {error}");
+                std::process::exit(2);
+            });
+            if !project.is_dir() {
+                eprintln!("Project path must be a folder");
+                std::process::exit(2);
+            }
+            project
+        });
+    let chrome_fixture = chrome.and_then(|kind| {
+        scene_driver::chrome_fixture(kind).unwrap_or_else(|error| {
+            eprintln!("tempest-scene-failed: chrome fixture: {error}");
+            std::process::exit(1);
+        })
+    });
+    let project = chrome_fixture
+        .as_ref()
+        .map(|(_, root)| root.clone())
+        .or(project);
+    let title = project
+        .as_deref()
+        .map_or_else(|| "Tempest".to_owned(), project_switch::window_title);
     let temporary_trust = scene.map(|_| {
         tempfile::Builder::new()
             .prefix("tempest-scene-")
@@ -59,6 +75,16 @@ fn main() {
             )
             .join("Library/Application Support/Tempest")
         });
+    use tempest_ui::state::scenes::ChromeScene;
+    if matches!(
+        chrome,
+        Some(ChromeScene::HeaderProjectMenu | ChromeScene::Welcome | ChromeScene::WelcomeSearch)
+    ) {
+        tempest_ui::chrome_scenes::seed_chrome_recents(&trust_directory).unwrap_or_else(|error| {
+            eprintln!("tempest-scene-failed: chrome recents: {error}");
+            std::process::exit(1);
+        });
+    }
     let settings = tempest_ui::foundation::read_settings(&trust_directory);
     let keymap = tempest_ui::foundation::read_keymap(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
@@ -91,6 +117,9 @@ fn main() {
         cx.set_global(RuntimeTrust {
             _temporary: temporary_trust,
         });
+        if let Some((temporary, _)) = chrome_fixture {
+            scene_driver::keep_chrome_fixture(temporary, cx);
+        }
         tempest_ui::measurement::mark("app callback");
         cx.on_app_quit(|cx| {
             tempest_ui::measurement::collect(cx);
@@ -100,8 +129,11 @@ fn main() {
         .detach();
         // Overlap the initial directory read with component/AppKit setup. Waiting
         // for the native window callback can defer adoption past its first draw.
-        let project_tree = cx.new(|cx| tempest_ui::tree::ProjectTree::new(project.clone(), cx));
-        tempest_ui::measurement::mark("root listing started");
+        let project_tree = project.as_ref().map(|project| {
+            let tree = cx.new(|cx| tempest_ui::tree::ProjectTree::new(project.clone(), cx));
+            tempest_ui::measurement::mark("root listing started");
+            tree
+        });
         {
             let _span = tempest_ui::measurement::WorkSpan::new("startup.components");
             gpui_component::init(cx);
@@ -109,7 +141,12 @@ fn main() {
         tempest_ui::measurement::mark("component init");
         {
             let _span = tempest_ui::measurement::WorkSpan::new("startup.menus");
-            project_switch::install(trust_directory.clone(), &project, menus::refresh, cx);
+            project_switch::install_for_launch(
+                trust_directory.clone(),
+                project.as_deref(),
+                menus::refresh,
+                cx,
+            );
             menus::install(cx);
         }
         tempest_ui::measurement::mark("menus installed");
@@ -125,7 +162,9 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(initial_window_bounds(
-                    theme_adapter::capture_size(),
+                    scene.map_or_else(theme_adapter::capture_size, |scene| {
+                        tempest_ui::chrome_scenes::scene_capture_size(scene.name)
+                    }),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
@@ -149,16 +188,27 @@ fn main() {
                     })
                     .detach();
                 tempest_ui::measurement::mark("appearance applied");
-                let view = project_switch::build_root(
-                    window,
-                    cx,
-                    project,
-                    Some(project_tree),
-                    trust_directory.clone(),
-                    settings,
-                );
+                let has_project = project.is_some();
+                let view = if let Some(project) = project {
+                    project_switch::build_root(
+                        window,
+                        cx,
+                        project,
+                        project_tree,
+                        trust_directory.clone(),
+                        settings,
+                    )
+                } else {
+                    project_switch::build_welcome_root(
+                        window,
+                        cx,
+                        trust_directory.clone(),
+                        settings,
+                    )
+                };
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
+                let scene = scene.filter(|_| has_project || welcome_scene);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
                     scene_driver::start(window, view.clone(), scene, trust_directory, cx);
                 }

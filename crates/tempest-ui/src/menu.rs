@@ -6,7 +6,7 @@ use crate::{
     state::{
         actions::ActionId,
         label::single_line,
-        menu::{Effect, MenuState, Row, place, relative_path},
+        menu::{Effect, MenuState, Row, StripeCommand, place, relative_path},
         run_configs::Selection,
         toolbar::ADD_CONFIGURATION,
         tooltip::{Content, Rect},
@@ -29,6 +29,7 @@ pub(crate) struct Session {
     widget: bool,
     started: Instant,
     closing: bool,
+    pub(crate) animate: bool,
     bounds: RowBounds,
     pub(crate) scroll: Option<ScrollHandle>,
 }
@@ -82,6 +83,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -113,6 +115,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -193,6 +196,7 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
@@ -246,11 +250,47 @@ impl Foundation {
             widget: false,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: None,
         });
         self.menu_target = Some(request);
         self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    pub(crate) fn open_stripe_menu(
+        &mut self,
+        id: crate::state::dock::ToolWindowId,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let context = self.action_context();
+        if context.dialog_open || context.popup_open {
+            return;
+        }
+        self.commit_composition();
+        self.clear_menu(cx);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::menu::stripe_rows(
+                id,
+                self.dock.side_of(id),
+                self.dock.showing(id),
+            )),
+            anchor: Rect {
+                x: pointer.x.into(),
+                y: pointer.y.into(),
+                ..Rect::default()
+            },
+            protected: None,
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            animate: true,
+            bounds: Rc::default(),
+            scroll: None,
+        });
         cx.notify();
     }
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
@@ -373,38 +413,18 @@ impl Foundation {
             self.dismiss_menu(cx);
             return;
         }
-        self.clear_menu(cx);
-        self.menu_generation += 1;
+        let rows = crate::state::toolbar::project_rows(
+            crate::project_switch::recent_menu_projects(cx),
+            self.canonical_file_operation_root
+                .as_deref()
+                .or(self.project_root.as_deref()),
+            &self.action_context(),
+            self.can_switch_project(ActionId::OpenFolder.spec(), cx),
+        );
+        self.open_choice_menu(rows, self.project_widget_bounds.get(), cx);
         self.project_menu_target = true;
-        let mut rows = crate::state::toolbar::project_rows();
-        for row in &mut rows {
-            match row.action {
-                Some(ActionId::OpenRecent) => {
-                    row.children = crate::project_switch::recent_projects(cx)
-                        .iter()
-                        .map(|path| Row::recent_project(path))
-                        .collect();
-                    row.enabled = !row.children.is_empty()
-                        && self.can_switch_project(ActionId::OpenRecent.spec(), cx);
-                }
-                Some(ActionId::OpenFolder) => {
-                    row.enabled = self.can_switch_project(ActionId::OpenFolder.spec(), cx);
-                }
-                _ => {}
-            }
-        }
-        self.menu = Some(Session {
-            state: MenuState::new(rows),
-            anchor: self.project_widget_bounds.get(),
-            protected: None,
-            widget: true,
-            started: Instant::now(),
-            closing: false,
-            bounds: Rc::default(),
-            scroll: None,
-        });
-        cx.notify();
     }
+
     pub(crate) fn open_choice_menu(
         &mut self,
         rows: Vec<Row>,
@@ -420,10 +440,29 @@ impl Foundation {
             widget: true,
             started: Instant::now(),
             closing: false,
+            animate: true,
             bounds: Rc::default(),
             scroll: Some(ScrollHandle::new()),
         });
         cx.notify();
+    }
+
+    pub(crate) fn toggle_toolbar_overflow(
+        &mut self,
+        rows: &[Row],
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.run_menu_target
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.widget && menu.anchor == anchor && !menu.closing)
+        {
+            self.dismiss_menu(cx);
+        } else if !self.action_context().dialog_open {
+            self.open_choice_menu(rows.to_vec(), anchor, cx);
+        }
     }
 
     pub(crate) fn toggle_run_menu(&mut self, cx: &mut Context<Self>) {
@@ -502,16 +541,35 @@ impl Foundation {
         let Some(menu) = &mut self.menu else {
             return;
         };
-        if menu.state.levels.len() == 1
-            && let Some(index) = menu.state.levels[0]
-                .rows
-                .iter()
-                .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
+        let level = &menu.state.levels[0];
+        if let Some(index) = level
+            .rows
+            .iter()
+            .position(|row| row.project_path.is_some() && row.enabled)
+            && level.highlighted != Some(index)
         {
             menu.state.hover(0, Some(index), 0);
-            menu.state.key("right");
+            menu.scroll_to_highlight();
             cx.notify();
         }
+    }
+
+    pub(crate) fn arrange_project_menu_recents(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_widget_bounds.get().width <= 0. {
+            return false;
+        }
+        self.expand_open_recent_menu(cx);
+        self.menu.as_ref().is_some_and(|menu| {
+            let [level] = menu.state.levels.as_slice() else {
+                return false;
+            };
+            level
+                .rows
+                .iter()
+                .filter(|row| row.annotation != Some("Current"))
+                .filter_map(|row| row.project_path.as_ref()?.file_name())
+                .eq(["jest-sample", "cypress-sample", "karma-sample"])
+        })
     }
 
     pub(crate) fn menu_effect(
@@ -523,6 +581,7 @@ impl Foundation {
         match effect {
             Effect::Close => self.dismiss_menu(cx),
             Effect::OpenRecent(path) => self.request_project_switch(path, window, cx),
+            Effect::Run(ActionId::Branches) => self.open_branches_popup(window, cx),
             Effect::Run(id) => {
                 // Keep the target until the one action handler consumes it.
                 self.menu = None;
@@ -542,6 +601,13 @@ impl Foundation {
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
+            Effect::Stripe(command) => {
+                self.clear_menu(cx);
+                match command {
+                    StripeCommand::Hide(side) => self.hide_dock_side(side, window, cx),
+                    StripeCommand::Move(id, side) => self.move_tool_window(id, side, window, cx),
+                }
+            }
             Effect::None => {
                 if let Some(menu) = &self.menu {
                     menu.scroll_to_highlight();
@@ -703,20 +769,26 @@ impl Foundation {
             let closing = menu.closing;
             let rise = s.space.step_1;
             let offset_y = Rc::new(Cell::new(0.));
-            let animated_offset = offset_y.clone();
-            let panel = panel.with_animation(
-                (
-                    if closing { "menu-out" } else { "menu-in" },
-                    self.menu_generation * 32 + depth,
-                ),
-                Animation::new(Duration::from_millis(duration as u64))
-                    .with_easing(easing(&s.motion.easing_out)),
-                move |el, p| {
-                    let visible = if closing { 1. - p } else { p };
-                    animated_offset.set(-rise * (1. - visible));
-                    fade(el, visible)
-                },
-            );
+            let panel = if menu.animate {
+                let animated_offset = offset_y.clone();
+                panel
+                    .with_animation(
+                        (
+                            if closing { "menu-out" } else { "menu-in" },
+                            self.menu_generation * 32 + depth,
+                        ),
+                        Animation::new(Duration::from_millis(duration as u64))
+                            .with_easing(easing(&s.motion.easing_out)),
+                        move |el, p| {
+                            let visible = if closing { 1. - p } else { p };
+                            animated_offset.set(-rise * (1. - visible));
+                            fade(el, visible)
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                panel.into_any_element()
+            };
             let anchor = if depth == 0 {
                 menu.anchor
             } else {
@@ -738,7 +810,7 @@ impl Foundation {
                 widget: menu.widget && depth == 0,
                 margin: s.space.step_2,
                 offset_y,
-                child: panel.into_any_element(),
+                child: panel,
             });
         }
         Some(overlay.into_any_element())
@@ -754,6 +826,8 @@ impl Foundation {
     ) -> AnyElement {
         let s = &a.scales;
         let id = row.action;
+        let current_project = row.project_path.is_some() && row.annotation == Some("Current");
+        let annotated = row.annotation.is_some() && !current_project;
         let bounds = self.menu.as_ref().unwrap().bounds.clone();
         let mut el = div()
             .id(("menu-row", depth * 32 + index))
@@ -767,12 +841,12 @@ impl Foundation {
             .flex()
             .items_center()
             .justify_between()
-            .gap(length(if row.annotation.is_some() {
+            .gap(length(if annotated {
                 s.space.step_2
             } else {
                 s.metric.menu_shortcut_gap
             }))
-            .text_color(color(if row.enabled && row.annotation.is_none() {
+            .text_color(color(if row.enabled && !annotated {
                 a.theme.color.text_primary
             } else {
                 a.theme.color.text_disabled
@@ -786,7 +860,7 @@ impl Foundation {
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(row.annotation.is_some(), |el| {
+            .when(annotated, |el| {
                 el.child(
                     svg()
                         .path("icons/circle.svg")
@@ -800,9 +874,7 @@ impl Foundation {
                 div()
                     .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
-                    .when(row.annotation.is_some(), |el| {
-                        el.flex_1().truncate().text_left()
-                    })
+                    .when(annotated, |el| el.flex_1().truncate().text_left())
                     .when(row.parent_label.is_some(), |el| {
                         el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
                     })
@@ -833,13 +905,22 @@ impl Foundation {
             );
         }
         if let Some(annotation) = row.annotation {
+            let tag = if current_project {
+                div()
+                    .debug_selector(move || format!("current-project-check-{depth}-{index}"))
+                    .text_color(color(a.theme.color.accent_fg))
+                    .child("✓")
+                    .into_any_element()
+            } else {
+                annotation.into_any_element()
+            };
             el = el.child(
                 div()
                     .debug_selector(move || format!("menu-annotation-{depth}-{index}"))
                     .flex_shrink_0()
                     .text_size(length(s.typography.ui_sm.size))
                     .text_right()
-                    .child(annotation),
+                    .child(tag),
             );
         }
         if row.has_submenu() {
@@ -1017,6 +1098,133 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
+    fn visual_finding_c3_current_project_has_room_for_its_name_and_a_check(
+        cx: &mut TestAppContext,
+    ) {
+        use super::*;
+        init(cx);
+        let fixture = tempfile::Builder::new()
+            .prefix("tempest-header-scene-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = fixture.path().join("atlas-web");
+        std::fs::create_dir(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        cx.update(|app| {
+            crate::project_switch::install(fixture.path().join("support"), &canonical, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.project_root = Some(root.clone());
+            shell.canonical_file_operation_root = Some(canonical.clone());
+            shell.toggle_project_menu(cx);
+            shell
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        view.read_with(&visual, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+            assert_eq!(row.title(), "atlas-web");
+            assert_eq!(row.project_path.as_deref(), Some(canonical.as_path()));
+            assert_eq!(
+                row.parent_label.as_deref(),
+                canonical.parent().unwrap().to_str()
+            );
+        });
+        let title = visual.debug_bounds("menu-row-title-0-0").unwrap();
+        let name_width = visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            window
+                .text_system()
+                .shape_line(
+                    "atlas-web".into(),
+                    length(a.scales.typography.ui_md.size),
+                    &[TextRun {
+                        len: "atlas-web".len(),
+                        font: font(a.ui_family()),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+        });
+        assert!(
+            title.size.width >= name_width,
+            "the current project name needs {name_width}, but only {} is available",
+            title.size.width
+        );
+        assert!(visual.debug_bounds("recent-project-parent-0").is_some());
+        assert!(
+            visual.debug_bounds("current-project-check-0-0").is_some(),
+            "the current project row must show a check mark"
+        );
+    }
+
+    #[gpui::test]
+    fn menu_open_recent_scene_arranges_with_inline_rows(cx: &mut TestAppContext) {
+        use crate::state::scenes::Step;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("ts-sample");
+        let support = temp.path().join("support");
+        init(cx);
+        cx.update(|app| {
+            let mut store = crate::state::recent_projects::Store::load(support.clone());
+            for name in ["karma-sample", "cypress-sample", "jest-sample"] {
+                store.record(&temp.path().join(name)).unwrap();
+            }
+            crate::project_switch::install(support, &root, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root.clone());
+            view
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.arrange_workbench_scene(Step::OpenRecentMenu, window, cx));
+            });
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-panel-0").is_some());
+        assert!(visual.debug_bounds("menu-annotation-0-0").is_some());
+        assert!(visual.debug_bounds("menu-panel-1").is_none());
+    }
+
+    #[gpui::test]
+    fn clone_repository_opens_the_clone_dialog_from_the_project_menu(cx: &mut TestAppContext) {
+        init(cx);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root);
+            view
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.dispatch_action(actions::ProjectMenu);
+        visual.run_until_parked();
+        let clone = view.read_with(&visual, |view, _| {
+            view.menu.as_ref().unwrap().state.levels[0]
+                .rows
+                .iter()
+                .position(|r| r.action == Some(ActionId::CloneRepository))
+                .unwrap()
+        });
+        assert_eq!(clone, 1);
+        let position = visual.debug_bounds("menu-row-0-1").unwrap().center();
+        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        view.read_with(&visual, |view, _| assert!(view.clone_dialog.is_some()));
+    }
+
+    #[gpui::test]
     fn recent_project_rows_keep_full_names_and_truncate_paths(cx: &mut TestAppContext) {
         use super::*;
 
@@ -1047,7 +1255,7 @@ mod tests {
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let panel = visual.debug_bounds("menu-panel-1").unwrap();
+        let panel = visual.debug_bounds("menu-panel-0").unwrap();
         assert_eq!(
             panel.size.width,
             visual.read(|app| length(app.global::<ThemeAdapter>().scales.metric.menu_max_width))
@@ -1061,9 +1269,9 @@ mod tests {
         for ((name, selector), path) in names
             .into_iter()
             .zip([
-                "menu-row-title-1-0",
-                "menu-row-title-1-1",
-                "menu-row-title-1-2",
+                "menu-row-title-0-0",
+                "menu-row-title-0-1",
+                "menu-row-title-0-2",
             ])
             .zip(paths)
         {

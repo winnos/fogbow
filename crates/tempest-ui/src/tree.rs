@@ -7,7 +7,7 @@ use crate::{
         TreeState, file_glyph, filter_entries,
     },
     state::{documents::DocumentId, tooltip::Rect},
-    theme_adapter::{ThemeAdapter, color, length, no_fill, rotation, weight},
+    theme_adapter::{ThemeAdapter, color, length, no_fill, rotation},
 };
 use futures::StreamExt;
 use gpui::{prelude::*, *};
@@ -1023,33 +1023,6 @@ impl Render for ProjectTree {
             .flex()
             .flex_col()
             .min_h(length(s.space.step_0))
-            .child(
-                div()
-                    .h(length(s.metric.tree_header_height))
-                    .flex_shrink_0()
-                    .px(length(s.space.step_3))
-                    .flex()
-                    .items_center()
-                    .text_size(length(s.typography.ui_xs_strong.size))
-                    .line_height(length(s.typography.ui_xs_strong.line))
-                    .font_weight(weight(&s.typography.ui_xs_strong))
-                    .text_color(color(c.text_muted))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(length(
-                                s.typography.ui_xs_strong.size * s.metric.tree_header_tracking_em,
-                            ))
-                            .children(
-                                crate::state::actions::ActionId::Project
-                                    .spec()
-                                    .title
-                                    .to_uppercase()
-                                    .chars()
-                                    .map(|c| c.to_string()),
-                            ),
-                    ),
-            )
             .when_some(self.state.root_error().map(str::to_owned), |el, error| {
                 el.child(
                     div()
