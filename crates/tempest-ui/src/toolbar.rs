@@ -6,12 +6,20 @@ use crate::{
         actions::ActionId,
         label::single_line,
         theme::TypeStyle,
-        toolbar::{ADD_CONFIGURATION, CONTROLS, Title, title_budget},
+        toolbar::{ADD_CONFIGURATION, CONTROLS, HeaderWidths, Title, Widget, WidgetWidth},
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length, weight},
 };
 use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+fn toolbar_owner(window: &Window, cx: &App) -> Option<Entity<Foundation>> {
+    window.root::<Foundation>().flatten().or_else(|| {
+        let root = window.root::<gpui_component::Root>().flatten()?;
+        root.read(cx).view().clone().downcast::<Foundation>().ok()
+    })
+}
 
 fn run_selector_text(text: StyledText, a: &ThemeAdapter) -> Div {
     let s = &a.scales;
@@ -93,8 +101,7 @@ impl Foundation {
             + s.space.step_2 * 2.)
             .min(s.metric.toolbar_widget_max_width);
         let left_origin = s.space.step_8 * 2. + s.space.step_2 + s.border.hairline;
-        let left_fixed =
-            left_origin + s.metric.toolbar_button_width * 2. + s.space.step_0_5 + s.space.step_2;
+        let right_inset = s.space.step_3;
         let config_label = self.run_selector_label();
         let config_width = (measure_style(&config_label, &s.typography.ui_md_medium).ceil()
             + s.metric.menu_chevron_size
@@ -104,29 +111,60 @@ impl Foundation {
                 s.metric.toolbar_selector_min_width,
                 s.metric.toolbar_selector_max_width,
             );
-        let right_width = config_width
-            + s.space.step_1
-            + s.metric.toolbar_button_width * 3.
-            + s.space.step_0_5
-            + s.space.step_2
-            + s.space.step_3;
-        let width: f32 = window.viewport_size().width.into();
-        let project_width =
-            natural_project_width.min((width - left_fixed - right_width - s.space.step_6).max(0.));
-        let vcs_width = self.vcs_widget_width(
-            &measure,
-            s,
-            width - left_fixed - project_width - right_width - s.space.step_6,
+        let branch = self.vcs_label();
+        let mut widths = HeaderWidths::default();
+        for widget in [
+            Widget::Back,
+            Widget::Forward,
+            Widget::Run,
+            Widget::Debug,
+            Widget::Settings,
+        ] {
+            widths.set(widget, WidgetWidth::fixed(s.metric.toolbar_button_width));
+        }
+        widths.set(
+            Widget::Selector,
+            WidgetWidth::new(config_width, s.metric.toolbar_selector_min_width),
         );
-        let left_end = left_fixed + project_width + vcs_width;
-        let budget = title_budget(width, left_end, right_width, s.space.step_6);
+        if self.project_root.is_some() {
+            widths.set(
+                Widget::Project,
+                WidgetWidth::new(natural_project_width, s.metric.toolbar_project_min_width),
+            );
+        }
+        if let Some(label) = &branch {
+            widths.set(
+                Widget::Branch,
+                WidgetWidth::new(
+                    self.vcs_widget_width(label, &measure, s),
+                    s.metric.toolbar_vcs_min_width,
+                ),
+            );
+        }
+        let width: f32 = window.viewport_size().width.into();
+        let plan = widths.plan(
+            width,
+            left_origin,
+            right_inset,
+            s.space.step_0_5,
+            s.space.step_6,
+            s.metric.toolbar_button_width,
+        );
+        let project_width = plan.width(Widget::Project);
+        let vcs_width = plan.width(Widget::Branch);
+        if vcs_width == 0. {
+            self.vcs.bounds.set(Rect::default());
+        }
+        if plan.width(Widget::Selector) == 0. {
+            self.run_widget_bounds.set(Rect::default());
+        }
         let title = Title::for_path(
             self.project_root
                 .as_deref()
                 .unwrap_or(std::path::Path::new("")),
             self.documents.active().map(|doc| doc.path.as_path()),
         )
-        .fit(budget, measure);
+        .fit(plan.title_budget, measure);
         let title_width = measure(&title.directory, false) + measure(&title.name, true);
         let project_bounds = self.project_widget_bounds.clone();
         let project = div()
@@ -136,7 +174,8 @@ impl Foundation {
             .w(length(project_width))
             .h(length(s.metric.toolbar_widget_height))
             .flex_shrink_0()
-            .px(length(s.space.step_2))
+            .px(length(s.space.step_2.min(project_width / 2.)))
+            .overflow_hidden()
             .rounded(length(s.radius.sm))
             .flex()
             .items_center()
@@ -181,70 +220,59 @@ impl Foundation {
             .h(length(s.metric.toolbar_widget_height))
             .flex()
             .items_center()
-            .gap(length(s.space.step_0_5))
-            .child(self.tooltips.anchor(
-                "back",
-                Content::Action(ActionId::Back),
-                navigation_button(
-                    ActionId::Back,
-                    ActionId::Back.spec().enabled(&self.action_context(), true),
-                    a,
-                ),
-                a,
-            ))
-            .child(
-                self.tooltips.anchor(
-                    "forward",
-                    Content::Action(ActionId::Forward),
-                    navigation_button(
-                        ActionId::Forward,
-                        ActionId::Forward
-                            .spec()
-                            .enabled(&self.action_context(), true),
+            .gap(length(plan.gap));
+        let context = self.action_context();
+        for (widget, action, target) in [
+            (Widget::Back, ActionId::Back, "back"),
+            (Widget::Forward, ActionId::Forward, "forward"),
+        ] {
+            let width = plan.width(widget);
+            if width > 0. {
+                left = left.child(
+                    self.tooltips.anchor(
+                        target,
+                        Content::Action(action),
+                        navigation_button(action, action.spec().enabled(&context, true), a)
+                            .w(length(width))
+                            .flex_shrink_0(),
                         a,
                     ),
-                    a,
-                ),
+                );
+            }
+        }
+        if project_width > 0. {
+            left = left.child(project);
+        }
+        if vcs_width > 0. {
+            left = left.child(
+                div()
+                    .w(length(vcs_width))
+                    .flex_shrink_0()
+                    .child(self.vcs_widget(a, window)),
             );
-        if self.project_root.is_some() {
-            left = left
-                .child(div().w(length(s.space.step_1)).flex_shrink_0())
-                .child(project)
-                .children((vcs_width > 0.).then(|| {
-                    div()
-                        .w(length(vcs_width - s.space.step_0_5))
-                        .flex_shrink_0()
-                        .child(self.vcs_widget(a, window))
-                }));
         }
         let mut right = div()
             .absolute()
-            .right(length(s.space.step_3))
+            .right(length(right_inset))
             .top(length(s.space.step_1))
             .h(length(s.metric.toolbar_widget_height))
             .flex()
-            .items_center();
-        let context = self.action_context();
-        for (index, action) in [
-            ActionId::RunConfigurations,
-            ActionId::RunSelected,
-            ActionId::DebugSelected,
-            ActionId::Settings,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .items_center()
+            .gap(length(plan.gap));
+        for (widget, action) in [
+            (Widget::Selector, ActionId::RunConfigurations),
+            (Widget::Run, ActionId::RunSelected),
+            (Widget::Debug, ActionId::DebugSelected),
+            (Widget::Settings, ActionId::Settings),
+        ] {
+            let width = plan.width(widget);
+            if width == 0. {
+                continue;
+            }
             let control = CONTROLS
                 .iter()
                 .find(|control| control.action == action)
                 .expect("registered toolbar control");
-            let gap = match index {
-                1 => s.space.step_1,
-                2 => s.space.step_0_5,
-                3 => s.space.step_2,
-                _ => s.space.step_0,
-            };
-            right = right.child(div().w(length(gap)).flex_shrink_0());
             let handler = action != ActionId::RunConfigurations || self.can_edit_configurations();
             let enabled = action.spec().enabled(&context, handler);
             let tint = if enabled {
@@ -259,6 +287,8 @@ impl Foundation {
                     move || target.into()
                 })
                 .h(length(s.metric.toolbar_widget_height))
+                .w(length(width))
+                .overflow_hidden()
                 .flex_shrink_0()
                 .rounded(length(s.radius.sm))
                 .flex()
@@ -278,7 +308,7 @@ impl Foundation {
                         })
                 });
             button = if let Some(icon) = control.icon {
-                button.w(length(s.metric.toolbar_button_width)).child(
+                button.child(
                     svg()
                         .path(icon)
                         .size(length(s.metric.icon_sm))
@@ -288,7 +318,6 @@ impl Foundation {
                 let bounds = self.run_widget_bounds.clone();
                 button
                     .relative()
-                    .w(length(config_width))
                     .px(length(s.space.step_2))
                     .gap(length(s.space.step_1_5))
                     .child(
@@ -334,6 +363,79 @@ impl Foundation {
                 Content::Text(message.into())
             });
             right = right.child(self.tooltips.anchor(control.target, tooltip, button, a));
+        }
+        if plan.overflow_width > 0. {
+            let rows = crate::state::toolbar::overflow_rows(
+                &plan.overflow,
+                &context,
+                branch.as_deref(),
+                self.vcs_widget_clickable(),
+                &config_label,
+                self.can_edit_configurations(),
+                self.debug_disabled_reason(),
+            );
+            let bounds = Rc::new(Cell::new(Rect::default()));
+            let anchor = bounds.clone();
+            let branch_anchor = plan
+                .overflow
+                .contains(&Widget::Branch)
+                .then(|| self.vcs.bounds.clone());
+            let selector_anchor = plan
+                .overflow
+                .contains(&Widget::Selector)
+                .then(|| self.run_widget_bounds.clone());
+            right = right.child(
+                div()
+                    .id("toolbar-overflow")
+                    .debug_selector(|| "toolbar-overflow".into())
+                    .relative()
+                    .w(length(plan.overflow_width))
+                    .h(length(s.metric.toolbar_widget_height))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .rounded(length(s.radius.sm))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        if let Some(owner) = toolbar_owner(window, cx) {
+                            owner.update(cx, |this, cx| {
+                                this.toggle_toolbar_overflow(&rows, anchor.get(), cx)
+                            });
+                        }
+                    })
+                    .child(
+                        svg()
+                            .path("icons/ellipsis.svg")
+                            .size(length(s.metric.icon_sm))
+                            .text_color(color(a.theme.color.text_secondary)),
+                    )
+                    .child(
+                        canvas(
+                            move |rect, _, _| {
+                                let rect = Rect {
+                                    x: rect.origin.x.into(),
+                                    y: rect.origin.y.into(),
+                                    width: rect.size.width.into(),
+                                    height: rect.size.height.into(),
+                                };
+                                bounds.set(rect);
+                                if let Some(bounds) = branch_anchor {
+                                    bounds.set(rect);
+                                }
+                                if let Some(bounds) = selector_anchor {
+                                    bounds.set(rect);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset(length(s.space.step_0))
+                        .size_full(),
+                    ),
+            );
         }
         div()
             .id("titlebar")
@@ -412,6 +514,98 @@ mod tests {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
+        });
+    }
+
+    #[gpui::test]
+    fn the_header_stays_on_one_line_at_every_width(cx: &mut TestAppContext) {
+        use crate::theme_adapter::length;
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(std::path::PathBuf::from("a-long-project-name".repeat(8)));
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let traffic_lights = visual.update(|_, cx| {
+            let s = &cx.global::<ThemeAdapter>().scales;
+            length(s.space.step_8 * 2. + s.space.step_2 + s.border.hairline)
+        });
+        for width in (320..=1440).step_by(20) {
+            visual.simulate_resize(gpui::size(length(width as f32), length(620.)));
+            visual.run_until_parked();
+            let header = visual.debug_bounds("titlebar").unwrap();
+            let project = visual.debug_bounds("toolbar-project").unwrap();
+            let mut controls: Vec<_> = [
+                "Back",
+                "Forward",
+                "toolbar-project",
+                "toolbar-vcs",
+                "toolbar-title",
+                "toolbar-configurations",
+                "toolbar-run",
+                "toolbar-debug",
+                "toolbar-settings",
+                "toolbar-overflow",
+            ]
+            .into_iter()
+            .filter_map(|target| visual.debug_bounds(target))
+            .collect();
+            controls.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
+            assert!(controls.first().unwrap().left() >= traffic_lights);
+            for bounds in &controls {
+                assert!(bounds.right() <= header.right());
+                assert!(bounds.top() >= header.top() && bounds.bottom() <= header.bottom());
+                assert!((f32::from(bounds.center().y - project.center().y)).abs() < 1.);
+            }
+            for pair in controls.windows(2) {
+                assert!(pair[0].right() <= pair[1].left());
+            }
+            if width == 1440 {
+                assert!(visual.debug_bounds("toolbar-overflow").is_none());
+            }
+            if width == 320 {
+                assert!(visual.debug_bounds("toolbar-overflow").is_some());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_overflow_menu_runs_the_collapsed_actions(cx: &mut TestAppContext) {
+        use crate::theme_adapter::length;
+        init(cx);
+        let settings = tempfile::tempdir().unwrap();
+        let settings_dir = settings.path().canonicalize().unwrap();
+        let settings_path = settings_dir.join("settings.json");
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(std::path::PathBuf::from("a-long-project-name".repeat(8)));
+            view.config_directory = Some(settings_dir);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(length(320.), length(620.)));
+        visual.run_until_parked();
+        let click_overflow = |visual: &mut VisualTestContext| {
+            let at = visual.debug_bounds("toolbar-overflow").unwrap().center();
+            visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            visual.run_until_parked();
+        };
+        click_overflow(&mut visual);
+        let actions = owner.read_with(&visual, |view, _| {
+            view.menu.as_ref().unwrap().state.levels[0]
+                .rows
+                .iter()
+                .filter_map(|row| row.action)
+                .collect::<Vec<_>>()
+        });
+        assert!(actions.contains(&ActionId::Settings));
+        visual.simulate_keystrokes("up enter");
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            assert_eq!(view.documents.active().unwrap().path, settings_path);
         });
     }
 

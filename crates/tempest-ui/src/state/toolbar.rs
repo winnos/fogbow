@@ -144,7 +144,16 @@ impl HeaderWidths {
             title_budget: 0.,
         };
         let available = (window - traffic_lights - right_inset).max(0.);
-        let needed = |plan: &HeaderPlan| plan.group_width(true) + plan.group_width(false);
+        let needed = |plan: &HeaderPlan| {
+            let left = plan.group_width(true);
+            let right = plan.group_width(false);
+            left + right
+                + if left > 0. && right > 0. {
+                    plan.gap
+                } else {
+                    0.
+                }
+        };
         for widgets in [
             &[Branch][..],
             &[Settings],
@@ -218,6 +227,52 @@ impl HeaderPlan {
         width + self.gap * (count as f32 - 1.).max(0.)
     }
 }
+pub fn overflow_rows(
+    widgets: &[Widget],
+    context: &ActionContext,
+    branch: Option<&str>,
+    branch_clickable: bool,
+    config: &str,
+    can_edit_configurations: bool,
+    debug_disabled_reason: Option<&'static str>,
+) -> Vec<Row> {
+    widgets
+        .iter()
+        .filter_map(|widget| {
+            let (action, label, handler) = match widget {
+                Widget::Branch => (
+                    ActionId::Branches,
+                    branch.map(|branch| format!("Branch: {branch}…")),
+                    branch_clickable,
+                ),
+                Widget::Back => (ActionId::Back, None, true),
+                Widget::Forward => (ActionId::Forward, None, true),
+                Widget::Selector => (
+                    ActionId::RunConfigurations,
+                    Some("Run Configurations…".into()),
+                    can_edit_configurations,
+                ),
+                Widget::Debug => (
+                    ActionId::DebugSelected,
+                    Some(format!("Debug {config}")),
+                    true,
+                ),
+                Widget::Settings => (ActionId::Settings, None, true),
+                Widget::Project | Widget::Run | Widget::Stop => return None,
+            };
+            let mut row = Row::action(action, context, handler);
+            if *widget == Widget::Branch {
+                row.enabled = branch_clickable;
+            }
+            if *widget == Widget::Debug {
+                row.disabled_reason = debug_disabled_reason;
+            }
+            row.label = label;
+            Some(row)
+        })
+        .collect()
+}
+
 pub fn project_rows() -> Vec<Row> {
     use ActionId::*;
     let a = |id| Row::action(id, &ActionContext::default(), true);

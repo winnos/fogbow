@@ -458,6 +458,24 @@ impl Foundation {
         cx.notify();
     }
 
+    pub(crate) fn toggle_toolbar_overflow(
+        &mut self,
+        rows: &[Row],
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.run_menu_target
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.widget && menu.anchor == anchor && !menu.closing)
+        {
+            self.dismiss_menu(cx);
+        } else if !self.action_context().dialog_open {
+            self.open_choice_menu(rows.to_vec(), anchor, cx);
+        }
+    }
+
     pub(crate) fn toggle_run_menu(&mut self, cx: &mut Context<Self>) {
         if self.run_menu_target && self.menu.as_ref().is_some_and(|menu| !menu.closing) {
             self.dismiss_menu(cx);
@@ -555,6 +573,7 @@ impl Foundation {
         match effect {
             Effect::Close => self.dismiss_menu(cx),
             Effect::OpenRecent(path) => self.request_project_switch(path, window, cx),
+            Effect::Run(ActionId::Branches) => self.open_branches_popup(window, cx),
             Effect::Run(id) => {
                 // Keep the target until the one action handler consumes it.
                 self.menu = None;
