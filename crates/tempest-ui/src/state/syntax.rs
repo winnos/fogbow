@@ -759,3 +759,19 @@ impl super::documents::Document {
         changed
     }
 }
+
+/// Select editor syntax using both the path and the content of ambiguous configs.
+pub(crate) fn syntax_language(
+    path: &std::path::Path,
+    buffer: Option<&Buffer>,
+) -> Option<&'static LanguageConfig> {
+    let language = tempest_syntax::language_for_path(path)?;
+    if tempest_syntax::json_needs_probe(path) {
+        let buffer = buffer?;
+        let chunks = buffer.chunks(0..buffer.len_bytes()).ok()?;
+        if !tempest_syntax::looks_like_json_chunks(chunks) {
+            return None;
+        }
+    }
+    Some(language)
+}

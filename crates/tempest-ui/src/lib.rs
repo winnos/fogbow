@@ -223,3 +223,6 @@ mod welcome;
 mod welcome_tests;
 
 pub mod chrome_scenes;
+
+#[cfg(test)]
+mod json_dialect_tests;

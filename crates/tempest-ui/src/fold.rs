@@ -1,4 +1,8 @@
-use crate::{foundation::Foundation, state::documents::DocumentId, theme_adapter::ThemeAdapter};
+use crate::{
+    foundation::Foundation,
+    state::{documents::DocumentId, syntax::syntax_language},
+    theme_adapter::ThemeAdapter,
+};
 use gpui::Context;
 use std::time::Duration;
 use tempest_syntax::{FoldCandidate, LanguageConfig, SyntaxState, TreeSnapshot};
@@ -60,7 +64,7 @@ impl Foundation {
         let Some(buffer) = doc.syntax_snapshot() else {
             return;
         };
-        let Some(language) = tempest_syntax::language_for_path(&doc.path) else {
+        let Some(language) = syntax_language(&doc.path, Some(&buffer)) else {
             return;
         };
         let request = FoldAllRequest {
@@ -135,7 +139,7 @@ impl Foundation {
         {
             return;
         }
-        let language = tempest_syntax::language_for_path(&doc.path).map(|language| language.id);
+        let language = syntax_language(&doc.path, doc.buffer.as_ref()).map(|language| language.id);
         if doc.version == request.version
             && language == Some(request.language.id)
             && !self.fold_all_composing(request.document)
@@ -179,10 +183,10 @@ impl Foundation {
         if doc.folds.intent != request.intent || doc.completion.pending.is_some() {
             return true;
         }
-        let Some(language) = tempest_syntax::language_for_path(&doc.path) else {
+        let Some(buffer) = doc.syntax_snapshot() else {
             return true;
         };
-        let Some(buffer) = doc.syntax_snapshot() else {
+        let Some(language) = syntax_language(&doc.path, Some(&buffer)) else {
             return true;
         };
         if self.fold_all_composing(request.document) {
