@@ -1334,3 +1334,47 @@ fn click_toolbar_run_control(visual: &mut gpui::VisualTestContext, target: &'sta
     );
     visual.run_until_parked();
 }
+
+#[gpui::test]
+fn header_rerun_uses_the_edited_saved_configuration_target(cx: &mut TestAppContext) {
+    use crate::state::run_configs::Selection;
+    use tempest_run::RunConfiguration;
+
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let view = f.view(cx);
+    let script = |name: &str| Target::Script {
+        package_dir: f.project.clone(),
+        script: name.into(),
+    };
+    view.update(cx, |view, cx| {
+        view.run_configs.saved = vec![RunConfiguration {
+            name: "Task".into(),
+            target: script("build"),
+        }];
+        view.run_configs.selected = Some(Selection::Saved(0));
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    visual.run_until_parked();
+    visual.dispatch_action(actions::RunSelected);
+    let original = f.wait_for_job("build", 0, cx);
+    view.update(cx, |view, cx| {
+        view.run_configs.saved[0].target = script("test");
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    click_toolbar_run_control(&mut visual, "toolbar-run");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.runs.model.get(RunId(0)).unwrap().target,
+            script("test")
+        );
+    });
+    let restarted = f.wait_for_job("test", 0, cx);
+    original.assert_stopped();
+    assert_eq!(f.leaders("build").len(), 1);
+    cx.quit();
+    restarted.assert_stopped();
+}

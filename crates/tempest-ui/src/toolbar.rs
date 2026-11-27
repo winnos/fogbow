@@ -303,8 +303,8 @@ impl Foundation {
                 _ => None,
             };
             let enabled = match run_action {
-                Some((_, rerun)) => !context.dialog_open && (!rerun || self.can_start_run()),
-                None => action.spec().enabled(&context, handler),
+                Some((_, false)) => !context.dialog_open,
+                _ => action.spec().enabled(&context, handler),
             };
             let icon = if matches!(run_action, Some((_, true))) {
                 Some("icons/refresh-cw.svg")
@@ -340,15 +340,9 @@ impl Foundation {
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
-                            if let Some((id, rerun)) = run_action {
+                            if let Some((id, false)) = run_action {
                                 if let Some(owner) = toolbar_owner(window, cx) {
-                                    owner.update(cx, |this, cx| {
-                                        if rerun {
-                                            this.rerun(id, cx);
-                                        } else {
-                                            this.stop_run(id, cx);
-                                        }
-                                    });
+                                    owner.update(cx, |this, cx| this.stop_run(id, cx));
                                 }
                             } else {
                                 window.dispatch_action(actions::action(action), cx);
