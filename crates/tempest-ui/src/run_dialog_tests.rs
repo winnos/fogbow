@@ -528,3 +528,75 @@ fn the_dialog_scenes_render_in_both_themes_and_arrange_once(cx: &mut TestAppCont
         assert!(!app.root.join(CONFIG_PATH).exists());
     }
 }
+
+#[gpui::test]
+fn package_choices_name_the_manager_and_show_the_script_preview(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"name":"example","packageManager":"yarn@4.1.0","scripts":{"build site":"vite build"}}"#,
+    )
+    .unwrap();
+    app.open();
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_none()
+    );
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels[0].rows[0].title(), "example · Yarn Berry");
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_some()
+    );
+
+    let detected = tempest_run::detect(&app.root, &app.root);
+    let preview = crate::run_dialog::command_preview(Some(detected), Some("build site")).unwrap();
+    let (program, args) = tempest_run::command_line(detected.manager, "build site").unwrap();
+    assert_eq!(
+        shlex::split(&preview).unwrap(),
+        std::iter::once(program.to_owned())
+            .chain(args.into_iter().map(|arg| arg.into_string().unwrap()))
+            .collect::<Vec<_>>()
+    );
+    assert!(crate::run_dialog::command_preview(Some(detected), None).is_none());
+}
+
+#[gpui::test]
+fn package_labels_stay_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    let alias = app.root.with_file_name("alias");
+    let member = app.root.join("packages/site");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        member.join("package.json"),
+        r#"{"packageManager":"pnpm@10.0.0","scripts":{"build":"vite build"}}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&app.root, &alias).unwrap();
+    app.update(|view, _, cx| view.open_project(alias, cx));
+    app.open();
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-1");
+    app.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().any(|row| row.title() == "packages/site · pnpm"));
+    });
+    app.visual.simulate_keystrokes("down down enter");
+    app.visual.run_until_parked();
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_some()
+    );
+}

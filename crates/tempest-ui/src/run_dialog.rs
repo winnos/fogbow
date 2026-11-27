@@ -1,12 +1,16 @@
 //! Configuration editor using the workbench's shared single-line input.
 use std::{
     cell::Cell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use gpui::{prelude::*, *};
-use tempest_run::{ConfigurationFile, ConfigurationsError, Package, RunConfiguration};
+use tempest_run::{
+    ConfigurationFile, ConfigurationsError, Detected, Package, RunConfiguration, command_line,
+    detect,
+};
 use tempest_text::{Buffer, SelectionSet};
 
 use crate::{
@@ -30,6 +34,7 @@ pub(crate) const FIX_RUN_CONFIG: &str = "Fix .tempest/run.json and reopen Run Co
 pub(crate) struct Form {
     pub model: Dialog,
     previous_focus: FocusRegion,
+    managers: HashMap<PathBuf, Detected>,
     errors: Vec<Option<Invalid>>,
     changed: bool,
     save_error: Option<String>,
@@ -148,13 +153,15 @@ impl Foundation {
         let root = self.canonical_file_operation_root.clone().unwrap();
         let project = root.clone();
         let job = cx.background_spawn(async move {
-            (
-                ConfigurationFile::load(&project),
-                tempest_run::discover_scripts(&project),
-            )
+            let packages = tempest_run::discover_scripts(&project);
+            let managers = packages
+                .iter()
+                .map(|package| (package.dir.clone(), detect(&package.dir, &project)))
+                .collect();
+            (ConfigurationFile::load(&project), packages, managers)
         });
         self.run_config_load = Some(cx.spawn_in(window, async move |this, cx| {
-            let (result, packages) = job.await;
+            let (result, packages, managers) = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.run_config_load = None;
                 if this.canonical_file_operation_root.as_deref() == Some(root.as_path())
@@ -162,7 +169,7 @@ impl Foundation {
                 {
                     this.update_configuration_snapshot(result, packages);
                     if !this.action_context().dialog_open {
-                        this.show_run_dialog(add_if_empty, window, cx);
+                        this.show_run_dialog(add_if_empty, managers, window, cx);
                     }
                 }
                 cx.notify();
@@ -171,7 +178,13 @@ impl Foundation {
         cx.notify();
     }
 
-    fn show_run_dialog(&mut self, add_if_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_run_dialog(
+        &mut self,
+        add_if_empty: bool,
+        managers: HashMap<PathBuf, Detected>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
@@ -189,6 +202,7 @@ impl Foundation {
         let mut form = Form {
             model: Dialog::new(&self.run_configs.saved, selected, root),
             previous_focus: self.focus.owner(),
+            managers,
             errors: Vec::new(),
             changed: false,
             save_error: None,
@@ -309,7 +323,13 @@ impl Foundation {
             Choice::Package => self
                 .run_config_packages
                 .iter()
-                .map(package_label)
+                .map(|package| {
+                    package_label(
+                        package,
+                        self.canonical_file_operation_root.as_deref(),
+                        &form.managers,
+                    )
+                })
                 .enumerate()
                 .map(row)
                 .collect(),
@@ -517,14 +537,19 @@ impl Foundation {
             );
             match kind {
                 Kind::Script => {
-                    let package = entry
-                        .package()
-                        .and_then(|path| {
-                            self.run_config_packages
-                                .iter()
-                                .find(|package| package.dir == path)
+                    let selected_package = entry.package().and_then(|path| {
+                        self.run_config_packages
+                            .iter()
+                            .find(|package| package.dir == path)
+                    });
+                    let package = selected_package
+                        .map(|package| {
+                            package_label(
+                                package,
+                                self.canonical_file_operation_root.as_deref(),
+                                &form.managers,
+                            )
                         })
-                        .map(package_label)
                         .unwrap_or_else(|| {
                             entry.package().map_or("Select a package".into(), |path| {
                                 let relative = self
@@ -559,7 +584,31 @@ impl Foundation {
                             invalid.filter(|error| *error == Invalid::Script),
                             a,
                             cx,
-                        ));
+                        ))
+                        .children(
+                            selected_package
+                                .and_then(|package| {
+                                    let script = entry.script()?;
+                                    if !package
+                                        .scripts
+                                        .iter()
+                                        .any(|candidate| candidate.name == script)
+                                    {
+                                        return None;
+                                    }
+                                    command_preview(
+                                        form.managers.get(&package.dir).copied(),
+                                        Some(script),
+                                    )
+                                })
+                                .map(|command| {
+                                    div()
+                                        .debug_selector(|| "run-dialog-command-preview".into())
+                                        .truncate()
+                                        .text_color(color(c.text_muted))
+                                        .child(command)
+                                }),
+                        );
                 }
                 Kind::Command => {
                     fields = fields
@@ -974,14 +1023,42 @@ impl Foundation {
     }
 }
 
-fn package_label(package: &Package) -> String {
-    single_line(
-        &package
+fn package_label(
+    package: &Package,
+    root: Option<&Path>,
+    managers: &HashMap<PathBuf, Detected>,
+) -> String {
+    let relative = root
+        .and_then(|root| package.dir.strip_prefix(root).ok())
+        .unwrap_or(&package.dir);
+    let fallback = if relative.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        relative.to_string_lossy()
+    };
+    let name = single_line(
+        package
             .name
             .as_deref()
             .filter(|name| !name.is_empty())
-            .map_or_else(|| package.dir.to_string_lossy(), std::borrow::Cow::Borrowed),
-    )
+            .unwrap_or(&fallback),
+    );
+    if let Some(manager) = managers.get(&package.dir) {
+        format!("{name} · {}", manager.label())
+    } else {
+        name
+    }
+}
+
+pub(crate) fn command_preview(manager: Option<Detected>, script: Option<&str>) -> Option<String> {
+    let (program, args) = command_line(manager?.manager, script?)?;
+    let words = std::iter::once(program).chain(
+        args.iter()
+            .map(|arg| arg.to_str().expect("script command arguments are UTF-8")),
+    );
+    shlex::try_join(words)
+        .ok()
+        .map(|command| single_line(&command))
 }
 
 fn field_control(focused: bool, invalid: Option<Invalid>, a: &ThemeAdapter) -> Div {
@@ -1096,7 +1173,12 @@ impl Foundation {
         ];
         let invalid = step == Step::RunDialogCommandInvalid;
         self.run_configs.selected = Some(Selection::Saved(usize::from(invalid)));
-        self.show_run_dialog(false, window, cx);
+        let managers = self
+            .run_config_packages
+            .iter()
+            .map(|package| (package.dir.clone(), detect(&package.dir, &package.dir)))
+            .collect();
+        self.show_run_dialog(false, managers, window, cx);
         let form = self.run_dialog.as_mut().unwrap();
         form.scene = Some(step);
         if invalid {
