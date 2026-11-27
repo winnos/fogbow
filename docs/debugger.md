@@ -91,10 +91,17 @@ reports the end reason, including a rejected launch or attach and revoked trust.
 ## Breakpoints, stepping and inspection
 
 `set_breakpoints` replaces the breakpoint list for a source on every live
-session and stores it for future children. `SourceBreakpoint` supports plain
-line breakpoints, conditions and log messages. A breakpoint can start
-unverified and become verified through a `BreakpointChanged` event when
-js-debug resolves it.
+session and stores it for future children. `SourceBreakpoint` supports line
+breakpoints, conditions, hit counts and log messages. Each connection receives
+only the breakpoint kinds it advertises. Unsupported entries keep their place
+in the reply as unverified, with the first applicable message:
+
+- Debug adapter does not support logpoints
+- Debug adapter does not support conditional breakpoints
+- Debug adapter does not support breakpoint hit counts
+
+An adapter can verify a previously unverified breakpoint by sending a
+`BreakpointChanged` event once it resolves the breakpoint.
 
 `continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
 `scopes`, `variables`, `evaluate`, `evaluate_in` and `terminate` each return a `Pending`.

@@ -1,7 +1,7 @@
 use crate::connection::{Connection, Incoming};
 use crate::protocol::{
-    Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread,
-    Variable,
+    Breakpoint, Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint,
+    StackFrame, Thread, Variable, unsupported_reason,
 };
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
@@ -159,6 +159,15 @@ impl Shared {
         for entry in connections.into_values() {
             entry.connection.close();
         }
+    }
+
+    fn capabilities(&self, id: SessionId) -> Capabilities {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|entry| entry.capabilities.clone())
+            .unwrap_or_default()
     }
 
     fn initialize_capabilities(&self, id: SessionId, mut capabilities: Capabilities) {
@@ -395,11 +404,16 @@ impl Session {
             .collect();
         let mut result = Ok(());
         for (id, connection) in connections {
-            let sent = breakpoint_request(&connection, source, &rows)
-                .wait(REQUEST_TIMEOUT)
-                .map(|breakpoints| {
-                    emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
-                });
+            let sent = send_breakpoints(
+                &connection,
+                &self.shared.capabilities(id),
+                source,
+                &rows,
+                |pending| pending.wait(REQUEST_TIMEOUT),
+            )
+            .map(|breakpoints| {
+                emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
+            });
             result = result.and(sent);
         }
         result
@@ -794,9 +808,12 @@ fn handshake(
     shared.initialize_capabilities(id, capabilities);
     for (source, list) in breakpoints {
         check()?;
-        let breakpoints = wait_for_startup(
-            breakpoint_request(connection, source, &list.rows),
-            cancelled,
+        let breakpoints = send_breakpoints(
+            connection,
+            &shared.capabilities(id),
+            source,
+            &list.rows,
+            |pending| wait_for_startup(pending, cancelled),
         )?;
         emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
     }
@@ -822,16 +839,52 @@ fn wait_for_startup<T>(
     }
 }
 
-fn breakpoint_request(
+fn send_breakpoints<E>(
     connection: &Connection,
+    capabilities: &Capabilities,
     source: &Path,
     breakpoints: &[SourceBreakpoint],
-) -> Pending<Vec<crate::protocol::Breakpoint>> {
+    wait: impl FnOnce(Pending<Vec<Breakpoint>>) -> Result<Vec<Breakpoint>, E>,
+) -> Result<Vec<Breakpoint>, E> {
+    let mut supported = Vec::new();
+    let slots: Vec<_> = breakpoints
+        .iter()
+        .map(|breakpoint| {
+            let reason = unsupported_reason(breakpoint, capabilities);
+            if reason.is_none() {
+                supported.push(breakpoint);
+            }
+            reason
+        })
+        .collect();
     let source_path = source.to_string_lossy();
-    let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
-    connection.request("setBreakpoints", arguments, |body| {
+    let arguments = json!({"source": {"path": source_path}, "breakpoints": supported});
+    let request = connection.request("setBreakpoints", arguments, |body| {
         decode_field(body, "breakpoints")
-    })
+    });
+    let mut replies = wait(request)?.into_iter();
+    Ok(breakpoints
+        .iter()
+        .zip(slots)
+        .map(|(breakpoint, reason)| {
+            if reason.is_none()
+                && let Some(reply) = replies.next()
+            {
+                return reply;
+            }
+            Breakpoint {
+                id: None,
+                verified: false,
+                message: Some(
+                    reason
+                        .unwrap_or("Debug adapter did not return a breakpoint")
+                        .into(),
+                ),
+                source: None,
+                line: Some(breakpoint.line),
+            }
+        })
+        .collect())
 }
 
 fn emit_breakpoints(
@@ -839,7 +892,7 @@ fn emit_breakpoints(
     session: SessionId,
     source: &Path,
     revision: Option<u64>,
-    breakpoints: Vec<crate::protocol::Breakpoint>,
+    breakpoints: Vec<Breakpoint>,
 ) {
     let source = source.to_owned();
     emitter.emit(match revision {
@@ -1647,6 +1700,180 @@ mod tests {
                 "source": {"path": SOURCE},
                 "breakpoints": [{"line": 2}, {"line": 3, "condition": "x > 2"}, {"line": 4, "logMessage": "x = {x}"}]
             })]
+        );
+    }
+
+    #[test]
+    fn unsupported_breakpoints_are_not_sent_and_their_replies_are_padded_in_order() {
+        use crate::protocol::{
+            UNSUPPORTED_CONDITIONAL_BREAKPOINTS, UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS,
+        };
+
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        fake.set_capabilities(0, json!({"supportsLogPoints": true}));
+        let rows = vec![
+            line_breakpoint(2),
+            SourceBreakpoint {
+                condition: Some("x > 2".into()),
+                ..line_breakpoint(3)
+            },
+            SourceBreakpoint {
+                log_message: Some("x = {x}".into()),
+                ..line_breakpoint(4)
+            },
+            SourceBreakpoint {
+                hit_condition: Some("2".into()),
+                ..line_breakpoint(5)
+            },
+        ];
+        let (session, events) =
+            project.start(connect, "launch", vec![(SOURCE.into(), rows.clone())], None);
+        session
+            .set_breakpoints_revisioned(Path::new(SOURCE), rows, 7)
+            .unwrap();
+        let request = json!({
+            "source": {"path": SOURCE},
+            "breakpoints": [{"line": 2}, {"line": 4, "logMessage": "x = {x}"}],
+        });
+        assert_eq!(
+            fake.connection(0).received("setBreakpoints"),
+            [request.clone(), request]
+        );
+
+        let SessionEvent::Breakpoints {
+            session: ROOT,
+            source,
+            breakpoints,
+        } = event(&events)
+        else {
+            panic!("expected startup breakpoint reply");
+        };
+        assert_eq!(source, Path::new(SOURCE));
+        assert_eq!(
+            breakpoints
+                .iter()
+                .map(|row| (row.line, row.id))
+                .collect::<Vec<_>>(),
+            [
+                (Some(2), Some(1)),
+                (Some(3), None),
+                (Some(4), Some(2)),
+                (Some(5), None)
+            ]
+        );
+        assert!(!breakpoints[1].verified);
+        assert_eq!(
+            breakpoints[1].message.as_deref(),
+            Some(UNSUPPORTED_CONDITIONAL_BREAKPOINTS)
+        );
+        assert!(!breakpoints[3].verified);
+        assert_eq!(
+            breakpoints[3].message.as_deref(),
+            Some(UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS)
+        );
+        assert_eq!(
+            event(&events),
+            SessionEvent::BreakpointsRevision {
+                session: ROOT,
+                source,
+                revision: 7,
+                breakpoints,
+            }
+        );
+    }
+
+    #[test]
+    fn a_source_with_only_unsupported_breakpoints_still_sends_an_empty_list() {
+        let (_project, fake, session, _events) = launch();
+        let source = Path::new(SOURCE);
+        session
+            .set_breakpoints(source, vec![line_breakpoint(2)])
+            .unwrap();
+        let row = SourceBreakpoint {
+            log_message: Some("x = {x}".into()),
+            ..line_breakpoint(2)
+        };
+        session.set_breakpoints(source, vec![row]).unwrap();
+        assert_eq!(
+            fake.connection(0).received("setBreakpoints"),
+            [
+                json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 2}]}),
+                json!({"source": {"path": SOURCE}, "breakpoints": []}),
+            ]
+        );
+        start_child(&fake.connection(0));
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert_eq!(
+            child.received("setBreakpoints"),
+            [json!({"source": {"path": SOURCE}, "breakpoints": []})]
+        );
+    }
+
+    #[test]
+    fn gating_is_decided_per_connection() {
+        let (_project, fake, session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsConditionalBreakpoints": true}));
+            fake.set_capabilities(1, json!({"supportsLogPoints": true}));
+        });
+        let root = fake.connection(0);
+        start_child(&root);
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::ChildStarted { session: CHILD, .. })
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: CHILD, .. })
+        ));
+
+        let rows = vec![
+            SourceBreakpoint {
+                condition: Some("x > 2".into()),
+                ..line_breakpoint(3)
+            },
+            SourceBreakpoint {
+                log_message: Some("x = {x}".into()),
+                ..line_breakpoint(4)
+            },
+        ];
+        session
+            .set_breakpoints(Path::new(SOURCE), rows.clone())
+            .unwrap();
+        let expected = [
+            json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 3, "condition": "x > 2"}]}),
+            json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 4, "logMessage": "x = {x}"}]}),
+        ];
+        assert_eq!(root.received("setBreakpoints"), [expected[0].clone()]);
+        assert_eq!(child.received("setBreakpoints"), [expected[1].clone()]);
+        for id in [ROOT, CHILD] {
+            assert!(
+                matches!(event(&events), SessionEvent::Breakpoints { session, .. } if session == id)
+            );
+        }
+
+        root.send_event(
+            "capabilities",
+            json!({"capabilities": {
+                "supportsConditionalBreakpoints": false, "supportsLogPoints": true,
+            }}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        session.set_breakpoints(Path::new(SOURCE), rows).unwrap();
+        assert_eq!(root.received("setBreakpoints"), expected);
+        assert_eq!(
+            child.received("setBreakpoints"),
+            [expected[1].clone(), expected[1].clone()]
         );
     }
 
