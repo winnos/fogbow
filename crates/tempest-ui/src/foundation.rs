@@ -1190,9 +1190,7 @@ impl Foundation {
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.focused_side(&self.focus) == Some(crate::state::dock::Side::Bottom) {
-            self.restore_editor_from_dock(cx);
-        }
+        self.restore_editor_from_dock(cx);
         self.focus_region(FocusRegion::Editor, window, cx);
         self.reset_caret(cx);
     }

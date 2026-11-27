@@ -986,3 +986,34 @@ fn a_known_folder_restores_its_own_layout_on_switch(cx: &mut TestAppContext) {
         assert!(view.dock.showing(ToolWindowId::Find));
     });
 }
+
+#[gpui::test]
+fn quick_open_restores_the_editor_from_a_maximized_dock(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let file = project.path().join("one.txt");
+    std::fs::write(&file, "one").unwrap();
+    let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+    v.simulate_keystrokes("cmd-4");
+    click("dock-maximize", &mut v);
+    v.dispatch_action(actions::GoToFile);
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some());
+        assert!(view.dock.maximized());
+    });
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "one");
+    assert!(v.debug_bounds("editor-column").is_some());
+
+    click("dock-maximize", &mut v);
+    let file = project.path().join("another.txt");
+    std::fs::write(&file, "another document").unwrap();
+    v.update(|_, app| owner.update(app, |view, cx| view.open_document(file, cx)));
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "another document");
+    assert!(v.debug_bounds("editor-column").is_some());
+}
