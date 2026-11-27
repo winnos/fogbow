@@ -342,28 +342,33 @@ impl Docks {
         }
     }
 
+    /// Activate a window and return whether the persisted layout changed.
     pub fn show(
         &mut self,
         id: ToolWindowId,
         focus: &mut FocusState,
         available: impl Fn(ToolWindowId) -> bool,
-    ) {
-        if available(id) {
-            let side = self.side_of(id);
-            if side != Side::Bottom {
-                self.maximized = false;
-            }
-            self.preserve_unknown_active[side.index()] = false;
-            let dock = &mut self.sides[side.index()];
-            dock.visible = true;
-            dock.active = id;
-            self.focus_side(side);
-            focus.set(if id == ToolWindowId::Project {
-                FocusRegion::Tree
-            } else {
-                FocusRegion::Dock
-            });
+    ) -> bool {
+        if !available(id) {
+            return false;
         }
+        let changed = !self.showing(id);
+        let side = self.side_of(id);
+        if side != Side::Bottom {
+            self.maximized = false;
+        }
+        let replaced_unknown_active =
+            std::mem::take(&mut self.preserve_unknown_active[side.index()]);
+        let dock = &mut self.sides[side.index()];
+        dock.visible = true;
+        dock.active = id;
+        self.focus_side(side);
+        focus.set(if id == ToolWindowId::Project {
+            FocusRegion::Tree
+        } else {
+            FocusRegion::Dock
+        });
+        changed || replaced_unknown_active
     }
 
     pub fn toggle(

@@ -357,8 +357,7 @@ impl Foundation {
         if changed || self.dock.focused_side(&self.focus) != Some(self.dock.side_of(id)) {
             self.deactivate_dock_panel(window, cx);
         }
-        self.dock.show(id, &mut self.focus, available);
-        if changed {
+        if self.dock.show(id, &mut self.focus, available) {
             self.mark_dock_layout_dirty(cx);
         }
         self.focus_dock(self.dock.side_of(id), window, cx);

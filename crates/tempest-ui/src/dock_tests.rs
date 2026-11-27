@@ -1047,3 +1047,26 @@ fn the_side_dock_hide_control_fits_at_minimum_width_with_many_tabs(cx: &mut Test
     click("dock-hide-right", &mut v);
     assert!(v.debug_bounds("dock-right").is_none());
 }
+
+#[gpui::test]
+fn clicking_the_visible_fallback_tab_persists_its_id_on_quit(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let file = saved_dock_file(support.path(), project.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        br#"{"version":1,"docks":{"right":{"visible":true,"active":"problems"}}}"#,
+    )
+    .unwrap();
+    let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
+    });
+    click("dock-tab-npm-scripts", &mut v);
+    cx.quit();
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["docks"]["right"]["active"], "npm-scripts");
+}
