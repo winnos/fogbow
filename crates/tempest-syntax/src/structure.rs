@@ -3,7 +3,7 @@ use std::ops::Range;
 use tempest_text::Buffer;
 use tree_sitter::{Node, TreeCursor};
 
-use crate::TreeSnapshot;
+use crate::{TreeSnapshot, is_json_family};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FoldCandidate {
@@ -66,7 +66,7 @@ impl FoldKinds {
     fn for_language(language: &str) -> Option<Self> {
         match language {
             "typescript" | "tsx" | "javascript" => Some(Self::Script),
-            "json" => Some(Self::Json),
+            id if is_json_family(id) => Some(Self::Json),
             _ => None,
         }
     }
@@ -520,7 +520,7 @@ pub fn indentation_level(
         }
     }
     let kinds: &[&str] = match language {
-        "json" => &["object", "array"],
+        id if is_json_family(id) => &["object", "array"],
         "typescript" | "tsx" => &[
             "statement_block",
             "class_body",

@@ -436,7 +436,7 @@ pub fn file_glyph(path: &Path) -> (&'static str, FileTint) {
         Some("typescript") => ("icons/file-code.svg", FileTint::TypeScript),
         Some("tsx") => ("icons/file-code.svg", FileTint::Tsx),
         Some("javascript") => ("icons/file-code.svg", FileTint::JavaScript),
-        Some("json") => ("icons/file-braces.svg", FileTint::Json),
+        Some(id) if tempest_syntax::is_json_family(id) => ("icons/file-braces.svg", FileTint::Json),
         _ => ("icons/file-text.svg", FileTint::Default),
     }
 }
@@ -782,6 +782,23 @@ mod tests {
             assert_eq!(
                 file_glyph(Path::new(&format!("name.{ext}"))),
                 (format!("icons/{glyph}.svg").as_str(), tint)
+            );
+        }
+    }
+
+    #[test]
+    fn json_dialect_files_use_the_braces_glyph() {
+        for path in [
+            "data.jsonc",
+            "data.json5",
+            "tsconfig.app.json",
+            ".vscode/tasks.json",
+            ".babelrc",
+        ] {
+            assert_eq!(
+                file_glyph(Path::new(path)),
+                ("icons/file-braces.svg", FileTint::Json),
+                "{path}"
             );
         }
     }
