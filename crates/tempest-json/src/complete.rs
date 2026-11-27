@@ -61,8 +61,24 @@ pub fn complete(
         Site::Value(offset..offset)
     };
 
+    let schemas = schemas_at_path(set, schema, cursor.path);
+    match site {
+        Site::Key {
+            object,
+            replace,
+            editing,
+        } => complete_keys(set, &schemas, object, replace, editing),
+        Site::Value(replace) => complete_values(set, &schemas, replace),
+    }
+}
+
+pub(crate) fn schemas_at_path(
+    set: &SchemaSet,
+    schema: SchemaId,
+    path: Vec<Step<'_>>,
+) -> Vec<SchemaId> {
     let mut schemas = vec![schema];
-    for step in cursor.path {
+    for step in path {
         let mut children = Vec::new();
         walk(set, &schemas, |schema, _, _| {
             if let Some(assertions) = &schema.assertions {
@@ -74,18 +90,10 @@ pub fn complete(
         }
         schemas = children;
     }
-
-    match site {
-        Site::Key {
-            object,
-            replace,
-            editing,
-        } => complete_keys(set, &schemas, object, replace, editing),
-        Site::Value(replace) => complete_values(set, &schemas, replace),
-    }
+    schemas
 }
 
-enum Step<'a> {
+pub(crate) enum Step<'a> {
     Property(Cow<'a, str>),
     Item(usize),
 }
@@ -292,7 +300,7 @@ fn is_trivia(token: &Token) -> bool {
 /// The first explicit annotation on a reference path wins. Store the schema
 /// that supplied it so following a long reference chain need not clone values.
 #[derive(Clone, Default)]
-struct Metadata {
+pub(crate) struct Metadata {
     description: Option<Arc<Schema>>,
     enum_descriptions: Option<Arc<Schema>>,
     deprecated: Option<bool>,
@@ -323,26 +331,26 @@ impl Metadata {
         self.hidden = self.hidden.or(annotations.do_not_suggest);
     }
 
-    fn documentation(&self, enum_index: Option<usize>) -> Option<Documentation> {
-        if let Some(index) = enum_index
-            && let Some(schema) = &self.enum_descriptions
-        {
-            let annotations = &schema.annotations;
-            let item = |list: &Option<Vec<String>>| {
-                list.as_ref().and_then(|values| values.get(index)).cloned()
-            };
-            if let Some(text) = item(&annotations.markdown_enum_descriptions) {
-                return Some(Documentation {
-                    text,
-                    markdown: true,
-                });
-            }
-            if let Some(text) = item(&annotations.enum_descriptions) {
-                return Some(Documentation {
-                    text,
-                    markdown: false,
-                });
-            }
+    pub(crate) fn enum_documentation(&self, index: usize) -> Option<Documentation> {
+        let annotations = &self.enum_descriptions.as_ref()?.annotations;
+        let item = |list: &Option<Vec<String>>| {
+            list.as_ref().and_then(|values| values.get(index)).cloned()
+        };
+        if let Some(text) = item(&annotations.markdown_enum_descriptions) {
+            return Some(Documentation {
+                text,
+                markdown: true,
+            });
+        }
+        item(&annotations.enum_descriptions).map(|text| Documentation {
+            text,
+            markdown: false,
+        })
+    }
+
+    pub(crate) fn documentation(&self, enum_index: Option<usize>) -> Option<Documentation> {
+        if let Some(documentation) = enum_index.and_then(|index| self.enum_documentation(index)) {
+            return Some(documentation);
         }
         let annotations = &self.description.as_ref()?.annotations;
         if let Some(text) = &annotations.markdown_description {
@@ -358,7 +366,11 @@ impl Metadata {
     }
 }
 
-fn walk(set: &SchemaSet, seeds: &[SchemaId], mut visit: impl FnMut(&Arc<Schema>, &Metadata, bool)) {
+pub(crate) fn walk(
+    set: &SchemaSet,
+    seeds: &[SchemaId],
+    mut visit: impl FnMut(&Arc<Schema>, &Metadata, bool),
+) {
     let mut visited = HashSet::new();
     let mut pending: Vec<_> = seeds
         .iter()

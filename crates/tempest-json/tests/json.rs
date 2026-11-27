@@ -8,6 +8,8 @@ mod complete;
 mod differential;
 #[path = "json/end_to_end.rs"]
 mod end_to_end;
+#[path = "json/hover.rs"]
+mod hover;
 #[path = "json/lexer.rs"]
 mod lexer;
 #[path = "json/line_index.rs"]
