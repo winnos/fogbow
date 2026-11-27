@@ -428,6 +428,26 @@ fn blocking_conflict_reports_reason_without_applying_other_files(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn participating_tab_stays_isolated_between_disk_write_and_autosave(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "old");
+    let disk = work.write("disk.ts", "old");
+    let id = work.open(&open);
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 3, "new", None),
+        edit_file(&disk, 3, "new", None),
+    ]));
+    work.update(|view, _, _| {
+        view.refactor.after_disk_write = Some(|view, cx| {
+            view.edit(EditCommand::Insert("local"), EditKind::Typing, cx);
+        });
+    });
+    work.apply(plan, "Rename");
+    assert_eq!(work.text(id), "new");
+    assert_disk(&[(&open, b"new"), (&disk, b"new")]);
+}
+
+#[gpui::test]
 fn failed_later_disk_write_rolls_back_an_earlier_disk_write(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture_project(cx);
     let open = work.write("open.ts", "old");
@@ -469,11 +489,11 @@ fn failed_later_disk_write_rolls_back_an_earlier_disk_write(cx: &mut TestAppCont
         (&later, b"old"),
     ]);
     assert_eq!(work.text(id), "old");
-    assert_eq!(work.text(edited_id), "newlocal");
+    assert_eq!(work.text(edited_id), "old");
     work.read(|view, _| {
         let body = &view.dialog.as_ref().unwrap().body;
         assert!(body.contains("later.ts"));
-        assert!(body.contains("edited.ts"));
+        assert!(!body.contains("edited.ts"));
         assert!(view.workspace_history.newest(Direction::Undo).is_none());
     });
 }

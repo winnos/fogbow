@@ -35,6 +35,10 @@ impl Foundation {
         targets: Vec<DocumentId>,
         cx: &mut Context<Self>,
     ) {
+        if targets.iter().any(|id| self.refactor_document_busy(*id)) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
         if self
             .documents
             .active
@@ -61,6 +65,10 @@ impl Foundation {
         targets: Vec<DocumentId>,
         cx: &mut Context<Self>,
     ) {
+        if targets.iter().any(|id| self.refactor_document_busy(*id)) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
         for id in targets {
             self.documents.close(id);
         }

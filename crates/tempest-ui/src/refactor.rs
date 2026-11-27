@@ -143,8 +143,11 @@ pub(crate) struct RefactorState {
     prompt: Option<Prompt>,
     applying: bool,
     paths: Vec<PathBuf>,
+    documents: Vec<DocumentId>,
     pub(crate) preview: Option<RefactorPreview>,
     request_id: u64,
+    #[cfg(test)]
+    after_disk_write: Option<fn(&mut Foundation, &mut Context<Foundation>)>,
 }
 
 enum Prompt {
@@ -330,6 +333,16 @@ impl Foundation {
             .any(|member| path.starts_with(member))
     }
 
+    pub(crate) fn refactor_document_busy(&self, id: DocumentId) -> bool {
+        self.refactor.documents.contains(&id)
+    }
+
+    pub(crate) fn active_refactor_document_busy(&self) -> bool {
+        self.documents
+            .active
+            .is_some_and(|id| self.refactor_document_busy(id))
+    }
+
     pub(crate) fn run_refactor_gated_tree_action(
         &mut self,
         id: ActionId,
@@ -386,6 +399,18 @@ impl Foundation {
             .map(|file| file.key.path().to_owned())
             .chain(resources.iter().cloned())
             .collect();
+        self.refactor.documents = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| {
+                self.refactor_path_busy(&doc.path)
+                    || doc
+                        .key()
+                        .is_some_and(|key| self.refactor_path_busy(key.path()))
+            })
+            .map(|doc| doc.id)
+            .collect();
         let can_continue_rename = origin
             .continuation
             .as_ref()
@@ -420,6 +445,12 @@ impl Foundation {
         });
         cx.spawn(async move |this, cx| {
             let (mut application, mut result) = disk.await;
+            #[cfg(test)]
+            let _ = this.update(cx, |this, cx| {
+                if let Some(after_disk_write) = this.refactor.after_disk_write.take() {
+                    after_disk_write(this, cx);
+                }
+            });
             if result.is_ok() {
                 for request in application.pending_saves() {
                     let saved = this.update(cx, |this, cx| {
@@ -514,6 +545,7 @@ impl Foundation {
         self.file_operation = false;
         self.refactor.applying = false;
         self.refactor.paths.clear();
+        self.refactor.documents.clear();
     }
 
     pub(crate) fn start_tree_rename_request(
@@ -634,11 +666,7 @@ impl Foundation {
         if self.focus.owns(FocusRegion::Dock) {
             return false;
         }
-        if self
-            .documents
-            .active()
-            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
-        {
+        if self.active_refactor_document_busy() {
             self.refactor_busy_notice(cx);
             return true;
         }

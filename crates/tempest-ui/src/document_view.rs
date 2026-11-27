@@ -240,11 +240,7 @@ impl Foundation {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
     }
     pub fn close_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self
-            .documents
-            .get(id)
-            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
-        {
+        if self.refactor_document_busy(id) {
             self.refactor_busy_notice(cx);
             return;
         }
@@ -339,14 +335,6 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .documents
-            .get(id)
-            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
-        {
-            self.refactor_busy_notice(cx);
-            return false;
-        }
         self.save_document_snapshot(id, close, force, SaveKind::Manual, cx)
     }
     pub(crate) fn start_hunk_save(
@@ -380,6 +368,10 @@ impl Foundation {
         kind: SaveKind,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.refactor_document_busy(id) && !matches!(kind, SaveKind::Refactor(..)) {
+            self.refactor_busy_notice(cx);
+            return false;
+        }
         if self.refuse_merge_save(id, cx) {
             return true;
         }
@@ -572,6 +564,10 @@ impl Foundation {
             .into_owned()
     }
     pub(crate) fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.refactor_document_busy(id) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
         self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;

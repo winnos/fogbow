@@ -119,6 +119,7 @@ impl Foundation {
             if let Some(doc) = self
                 .documents
                 .active
+                .filter(|id| !self.refactor_document_busy(*id))
                 .and_then(|id| self.documents.get_mut(id))
                 && composition.matches(
                     InputIdentity::Document(doc.id),
@@ -149,6 +150,7 @@ impl EntityInputHandler for Foundation {
         log(format_args!("accepts_text_input"));
         self.text_target().is_some()
             || (self.editor_focused()
+                && !self.active_refactor_document_busy()
                 && self
                     .documents
                     .active()
