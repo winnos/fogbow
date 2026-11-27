@@ -263,7 +263,7 @@ expanded when recent projects are available.
 | `ToggleFindCaseSensitive` | Match Case | `Unbound` | Built |
 | `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
-| `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
+| `ToggleFindInSelection` | Find in Selection | `Unbound` | Built |
 | `SelectAllMatches` | Select All Matches | `ctrl-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
@@ -409,6 +409,7 @@ expanded when recent projects are available.
 | `MoveFile` | Move… | `Unbound` | Built |
 | `CopyFile` | Copy… | `Unbound` | Built |
 | `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
+| `ReformatCode` | Reformat Code | `alt-cmd-l` | Built |
 
 <!-- /actions -->
 
@@ -511,6 +512,7 @@ jump between an open JavaScript or TypeScript file and its counterpart.
 ## Find and context action bindings
 
 Inside a Find field, ⌥Enter selects all matches and ⌥⌘C toggles Match Case.
+⌥⌘L toggles Find in Selection.
 With the editor focused, ⌥Enter opens Show Context Actions even if Find is
 open, and ⌃⌘G selects all matches from the open Find bar. The editor reserves
 ⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
@@ -532,3 +534,6 @@ toggling the setting re-enables automatic checks.
 Choose **Edit → Fix All ESLint Problems** or search for the action in the command
 palette while editing a file covered by the project's ESLint configuration.
 You can give it a shortcut in `keymap.json` under `FixAllEslintProblems`.
+
+In a JavaScript or TypeScript editor, press ⌥⌘L or choose **Edit → Reformat Code**.
+The command formats the whole file or the selected text.

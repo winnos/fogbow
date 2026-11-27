@@ -1,10 +1,10 @@
 use gpui::Context;
-use tempest_text::EditKind;
+use tempest_text::{EditKind, Transaction};
 
 use crate::{
     foundation::Foundation,
     state::{
-        documents::DocumentId,
+        documents::{Document, DocumentId},
         input::InputIdentity,
         quality_edit::{ComputedEdit, EditVersion, StepFailure},
     },
@@ -24,6 +24,16 @@ impl Foundation {
         edit: ComputedEdit,
         cx: &mut Context<Self>,
     ) -> Result<bool, StepFailure> {
+        self.apply_quality_edit_with(id, edit, |_, transaction| Ok(transaction), cx)
+    }
+
+    pub(crate) fn apply_quality_edit_with(
+        &mut self,
+        id: DocumentId,
+        edit: ComputedEdit,
+        prepare: impl FnOnce(&Document, Transaction) -> Result<Transaction, StepFailure>,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, StepFailure> {
         let now = self.input_now();
         if self.quality_edit_version(id) != Some(edit.version)
             || self
@@ -38,7 +48,7 @@ impl Foundation {
             return Ok(false);
         }
         let doc = self.documents.get_mut(id).ok_or(StepFailure::Stale)?;
-        let transaction = edit.transaction(doc.selections.clone());
+        let transaction = prepare(doc, edit.transaction(doc.selections.clone()))?;
         doc.apply(&transaction, EditKind::Isolated, now)
             .map_err(StepFailure::Failed)?;
         self.request_syntax(id, Vec::new(), cx);

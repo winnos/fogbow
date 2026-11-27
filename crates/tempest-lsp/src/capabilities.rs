@@ -17,6 +17,8 @@ pub struct ServerCapabilities {
     pub rename: Option<RenameOptions>,
     pub execute_commands: Vec<String>,
     pub will_rename: Vec<FileOperationFilter>,
+    pub formatting: bool,
+    pub range_formatting: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionOptions {
@@ -93,6 +95,8 @@ impl ServerCapabilities {
                 value["workspace"]["fileOperations"]["willRename"]["filters"].clone(),
             )
             .unwrap_or_default(),
+            formatting: supported("documentFormattingProvider"),
+            range_formatting: supported("documentRangeFormattingProvider"),
         }
     }
 }
@@ -139,7 +143,9 @@ pub fn client() -> Value {
                 "resolveSupport":{"properties":["edit"]},
                 "honorsChangeAnnotations":true
             },
-            "rename":{"prepareSupport":true,"honorsChangeAnnotations":true}
+            "rename":{"prepareSupport":true,"honorsChangeAnnotations":true},
+            "formatting":{},
+            "rangeFormatting":{}
         },
         "workspace":{
             "symbol":{},

@@ -417,6 +417,10 @@ pub enum Query {
     WillRenameFiles {
         renames: Vec<file_ops::FileRename>,
     },
+    Formatting {
+        range: Option<std::ops::Range<usize>>,
+        options: tempest_lsp::formatting::FormattingOptions,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -469,6 +473,7 @@ pub enum Answer {
         edit: Option<WorkspaceEdit>,
         encoding: Encoding,
     },
+    TextEdits(Vec<tempest_text::Change>),
 }
 pub enum Event {
     State {
@@ -1292,6 +1297,25 @@ async fn request_at_version(
             encoding,
         },
         Query::WillRenameFiles { .. } => unreachable!(),
+        Query::Formatting { range, options } => {
+            let range = range.map(|range| Range {
+                start: position(range.start),
+                end: position(range.end),
+            });
+            let edits = tempest_lsp::formatting::request(connection, &uri, range, options).await?;
+            let offsets =
+                workspace_edit_offsets(&buffer, encoding, edits.iter().map(|edit| edit.range))
+                    .ok_or_else(|| {
+                        tempest_lsp::rpc::Error::Protocol("Invalid formatting edit range".into())
+                    })?;
+            Answer::TextEdits(
+                offsets
+                    .into_iter()
+                    .zip(edits)
+                    .map(|(range, edit)| tempest_text::Change::new(range, edit.new_text))
+                    .collect(),
+            )
+        }
     })
 }
 

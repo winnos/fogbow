@@ -164,6 +164,7 @@ pub struct ActionContext {
     pub move_dialog_text: bool,
     pub problems_window_focused: bool,
     pub eslint_active: bool,
+    pub can_reformat: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -617,4 +618,8 @@ fn tree_item_selected(context: &ActionContext) -> bool {
 
 fn eslint_fix(c: &ActionContext) -> bool {
     text_command(c) && c.eslint_active
+}
+
+fn reformat(c: &ActionContext) -> bool {
+    text_command(c) && c.can_reformat && !c.symbol_rename_active
 }

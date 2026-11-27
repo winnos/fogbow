@@ -1,0 +1,244 @@
+//! Reformat the active buffer through the selected formatter.
+use gpui::{Context, Div, Stateful, Task, prelude::*};
+use std::ops::Range;
+use tempest_lsp::formatting::FormattingOptions;
+use tempest_text::Transaction;
+
+use crate::{
+    actions,
+    foundation::Foundation,
+    state::{
+        actions::{ActionContext, ActionId},
+        documents::{Document, DocumentId},
+        lsp::{Answer, Command, Query},
+        quality_edit::{ComputedEdit, StepFailure},
+        reformat::{Formatter, apply_text_edits, format_changes, formatter},
+        settings::Settings,
+        test_subject::is_script_path,
+    },
+};
+
+const UNAVAILABLE: &str = "The TypeScript server cannot format this file";
+const NO_RANGE_FORMATTING: &str = "The TypeScript server cannot format a selection";
+const CHANGED: &str = "The file changed before Reformat Code finished";
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    if ActionId::ReformatCode.spec().enabled(context, true) {
+        element.on_action(cx.listener(|this, _: &actions::ReformatCode, _, cx| {
+            this.reformat_code(cx);
+        }))
+    } else {
+        element
+    }
+}
+
+fn formattable(doc: &Document) -> bool {
+    doc.read_only_reason.is_none()
+        && doc.view.is_none()
+        && doc.valid_utf8
+        && doc.mode.language_features_enabled()
+        && doc.buffer.is_some()
+        && is_script_path(&doc.path)
+}
+
+pub(crate) fn options(doc: &Document, settings: &Settings) -> FormattingOptions {
+    let indentation = doc.indentation(settings);
+    let config = doc.editorconfig.as_ref();
+    let final_newline = config.and_then(|config| config.insert_final_newline);
+    FormattingOptions {
+        tab_size: indentation.tab_width,
+        indent_size: Some(indentation.size),
+        insert_spaces: indentation.insert_spaces,
+        trim_trailing_whitespace: config.and_then(|config| config.trim_trailing_whitespace),
+        insert_final_newline: final_newline,
+        trim_final_newlines: final_newline.map(|insert| !insert),
+    }
+}
+
+impl Foundation {
+    pub(crate) fn reformat_action_context(&self, context: &mut ActionContext) {
+        context.can_reformat = self
+            .documents
+            .active()
+            .filter(|doc| formattable(doc))
+            .is_some_and(|doc| {
+                match formatter(
+                    doc,
+                    self.canonical_file_operation_root.as_deref(),
+                    &self.settings,
+                ) {
+                    Formatter::Tsserver => {
+                        context.server_ready
+                            && self
+                                .lsp_status
+                                .connection
+                                .as_ref()
+                                .is_some_and(|connection| connection.capabilities.formatting)
+                    }
+                    Formatter::Prettier => false,
+                }
+            });
+    }
+
+    pub(crate) fn format_edit(
+        &mut self,
+        id: DocumentId,
+        selection: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ComputedEdit, StepFailure>> {
+        let Some(doc) = self.documents.get(id).filter(|doc| formattable(doc)) else {
+            return Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into())));
+        };
+        match formatter(
+            doc,
+            self.canonical_file_operation_root.as_deref(),
+            &self.settings,
+        ) {
+            Formatter::Tsserver => self.tsserver_format_edit(id, selection, cx),
+            Formatter::Prettier => Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into()))),
+        }
+    }
+
+    fn tsserver_format_edit(
+        &mut self,
+        id: DocumentId,
+        selection: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ComputedEdit, StepFailure>> {
+        self.sync_language_server(cx);
+        let unavailable = || Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into())));
+        let Some(doc) = self.documents.get(id) else {
+            return unavailable();
+        };
+        let Some(version) = self.quality_edit_version(id) else {
+            return unavailable();
+        };
+        let Some(key) = doc
+            .key()
+            .filter(|key| self.lsp_attached.get(&id) == Some(*key))
+        else {
+            return unavailable();
+        };
+        let Some((session, connection)) = self
+            .lsp_session
+            .as_ref()
+            .zip(self.lsp_status.connection.as_ref())
+        else {
+            return unavailable();
+        };
+        if !connection.capabilities.formatting {
+            return unavailable();
+        }
+        if selection.is_some() && !connection.capabilities.range_formatting {
+            return Task::ready(Err(StepFailure::Unavailable(NO_RANGE_FORMATTING.into())));
+        }
+        let Some(snapshot) = doc.server_snapshot() else {
+            return unavailable();
+        };
+        let config = doc.editorconfig.clone();
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        session.send(Command::Request {
+            key: Some(key.clone()),
+            version: version.document,
+            generation: connection.generation,
+            query: Query::Formatting {
+                range: selection.clone(),
+                options: options(doc, &self.settings),
+            },
+            reply,
+        });
+        cx.background_executor().spawn(async move {
+            let edits = match incoming.await {
+                Ok(Ok(Answer::TextEdits(edits))) => edits,
+                Ok(Ok(Answer::Stale)) | Err(_) => return Err(StepFailure::Stale),
+                Ok(Err(error)) => {
+                    return Err(StepFailure::Failed(format!(
+                        "Could not reformat the file. {error}"
+                    )));
+                }
+                Ok(Ok(_)) => {
+                    return Err(StepFailure::Failed("Unexpected formatting response".into()));
+                }
+            };
+            let changes = format_changes(&snapshot, edits, selection, config.as_ref())
+                .map_err(|error| StepFailure::Failed(error.to_string()))?;
+            Ok(ComputedEdit { version, changes })
+        })
+    }
+
+    fn reformat_code(&mut self, cx: &mut Context<Self>) {
+        if !ActionId::ReformatCode
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        let Some(id) = self.documents.active else {
+            return;
+        };
+        self.break_edit_run();
+        self.flush_document_syntax(id, cx);
+        let Some(doc) = self.documents.get(id) else {
+            return;
+        };
+        let selection = doc
+            .selections
+            .selections
+            .iter()
+            .find(|selection| !selection.is_empty())
+            .map(|selection| selection.range());
+        let key = doc.key().cloned();
+        let request = self.format_edit(id, selection, cx);
+        let epoch = self.lsp_epoch;
+        cx.spawn(async move |this, cx| {
+            let edit = request.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.lsp_epoch != epoch {
+                    return;
+                }
+                let result = edit.and_then(|edit| {
+                    if !this
+                        .documents
+                        .get(id)
+                        .is_some_and(|doc| formattable(doc) && doc.key() == key.as_ref())
+                        || this.rename.holds(id)
+                    {
+                        return Err(StepFailure::Stale);
+                    }
+                    this.apply_quality_edit_with(id, edit, keep_caret_on_line, cx)
+                });
+                match result {
+                    Ok(_) => (),
+                    Err(StepFailure::Stale) => this.quality_notice(CHANGED.into(), cx),
+                    Err(StepFailure::Unavailable(reason) | StepFailure::Failed(reason)) => {
+                        this.quality_notice(reason, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn keep_caret_on_line(
+    doc: &Document,
+    mut transaction: Transaction,
+) -> Result<Transaction, StepFailure> {
+    let original = doc.buffer.as_ref().ok_or(StepFailure::Stale)?;
+    let primary = transaction.selections_before.selections[0];
+    let position = original.byte_to_utf16_position(primary.head);
+    let output = apply_text_edits(original, &transaction.changes)
+        .map_err(|error| StepFailure::Failed(error.to_string()))?;
+    let head = output.utf16_position_to_byte(position);
+    let after = &mut transaction.selections_after;
+    after.selections[0].head = head;
+    if primary.is_empty() {
+        after.selections[0].anchor = head;
+    }
+    after.normalize();
+    Ok(transaction)
+}

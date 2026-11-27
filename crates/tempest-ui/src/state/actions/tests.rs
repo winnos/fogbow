@@ -1002,6 +1002,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([FixAllEslintProblems]).collect(),
         ),
+        (
+            ActionContext {
+                can_reformat: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ReformatCode]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1092,6 +1099,7 @@ fn enabled_rule_table() {
             MoveFile,
             CopyFile,
             FixAllEslintProblems,
+            ReformatCode,
         ]))
         .copied()
         .collect()
@@ -1391,6 +1399,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         MoveFile,
         CopyFile,
         FixAllEslintProblems,
+        ReformatCode,
     ]
     .into_iter()
     .collect();

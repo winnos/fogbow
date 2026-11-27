@@ -1771,6 +1771,7 @@ impl Foundation {
         }
         self.problems_window_action_context(&mut context);
         self.eslint_action_context(&mut context);
+        self.reformat_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1993,6 +1994,7 @@ impl Render for Foundation {
             .map(|el| crate::refactor_popup::register(el, &context, cx))
             .map(|el| crate::problems_window::register(el, &context, cx))
             .map(|el| crate::eslint::register(el, &context, cx))
+            .map(|el| crate::reformat::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(

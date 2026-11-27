@@ -138,6 +138,7 @@ pub const MENUS: &[Menu] = &[
             System(SystemItem::Emoji),
             S,
             A(FixAllEslintProblems),
+            A(ReformatCode),
         ],
     },
     Menu {
@@ -320,6 +321,7 @@ mod tests {
                 FindUsages,
                 ToggleComment,
                 FixAllEslintProblems,
+                ReformatCode,
                 Project,
                 Structure,
                 Git,

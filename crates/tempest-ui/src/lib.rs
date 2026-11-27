@@ -249,3 +249,7 @@ mod eslint;
 #[cfg(all(test, unix))]
 mod eslint_tests;
 mod quality_edit;
+
+mod reformat;
+#[cfg(all(test, unix))]
+mod reformat_tests;

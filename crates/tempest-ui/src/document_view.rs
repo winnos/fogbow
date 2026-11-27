@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::Context;
 use std::path::PathBuf;
-use tempest_text::{Change, Selection, SelectionSet, Transaction};
+use tempest_text::{Selection, SelectionSet, Transaction};
 
 enum SaveKind {
     Manual,
@@ -24,44 +24,11 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
         return None;
     }
     let config = doc.editorconfig.as_ref()?;
-    let trim = config.trim_trailing_whitespace == Some(true);
-    if !trim && config.insert_final_newline.is_none() {
+    if config.trim_trailing_whitespace != Some(true) && config.insert_final_newline.is_none() {
         return None;
     }
     let source = doc.buffer.as_ref()?.to_string();
-    let end = if config.insert_final_newline == Some(false) {
-        source
-            .trim_end_matches(|ch: char| ch == '\n' || trim && ch.is_whitespace())
-            .len()
-    } else {
-        source.len()
-    };
-    let mut changes = Vec::new();
-    if trim {
-        let mut offset = 0;
-        for line in source[..end].split_inclusive('\n') {
-            let content = line.strip_suffix('\n').unwrap_or(line);
-            let trimmed = content.trim_end().len();
-            if trimmed < content.len() {
-                changes.push(Change::new(offset + trimmed..offset + content.len(), ""));
-            }
-            offset += line.len();
-        }
-    }
-    if end < source.len() {
-        changes.push(Change::new(end..source.len(), ""));
-    }
-    let final_content = if trim {
-        source.trim_end_matches(|ch: char| ch != '\n' && ch.is_whitespace())
-    } else {
-        &source
-    };
-    if config.insert_final_newline == Some(true)
-        && !final_content.is_empty()
-        && !final_content.ends_with('\n')
-    {
-        changes.push(Change::new(source.len()..source.len(), "\n"));
-    }
+    let changes = crate::state::reformat::cleanup_changes(&source, config);
     if changes.is_empty() {
         return None;
     }

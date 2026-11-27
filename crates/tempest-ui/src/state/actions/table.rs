@@ -71,7 +71,7 @@ macro_rules! action_table {
             ToggleFindCaseSensitive, "ToggleFindCaseSensitive", "Match Case", None, None, 2, Some(find_command), true;
             ToggleFindWholeWord, "ToggleFindWholeWord", "Match Whole Word", None, key("w", ALT | CMD), 2, Some(find_command), true;
             ToggleFindRegex, "ToggleFindRegex", "Use Regular Expression", None, key("r", ALT | CMD), 2, Some(find_command), true;
-            ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, key("l", ALT | CMD), 2, Some(find_scope), true;
+            ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, None, 2, Some(find_scope), true;
             SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("g", CTRL | CMD), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, Some(find), true;
             ReplaceOne, "ReplaceOne", "Replace", None, None, 2, Some(replace_command), true;
@@ -217,6 +217,7 @@ macro_rules! action_table {
             MoveFile, "MoveFile", "Move…", None, None, 3, Some(tree_item_selected), false;
             CopyFile, "CopyFile", "Copy…", None, None, 3, Some(tree_item_selected), false;
             FixAllEslintProblems, "FixAllEslintProblems", "Fix All ESLint Problems", None, None, 3, Some(eslint_fix), true;
+            ReformatCode, "ReformatCode", "Reformat Code", None, key("l", ALT | CMD), 3, Some(reformat), true;
         }
     };
 }

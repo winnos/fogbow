@@ -168,6 +168,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::ToggleFindCaseSensitive, "c", ALT | CMD, "Find"),
     contextual_with(ActionId::MoveFile, "f6", 0, "ProjectTree"),
     contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
+    contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -926,6 +927,7 @@ fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
         [
             (ActionId::SelectAllMatches, "alt-enter".into()),
             (ActionId::ToggleFindCaseSensitive, "alt-cmd-c".into()),
+            (ActionId::ToggleFindInSelection, "alt-cmd-l".into()),
         ]
     );
     let defaults = Keymap::default();

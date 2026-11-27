@@ -129,3 +129,5 @@ pub mod project_problems;
 
 pub(crate) mod eslint;
 pub(crate) mod quality_edit;
+
+pub(crate) mod reformat;

@@ -88,3 +88,15 @@ to clear ESLint diagnostics and stop the worker.
 If the folder is untrusted, reopen it and choose **Trust** to enable ESLint.
 After ESLint stops following a second crash, the status bar shows the reason.
 **Restart Language Server** replaces the worker and lints the open files again.
+
+## Reformat Code
+
+Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript or
+TypeScript editor with a ready TypeScript server. With a selection, Tempest
+applies only edits inside that selection. One Undo restores the original text.
+
+The formatter receives the effective indent size, tab width and indent style
+from EditorConfig and editor settings. The pinned TypeScript server applies
+these indentation options and can trim trailing whitespace. It leaves final
+newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
+final-newline rules to the whole-file result in the same undo step.
