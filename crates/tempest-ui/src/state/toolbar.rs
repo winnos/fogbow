@@ -3,7 +3,7 @@ use super::{
     actions::{ActionContext, ActionId},
     menu::Row,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Title {
@@ -273,16 +273,33 @@ pub fn overflow_rows(
         .collect()
 }
 
-pub fn project_rows() -> Vec<Row> {
+pub fn project_rows(
+    recent: &[PathBuf],
+    current: Option<&Path>,
+    context: &ActionContext,
+    can_switch: bool,
+) -> Vec<Row> {
     use ActionId::*;
-    let a = |id| Row::action(id, &ActionContext::default(), true);
-    vec![
-        a(RevealInFinder),
-        a(CopyPath),
+    let mut rows: Vec<_> = super::recent_projects::menu_paths(recent)
+        .iter()
+        .map(|path| {
+            let mut row = Row::recent_project(path);
+            row.annotation = (Some(path.as_path()) == current).then_some("Current");
+            row.enabled = can_switch;
+            row
+        })
+        .collect();
+    if !rows.is_empty() {
+        rows.push(Row::separator());
+    }
+    rows.extend([
+        Row::action(OpenFolder, context, can_switch),
+        Row::action(CloneRepository, context, true),
         Row::separator(),
-        a(OpenFolder),
-        a(OpenRecent),
-    ]
+        Row::action(RevealInFinder, context, true),
+        Row::action(CopyPath, context, true),
+    ]);
+    rows
 }
 pub const ADD_CONFIGURATION: &str = "Add Configuration…";
 
@@ -472,19 +489,19 @@ mod tests {
     }
     #[test]
     fn project_widget_menu_rows_match_the_action_table() {
-        let rows = project_rows();
+        let rows = project_rows(&[], None, &ActionContext::default(), true);
         assert_eq!(
             rows.iter().map(|r| r.action).collect::<Vec<_>>(),
             [
-                Some(ActionId::RevealInFinder),
-                Some(ActionId::CopyPath),
-                None,
                 Some(ActionId::OpenFolder),
-                Some(ActionId::OpenRecent)
+                Some(ActionId::CloneRepository),
+                None,
+                Some(ActionId::RevealInFinder),
+                Some(ActionId::CopyPath)
             ]
         );
         assert_eq!(rows.iter().filter(|r| r.enabled).count(), 4);
-        assert!(rows[4].has_submenu());
+        assert!(rows.iter().all(|row| !row.has_submenu()));
     }
     #[test]
     fn run_debug_and_settings_toolbar_controls_are_built() {

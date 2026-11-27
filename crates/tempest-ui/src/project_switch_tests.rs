@@ -358,7 +358,7 @@ fn a_missing_recent_folder_shows_a_notice_and_is_removed(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_open_recent_binding_expands_the_toolbar_submenu(cx: &mut TestAppContext) {
+fn the_open_recent_binding_selects_the_first_inline_row(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     cx.update(|app| {
         app.bind_keys([gpui::KeyBinding::new(
@@ -375,16 +375,17 @@ fn the_open_recent_binding_expands_the_toolbar_submenu(cx: &mut TestAppContext) 
             .menu
             .as_ref()
             .expect("project menu opened by the binding");
-        assert_eq!(menu.state.levels.len(), 2);
+        assert_eq!(menu.state.levels.len(), 1);
+        assert_eq!(menu.state.levels[0].highlighted, Some(0));
         assert_eq!(
-            menu.state.levels[1].rows[0].project_path.as_ref(),
+            menu.state.levels[0].rows[0].project_path.as_ref(),
             Some(&workbench.old)
         );
     });
 }
 
 #[gpui::test]
-fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppContext) {
+fn choosing_an_inline_recent_row_switches_the_project(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     cx.update(|cx| {
         cx.global_mut::<ProjectSwitch>()
@@ -394,14 +395,15 @@ fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppCont
     });
     cx.dispatch_action(workbench.window.into(), actions::ProjectMenu);
     workbench.foundation(cx).read_with(cx, |view, _| {
-        let row = view.menu.as_ref().unwrap().state.levels[0]
-            .rows
-            .iter()
-            .find(|row| row.action == Some(ActionId::OpenRecent))
-            .unwrap();
-        assert!(row.enabled);
-        assert_eq!(row.children.len(), 2);
-        for (row, path) in row.children.iter().zip([&workbench.new, &workbench.old]) {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        let recent = rows.iter().filter(|row| row.project_path.is_some());
+        assert_eq!(recent.clone().count(), 2);
+        for (row, path) in recent.zip([&workbench.new, &workbench.old]) {
+            assert!(row.enabled);
+            assert_eq!(
+                row.annotation,
+                (*path == workbench.old).then_some("Current")
+            );
             assert_eq!(row.title(), path.file_name().unwrap().to_str().unwrap());
             assert_eq!(
                 row.parent_label.as_deref(),
@@ -410,7 +412,7 @@ fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppCont
             assert_eq!(row.project_path.as_ref(), Some(path));
         }
     });
-    cx.simulate_keystrokes(workbench.window.into(), "down down down down right enter");
+    cx.simulate_keystrokes(workbench.window.into(), "down enter");
     cx.run_until_parked();
     workbench.assert_project(&workbench.new, cx);
 }
@@ -659,4 +661,80 @@ fn picker_restart_tracks_the_replaced_live_server_for_quit(cx: &mut TestAppConte
         wait_for(cx, || !process_group_alive(old));
         assert_eq!(tracked, 1, "quit cannot join the replaced server");
     });
+}
+
+#[gpui::test]
+fn the_project_menu_lists_ten_recent_projects_inline(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.update(|app| {
+        let recent = &mut app.global_mut::<ProjectSwitch>().recent;
+        for index in 0..14 {
+            recent
+                .record(&workbench.old.with_file_name(format!("project-{index}")))
+                .unwrap();
+        }
+        recent.record(&workbench.old).unwrap();
+    });
+    cx.dispatch_action(workbench.window.into(), actions::ProjectMenu);
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels.len(), 1);
+        let rows = &menu.state.levels[0].rows;
+        assert_eq!(rows[0].project_path.as_ref(), Some(&workbench.old));
+        assert_eq!(rows[0].annotation, Some("Current"));
+        let paths = rows.iter().filter_map(|row| row.project_path.as_deref());
+        let expected = std::iter::once(workbench.old.clone())
+            .chain(
+                (5..14)
+                    .rev()
+                    .map(|i| workbench.old.with_file_name(format!("project-{i}"))),
+            )
+            .collect::<Vec<_>>();
+        assert!(paths.eq(expected.iter().map(PathBuf::as_path)));
+        assert!(rows.iter().all(|row| !row.has_submenu()));
+        assert_eq!(
+            rows.iter().filter_map(|row| row.action).collect::<Vec<_>>(),
+            [
+                ActionId::OpenFolder,
+                ActionId::CloneRepository,
+                ActionId::RevealInFinder,
+                ActionId::CopyPath
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn switching_from_the_project_menu_reaps_running_children(cx: &mut TestAppContext) {
+    use crate::run_tests::{Fixture, IGNORE_TERM, wait};
+    let fixture = Fixture::new(cx, true);
+    fixture.manager(IGNORE_TERM);
+    fixture.start("build", cx).unwrap();
+    let process = fixture.wait_for_job("build", 0, cx);
+    cx.update(|cx| {
+        cx.global_mut::<ProjectSwitch>()
+            .recent
+            .record(&fixture.next)
+            .unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.dispatch_action(actions::ProjectMenu);
+    visual.run_until_parked();
+    let position = visual.debug_bounds("menu-row-0-0").unwrap().center();
+    visual.simulate_mouse_down(
+        position,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_mouse_up(
+        position,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    wait(cx, |cx| {
+        fixture.view(cx).read_with(cx, |view, _| {
+            view.project_root.as_ref() == Some(&fixture.next)
+        })
+    });
+    process.assert_stopped();
 }

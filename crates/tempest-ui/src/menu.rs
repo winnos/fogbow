@@ -405,38 +405,18 @@ impl Foundation {
             self.dismiss_menu(cx);
             return;
         }
-        self.clear_menu(cx);
-        self.menu_generation += 1;
+        let rows = crate::state::toolbar::project_rows(
+            crate::project_switch::recent_menu_projects(cx),
+            self.canonical_file_operation_root
+                .as_deref()
+                .or(self.project_root.as_deref()),
+            &self.action_context(),
+            self.can_switch_project(ActionId::OpenFolder.spec(), cx),
+        );
+        self.open_choice_menu(rows, self.project_widget_bounds.get(), cx);
         self.project_menu_target = true;
-        let mut rows = crate::state::toolbar::project_rows();
-        for row in &mut rows {
-            match row.action {
-                Some(ActionId::OpenRecent) => {
-                    row.children = crate::project_switch::recent_menu_projects(cx)
-                        .iter()
-                        .map(|path| Row::recent_project(path))
-                        .collect();
-                    row.enabled = !row.children.is_empty()
-                        && self.can_switch_project(ActionId::OpenRecent.spec(), cx);
-                }
-                Some(ActionId::OpenFolder) => {
-                    row.enabled = self.can_switch_project(ActionId::OpenFolder.spec(), cx);
-                }
-                _ => {}
-            }
-        }
-        self.menu = Some(Session {
-            state: MenuState::new(rows),
-            anchor: self.project_widget_bounds.get(),
-            protected: None,
-            widget: true,
-            started: Instant::now(),
-            closing: false,
-            bounds: Rc::default(),
-            scroll: None,
-        });
-        cx.notify();
     }
+
     pub(crate) fn open_choice_menu(
         &mut self,
         rows: Vec<Row>,
@@ -552,16 +532,35 @@ impl Foundation {
         let Some(menu) = &mut self.menu else {
             return;
         };
-        if menu.state.levels.len() == 1
-            && let Some(index) = menu.state.levels[0]
-                .rows
-                .iter()
-                .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
+        let level = &menu.state.levels[0];
+        if let Some(index) = level
+            .rows
+            .iter()
+            .position(|row| row.project_path.is_some() && row.enabled)
+            && level.highlighted != Some(index)
         {
             menu.state.hover(0, Some(index), 0);
-            menu.state.key("right");
+            menu.scroll_to_highlight();
             cx.notify();
         }
+    }
+
+    pub(crate) fn arrange_project_menu_recents(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_widget_bounds.get().width <= 0. {
+            return false;
+        }
+        self.expand_open_recent_menu(cx);
+        self.menu.as_ref().is_some_and(|menu| {
+            let [level] = menu.state.levels.as_slice() else {
+                return false;
+            };
+            level
+                .rows
+                .iter()
+                .filter(|row| row.annotation != Some("Current"))
+                .filter_map(|row| row.project_path.as_ref()?.file_name())
+                .eq(["jest-sample", "cypress-sample", "karma-sample"])
+        })
     }
 
     pub(crate) fn menu_effect(
@@ -1075,6 +1074,69 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
+    fn menu_open_recent_scene_arranges_with_inline_rows(cx: &mut TestAppContext) {
+        use crate::state::scenes::Step;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("ts-sample");
+        let support = temp.path().join("support");
+        init(cx);
+        cx.update(|app| {
+            let mut store = crate::state::recent_projects::Store::load(support.clone());
+            for name in ["karma-sample", "cypress-sample", "jest-sample"] {
+                store.record(&temp.path().join(name)).unwrap();
+            }
+            crate::project_switch::install(support, &root, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root.clone());
+            view
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.arrange_workbench_scene(Step::OpenRecentMenu, window, cx));
+            });
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-panel-0").is_some());
+        assert!(visual.debug_bounds("menu-annotation-0-0").is_some());
+        assert!(visual.debug_bounds("menu-panel-1").is_none());
+    }
+
+    #[gpui::test]
+    fn clone_repository_opens_the_clone_dialog_from_the_project_menu(cx: &mut TestAppContext) {
+        init(cx);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root);
+            view
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.dispatch_action(actions::ProjectMenu);
+        visual.run_until_parked();
+        let clone = view.read_with(&visual, |view, _| {
+            view.menu.as_ref().unwrap().state.levels[0]
+                .rows
+                .iter()
+                .position(|r| r.action == Some(ActionId::CloneRepository))
+                .unwrap()
+        });
+        assert_eq!(clone, 1);
+        let position = visual.debug_bounds("menu-row-0-1").unwrap().center();
+        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        view.read_with(&visual, |view, _| assert!(view.clone_dialog.is_some()));
+    }
+
+    #[gpui::test]
     fn recent_project_rows_keep_full_names_and_truncate_paths(cx: &mut TestAppContext) {
         use super::*;
 
@@ -1105,7 +1167,7 @@ mod tests {
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let panel = visual.debug_bounds("menu-panel-1").unwrap();
+        let panel = visual.debug_bounds("menu-panel-0").unwrap();
         assert_eq!(
             panel.size.width,
             visual.read(|app| length(app.global::<ThemeAdapter>().scales.metric.menu_max_width))
@@ -1119,9 +1181,9 @@ mod tests {
         for ((name, selector), path) in names
             .into_iter()
             .zip([
-                "menu-row-title-1-0",
-                "menu-row-title-1-1",
-                "menu-row-title-1-2",
+                "menu-row-title-0-0",
+                "menu-row-title-0-1",
+                "menu-row-title-0-2",
             ])
             .zip(paths)
         {

@@ -916,7 +916,7 @@ impl Foundation {
                                 .is_some_and(|row| rows[row.index].current)
                     })
             }
-            Step::OpenRecentMenu => self.arrange_workbench_recent_menu(cx),
+            Step::OpenRecentMenu => self.arrange_project_menu_recents(cx),
             step if crate::run_scenes::owns(step) => self.arrange_run_scene(step, window, cx),
             _ => false,
         }
@@ -1053,23 +1053,6 @@ impl Foundation {
         // Reload the seeded history in the scene's private project-switch store.
         crate::project_switch::install(directory, &last, refresh_menus, cx);
         refresh_menus(cx);
-    }
-
-    fn arrange_workbench_recent_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.project_widget_bounds.get().width <= 0. {
-            return false;
-        }
-        self.expand_open_recent_menu(cx);
-        self.menu
-            .as_ref()
-            .and_then(|menu| menu.state.levels.get(1))
-            .is_some_and(|submenu| {
-                submenu
-                    .rows
-                    .iter()
-                    .filter_map(|row| row.project_path.as_ref()?.file_name())
-                    .eq(["jest-sample", "cypress-sample", "karma-sample"])
-            })
     }
 
     pub fn arrange_picker(

@@ -771,7 +771,7 @@ mod tests {
             assert!(shell.project_menu_target);
             assert!(shell.menu_target.is_none());
         });
-        visual.simulate_keystrokes("down down enter");
+        visual.simulate_keystrokes("up enter");
         visual.run_until_parked();
         visual.update(|_, cx| {
             assert_eq!(
