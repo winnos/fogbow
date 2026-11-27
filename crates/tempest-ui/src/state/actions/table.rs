@@ -209,6 +209,7 @@ macro_rules! action_table {
             ResizeToolWindowRight, "ResizeToolWindowRight", "Resize Tool Window Right", None, None, 4, Some(side_dock_focused), true;
             ResizeToolWindowUp, "ResizeToolWindowUp", "Resize Tool Window Up", None, None, 4, Some(bottom_dock_focused), true;
             ResizeToolWindowDown, "ResizeToolWindowDown", "Resize Tool Window Down", None, None, 4, Some(bottom_dock_focused), true;
+            CloseProject, "CloseProject", "Close Project", None, None, 4, Some(can_close_project), true;
         }
     };
 }

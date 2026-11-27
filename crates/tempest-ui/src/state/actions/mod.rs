@@ -157,6 +157,7 @@ pub struct ActionContext {
     pub bottom_dock_focused: bool,
     pub can_toggle_tool_windows: bool,
     pub can_jump_to_tool_window: bool,
+    pub can_close_project: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -551,4 +552,8 @@ fn can_toggle_tool_windows(c: &ActionContext) -> bool {
 
 fn can_jump_to_tool_window(c: &ActionContext) -> bool {
     c.can_jump_to_tool_window
+}
+
+fn can_close_project(c: &ActionContext) -> bool {
+    c.can_close_project
 }

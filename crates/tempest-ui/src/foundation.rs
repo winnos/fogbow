@@ -108,7 +108,7 @@ pub struct Foundation {
     pub(crate) run_config_load: Option<Task<()>>,
     pub(crate) run_config_file: Option<tempest_run::ConfigurationFile>,
     pub(crate) run_dialog: Option<crate::run_dialog::Form>,
-    pub(crate) pending_project: Option<PathBuf>,
+    pub(crate) pending_project: Option<crate::project_switch::SwitchTarget>,
     pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) hover_documentation: crate::state::hover::Hover,
@@ -1604,6 +1604,7 @@ impl Foundation {
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         self.dock_action_context(&mut context);
+        context.can_close_project = self.project_root.is_some() && self.project_switch_idle();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2239,6 +2240,14 @@ impl Render for Foundation {
                 },
             )
             .map(|el| self.register_dock_actions(el, &context, cx))
+            .when(
+                self.can_switch_project(ActionId::CloseProject.spec(), cx),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::CloseProject, window, cx| {
+                        this.request_close_project(window, cx)
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

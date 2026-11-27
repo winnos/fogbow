@@ -117,7 +117,12 @@ fn palette_opens_filters_and_runs_toggle_project(cx: &mut TestAppContext) {
     v.simulate_input("project");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
     v.simulate_keystrokes("enter");
     v.run_until_parked();
@@ -140,7 +145,12 @@ fn typing_into_palette_with_no_tab_open_filters(cx: &mut TestAppContext) {
     assert_eq!(query(&owner, &v), "project");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
     owner.read_with(&v, |view, _| {
         let palette = &view.popup.as_ref().unwrap().state;
@@ -164,7 +174,12 @@ fn palette_backspace_reconstruction_filters_on_the_final_word(cx: &mut TestAppCo
     assert_eq!(query(&owner, &v), "projếct");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
 }
 #[gpui::test]
@@ -182,7 +197,12 @@ fn palette_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
     assert_eq!(query(&owner, &v), "projếct");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
     owner.read_with(&v, |view, _| {
         assert!(view.line_input.as_ref().unwrap().composition().is_some())
@@ -316,7 +336,12 @@ fn paste_into_palette_with_no_tab_open(cx: &mut TestAppContext) {
     assert_eq!(query(&owner, &v), "project");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
 }
 #[gpui::test]
@@ -572,7 +597,12 @@ fn cmd_shift_p_in_quick_open_switches_to_the_palette(cx: &mut TestAppContext) {
     v.simulate_input("project");
     assert_eq!(
         names(&owner, &v),
-        ["Project", "Reveal in Project Tree", "Update Project"]
+        [
+            "Project",
+            "Reveal in Project Tree",
+            "Update Project",
+            "Close Project"
+        ]
     );
     v.simulate_keystrokes("cmd-p");
     v.simulate_input("view");

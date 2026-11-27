@@ -975,6 +975,13 @@ fn enabled_rule_table() {
                 .chain([ResizeToolWindowUp, ResizeToolWindowDown])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_close_project: true,
+                ..ready()
+            },
+            live.iter().copied().chain([CloseProject]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1057,6 +1064,7 @@ fn enabled_rule_table() {
             ResizeToolWindowRight,
             ResizeToolWindowUp,
             ResizeToolWindowDown,
+            CloseProject,
         ]))
         .copied()
         .collect()
@@ -1348,6 +1356,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ResizeToolWindowRight,
         ResizeToolWindowUp,
         ResizeToolWindowDown,
+        CloseProject,
     ]
     .into_iter()
     .collect();
@@ -1490,4 +1499,18 @@ fn f12_and_cmd_shift_f12_still_navigate() {
     ] {
         assert_eq!(id.spec().shortcut.unwrap().keystroke(), key);
     }
+}
+
+#[test]
+fn close_project_is_an_unbound_palette_action_requiring_an_idle_project() {
+    let spec = ActionId::CloseProject.spec();
+    assert!(spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.can_close_project = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
 }

@@ -28,6 +28,12 @@ pub struct OpenRecentProject {
     pub path: PathBuf,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SwitchTarget {
+    Folder(PathBuf),
+    Welcome,
+}
+
 pub(crate) type Shutdown = Shared<BoxFuture<'static, ()>>;
 pub(crate) const EXIT_LIMIT: Duration = Duration::from_secs(3);
 
@@ -168,7 +174,12 @@ pub(crate) fn block_on_exits<F: Future<Output = ()>>(
 impl Foundation {
     pub(crate) fn can_switch_project(&self, spec: &ActionSpec, cx: &App) -> bool {
         cx.has_global::<ProjectSwitch>()
-            && !self.file_operation
+            && self.project_switch_idle()
+            && spec.enabled(&self.action_context(), true)
+    }
+
+    pub(crate) fn project_switch_idle(&self) -> bool {
+        !self.file_operation
             && self.pending_project.is_none()
             && !self.project_switch_waiting
             && !self.project_prompt_open
@@ -177,7 +188,6 @@ impl Foundation {
             && self.save_batch.is_none()
             && self.close_targets.is_none()
             && !self.quit_started
-            && spec.enabled(&self.action_context(), true)
     }
 
     pub(crate) fn prompt_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,15 +252,30 @@ impl Foundation {
                 return;
             }
         };
-        if self.project_root.as_ref() == Some(&project) {
-            return;
+        if self.project_root.as_ref() != Some(&project) {
+            self.queue_project_switch(SwitchTarget::Folder(project), window, cx);
         }
+    }
+
+    pub(crate) fn request_close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_switch_project(ActionId::CloseProject.spec(), cx) {
+            self.clear_menu(cx);
+            self.queue_project_switch(SwitchTarget::Welcome, window, cx);
+        }
+    }
+
+    fn queue_project_switch(
+        &mut self,
+        target: SwitchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
         self.cancel_tree_edit(cx);
         self.break_edit_run();
-        self.pending_project = Some(project);
+        self.pending_project = Some(target);
         self.request_close_targets(self.documents.close_targets(None), cx);
     }
 
@@ -264,7 +289,7 @@ impl Foundation {
         {
             return;
         }
-        let project = self.pending_project.take().unwrap();
+        let target = self.pending_project.take().unwrap();
         if !self.documents.tabs.is_empty() {
             return;
         }
@@ -282,16 +307,30 @@ impl Foundation {
                 return;
             };
             let state = cx.global_mut::<ProjectSwitch>();
-            if let Err(error) = state.recent.record(&project) {
+            if let SwitchTarget::Folder(project) = &target
+                && let Err(error) = state.recent.record(project)
+            {
                 eprintln!("Could not record recent project: {error}");
             }
             let directory = state.recent.directory.clone();
             let refresh_menus = state.refresh_menus;
             let settings = read_settings(&directory);
-            let title = window_title(&project);
-            let view = build_root(window, cx, project, None, directory, settings);
+            let (view, title) = match target {
+                SwitchTarget::Folder(project) => {
+                    let title = window_title(&project);
+                    (
+                        build_root(window, cx, project, None, directory, settings),
+                        title,
+                    )
+                }
+                SwitchTarget::Welcome => (
+                    build_welcome_root(window, cx, directory, settings),
+                    "Tempest".into(),
+                ),
+            };
             view.update(cx, |view, _| {
                 if let Some(dock_layout) = dock_layout
+                    && view.project_root.is_some()
                     && !view.has_saved_dock_layout()
                 {
                     view.restore_dock_layout(dock_layout);

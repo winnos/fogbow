@@ -295,6 +295,7 @@ pub fn project_rows(
     rows.extend([
         Row::action(OpenFolder, context, can_switch),
         Row::action(CloneRepository, context, true),
+        Row::action(CloseProject, context, can_switch),
         Row::separator(),
         Row::action(RevealInFinder, context, true),
         Row::action(CopyPath, context, true),
@@ -495,6 +496,7 @@ mod tests {
             [
                 Some(ActionId::OpenFolder),
                 Some(ActionId::CloneRepository),
+                Some(ActionId::CloseProject),
                 None,
                 Some(ActionId::RevealInFinder),
                 Some(ActionId::CopyPath)

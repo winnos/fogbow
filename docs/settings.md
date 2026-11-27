@@ -400,6 +400,7 @@ expanded when recent projects are available.
 | `ResizeToolWindowUp` | Resize Tool Window Up | Unbound | Built |
 | `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
 
+| `CloseProject` | Close Project | Unbound | Built |
 <!-- /actions -->
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
