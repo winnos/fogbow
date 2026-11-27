@@ -12,6 +12,10 @@ pub enum EditKind {
     Isolated,
 }
 
+/// The end version of a group of isolated edits in one history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UndoGroupToken(u64);
+
 #[derive(Debug)]
 struct Group {
     before: u64,
@@ -76,6 +80,46 @@ impl UndoHistory {
         kind: EditKind,
         now: Duration,
     ) -> Result<AppliedTransaction, TransactionError> {
+        self.apply_with_join(transaction, buffer, selections, kind, now, None)
+    }
+
+    /// Apply an isolated edit, joining only the last group identified by `token`.
+    ///
+    /// Start with `None` and pass the returned token to each subsequent step.
+    /// A stale token starts a new group. An edit with no changes keeps the input
+    /// token. Use each token only with the history that issued it.
+    pub fn apply_joined(
+        &mut self,
+        token: Option<UndoGroupToken>,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<(AppliedTransaction, Option<UndoGroupToken>), TransactionError> {
+        let applied = self.apply_with_join(
+            transaction,
+            buffer,
+            selections,
+            EditKind::Isolated,
+            Duration::ZERO,
+            token,
+        )?;
+        let token = if applied.edits.is_empty() {
+            token
+        } else {
+            Some(UndoGroupToken(self.version))
+        };
+        Ok((applied, token))
+    }
+
+    fn apply_with_join(
+        &mut self,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+        kind: EditKind,
+        now: Duration,
+        token: Option<UndoGroupToken>,
+    ) -> Result<AppliedTransaction, TransactionError> {
         let applied = transaction.apply(buffer, selections)?;
         if applied.edits.is_empty() {
             self.break_group();
@@ -89,7 +133,8 @@ impl UndoHistory {
                         .checked_sub(run.last_edit)
                         .is_some_and(|elapsed| elapsed < self.pause)
             });
-        if !continues {
+        let joins = token.is_some_and(|token| self.undo.last().is_some_and(|g| g.after == token.0));
+        if !continues && !joins {
             self.undo.push(Group {
                 before: self.version,
                 after: self.version,
