@@ -666,7 +666,7 @@ impl Foundation {
                         return None;
                     }
                     let versions = listing_versions
-                        .filter(|_| action.edit.is_some())
+                        .filter(|_| uses_listing_versions(&action))
                         .unwrap_or_else(|| Rc::new(this.refactor_sources().versions()));
                     let incoming = this.intentions_request(
                         &target,
@@ -875,7 +875,7 @@ impl Foundation {
             .intentions
             .as_ref()
             .and_then(|popup| popup.versions.clone())
-            .filter(|_| action.edit.is_some())
+            .filter(|_| uses_listing_versions(&action))
             .unwrap_or_else(|| Rc::new(self.refactor_sources().versions()));
         self.close_intentions(cx);
         let title = action.title.clone();
@@ -1592,4 +1592,9 @@ fn filter_input(owner: Entity<Foundation>) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+// An inline or resolved edit may carry offsets calculated when the action was listed.
+fn uses_listing_versions(action: &Action) -> bool {
+    action.edit.is_some() || action.command.is_none() || !action.raw["data"].is_null()
 }

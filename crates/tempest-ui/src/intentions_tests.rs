@@ -859,3 +859,60 @@ fn advertised_followup_runs_after_the_primary_commit_and_shares_undo(cx: &mut Te
         assert_eq!(work.text(id), "var old = old;\n");
     });
 }
+
+#[gpui::test]
+fn resolved_action_refuses_offsets_from_an_older_open_member(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let other = work.write("other.ts", "old;");
+        let origin = work.write("origin.ts", TEXT);
+        let other_id = source(work, &other);
+        source(work, &origin);
+        data(
+            server,
+            "actions",
+            json!([{
+                "title": "Fix other", "kind": "quickfix", "data": {"offset": 0}
+            }]),
+        );
+        data(
+            server,
+            "resolve",
+            code_action(
+                "Fix other",
+                "quickfix",
+                json!({
+                    "documentChanges": [edit_file(&other, 3, "fix", None)]
+                }),
+            ),
+        );
+        open_popup(work);
+        assert!(wire(server, "codeAction/resolve").is_empty());
+        work.update(|view, _, cx| {
+            let doc = view.documents.get_mut(other_id).unwrap();
+            let selections = doc.selections.clone();
+            let tx = Transaction::new(
+                vec![Change::new(0..0, "new;")],
+                selections.clone(),
+                selections,
+            );
+            doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+            view.sync_language_server(cx);
+        });
+        work.until("resolved action did not settle", |work| {
+            clock.advance_clock(Duration::from_millis(15));
+            work.read(|view, _| {
+                matches!(
+                    popup(view).preview,
+                    PreviewState::Ready(_) | PreviewState::Error(_)
+                )
+            })
+        });
+        work.keys("enter");
+        work.until("action confirmation did not settle", |work| {
+            work.read(|view, _| !view.file_operation)
+        });
+        assert_eq!(work.text(other_id), "new;old;");
+        assert_eq!(fs::read_to_string(other).unwrap(), "old;");
+        assert_eq!(wire(server, "codeAction/resolve").len(), 1);
+    });
+}
