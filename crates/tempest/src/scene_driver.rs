@@ -905,6 +905,9 @@ pub fn chrome_fixture(kind: ChromeScene) -> io::Result<Option<(tempfile::TempDir
         ChromeScene::Welcome | ChromeScene::WelcomeSearch | ChromeScene::WelcomeEmpty => {
             return Ok(None);
         }
+        ChromeScene::DocksThreeSides | ChromeScene::StripeMoveMenu | ChromeScene::DockMaximized => {
+            package_manager_fixture()?
+        }
     };
     Ok(Some((temporary, root)))
 }
@@ -1643,5 +1646,68 @@ mod tests {
             assert_eq!(view.read_with(cx, |view, _| view.server_trust()), None);
             assert!(!support.path().join("layout").exists());
         }
+    }
+
+    #[gpui::test]
+    fn docking_scenes_wait_for_the_arranged_layout(cx: &mut gpui::TestAppContext) {
+        for (name, selectors) in [
+            (
+                "docks-three-sides",
+                &["dock-left", "dock-right", "dock", "dock-tab-terminal"][..],
+            ),
+            ("stripe-move-menu", &["menu-row-0-0", "menu-row-0-1"][..]),
+            ("dock-maximized", &["dock", "dock-maximize"][..]),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+            let support = tempfile::tempdir().unwrap();
+            cx.update(|app| keep_chrome_fixture(temporary, app));
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            for selector in selectors {
+                assert!(
+                    visual.debug_bounds(selector).is_some(),
+                    "{name}: missing {selector}"
+                );
+            }
+            if kind == ChromeScene::DockMaximized {
+                let dock = visual.debug_bounds("dock").unwrap();
+                assert!(dock.size.height > tempest_ui::theme_adapter::length(800.));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn docking_scenes_do_not_read_or_write_the_users_layout(cx: &mut gpui::TestAppContext) {
+        let (temporary, root) = chrome_fixture(ChromeScene::DocksThreeSides)
+            .unwrap()
+            .unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let user_support = tempfile::tempdir().unwrap();
+        let user_layout = user_support.path().join("layout/v1/layout.json");
+        fs::create_dir_all(user_layout.parent().unwrap()).unwrap();
+        fs::write(&user_layout, "user layout").unwrap();
+        cx.update(|app| keep_chrome_fixture(temporary, app));
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let visual = wait_for_chrome_scene(ChromeScene::DocksThreeSides, window, cx);
+        visual.executor().advance_clock(Duration::from_millis(201));
+        visual.run_until_parked();
+        assert_eq!(
+            fs::read_dir(support.path().join("layout/v1"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(fs::read_to_string(user_layout).unwrap(), "user layout");
     }
 }

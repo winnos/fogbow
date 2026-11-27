@@ -13,7 +13,7 @@ use crate::{
         npm_scripts::Row,
         recent_projects::MENU_LIMIT,
         runs::State,
-        scenes::ChromeScene,
+        scenes::{ChromeScene, Step},
     },
     theme_adapter::{capture_size, length},
 };
@@ -69,6 +69,9 @@ impl Foundation {
             ChromeScene::Welcome | ChromeScene::WelcomeSearch | ChromeScene::WelcomeEmpty => {
                 self.arrange_welcome_scene(kind, window, cx)
             }
+            ChromeScene::DocksThreeSides
+            | ChromeScene::StripeMoveMenu
+            | ChromeScene::DockMaximized => self.arrange_dock_scene(kind, window, cx),
         }
     }
 
@@ -228,6 +231,57 @@ impl Foundation {
                 crate::project_switch::recent_projects(cx).is_empty() && rows.is_empty()
             }
             _ => unreachable!("not a welcome scene"),
+        }
+    }
+
+    fn arrange_dock_scene(
+        &mut self,
+        kind: ChromeScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match kind {
+            ChromeScene::DocksThreeSides => {
+                if !self.dock.showing(ToolWindowId::Project) {
+                    self.show_tool_window(ToolWindowId::Project, window, cx);
+                }
+                let managers_ready = self.arrange_manager_dock(window, cx);
+                let terminal_ready = self.arrange_run_scene(Step::DockTerminal, window, cx);
+                managers_ready
+                    && terminal_ready
+                    && self.root_loaded(cx)
+                    && self.dock.active_on(Side::Left) == Some(ToolWindowId::Project)
+                    && self.dock.active_on(Side::Right) == Some(ToolWindowId::NpmScripts)
+                    && self.dock.active_on(Side::Bottom) == Some(ToolWindowId::Terminal)
+            }
+            ChromeScene::StripeMoveMenu => {
+                if !self.dock.showing(ToolWindowId::Project) {
+                    self.show_tool_window(ToolWindowId::Project, window, cx);
+                }
+                let Some(anchor) = self.tooltips.bounds_for("stripe-project") else {
+                    return false;
+                };
+                if self.menu.is_none() {
+                    self.open_stripe_menu(
+                        ToolWindowId::Project,
+                        point(
+                            length(anchor.x + anchor.width / 2.),
+                            length(anchor.y + anchor.height / 2.),
+                        ),
+                        cx,
+                    );
+                }
+                self.root_loaded(cx)
+                    && self.menu.as_ref().is_some_and(|menu| {
+                        menu.state.levels[0]
+                            .rows
+                            .iter()
+                            .map(|row| row.title())
+                            .eq(["Hide", "Move to"])
+                    })
+            }
+            ChromeScene::DockMaximized => self.arrange_maximized_dock_scene(window, cx),
+            _ => unreachable!("not a dock scene"),
         }
     }
 }

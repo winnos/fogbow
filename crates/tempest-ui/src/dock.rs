@@ -1052,4 +1052,18 @@ impl Foundation {
                     .map(|entry| self.stripe_button(entry, a, cx)),
             )
     }
+
+    pub(crate) fn arrange_maximized_dock_scene(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.arrange_run_scene(crate::state::scenes::Step::DockTerminal, window, cx) {
+            return false;
+        }
+        if !self.dock.maximized() {
+            self.toggle_maximized_dock(window, cx);
+        }
+        self.dock.maximized()
+    }
 }

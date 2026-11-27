@@ -186,6 +186,9 @@ pub enum ChromeScene {
     Welcome,
     WelcomeSearch,
     WelcomeEmpty,
+    DocksThreeSides,
+    StripeMoveMenu,
+    DockMaximized,
 }
 
 impl ChromeScene {
@@ -1586,6 +1589,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::Chrome(ChromeScene::WelcomeEmpty)],
     },
+    Scene {
+        name: "docks-three-sides",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::DocksThreeSides)],
+    },
+    Scene {
+        name: "stripe-move-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::StripeMoveMenu)],
+    },
+    Scene {
+        name: "dock-maximized",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::DockMaximized)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1872,6 +1893,9 @@ mod tests {
             ("welcome", ChromeScene::Welcome),
             ("welcome-search", ChromeScene::WelcomeSearch),
             ("welcome-empty", ChromeScene::WelcomeEmpty),
+            ("docks-three-sides", ChromeScene::DocksThreeSides),
+            ("stripe-move-menu", ChromeScene::StripeMoveMenu),
+            ("dock-maximized", ChromeScene::DockMaximized),
         ] {
             assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
         }

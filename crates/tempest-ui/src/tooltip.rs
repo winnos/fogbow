@@ -142,7 +142,6 @@ impl TooltipHost {
         .left(length(a.scales.space.step_0))
         .size_full()
     }
-    #[cfg(test)]
     pub(crate) fn bounds_for(&self, id: &str) -> Option<Rect> {
         self.anchors.borrow().get(id).map(|t| t.bounds)
     }
