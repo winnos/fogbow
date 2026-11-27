@@ -765,14 +765,7 @@ fn launch_session(
 }
 
 fn source_breakpoints(lines: Vec<u32>) -> Vec<SourceBreakpoint> {
-    lines
-        .into_iter()
-        .map(|line| SourceBreakpoint {
-            line,
-            condition: None,
-            log_message: None,
-        })
-        .collect()
+    lines.into_iter().map(SourceBreakpoint::line).collect()
 }
 
 fn run_session(

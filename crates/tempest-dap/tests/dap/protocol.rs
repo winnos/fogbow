@@ -53,11 +53,7 @@ fn encodes_a_request_without_null_arguments() {
 
 #[test]
 fn source_breakpoint_omits_absent_condition_and_log_message() {
-    let breakpoint = SourceBreakpoint {
-        line: 4,
-        condition: None,
-        log_message: None,
-    };
+    let breakpoint = SourceBreakpoint::line(4);
     assert_eq!(
         serde_json::to_value(breakpoint).unwrap(),
         json!({"line": 4})
@@ -101,4 +97,20 @@ fn error_text_prefers_message_then_body_error_format() {
     assert_eq!(response.error_text(), "Uncaught ReferenceError");
     response.body = json!({"error": {"format": 123}});
     assert_eq!(response.error_text(), "request failed");
+}
+
+#[test]
+fn source_breakpoint_serialises_hit_condition_and_omits_it_when_absent() {
+    let line = SourceBreakpoint::line(4);
+    let hit = SourceBreakpoint {
+        hit_condition: Some("2".into()),
+        ..line.clone()
+    };
+    let wire = json!({"line": 4, "hitCondition": "2"});
+    assert_eq!(serde_json::to_value(&hit).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<SourceBreakpoint>(wire).unwrap(),
+        hit
+    );
+    assert_eq!(serde_json::to_value(line).unwrap(), json!({"line": 4}));
 }

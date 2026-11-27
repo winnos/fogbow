@@ -199,14 +199,12 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
     let project = Project::new();
     let program = project.root.join("app.js");
     let logpoint = SourceBreakpoint {
-        line: 9,
-        condition: None,
         log_message: Some("total is {total}".into()),
+        ..SourceBreakpoint::line(9)
     };
     let conditional = SourceBreakpoint {
-        line: 2,
         condition: Some("b === 1".into()),
-        log_message: None,
+        ..SourceBreakpoint::line(2)
     };
     let (session, mut trace) = project.launch(
         &js_debug,
@@ -419,14 +417,7 @@ fn attach_reaches_a_breakpoint_in_a_running_process() {
             host: "127.0.0.1",
             port,
             path_env: &path,
-            breakpoints: vec![(
-                program,
-                vec![SourceBreakpoint {
-                    line: 3,
-                    condition: None,
-                    log_message: None,
-                }],
-            )],
+            breakpoints: vec![(program, vec![SourceBreakpoint::line(3)])],
         },
         &project.trust,
     )
@@ -492,11 +483,7 @@ fn launch_without_js_debug_reports_where_it_looked() {
 }
 
 fn line_breakpoint(line: u32) -> SourceBreakpoint {
-    SourceBreakpoint {
-        line,
-        condition: None,
-        log_message: None,
-    }
+    SourceBreakpoint::line(line)
 }
 
 #[test]

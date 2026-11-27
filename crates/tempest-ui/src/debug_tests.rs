@@ -1576,14 +1576,7 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_co
             cwd: &runner.package_dir,
             stop_on_entry: false,
             path_env: &path_env,
-            breakpoints: vec![(
-                file.clone(),
-                vec![SourceBreakpoint {
-                    line,
-                    condition: None,
-                    log_message: None,
-                }],
-            )],
+            breakpoints: vec![(file.clone(), vec![SourceBreakpoint::line(line)])],
         },
         &trust,
     )

@@ -924,11 +924,7 @@ mod tests {
     }
 
     fn line_breakpoint(line: u32) -> SourceBreakpoint {
-        SourceBreakpoint {
-            line,
-            condition: None,
-            log_message: None,
-        }
+        SourceBreakpoint::line(line)
     }
 
     fn child_configuration() -> Value {

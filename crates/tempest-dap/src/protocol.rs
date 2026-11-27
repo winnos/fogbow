@@ -44,17 +44,34 @@ pub struct Source {
     pub path: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBreakpoint {
     pub line: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    #[serde(
+        rename = "hitCondition",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hit_condition: Option<String>,
     #[serde(
         rename = "logMessage",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub log_message: Option<String>,
+}
+
+impl SourceBreakpoint {
+    pub fn line(line: u32) -> Self {
+        Self {
+            line,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
