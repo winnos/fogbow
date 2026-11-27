@@ -210,7 +210,7 @@ impl Foundation {
             scope,
             plan,
         };
-        if !self.dock.visible || self.dock.active != ToolWindowId::Find {
+        if !self.dock.showing(ToolWindowId::Find) {
             self.toggle_tool_window(ToolWindowId::Find, window, cx);
         }
         if pending.plan.closed.is_empty() {

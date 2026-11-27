@@ -17,7 +17,6 @@ use crate::{
     popup::{QueryPaint, paint_query},
     state::{
         dock::ToolWindowId,
-        focus::FocusRegion,
         label::single_line,
         line_input::LineInput,
         measurement::Target,
@@ -161,12 +160,12 @@ impl Panel {
 impl Foundation {
     pub(crate) fn sync_tests_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.tests_panel.open_on_render)
-            && (!self.dock.visible || self.dock.active != ToolWindowId::Tests)
+            && (!self.dock.showing(ToolWindowId::Tests))
         {
             self.toggle_tool_window(ToolWindowId::Tests, window, cx);
             window.focus(&self.tests_panel.focus, cx);
         }
-        if self.dock.visible && self.dock.active == ToolWindowId::Tests {
+        if self.dock.showing(ToolWindowId::Tests) {
             self.tests.state.flush_rows();
             self.tests.state.filter(&self.tests_panel.search.text());
         }
@@ -362,7 +361,7 @@ impl Foundation {
     }
 
     fn focus_test_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Tests, window, cx);
         self.tests
             .state
             .visible_rows_mut()
@@ -597,14 +596,13 @@ impl Foundation {
 
     pub(crate) fn tests_search_focused(&self) -> bool {
         self.tests_panel.search_focused
-            && self.dock.active == ToolWindowId::Tests
-            && self.dock_focused()
+            && self.tool_window_focused(ToolWindowId::Tests)
             && self.clone_dialog.is_none()
             && !self.project_prompt_open
     }
 
     pub(crate) fn focus_tests_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Tests, window, cx);
         self.tests_panel.search_focused = true;
         self.input.line_bounds = self.tests_panel.search_bounds.get();
         window.focus(&self.tests_panel.search_focus, cx);
@@ -715,7 +713,7 @@ impl Foundation {
             "enter" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
             "enter" | "escape" => {
-                self.focus_region(FocusRegion::Dock, window, cx);
+                self.focus_tool_window(ToolWindowId::Tests, window, cx);
                 window.focus(&self.tests_panel.focus, cx);
             }
             _ if event.keystroke.modifiers.platform => return false,

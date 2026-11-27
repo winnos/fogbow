@@ -164,6 +164,7 @@ tokens!(TypeScale {
     ui_xs_strong: TypeStyle => "ui.xs.strong",
     ui_sm_strong: TypeStyle => "ui.sm.strong",
     ui_md_medium: TypeStyle => "ui.md.medium",
+    ui_welcome_title: TypeStyle => "ui.welcome-title",
 });
 
 #[derive(Debug, Deserialize)]
@@ -369,6 +370,11 @@ tokens!(Metric {
     gutter_run_icon_size: f32 => "gutter.run-icon-size",
     tests_tree_width: f32 => "tests.tree.width",
     gutter_run_padding_left: f32 => "gutter.run-padding-left",
+    dock_editor_min_width: f32 => "dock.editor.min-width",
+    dock_resize_step: f32 => "dock.resize.step",
+    toolbar_project_min_width: f32 => "toolbar.project.min-width",
+    toolbar_vcs_min_width: f32 => "toolbar.vcs.min-width",
+    welcome_width: f32 => "welcome.width",
 
 });
 

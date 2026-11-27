@@ -13,7 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, channel::mpsc as events};
+use futures::{
+    StreamExt,
+    channel::{mpsc as events, oneshot},
+    future::BoxFuture,
+};
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
 use tempest_git::{
     Cancel, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
@@ -126,6 +130,7 @@ pub(crate) struct GitSession {
     refresh: Refresh,
     control: Arc<Mutex<Control>>,
     writes_finished: Arc<AtomicU64>,
+    exited: Option<oneshot::Receiver<()>>,
     _git_watcher: GitWatcher,
     _project_watcher: ProjectWatcher,
     #[cfg(test)]
@@ -187,9 +192,13 @@ impl GitSession {
             #[cfg(test)]
             snapshot_probe,
         };
+        let (exit, exited) = oneshot::channel();
         thread::Builder::new()
             .name("git-write".into())
-            .spawn(move || worker.run(queue))
+            .spawn(move || {
+                worker.run(queue);
+                let _ = exit.send(());
+            })
             .map_err(|error| Off::Failed(error.to_string()))?;
         Ok(Started {
             session: Self {
@@ -198,6 +207,7 @@ impl GitSession {
                 refresh,
                 control,
                 writes_finished,
+                exited: Some(exited),
                 _git_watcher: git_watcher,
                 _project_watcher: project_watcher,
                 #[cfg(test)]
@@ -790,6 +800,16 @@ impl Foundation {
         if let Some(session) = &self.git.session {
             session.refresh.request();
         }
+    }
+
+    pub(crate) fn shutdown_git(&mut self) -> Option<BoxFuture<'static, ()>> {
+        let mut session = self.git.session.take()?;
+        self.git.event_task = None;
+        let exited = session.exited.take()?;
+        drop(session);
+        Some(Box::pin(async move {
+            let _ = exited.await;
+        }))
     }
 
     pub(crate) fn warn_git_operation_on_quit(&mut self, cx: &mut Context<Self>) -> bool {

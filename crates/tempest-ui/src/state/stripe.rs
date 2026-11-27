@@ -1,31 +1,21 @@
-//! Tool-window layout state; the retained tree owns its independent expansion state.
+//! Tool window stripe buttons.
 use super::{
     actions::ActionId,
-    focus::{FocusRegion, FocusState},
+    dock::{Side, ToolWindowId, ToolWindowSpec},
 };
-
-pub struct ProjectPanel {
-    pub visible: bool,
-    pub width: f32,
-}
-impl ProjectPanel {
-    pub fn new(width: f32) -> Self {
-        Self {
-            visible: true,
-            width,
-        }
-    }
-    pub fn toggle(&mut self, focus: &mut FocusState) {
-        self.visible = !self.visible;
-        if !self.visible && focus.owns(FocusRegion::Tree) {
-            focus.set(FocusRegion::Editor);
-        }
-    }
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Top,
     Bottom,
+}
+
+impl Group {
+    fn side(self) -> Side {
+        match self {
+            Self::Top => Side::Left,
+            Self::Bottom => Side::Bottom,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Button {
@@ -89,64 +79,137 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-services",
         group: Group::Bottom,
     },
+    Button {
+        action: ActionId::FindToolWindow,
+        icon: "icons/search.svg",
+        target: "stripe-find",
+        group: Group::Bottom,
+    },
+    Button {
+        action: ActionId::Commit,
+        icon: "icons/git-commit-horizontal.svg",
+        target: "stripe-commit",
+        group: Group::Bottom,
+    },
+    Button {
+        action: ActionId::Tests,
+        icon: "icons/flask-conical.svg",
+        target: "stripe-tests",
+        group: Group::Bottom,
+    },
 ];
+
+pub(crate) struct Entry<'a> {
+    pub button: &'a Button,
+    pub window: Option<ToolWindowId>,
+}
+
+/// Sides are provided in registry order, one per window.
+pub(crate) fn entries<'a>(
+    windows: &[ToolWindowSpec],
+    buttons: &'a [Button],
+    sides: &[Side],
+    side: Side,
+    available: impl Fn(ToolWindowId) -> bool,
+) -> Vec<Entry<'a>> {
+    let live = windows
+        .iter()
+        .zip(sides)
+        .filter(|(spec, placement)| **placement == side && available(spec.id))
+        .filter_map(|(spec, _)| {
+            let button = buttons.iter().find(|button| button.action == spec.action)?;
+            Some(Entry {
+                button,
+                window: Some(spec.id),
+            })
+        });
+    let placeholders = buttons
+        .iter()
+        .filter(|button| {
+            button.group.side() == side && !windows.iter().any(|spec| spec.action == button.action)
+        })
+        .map(|button| Entry {
+            button,
+            window: None,
+        });
+    live.chain(placeholders).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::dock::{Docks, TOOL_WINDOWS};
+
     #[test]
-    fn toggle_project_retains_its_previous_width() {
-        let mut panel = ProjectPanel::new(333.);
-        let mut focus = FocusState::default();
-        panel.toggle(&mut focus);
-        assert!(!panel.visible);
-        panel.toggle(&mut focus);
-        assert!(panel.visible);
-        assert_eq!(panel.width, 333.);
-    }
-    #[test]
-    fn hiding_the_focused_tree_moves_focus_to_the_editor() {
-        let mut panel = ProjectPanel::new(248.);
-        let mut focus = FocusState::default();
-        panel.toggle(&mut focus);
-        assert!(focus.owns(FocusRegion::Editor));
-        panel.toggle(&mut focus);
-        assert!(focus.owns(FocusRegion::Editor));
-    }
-    #[test]
-    fn stripe_has_nine_buttons_in_two_groups_and_six_are_live() {
-        assert_eq!(
-            BUTTONS.iter().map(|b| b.action).collect::<Vec<_>>(),
-            [
-                ActionId::Project,
-                ActionId::Structure,
-                ActionId::Git,
-                ActionId::Problems,
-                ActionId::Terminal,
-                ActionId::Run,
-                ActionId::Debug,
-                ActionId::NpmScripts,
-                ActionId::Services,
-            ]
-        );
-        assert_eq!(BUTTONS.iter().filter(|b| b.group == Group::Top).count(), 3);
-        assert_eq!(
-            BUTTONS.iter().filter(|b| b.group == Group::Bottom).count(),
-            6
-        );
-        assert_eq!(
-            BUTTONS
+    fn each_registered_window_with_a_button_appears_once_on_its_side() {
+        let docks = Docks::new(248., 304.);
+        let sides: Vec<_> = TOOL_WINDOWS
+            .iter()
+            .map(|spec| docks.side_of(spec.id))
+            .collect();
+        for side in Side::ALL {
+            let group = entries(TOOL_WINDOWS, BUTTONS, &sides, side, |_| true);
+            let actual: Vec<_> = group.iter().filter_map(|entry| entry.window).collect();
+            let expected: Vec<_> = TOOL_WINDOWS
                 .iter()
-                .filter(|b| b.action.spec().is_built())
-                .map(|b| b.action)
-                .collect::<Vec<_>>(),
-            [
-                ActionId::Project,
-                ActionId::Terminal,
-                ActionId::Run,
-                ActionId::Debug,
-                ActionId::NpmScripts,
-                ActionId::Services,
-            ]
+                .filter(|spec| {
+                    docks.side_of(spec.id) == side
+                        && BUTTONS.iter().any(|button| button.action == spec.action)
+                })
+                .map(|spec| spec.id)
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn an_action_without_a_tool_window_stays_a_disabled_placeholder() {
+        let group = entries(&[], BUTTONS, &[], Side::Left, |_| true);
+        let structure = group
+            .iter()
+            .find(|entry| entry.button.action == ActionId::Structure)
+            .unwrap();
+        assert_eq!(structure.button.target, "stripe-structure");
+        assert_eq!(structure.window, None);
+    }
+
+    #[test]
+    fn a_placeholder_disappears_once_its_window_is_registered() {
+        let windows = [ToolWindowSpec {
+            id: ToolWindowId::Run,
+            action: ActionId::Structure,
+            title: "Structure",
+            target: "dock-tab-structure",
+            empty: "No structure",
+        }];
+        let sides = [Side::Right];
+        let left = entries(&windows, BUTTONS, &sides, Side::Left, |_| true);
+        assert!(
+            !left
+                .iter()
+                .any(|entry| entry.button.action == ActionId::Structure)
         );
+        let right = entries(&windows, BUTTONS, &sides, Side::Right, |_| true);
+        assert_eq!(
+            right
+                .iter()
+                .map(|entry| (entry.button.action, entry.window))
+                .collect::<Vec<_>>(),
+            [(ActionId::Structure, Some(ToolWindowId::Run))],
+        );
+        assert!(entries(&windows, BUTTONS, &sides, Side::Right, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_window_without_a_button_is_tab_only() {
+        let windows = [ToolWindowSpec {
+            id: ToolWindowId::Run,
+            action: ActionId::Run,
+            title: "Run",
+            target: "dock-tab-run",
+            empty: "No runs yet",
+        }];
+        let sides = [Side::Bottom];
+        assert!(entries(&windows, &[], &sides, Side::Bottom, |_| true).is_empty());
     }
 }

@@ -164,6 +164,30 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
         "Debugging && !Terminal",
     ),
     contextual_with(ActionId::DebugResume, "f9", 0, "Debugging && !Terminal"),
+    contextual_with(
+        ActionId::ResizeToolWindowLeft,
+        "left",
+        CTRL | ALT,
+        "(Dock && !Terminal) || ProjectTree",
+    ),
+    contextual_with(
+        ActionId::ResizeToolWindowRight,
+        "right",
+        CTRL | ALT,
+        "(Dock && !Terminal) || ProjectTree",
+    ),
+    contextual_with(
+        ActionId::ResizeToolWindowUp,
+        "up",
+        CTRL | ALT,
+        "(Dock && !Terminal) || ProjectTree",
+    ),
+    contextual_with(
+        ActionId::ResizeToolWindowDown,
+        "down",
+        CTRL | ALT,
+        "(Dock && !Terminal) || ProjectTree",
+    ),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -907,4 +931,37 @@ fn debugging_defaults_carry_their_own_modifiers() {
             (ActionId::DebugResume, "f9".into(), "Debugging && !Terminal"),
         ]
     );
+}
+
+#[test]
+fn dock_actions_can_be_bound_and_arrows_have_dock_contexts() {
+    let map = load(
+        &Keymap::default(),
+        Some(
+            r#"[{"key":"cmd-ctrl-h","action":"HideAllToolWindows"},
+                {"key":"cmd-ctrl-j","action":"JumpToLastToolWindow"}]"#,
+        ),
+    )
+    .unwrap();
+    for (id, key) in [
+        (ActionId::HideAllToolWindows, "ctrl-cmd-h"),
+        (ActionId::JumpToLastToolWindow, "ctrl-cmd-j"),
+    ] {
+        assert!(Keymap::default().effective_shortcut(id).is_none());
+        assert_eq!(map.effective_shortcut(id).unwrap().keystroke(), key);
+    }
+    for (id, key, project_tree) in [
+        (ActionId::ResizeToolWindowLeft, "left", true),
+        (ActionId::ResizeToolWindowRight, "right", true),
+        (ActionId::ResizeToolWindowUp, "up", true),
+        (ActionId::ResizeToolWindowDown, "down", true),
+    ] {
+        assert!(CONTEXT_DEFAULTS.iter().any(|(action, shortcut, context)| {
+            *action == id
+                && shortcut.key == key
+                && shortcut.modifiers == CTRL | ALT
+                && context.contains("!Terminal")
+                && context.contains("ProjectTree") == project_tree
+        }));
+    }
 }

@@ -7,7 +7,6 @@ use crate::{
     state::{
         actions::ActionId,
         dock::ToolWindowId,
-        focus::FocusRegion,
         runs::{Kind, Run, RunId, State},
         services::{self, Row, Selection},
         tooltip::Content,
@@ -27,8 +26,7 @@ impl Foundation {
     }
 
     pub(crate) fn services_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        if !self.dock_focused()
-            || self.dock.active != ToolWindowId::Services
+        if !self.tool_window_focused(ToolWindowId::Services)
             || event.keystroke.modifiers != Modifiers::default()
         {
             return false;
@@ -127,7 +125,7 @@ impl Foundation {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.services.selection.select(id);
-                this.focus_region(FocusRegion::Dock, window, cx);
+                this.focus_tool_window(ToolWindowId::Services, window, cx);
             }))
             .child(
                 div()
@@ -206,7 +204,7 @@ impl Foundation {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.services.selection.select(id);
-                            this.focus_region(FocusRegion::Dock, window, cx);
+                            this.focus_tool_window(ToolWindowId::Services, window, cx);
                             match action {
                                 ActionId::Stop => this.stop_run(id, cx),
                                 ActionId::Rerun => this.rerun(id, cx),

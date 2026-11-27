@@ -296,7 +296,7 @@ impl Foundation {
         self.debug.next_lookup_ticket();
         self.clear_menu(cx);
         let commands = self.debug.controller.launch(request);
-        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+        if !self.dock.showing(ToolWindowId::Debug) {
             self.toggle_tool_window(ToolWindowId::Debug, window, cx);
         }
         self.send_debug_commands(commands, cx);

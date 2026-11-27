@@ -5,7 +5,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        dock::ToolWindowId,
+        dock::{Side, ToolWindowId},
         documents::DocumentId,
         find_masks,
         find_results::{
@@ -14,7 +14,6 @@ use crate::{
             UsageValidity,
         },
         find_usages::usage_matches,
-        focus::FocusRegion,
         line_input::LineInput,
         measurement::Target,
         tooltip::Content,
@@ -310,7 +309,7 @@ pub(crate) fn register(
 
 impl Foundation {
     pub(crate) fn find_window_focused(&self) -> bool {
-        self.dock_focused() && self.dock.active == ToolWindowId::Find
+        self.tool_window_focused(ToolWindowId::Find)
     }
 
     pub(crate) fn find_window_text(&self) -> Option<&LineInput> {
@@ -469,17 +468,21 @@ impl Foundation {
             .retain(|id, _| host.window.sessions.iter().any(|session| session.id == *id));
         host.restore_scroll();
         host.reveal_active_tab();
-        if self.dock.active != ToolWindowId::Find {
-            self.deactivate_dock_panel(window, cx);
-        }
-        self.dock.active = ToolWindowId::Find;
-        self.dock.visible = true;
+        self.show_tool_window(ToolWindowId::Find, window, cx);
         let a = cx.global::<ThemeAdapter>();
-        self.resize_dock(
-            self.dock.height.max(a.scales.metric.dock_height_default),
-            a,
-            window,
-        );
+        if self.dock.side_of(ToolWindowId::Find) == Side::Bottom {
+            let previous = self.dock.extent(Side::Bottom);
+            self.resize_dock(
+                self.dock
+                    .extent(Side::Bottom)
+                    .max(a.scales.metric.dock_height_default),
+                a,
+                window,
+            );
+            if self.dock.extent(Side::Bottom) != previous {
+                self.mark_dock_layout_dirty(cx);
+            }
+        }
         self.focus_find_window(focus, window, cx);
     }
 
@@ -610,7 +613,7 @@ impl Foundation {
             self.input.line_bounds = None;
             self.find_window.focus = focus;
         }
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Find, window, cx);
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.focus_handle);
     }

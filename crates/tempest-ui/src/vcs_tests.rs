@@ -297,6 +297,39 @@ fn the_title_never_overlaps_the_widget_at_a_narrow_toolbar_width(cx: &mut TestAp
     assert!(both_visible);
 }
 
+#[gpui::test]
+fn the_branch_chip_truncates_before_it_collapses(cx: &mut TestAppContext) {
+    let fixture = branches();
+    let branch = "a-branch-name-long-enough-to-truncate-in-a-narrow-window";
+    fixture.git(&["switch", "-c", branch]);
+    let mut h = Harness::new(fixture, cx);
+    h.visual.simulate_resize(size(length(1440.), length(620.)));
+    h.visual.run_until_parked();
+    let natural = h.visual.debug_bounds("toolbar-vcs").unwrap().size.width;
+    let mut truncated = false;
+    for width in (320..=900).rev().step_by(10) {
+        h.visual
+            .simulate_resize(size(length(width as f32), length(620.)));
+        h.visual.run_until_parked();
+        if let Some(chip) = h.visual.debug_bounds("toolbar-vcs") {
+            truncated |= chip.size.width < natural;
+        } else {
+            assert!(truncated);
+            h.click("toolbar-overflow");
+            h.read(|view| {
+                let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+                assert_eq!(row.title(), format!("Branch: {branch}…"));
+                assert!(row.enabled);
+            });
+            h.visual.simulate_keystrokes("down enter");
+            h.visual.run_until_parked();
+            assert!(matches!(h.page(), Page::Branches));
+            return;
+        }
+    }
+    panic!("branch chip never collapsed");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn the_project_label_truncates_on_one_line_beside_the_branch_widget() {

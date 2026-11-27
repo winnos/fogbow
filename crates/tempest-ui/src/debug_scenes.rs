@@ -146,7 +146,7 @@ impl Foundation {
                     self.toggle_breakpoint_at(row, cx);
                 }
             }
-        } else if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+        } else if !self.dock.showing(ToolWindowId::Debug) {
             self.toggle_tool_window(ToolWindowId::Debug, window, cx);
         }
         self.debug.tab = if kind == DebugScene::Console {
@@ -605,6 +605,6 @@ impl Foundation {
     }
 
     fn debug_dock_ready(&self, tab: DebugTab) -> bool {
-        self.dock.visible && self.dock.active == ToolWindowId::Debug && self.debug.tab == tab
+        self.dock.showing(ToolWindowId::Debug) && self.debug.tab == tab
     }
 }

@@ -30,7 +30,6 @@ use crate::{
         actions::ActionId,
         dialog::Dialog,
         dock::ToolWindowId,
-        focus::FocusRegion,
         label::single_line,
         run_configs::{Invalid, Selection, validity},
         runs::{Identity, RunId, Runs, State},
@@ -166,7 +165,7 @@ impl Foundation {
             .and_then(|entry| self.configuration_problem(entry));
     }
 
-    fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
+    pub(crate) fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
         match self.run_configs.selected {
             Some(Selection::Saved(_)) => Identity::Saved(entry.name.clone()),
             _ => Identity::from(&entry.target),
@@ -268,11 +267,7 @@ impl Foundation {
         if first {
             self.services.selection.select(id);
         }
-        if !self.dock.visible || self.dock.active != ToolWindowId::Run {
-            self.toggle_tool_window(ToolWindowId::Run, window, cx);
-        } else {
-            self.focus_region(FocusRegion::Dock, window, cx);
-        }
+        self.show_tool_window(ToolWindowId::Run, window, cx);
         self.rerun(id, cx);
         Some(id)
     }
@@ -404,9 +399,10 @@ impl Foundation {
     }
 
     fn update_run(&mut self, id: RunId, update: Update, cx: &mut Context<Self>) {
-        let visible = self.dock.visible
-            && matches!(self.dock.active, ToolWindowId::Run | ToolWindowId::Services)
-            && self.action_run().is_some_and(|run| run.id == id);
+        let visible = (self.dock.showing(ToolWindowId::Run)
+            && self.runs.model.current().is_some_and(|run| run.id == id))
+            || (self.dock.showing(ToolWindowId::Services)
+                && self.selected_service().is_some_and(|run| run.id == id));
         let Some(run) = self.runs.model.get_mut(id) else {
             return;
         };

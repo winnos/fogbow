@@ -202,6 +202,14 @@ macro_rules! action_table {
             RerunTests, "RerunTests", "Rerun Tests", None, None, 5, Some(tests_rerun), true;
             RerunFailedTests, "RerunFailedTests", "Rerun Failed Tests", None, None, 5, Some(tests_rerun_failed), true;
             GoToTestOrSubject, "GoToTestOrSubject", "Go to Test or Subject", None, key("t", SHIFT | CMD), 5, Some(test_or_subject), true;
+            MaximizeToolWindow, "MaximizeToolWindow", "Maximize Tool Window", None, key("\"", CMD), 4, Some(bottom_dock_open), true;
+            HideAllToolWindows, "HideAllToolWindows", "Hide All Tool Windows", None, None, 4, Some(can_toggle_tool_windows), true;
+            JumpToLastToolWindow, "JumpToLastToolWindow", "Jump to Last Tool Window", None, None, 4, Some(can_jump_to_tool_window), true;
+            ResizeToolWindowLeft, "ResizeToolWindowLeft", "Resize Tool Window Left", None, None, 4, Some(side_dock_focused), true;
+            ResizeToolWindowRight, "ResizeToolWindowRight", "Resize Tool Window Right", None, None, 4, Some(side_dock_focused), true;
+            ResizeToolWindowUp, "ResizeToolWindowUp", "Resize Tool Window Up", None, None, 4, Some(bottom_dock_focused), true;
+            ResizeToolWindowDown, "ResizeToolWindowDown", "Resize Tool Window Down", None, None, 4, Some(bottom_dock_focused), true;
+            CloseProject, "CloseProject", "Close Project", None, None, 4, Some(can_close_project), true;
         }
     };
 }

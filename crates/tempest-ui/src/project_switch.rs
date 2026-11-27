@@ -28,6 +28,12 @@ pub struct OpenRecentProject {
     pub path: PathBuf,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SwitchTarget {
+    Folder(PathBuf),
+    Welcome,
+}
+
 pub(crate) type Shutdown = Shared<BoxFuture<'static, ()>>;
 pub(crate) const EXIT_LIMIT: Duration = Duration::from_secs(3);
 
@@ -39,8 +45,19 @@ struct ProjectSwitch {
 impl gpui::Global for ProjectSwitch {}
 
 pub fn install(directory: PathBuf, project: &Path, refresh_menus: fn(&mut App), cx: &mut App) {
+    install_for_launch(directory, Some(project), refresh_menus, cx);
+}
+
+pub fn install_for_launch(
+    directory: PathBuf,
+    project: Option<&Path>,
+    refresh_menus: fn(&mut App),
+    cx: &mut App,
+) {
     let mut recent = Store::load(directory);
-    if let Err(error) = recent.record(project) {
+    if let Some(project) = project
+        && let Err(error) = recent.record(project)
+    {
         eprintln!("Could not record recent project: {error}");
     }
     cx.set_global(ProjectSwitch {
@@ -66,6 +83,10 @@ pub fn recent_projects(cx: &App) -> &[PathBuf] {
         .map_or(&[], |state| state.recent.paths())
 }
 
+pub fn recent_menu_projects(cx: &App) -> &[PathBuf] {
+    crate::state::recent_projects::menu_paths(recent_projects(cx))
+}
+
 pub fn window_title(project: &Path) -> String {
     let name = project.file_name().unwrap_or(project.as_os_str());
     format!("Tempest — {}", name.to_string_lossy())
@@ -87,6 +108,19 @@ pub fn build_root(
             view.open_project(project, cx);
         }
         view.begin_folder_trust(directory, cx);
+        view
+    })
+}
+
+pub fn build_welcome_root(
+    window: &mut Window,
+    cx: &mut App,
+    directory: PathBuf,
+    settings: Result<Settings, ConfigError>,
+) -> Entity<Foundation> {
+    cx.new(|cx| {
+        let mut view = Foundation::with_settings(window, cx, directory, settings);
+        view.welcome = Some(crate::welcome::Welcome::new());
         view
     })
 }
@@ -140,7 +174,12 @@ pub(crate) fn block_on_exits<F: Future<Output = ()>>(
 impl Foundation {
     pub(crate) fn can_switch_project(&self, spec: &ActionSpec, cx: &App) -> bool {
         cx.has_global::<ProjectSwitch>()
-            && !self.file_operation
+            && self.project_switch_idle()
+            && spec.enabled(&self.action_context(), true)
+    }
+
+    pub(crate) fn project_switch_idle(&self) -> bool {
+        !self.file_operation
             && self.pending_project.is_none()
             && !self.project_switch_waiting
             && !self.project_prompt_open
@@ -149,7 +188,6 @@ impl Foundation {
             && self.save_batch.is_none()
             && self.close_targets.is_none()
             && !self.quit_started
-            && spec.enabled(&self.action_context(), true)
     }
 
     pub(crate) fn prompt_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,15 +252,30 @@ impl Foundation {
                 return;
             }
         };
-        if self.project_root.as_ref() == Some(&project) {
-            return;
+        if self.project_root.as_ref() != Some(&project) {
+            self.queue_project_switch(SwitchTarget::Folder(project), window, cx);
         }
+    }
+
+    pub(crate) fn request_close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_switch_project(ActionId::CloseProject.spec(), cx) {
+            self.clear_menu(cx);
+            self.queue_project_switch(SwitchTarget::Welcome, window, cx);
+        }
+    }
+
+    fn queue_project_switch(
+        &mut self,
+        target: SwitchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
         self.cancel_tree_edit(cx);
         self.break_edit_run();
-        self.pending_project = Some(project);
+        self.pending_project = Some(target);
         self.request_close_targets(self.documents.close_targets(None), cx);
     }
 
@@ -236,7 +289,7 @@ impl Foundation {
         {
             return;
         }
-        let project = self.pending_project.take().unwrap();
+        let target = self.pending_project.take().unwrap();
         if !self.documents.tabs.is_empty() {
             return;
         }
@@ -244,20 +297,45 @@ impl Foundation {
             let shutdown = track_shutdown(session, cx);
             cx.background_spawn(shutdown).detach();
         }
-        let dock_layout = self.dock.layout();
+        let outgoing = cx.weak_entity();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
+            let Ok(dock_layout) = outgoing.update(cx, |view, _| {
+                view.flush_dock_layout();
+                (!view.is_projectless_workbench()).then(|| view.dock_layout())
+            }) else {
+                return;
+            };
             let state = cx.global_mut::<ProjectSwitch>();
-            if let Err(error) = state.recent.record(&project) {
+            if let SwitchTarget::Folder(project) = &target
+                && let Err(error) = state.recent.record(project)
+            {
                 eprintln!("Could not record recent project: {error}");
             }
             let directory = state.recent.directory.clone();
             let refresh_menus = state.refresh_menus;
             let settings = read_settings(&directory);
-            let title = window_title(&project);
-            let view = build_root(window, cx, project, None, directory, settings);
-            view.update(cx, |view, _| {
-                view.dock.restore(dock_layout);
+            let (view, title) = match target {
+                SwitchTarget::Folder(project) => {
+                    let title = window_title(&project);
+                    (
+                        build_root(window, cx, project, None, directory, settings),
+                        title,
+                    )
+                }
+                SwitchTarget::Welcome => (
+                    build_welcome_root(window, cx, directory, settings),
+                    "Tempest".into(),
+                ),
+            };
+            view.update(cx, |view, cx| {
+                if let Some(dock_layout) = dock_layout
+                    && view.project_root.is_some()
+                    && !view.has_saved_dock_layout()
+                {
+                    view.restore_dock_layout(dock_layout);
+                    view.mark_dock_layout_dirty(cx);
+                }
                 view.terminal_environment = environment;
             });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));

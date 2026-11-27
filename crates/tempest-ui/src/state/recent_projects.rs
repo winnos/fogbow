@@ -4,7 +4,12 @@ use std::{
 };
 
 const FILE: &str = "recent-projects.json";
-const LIMIT: usize = 10;
+const LIMIT: usize = 50;
+pub const MENU_LIMIT: usize = 10;
+
+pub fn menu_paths(paths: &[PathBuf]) -> &[PathBuf] {
+    &paths[..paths.len().min(MENU_LIMIT)]
+}
 
 pub(crate) struct Store {
     pub directory: PathBuf,
@@ -126,18 +131,34 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_capped_at_ten_and_persists_most_recent_first() {
+    fn the_list_is_capped_at_fifty_and_persists_most_recent_first() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = Store::load(directory.path().into());
-        for i in 0..12 {
+        for i in 0..52 {
             store.record(Path::new(&format!("/folder-{i}"))).unwrap();
         }
-        let expected: Vec<_> = (2..12)
+        let expected: Vec<_> = (2..52)
             .rev()
             .map(|i| PathBuf::from(format!("/folder-{i}")))
             .collect();
         assert_eq!(store.paths(), expected);
         assert_eq!(Store::load(directory.path().into()).paths(), expected);
+    }
+
+    #[test]
+    fn the_menu_slice_is_the_ten_newest() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::load(directory.path().into());
+        assert!(menu_paths(store.paths()).is_empty());
+        for i in 0..15 {
+            store.record(Path::new(&format!("/folder-{i}"))).unwrap();
+        }
+        let expected: Vec<_> = (5..15)
+            .rev()
+            .map(|i| PathBuf::from(format!("/folder-{i}")))
+            .collect();
+        assert_eq!(menu_paths(store.paths()), expected);
+        assert_eq!(store.paths().len(), 15);
     }
 
     #[test]
@@ -152,13 +173,13 @@ mod tests {
     fn an_oversized_file_with_duplicates_loads_capped_and_unique() {
         let directory = tempfile::tempdir().unwrap();
         let mut entries = vec![PathBuf::from("/folder-0")];
-        entries.extend((0..12).map(|i| PathBuf::from(format!("/folder-{i}"))));
+        entries.extend((0..52).map(|i| PathBuf::from(format!("/folder-{i}"))));
         fs::write(
             directory.path().join(FILE),
             serde_json::to_vec(&entries).unwrap(),
         )
         .unwrap();
-        let expected: Vec<_> = (0..10)
+        let expected: Vec<_> = (0..50)
             .map(|i| PathBuf::from(format!("/folder-{i}")))
             .collect();
         assert_eq!(Store::load(directory.path().into()).paths(), expected);

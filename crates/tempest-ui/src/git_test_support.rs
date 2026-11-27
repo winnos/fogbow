@@ -134,3 +134,28 @@ impl HeldHook {
         socket
     }
 }
+
+pub(crate) fn wait_for_welcome(visual: &mut gpui::VisualTestContext) {
+    let started = std::time::Instant::now();
+    loop {
+        visual.run_until_parked();
+        if visual.debug_bounds("welcome-open-folder").is_some() {
+            return;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "Close Project did not reach welcome"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn assert_hook_stopped(mut socket: UnixStream, action: &str) {
+    use std::io::Read;
+
+    socket.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(socket.read(&mut [0]), Ok(0)),
+        "the Git hook survived {action}"
+    );
+}
