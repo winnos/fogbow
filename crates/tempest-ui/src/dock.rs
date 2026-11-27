@@ -5,7 +5,7 @@ use crate::{
         actions::ActionId,
         dock::{DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
         focus::FocusRegion,
-        stripe::{BUTTONS, Button, Group},
+        stripe::{self, BUTTONS, Entry},
         tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -38,7 +38,7 @@ impl Foundation {
     ) -> Pixels {
         length(
             self.dock
-                .drawn_extent(id, f32::from(viewport) - a.scales.metric.stripe_width),
+                .drawn_extent(id, f32::from(viewport) - 2. * a.scales.metric.stripe_width),
         )
     }
 
@@ -456,11 +456,15 @@ impl Foundation {
                     })
                     .children(self.problem_widget(a, cx)),
             );
+        let sides: Vec<_> = TOOL_WINDOWS
+            .iter()
+            .map(|spec| self.dock.side_of(spec.id))
+            .collect();
         div()
             .flex()
             .flex_1()
             .min_h(length(a.scales.space.step_0))
-            .child(self.stripe(a))
+            .child(self.stripe(Side::Left, &sides, a))
             .child(
                 div()
                     .flex()
@@ -473,18 +477,19 @@ impl Foundation {
                             .flex_1()
                             .min_h(length(a.scales.space.step_0))
                             .children(self.dock_view(Side::Left, a, window, cx))
-                            .child(editor),
+                            .child(editor)
+                            .children(self.dock_view(Side::Right, a, window, cx)),
                     )
                     .children(self.dock_view(Side::Bottom, a, window, cx)),
             )
+            .child(self.stripe(Side::Right, &sides, a))
     }
 
-    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
+    fn stripe_button(&mut self, entry: Entry<'_>, a: &ThemeAdapter) -> AnyElement {
+        let button = entry.button;
         let action = button.action;
-        let live = action.spec().is_built();
-        let open = TOOL_WINDOWS
-            .iter()
-            .any(|spec| spec.action == action && self.dock.showing(spec.id));
+        let live = entry.window.is_some();
+        let open = entry.window.is_some_and(|id| self.dock.showing(id));
         let mut element = div()
             .id(button.target)
             .debug_selector({
@@ -524,33 +529,52 @@ impl Foundation {
             .into_any_element()
     }
 
-    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
-        let group = |this: &mut Self, group| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(length(a.scales.space.step_1))
-                .children(
-                    BUTTONS
-                        .iter()
-                        .filter(|b| b.group == group)
-                        .map(|b| this.stripe_button(b, a))
-                        .collect::<Vec<_>>(),
-                )
+    fn stripe(&mut self, side: Side, sides: &[Side], a: &ThemeAdapter) -> Stateful<Div> {
+        let right = side == Side::Right;
+        let (id, groups) = if right {
+            ("stripe-right", &[Side::Right][..])
+        } else {
+            ("stripe", &[Side::Left, Side::Bottom][..])
         };
         div()
-            .id("stripe")
-            .debug_selector(|| "stripe".into())
+            .id(id)
+            .debug_selector(move || id.into())
             .flex_shrink_0()
             .w(length(a.scales.metric.stripe_width))
-            .border_r(length(a.scales.border.hairline))
+            .when(right, |el| el.border_l(length(a.scales.border.hairline)))
+            .when(!right, |el| el.border_r(length(a.scales.border.hairline)))
             .border_color(color(a.theme.color.border_subtle))
             .py(length(a.scales.space.step_1_5))
             .flex()
             .flex_col()
             .items_center()
             .justify_between()
-            .child(group(self, Group::Top))
-            .child(group(self, Group::Bottom))
+            .children(groups.iter().map(|&side| self.stripe_group(side, sides, a)))
+    }
+
+    fn stripe_group(&mut self, side: Side, sides: &[Side], a: &ThemeAdapter) -> Stateful<Div> {
+        let id = match side {
+            Side::Left => "stripe-left-group",
+            Side::Right => "stripe-right-group",
+            Side::Bottom => "stripe-bottom-group",
+        };
+        let entries = stripe::entries(
+            TOOL_WINDOWS,
+            BUTTONS,
+            sides,
+            side,
+            self.tool_window_available(),
+        );
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .flex_col()
+            .gap(length(a.scales.space.step_1))
+            .children(
+                entries
+                    .into_iter()
+                    .map(|entry| self.stripe_button(entry, a)),
+            )
     }
 }

@@ -49,6 +49,7 @@ fn open(f: &Fixture, cx: &mut TestAppContext) {
     redraw(f.window.into(), cx);
     cx.dispatch_action(f.window.into(), actions::NpmScripts);
     redraw(f.window.into(), cx);
+    assert!(visible(f, "dock-right", cx));
     f.view(cx).read_with(cx, |view, _| {
         assert!(view.dock.showing(ToolWindowId::NpmScripts));
         assert!(view.dock_focused());
@@ -129,6 +130,9 @@ fn double_click_runs_a_script_into_the_run_tab(cx: &mut TestAppContext) {
     click(&f, "npm-row-1", 2, cx);
     wait_for_exit(&f, "build", cx);
     assert_eq!(f.leaders("build").len(), 1);
+    assert!(visible(&f, "dock", cx));
+    assert!(visible(&f, "dock-right", cx));
+    assert!(visible(&f, "npm-scripts-list", cx));
 }
 
 #[gpui::test]

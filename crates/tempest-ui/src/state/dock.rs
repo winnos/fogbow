@@ -177,7 +177,10 @@ impl Side {
     }
 }
 
-const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[(ToolWindowId::Project, Side::Left)];
+const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
+    (ToolWindowId::Project, Side::Left),
+    (ToolWindowId::NpmScripts, Side::Right),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocksLayout {

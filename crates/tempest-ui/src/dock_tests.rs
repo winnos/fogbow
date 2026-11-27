@@ -56,7 +56,7 @@ fn option_f12_opens_the_dock_on_terminal_and_focuses_it(cx: &mut TestAppContext)
     assert_eq!(editor.bottom(), dock.top());
     assert_eq!(dock.bottom(), status.top());
     assert_eq!(dock.left(), v.debug_bounds("stripe").unwrap().right());
-    assert_eq!(dock.right(), status.right());
+    assert_eq!(dock.right(), v.debug_bounds("stripe-right").unwrap().left());
 }
 
 #[gpui::test]
@@ -368,4 +368,50 @@ fn the_stripe_spans_the_full_height_beside_the_bottom_dock(cx: &mut TestAppConte
     assert_eq!(left.bottom(), bottom.top());
     assert_eq!(stripe.bottom(), status.top());
     assert_eq!(bottom.bottom(), status.top());
+}
+
+#[gpui::test]
+fn npm_scripts_opens_on_the_right_and_run_on_the_bottom(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-npm-scripts", &mut v);
+    assert!(v.debug_bounds("dock-right").is_some());
+    assert!(v.debug_bounds("dock").is_none());
+    v.simulate_keystrokes("cmd-4");
+    assert!(v.debug_bounds("dock-right").is_some());
+    assert!(v.debug_bounds("dock").is_some());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::NpmScripts), Side::Right);
+        assert_eq!(view.dock.side_of(ToolWindowId::Run), Side::Bottom);
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
+        assert!(view.tool_window_focused(ToolWindowId::Run));
+    });
+}
+
+#[gpui::test]
+fn the_right_stripe_is_shown_when_its_dock_is_empty(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    let right = v.debug_bounds("stripe-right").unwrap();
+    let left = v.debug_bounds("stripe").unwrap();
+    assert!(v.debug_bounds("dock-right").is_none());
+    assert_eq!(right.top(), left.top());
+    assert_eq!(right.bottom(), left.bottom());
+    click("stripe-npm-scripts", &mut v);
+    assert_eq!(v.debug_bounds("stripe-right").unwrap(), right);
+}
+
+#[gpui::test]
+fn a_side_tab_strip_lists_only_its_own_windows(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    for button in ["stripe-find", "stripe-commit", "stripe-tests"] {
+        assert!(v.debug_bounds(button).is_some(), "{button}");
+    }
+    v.simulate_keystrokes("cmd-4");
+    assert!(v.debug_bounds("dock-tab-npm-scripts").is_none());
+    let run = v.debug_bounds("dock-tab-run").unwrap();
+    click("stripe-npm-scripts", &mut v);
+    let right = v.debug_bounds("dock-right").unwrap();
+    let scripts = v.debug_bounds("dock-tab-npm-scripts").unwrap();
+    assert!(right.contains(&scripts.center()));
+    assert_eq!(v.debug_bounds("dock-tab-run").unwrap(), run);
+    assert!(!right.contains(&run.center()));
 }
