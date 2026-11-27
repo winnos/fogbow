@@ -412,7 +412,7 @@ impl Foundation {
         for row in &mut rows {
             match row.action {
                 Some(ActionId::OpenRecent) => {
-                    row.children = crate::project_switch::recent_projects(cx)
+                    row.children = crate::project_switch::recent_menu_projects(cx)
                         .iter()
                         .map(|path| Row::recent_project(path))
                         .collect();

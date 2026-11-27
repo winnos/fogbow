@@ -66,6 +66,10 @@ pub fn recent_projects(cx: &App) -> &[PathBuf] {
         .map_or(&[], |state| state.recent.paths())
 }
 
+pub fn recent_menu_projects(cx: &App) -> &[PathBuf] {
+    crate::state::recent_projects::menu_paths(recent_projects(cx))
+}
+
 pub fn window_title(project: &Path) -> String {
     let name = project.file_name().unwrap_or(project.as_os_str());
     format!("Tempest — {}", name.to_string_lossy())
