@@ -10,7 +10,7 @@ use tempest_dap::{
 };
 
 use super::{
-    breakpoints::{BreakpointRequests, BreakpointRows},
+    breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -286,9 +286,14 @@ pub struct DebugController {
     pub variables: VirtualTree<VariableRow>,
     watches: Vec<Watch>,
     next_watch: u64,
+    verification_revision: u64,
 }
 
 impl DebugController {
+    pub fn verification_revision(&self) -> u64 {
+        self.verification_revision
+    }
+
     pub fn launch_id(&self) -> u64 {
         self.launch_id
     }
@@ -311,6 +316,7 @@ impl DebugController {
         self.source_revisions.clear();
         self.source_rows.clear();
         self.confirmed_lines.clear();
+        self.verification_revision = next_revision();
         self.sources = request.breakpoints.iter().cloned().collect();
         self.launch = Some(request.clone());
         vec![DebugCommand::Launch(request)]
@@ -351,6 +357,16 @@ impl DebugController {
         }
         let previous_thread = self.active_thread();
         self.state.apply(event);
+        if reply.is_some()
+            || matches!(
+                event,
+                SessionEvent::BreakpointChanged { .. }
+                    | SessionEvent::ChildEnded { .. }
+                    | SessionEvent::Ended { .. }
+            )
+        {
+            self.verification_revision = next_revision();
+        }
         if let SessionEvent::Ended { reason } = event {
             self.phase = Phase::Idle;
             self.selected = None;

@@ -11,6 +11,13 @@ use tempest_text::AppliedTransaction;
 pub(crate) struct BreakpointId(u64);
 
 static NEXT_BREAKPOINT_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_BREAKPOINT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+// Open rows, parked rows, and adapter replies share an ordering. Consumers can
+// combine the revisions by taking the newest one.
+pub(super) fn next_revision() -> u64 {
+    NEXT_BREAKPOINT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 pub(crate) type BreakpointRows = Vec<(u32, BreakpointId)>;
 pub(crate) type BreakpointRequests = Vec<(SourceBreakpoint, BreakpointId)>;
@@ -56,11 +63,16 @@ pub struct LineBreakpoint {
 #[derive(Clone, Default)]
 pub struct Lines {
     rows: Vec<LineBreakpoint>,
+    revision: u64,
 }
 
 impl Lines {
     fn index(&self, row: usize) -> Result<usize, usize> {
         self.rows.binary_search_by_key(&row, |line| line.row)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn toggle(&mut self, row: usize) {
@@ -78,17 +90,22 @@ impl Lines {
                 },
             ),
         }
+        self.revision = next_revision();
     }
 
     pub fn toggle_enabled(&mut self, row: usize) {
         if let Ok(index) = self.index(row) {
             self.rows[index].enabled = !self.rows[index].enabled;
+            self.revision = next_revision();
         }
     }
 
     pub fn set_options(&mut self, row: usize, options: Options) {
-        if let Ok(index) = self.index(row) {
+        if let Ok(index) = self.index(row)
+            && self.rows[index].options != options
+        {
             self.rows[index].options = options;
+            self.revision = next_revision();
         }
     }
 
@@ -122,8 +139,11 @@ impl Lines {
     }
 
     pub fn clamp(&mut self, line_count: usize) {
-        self.rows
-            .truncate(self.rows.partition_point(|line| line.row < line_count));
+        let retained = self.rows.partition_point(|line| line.row < line_count);
+        if retained != self.rows.len() {
+            self.rows.truncate(retained);
+            self.revision = next_revision();
+        }
     }
 
     pub fn enabled_lines(&self) -> Vec<u32> {
@@ -146,6 +166,7 @@ impl Lines {
         if self.rows.is_empty() {
             return;
         }
+        let mut changed = false;
         for edit in records.iter().flat_map(|record| &record.edits) {
             let start = edit.start_position;
             let old_end = edit.old_end_position.row;
@@ -158,15 +179,21 @@ impl Lines {
                 let whole_start = start.row + usize::from(start.column != 0);
                 let first_removed = self.rows.partition_point(|line| line.row < whole_start);
                 let past_removed = self.rows.partition_point(|line| line.row < old_end);
+                changed |= first_removed != past_removed;
                 self.rows.drain(first_removed..past_removed);
             }
             for line in &mut self.rows[first..] {
                 if line.row >= old_end && (line.row > start.row || start.column == 0) {
-                    line.row = new_end + (line.row - old_end);
+                    let row = new_end + (line.row - old_end);
+                    changed |= row != line.row;
+                    line.row = row;
                 }
             }
             // Joining lines can bring two breakpoints onto the same row.
             self.rows.dedup_by_key(|line| line.row);
+        }
+        if changed {
+            self.revision = next_revision();
         }
     }
 }
@@ -174,19 +201,29 @@ impl Lines {
 #[derive(Default)]
 pub struct Breakpoints {
     by_path: BTreeMap<PathBuf, Lines>,
+    revision: u64,
 }
 
 impl Breakpoints {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn park(&mut self, path: PathBuf, lines: Lines) {
         if !lines.rows().is_empty() {
             self.by_path.insert(path, lines);
-        } else {
-            self.by_path.remove(&path);
+            self.revision = next_revision();
+        } else if self.by_path.remove(&path).is_some() {
+            self.revision = next_revision();
         }
     }
 
     pub fn adopt(&mut self, path: &Path) -> Lines {
-        self.by_path.remove(path).unwrap_or_default()
+        let lines = self.by_path.remove(path);
+        if lines.is_some() {
+            self.revision = next_revision();
+        }
+        lines.unwrap_or_default()
     }
 
     pub fn parked(&self) -> impl Iterator<Item = (&Path, &Lines)> {
@@ -197,6 +234,8 @@ impl Breakpoints {
 
     pub(crate) fn forget(&mut self, removed: &Path) {
         self.by_path.retain(|path, _| !path.starts_with(removed));
+        // The file operation can also discard rows owned by open documents.
+        self.revision = next_revision();
     }
 
     pub(crate) fn rekey(&mut self, old: &Path, new: &Path) {
@@ -212,6 +251,8 @@ impl Breakpoints {
             let lines = self.adopt(&path);
             self.park(target, lines);
         }
+        // Open documents change their source path in the same operation.
+        self.revision = next_revision();
     }
 }
 

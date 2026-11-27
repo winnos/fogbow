@@ -1653,6 +1653,22 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
         )
 }
 
+impl Foundation {
+    /// Changes when editor rows, parked rows, or adapter verification change.
+    pub fn breakpoint_revision(&self) -> u64 {
+        self.documents
+            .tabs
+            .iter()
+            .map(|doc| doc.breakpoints.revision())
+            .chain([
+                self.documents.breakpoints.revision(),
+                self.debug.controller.verification_revision(),
+            ])
+            .max()
+            .unwrap_or_default()
+    }
+}
+
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_pending_git_trust(cx);

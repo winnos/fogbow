@@ -1002,3 +1002,45 @@ fn a_line_breakpoint_paints_as_it_did_before(cx: &mut TestAppContext) {
         assert_eq!(circle.border_color, crate::theme_adapter::no_fill());
     });
 }
+
+#[gpui::test]
+fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    let root = temp.path().canonicalize().unwrap();
+    let old = root.join("a.ts");
+    let new = root.join("renamed.ts");
+    let before_typing = owner.update(&mut visual, |view, cx| {
+        view.open_project(root, cx);
+        view.toggle_breakpoint_at(1, cx);
+        assert_eq!(view.breakpoint_sources(), [(old.clone(), vec![2])]);
+        view.breakpoint_revision()
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let before_rename = owner.read_with(&visual, |view, _| {
+        assert_eq!(view.breakpoint_sources(), [(old.clone(), vec![3])]);
+        view.breakpoint_revision()
+    });
+    assert_ne!(before_typing, before_rename);
+    owner.update(&mut visual, |view, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            assert!(tree.request_context_path(&old, cx));
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        window.dispatch_action(Box::new(crate::actions::Rename), app);
+    });
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        let input = view.line_input.as_mut().expect("rename input");
+        input.buffer = tempest_text::Buffer::new("renamed.ts");
+        input.selections = tempest_text::SelectionSet::caret(0);
+        view.submit_tree_edit(false, cx);
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.breakpoint_sources(), [(new, vec![3])]);
+        assert_ne!(view.breakpoint_revision(), before_rename);
+    });
+}
