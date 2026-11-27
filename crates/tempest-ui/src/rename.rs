@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, App, Context, Div, ElementInputHandler, EntityInputHandler, KeyDownEvent,
     MouseButton, MouseDownEvent, Stateful, Task, Window, canvas, div, prelude::*, relative,
 };
-use std::{cell::Cell, ops::Range, rc::Rc, sync::LazyLock};
+use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::LazyLock};
 use tempest_lsp::{
     lifecycle::{Encoding, ServerId},
     rename::Prepared,
@@ -65,12 +65,13 @@ struct Linked {
 #[derive(Clone, Copy)]
 enum NameKind {
     Identifier,
+    Member,
     Private,
     Quoted,
 }
 
 impl NameKind {
-    fn prepared(buffer: &Buffer, range: &Range<usize>) -> Self {
+    fn prepared(buffer: &Buffer, range: &Range<usize>, path: &Path) -> Self {
         if quoted_range(buffer, range) {
             Self::Quoted
         } else if buffer.slice(range.clone()).is_ok_and(|name| {
@@ -79,6 +80,8 @@ impl NameKind {
                 .is_some_and(|part| part.starts_with('#'))
         }) {
             Self::Private
+        } else if member_name(buffer, range, path) {
+            Self::Member
         } else {
             Self::Identifier
         }
@@ -87,13 +90,46 @@ impl NameKind {
     fn accepts(self, name: &str) -> bool {
         match self {
             Self::Identifier => identifier(name) && !reserved(name),
-            Self::Private => name.strip_prefix('#').is_some_and(identifier),
+            Self::Member => identifier(name),
+            Self::Private => {
+                name != "#constructor" && name.strip_prefix('#').is_some_and(identifier)
+            }
             Self::Quoted => {
                 !name.trim().is_empty()
                     && !name.contains(['\r', '\n', '\u{2028}', '\u{2029}', '\\', '\'', '"'])
             }
         }
     }
+}
+
+fn member_name(buffer: &Buffer, range: &Range<usize>, path: &Path) -> bool {
+    let Some(syntax) = tempest_syntax::language_for_path(path)
+        .and_then(|language| tempest_syntax::SyntaxState::new(language, buffer).ok())
+    else {
+        return false;
+    };
+    syntax
+        .tree()
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+        .is_some_and(|node| {
+            node.byte_range() == *range
+                && node.kind() == "property_identifier"
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "member_expression"
+                            | "method_definition"
+                            | "field_definition"
+                            | "public_field_definition"
+                            | "pair"
+                            | "pair_pattern"
+                            | "property_signature"
+                            | "method_signature"
+                            | "abstract_method_signature"
+                    )
+                })
+        })
 }
 
 fn identifier(name: &str) -> bool {
@@ -418,6 +454,15 @@ impl Foundation {
             .then(|| self.intentions_request(&target, Query::PrepareRename { byte }))
             .flatten();
         let highlights = self.intentions_request(&target, Query::Highlights { byte });
+        let buffer = self
+            .documents
+            .get(target.document)
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        let path = target.key.path().to_owned();
         self.rename.pending.as_mut().unwrap().task = Some(cx.spawn(async move |this, cx| {
             let prepared = if let Some(reply) = prepare {
                 match reply.await {
@@ -443,6 +488,18 @@ impl Foundation {
             } else {
                 Vec::new()
             };
+            let (primary, ranges) = cx
+                .background_executor()
+                .spawn(async move {
+                    let primary = prepared.and_then(|prepared| {
+                        let primary = prepared_range(&buffer, encoding, prepared, byte, &ranges)
+                            .ok_or_else(|| UNAVAILABLE.to_owned())?;
+                        let name_kind = NameKind::prepared(&buffer, &primary, &path);
+                        Ok((primary, name_kind))
+                    });
+                    (primary, ranges)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.rename.pending = None;
                 if !this.editor_focused()
@@ -452,19 +509,8 @@ impl Foundation {
                     return;
                 }
                 let doc = this.documents.get_mut(target.document).unwrap();
-                let primary = prepared.and_then(|prepared| {
-                    prepared_range(
-                        doc.buffer.as_ref().unwrap(),
-                        encoding,
-                        prepared,
-                        byte,
-                        &ranges,
-                    )
-                    .ok_or_else(|| UNAVAILABLE.into())
-                });
                 match primary {
-                    Ok(primary) => {
-                        let name_kind = NameKind::prepared(doc.buffer.as_ref().unwrap(), &primary);
+                    Ok((primary, name_kind)) => {
                         if let Some(session) = RenameSession::start(doc, primary, ranges) {
                             let dialog_name = session.dialog_only.then(|| session.original.clone());
                             this.rename.linked = Some(Linked {
@@ -569,8 +615,10 @@ impl Foundation {
         }
         if !linked.name_kind.accepts(&new_name) {
             self.rename.linked.as_mut().unwrap().validation = Some(match linked.name_kind {
-                NameKind::Identifier => "Enter a valid JavaScript or TypeScript identifier.",
-                NameKind::Private => "Enter a private name starting with #.",
+                NameKind::Identifier | NameKind::Member => {
+                    "Enter a valid JavaScript or TypeScript identifier."
+                }
+                NameKind::Private => "Enter a valid private identifier other than #constructor.",
                 NameKind::Quoted => "Enter a property name without quotes or escapes.",
             });
             cx.notify();

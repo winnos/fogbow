@@ -150,7 +150,7 @@ fn released(work: &mut Workbench, id: DocumentId) {
 
 #[test]
 fn prepared_name_context_accepts_unicode_private_and_quoted_names() {
-    let binding = NameKind::prepared(&Buffer::new("old"), &(0..3));
+    let binding = NameKind::prepared(&Buffer::new("old"), &(0..3), Path::new("editor.ts"));
     for name in ["tiếng", "$value", "_new2", "a\u{200c}b"] {
         assert!(binding.accepts(name), "{name}");
     }
@@ -158,12 +158,12 @@ fn prepared_name_context_accepts_unicode_private_and_quoted_names() {
         assert!(!binding.accepts(name), "{name}");
     }
 
-    let private = NameKind::prepared(&Buffer::new("#old"), &(0..4));
+    let private = NameKind::prepared(&Buffer::new("#old"), &(0..4), Path::new("editor.ts"));
     assert!(private.accepts("#tiếng"));
     assert!(!private.accepts("tiếng"));
 
     let source = Buffer::new("\"old\"; obj.old;");
-    let property = NameKind::prepared(&source, &(1..4));
+    let property = NameKind::prepared(&source, &(1..4), Path::new("editor.ts"));
     assert!(property.accepts("two words"));
     assert!(!property.accepts("two \"words\""));
     assert!(!quoted_range(&source, &(11..14)));
@@ -720,4 +720,48 @@ fn more_occurrences_than_editor_carets_opens_the_dialog(cx: &mut TestAppContext)
             "old"
         );
     });
+}
+
+#[test]
+fn prepared_private_name_rejects_constructor() {
+    let private = NameKind::prepared(
+        &Buffer::new("class C { #old; }"),
+        &(10..14),
+        Path::new("editor.ts"),
+    );
+    assert!(!private.accepts("#constructor"));
+}
+
+#[test]
+fn prepared_member_names_accept_reserved_words() {
+    for text in [
+        "obj.old",
+        "obj?.old",
+        "class C { old() {} }",
+        "class C { old = 1; }",
+        "const value = { old: 1 };",
+        "const value = { old() {} };",
+    ] {
+        let start = text.find("old").unwrap();
+        let member = NameKind::prepared(
+            &Buffer::new(text),
+            &(start..start + 3),
+            Path::new("editor.ts"),
+        );
+        assert!(member.accepts("class"), "{text}");
+        assert!(!member.accepts("two words"), "{text}");
+    }
+    for text in [
+        "const old = 1;",
+        "const value = { old };",
+        "class C { method(old) {} }",
+    ] {
+        let start = text.find("old").unwrap();
+        let binding = NameKind::prepared(
+            &Buffer::new(text),
+            &(start..start + 3),
+            Path::new("editor.ts"),
+        );
+        assert!(!binding.accepts("class"), "{text}");
+    }
 }
