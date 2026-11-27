@@ -71,3 +71,20 @@ crash or SIGKILL until they exit.
 The next request reloads the cached instance after a config or package manifest
 changes on disk. The editor can also invalidate it after a config save.
 Prepare the opt-in real worker tests with [prepare.sh](../fixtures/ts-sample/prepare.sh).
+
+## ESLint in the editor
+
+Tempest lints open JavaScript and TypeScript files when the trusted project
+declares and has installed ESLint and supplies a flat or legacy config. ESLint
+checks the open file on load, 400 ms after typing stops, and after a save.
+Hover a diagnostic or open **Problems** to see the rule beside the message.
+Invalid config appears as an error at line 1, column 1.
+
+Choose **Edit → Fix All ESLint Problems** to apply the project's automatic fixes
+as one undo step. If you edit the file or start composing text before the
+request returns, Tempest keeps your input. Set `eslint.enabled` to `false`
+to clear ESLint diagnostics and stop the worker.
+
+If the folder is untrusted, reopen it and choose **Trust** to enable ESLint.
+After ESLint stops following a second crash, the status bar shows the reason.
+**Restart Language Server** replaces the worker and lints the open files again.

@@ -1,0 +1,52 @@
+use gpui::Context;
+use tempest_text::EditKind;
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        documents::DocumentId,
+        input::InputIdentity,
+        quality_edit::{ComputedEdit, EditVersion, StepFailure},
+    },
+};
+
+impl Foundation {
+    pub(crate) fn quality_edit_version(&self, id: DocumentId) -> Option<EditVersion> {
+        Some(EditVersion {
+            document: self.documents.get(id)?.version,
+            composition: self.input.composition_generation,
+        })
+    }
+
+    pub(crate) fn apply_quality_edit(
+        &mut self,
+        id: DocumentId,
+        edit: ComputedEdit,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, StepFailure> {
+        let now = self.input_now();
+        if self.quality_edit_version(id) != Some(edit.version)
+            || self
+                .input
+                .composition
+                .as_ref()
+                .is_some_and(|composition| composition.identity == InputIdentity::Document(id))
+        {
+            return Err(StepFailure::Stale);
+        }
+        if edit.changes.is_empty() {
+            return Ok(false);
+        }
+        let doc = self.documents.get_mut(id).ok_or(StepFailure::Stale)?;
+        let transaction = edit.transaction(doc.selections.clone());
+        doc.apply(&transaction, EditKind::Isolated, now)
+            .map_err(StepFailure::Failed)?;
+        self.request_syntax(id, Vec::new(), cx);
+        self.sync_language_server(cx);
+        if self.documents.active == Some(id) {
+            self.reset_caret(cx);
+        }
+        cx.notify();
+        Ok(true)
+    }
+}

@@ -1144,3 +1144,15 @@ Approve, Fix or pending-user.
 |---|---|---|---|
 | `problems-window-project-errors` | pending-manager | pending-manager | Check the Project group, unopened-file paths and live diagnostics from the open file. |
 | `problems-window-untrusted` | pending-manager | pending-manager | The Project Errors tab explains how to trust the folder. |
+
+### ESLint scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `eslint-diagnostic-hover` | pending-manager | pending-manager | The diagnostic card shows `eslint · no-unused-vars`. |
+| `problems-window-eslint` | pending-manager | pending-manager | `src/cart.ts` groups TypeScript and ESLint messages with source and code. |
+| `quality-notice` | pending-manager | pending-manager | The status bar explains why a fix was discarded. |
+
+| Input | Action | State |
+|---|---|---|
+| Fix All ESLint Problems | Invoke Fix All with a Gõ Nhanh mark active and confirm the mark commits before the fix. Start a new mark while ESLint is running and confirm the fix leaves the mark and the file intact. | pending-user |

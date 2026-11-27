@@ -145,7 +145,15 @@ pub fn start(
             Step::Quality(kind) => Some(*kind),
             _ => None,
         });
-        let quality_fixture = if quality_scene.is_some() {
+        let live_worker_root = (quality_scene == Some(tempest_ui::state::quality_scenes::QualityScene::WorkerLive)).then(|| {
+            let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("ESLint scene fixture root"));
+            if !root.join("node_modules/.bin/eslint").is_file() || !root.join("eslint.config.mjs").is_file() || !root.join("flat.js").is_file() {
+                eprintln!("tempest-scene-failed: run fixtures/ts-sample/prepare.sh and pass fixtures/eslint-flat as the project root");
+                std::process::exit(1);
+            }
+            root
+        });
+        let quality_fixture = if quality_scene.is_some() && live_worker_root.is_none() {
             Some(executor.spawn(async { quality_fixture() }).await.unwrap_or_else(|error| {
                 eprintln!("tempest-scene-failed: Problems fixture: {error}");
                 std::process::exit(1);
@@ -208,7 +216,7 @@ pub fn start(
                         view.answer_folder_trust(true, cx);
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(features_main(scene), cx);
+                        view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
@@ -429,7 +437,8 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && test_ready;
-            let quality_ready = quality_scene.zip(quality_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+            let quality_root = live_worker_root.as_ref().or_else(|| quality_fixture.as_ref().map(|(_, root)| root));
+            let quality_ready = quality_scene.zip(quality_root).is_none_or(|(kind, root)| {
                 if !foreground || !steps_arranged {
                     return false;
                 }
@@ -476,6 +485,11 @@ pub fn start(
                         }).detach();
                     }).is_err() {
                     break;
+                }
+                if live_worker_root.is_some() {
+                    let pid = cx.update(|_, cx| view.read(cx).eslint_worker_pid()).ok().flatten()
+                        .expect("ESLint worker exited before the ready frame");
+                    eprintln!("tempest-scene-eslint-worker pid={pid}");
                 }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;

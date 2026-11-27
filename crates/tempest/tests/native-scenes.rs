@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io,
+    os::unix::fs::MetadataExt,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
@@ -35,12 +36,16 @@ impl Scene {
             eprintln!("skipped: the prepared TypeScript fixture is missing");
             return None;
         }
+        Some(Self::start_fixture(name, &sample))
+    }
+
+    fn start_fixture(name: &str, sample: &Path) -> Self {
         // The scene driver waits for the native window to be active.
         let window = SCENE_WINDOW
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let temp = tempfile::tempdir().unwrap();
-        let fixture = temp.path().join("ts-sample");
+        let fixture = temp.path().join(sample.file_name().unwrap());
         assert!(
             Command::new("/bin/cp")
                 .arg("-R")
@@ -55,8 +60,12 @@ impl Scene {
         let log = temp.path().join("scene.log");
         let output = File::create(&log).unwrap();
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let path =
-            std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap();
+        let path = std::env::join_paths(
+            [sample.join("node_modules/.bin")]
+                .into_iter()
+                .chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_tempest"))
             .arg(fixture)
             .env("TEMPEST_SCENE", name)
@@ -69,14 +78,14 @@ impl Scene {
             .stderr(output)
             .spawn()
             .unwrap();
-        Some(Self {
+        Self {
             child,
             groups: BTreeSet::new(),
             log,
             runtime,
             _temp: temp,
             _window: window,
-        })
+        }
     }
 
     fn log(&self) -> String {
@@ -291,5 +300,54 @@ fn signal_quit_reaps_native_scene_process_groups() {
             "runtime files changed after quit"
         );
         fs::remove_dir_all(&scene.runtime).unwrap();
+    }
+}
+
+#[test]
+fn signal_quit_reaps_the_eslint_worker_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/eslint-flat");
+    assert!(
+        fixture.join("node_modules/.bin/eslint").is_file()
+            && fixture.join("eslint.config.mjs").is_file()
+            && fixture.join("flat.js").is_file(),
+        "ESLint fixture is missing: run fixtures/ts-sample/prepare.sh"
+    );
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let mut scene = Scene::start_fixture("quality-worker-live", &fixture);
+        scene.wait_ready();
+        let pid = scene
+            .log()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("tempest-scene-eslint-worker pid=")?
+                    .parse::<i32>()
+                    .ok()
+            })
+            .expect("live scene must report the ESLint worker PID");
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "ESLint must lead its own process group");
+        scene.record_groups();
+        assert!(
+            scene.groups.contains(&group),
+            "ESLint must belong to this app instance"
+        );
+        // A stopped worker cannot exit on app EOF alone.
+        assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+        assert_eq!(unsafe { libc::kill(scene.child.id() as i32, signal) }, 0);
+        let status = scene.wait_for_exit();
+        assert!(
+            status.success(),
+            "signal {signal}: {status}\n{}",
+            scene.log()
+        );
+        assert!(
+            !group_exists(group),
+            "signal {signal}: ESLint process group {group} survived"
+        );
     }
 }

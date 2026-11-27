@@ -55,6 +55,7 @@ use their defaults. For example:
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
 | `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
 | `problems.projectErrors` | `true` | Run the TypeScript project check in trusted folders. |
+| `eslint.enabled` | `true` | Run the project's ESLint in trusted JavaScript and TypeScript workspaces. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -393,6 +394,7 @@ expanded when recent projects are available.
 | `RerunTests` | Rerun Tests | Unbound | Built |
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
+| `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
 
 <!-- /actions -->
 
@@ -485,3 +487,9 @@ editor diagnostics. If a check exceeds two minutes, reopening the project or
 toggling the setting re-enables automatic checks.
 
 [Compiler selection and project limits](format-and-lint.md#project-check)
+
+## Code quality bindings
+
+Choose **Edit → Fix All ESLint Problems** or search for the action in the command
+palette while editing a file covered by the project's ESLint configuration.
+You can give it a shortcut in `keymap.json` under `FixAllEslintProblems`.

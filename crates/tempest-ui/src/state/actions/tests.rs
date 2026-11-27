@@ -943,6 +943,13 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([GoToTestOrSubject]).collect(),
         ),
+        (
+            ActionContext {
+                eslint_active: true,
+                ..ready()
+            },
+            live.iter().copied().chain([FixAllEslintProblems]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1018,6 +1025,7 @@ fn enabled_rule_table() {
             RerunTests,
             RerunFailedTests,
             GoToTestOrSubject,
+            FixAllEslintProblems,
         ]))
         .copied()
         .collect()
@@ -1302,6 +1310,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RerunTests,
         RerunFailedTests,
         GoToTestOrSubject,
+        FixAllEslintProblems,
     ]
     .into_iter()
     .collect();

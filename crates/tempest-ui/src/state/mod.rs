@@ -114,3 +114,6 @@ pub mod problems_window;
 pub mod quality_scenes;
 
 pub mod project_problems;
+
+pub(crate) mod eslint;
+pub(crate) mod quality_edit;

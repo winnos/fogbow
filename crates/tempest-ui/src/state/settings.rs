@@ -76,6 +76,7 @@ settings_schema! {
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
     typescript_tsdk: String, "typescript.tsdk", String, String::new(), None, "Directory containing tsserver.js; leave empty to select TypeScript automatically.";
     project_errors: bool, "problems.projectErrors", Boolean, true, None, "Check the whole project with the TypeScript compiler for the Project Errors tab.";
+    eslint_enabled: bool, "eslint.enabled", Boolean, true, None, "Run the project's ESLint automatically when it is detected.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -296,6 +297,7 @@ mod tests {
             "editor.autoClosingQuotes",
             "typescript.tsdk",
             "problems.projectErrors",
+            "eslint.enabled",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

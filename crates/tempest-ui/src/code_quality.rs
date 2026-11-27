@@ -3,15 +3,23 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use futures::{channel::oneshot, future::BoxFuture};
+use futures::{FutureExt, channel::oneshot, future::BoxFuture};
+use gpui::{Context, Div, Task, div, prelude::*};
 
-use crate::project_errors::ProjectCheck;
+use crate::{
+    eslint::Eslint,
+    foundation::Foundation,
+    project_errors::ProjectCheck,
+    theme_adapter::{ThemeAdapter, color, length},
+};
 
 #[derive(Default)]
 pub(crate) struct CodeQuality {
     pub(crate) project: ProjectCheck,
     processes: Vec<Process>,
     shutting_down: bool,
+    pub(crate) eslint: Eslint,
+    pub(crate) notice: Option<(String, Option<Task<()>>)>,
 }
 
 struct Process {
@@ -40,7 +48,8 @@ impl CodeQuality {
     pub(crate) fn shutdown(&mut self) -> Vec<BoxFuture<'static, ()>> {
         self.shutting_down = true;
         self.project.stop();
-        self.processes
+        let mut exits: Vec<_> = self
+            .processes
             .drain(..)
             .filter_map(|mut process| {
                 if !matches!(process.exited.try_recv(), Ok(None)) {
@@ -52,6 +61,48 @@ impl CodeQuality {
                 });
                 Some(exit)
             })
-            .collect()
+            .collect();
+        exits.extend(self.eslint.stop().map(FutureExt::boxed));
+        exits
+    }
+}
+
+impl Foundation {
+    pub(crate) fn quality_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(4));
+        let dismiss = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_quality.notice = None;
+                cx.notify();
+            });
+        });
+        self.code_quality.notice = Some((message, Some(dismiss)));
+        cx.notify();
+    }
+
+    pub(crate) fn quality_status(&self, a: &ThemeAdapter) -> Option<Div> {
+        let text = self
+            .code_quality
+            .notice
+            .as_ref()
+            .map(|(text, _)| text.clone())
+            .or_else(|| {
+                self.code_quality
+                    .eslint
+                    .stopped
+                    .as_ref()
+                    .map(|reason| format!("ESLint stopped: {reason}"))
+            })?;
+        Some(
+            div()
+                .debug_selector(|| "quality-status".into())
+                .min_w(length(a.scales.space.step_0))
+                .text_ellipsis()
+                .text_color(color(a.theme.color.text_secondary))
+                .child(text),
+        )
     }
 }

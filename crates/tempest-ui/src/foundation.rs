@@ -1692,6 +1692,7 @@ impl Foundation {
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         self.problems_window_action_context(&mut context);
+        self.eslint_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1795,6 +1796,7 @@ impl Render for Foundation {
         self.sync_find_window(cx);
         self.sync_find_preview(window.viewport_size().width, cx);
         self.sync_project_errors(cx);
+        self.sync_eslint(cx);
         self.sync_problems_window();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection
@@ -1893,6 +1895,7 @@ impl Render for Foundation {
             .map(|el| crate::clone_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| crate::problems_window::register(el, &context, cx))
+            .map(|el| crate::eslint::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -2744,6 +2747,7 @@ impl Render for Foundation {
                                     .child("Stopped at 1000 selections")
                             }))
                             .children(self.configuration_error(a))
+                            .children(self.quality_status(a))
                             .children(self.test_subject_status().map(|text| {
                                 div()
                                     .debug_selector(|| "test-subject-status".into())

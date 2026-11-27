@@ -399,6 +399,7 @@ impl Foundation {
                     Ok(clean) => {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
+                        this.eslint_document_saved(id, cx);
                         this.request_git_status();
                         if close && clean {
                             this.documents.close(id);

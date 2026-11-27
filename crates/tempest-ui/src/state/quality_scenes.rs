@@ -6,4 +6,8 @@ pub enum QualityScene {
     Empty,
     ProjectErrors,
     Untrusted,
+    EslintHover,
+    EslintProblems,
+    Notice,
+    WorkerLive,
 }

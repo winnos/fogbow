@@ -39,14 +39,32 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == QualityScene::Notice {
+            self.code_quality.notice = Some((
+                "ESLint fixes were not applied: the file changed".into(),
+                None,
+            ));
+            cx.notify();
+            return;
+        }
+        if kind == QualityScene::WorkerLive {
+            if self.documents.tabs.is_empty() {
+                self.open_document(root.join("flat.js"), cx);
+            }
+            return;
+        }
         if self.project_root.as_deref() != Some(root) {
             // Inject a snapshot without discovering a TypeScript server.
             self.folder_trust = None;
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
             for (path, _) in FILES.into_iter().rev() {
-                if !matches!(kind, QualityScene::ProjectErrors | QualityScene::Untrusted)
-                    || path == FILES[0].0
+                if !matches!(
+                    kind,
+                    QualityScene::ProjectErrors
+                        | QualityScene::Untrusted
+                        | QualityScene::EslintHover
+                ) || path == FILES[0].0
                 {
                     self.open_document(root.join(path), cx);
                 }
@@ -55,6 +73,26 @@ impl Foundation {
         }
         if !self.documents_ready() || !self.active_syntax_ready() || self.problems_window_showing()
         {
+            return;
+        }
+        if kind == QualityScene::EslintHover {
+            if !self
+                .active_diagnostic_codes()
+                .iter()
+                .any(|code| code == "no-unused-vars")
+            {
+                self.inject_scene_eslint();
+                cx.notify();
+            } else if let Some(target) = self
+                .diagnostic_targets
+                .iter()
+                .find(|target| target.diagnostic.server == crate::eslint::ESLINT_SERVER)
+                .cloned()
+            {
+                self.diagnostic_hover.point(Some(target), false, 0);
+                self.diagnostic_hover.tick(0, 0, 0);
+                cx.notify();
+            }
             return;
         }
         if !matches!(kind, QualityScene::Empty | QualityScene::Untrusted) {
@@ -91,6 +129,9 @@ impl Foundation {
                 doc.diagnostics.entries = Arc::new(diagnostics);
                 doc.diagnostics.revision += 1;
             }
+        }
+        if kind == QualityScene::EslintProblems {
+            self.inject_scene_eslint();
         }
         self.sync_project_errors(cx);
         self.code_quality.project.problems.status = if kind == QualityScene::Untrusted {
@@ -129,7 +170,9 @@ impl Foundation {
             QualityScene::Project
             | QualityScene::Filtered
             | QualityScene::ProjectErrors
-            | QualityScene::Untrusted => Tab::Project,
+            | QualityScene::Untrusted
+            | QualityScene::EslintProblems => Tab::Project,
+            QualityScene::EslintHover | QualityScene::Notice | QualityScene::WorkerLive => return,
         };
         if kind == QualityScene::Filtered {
             model.filters.toggle(Filter::Warnings);
@@ -140,6 +183,23 @@ impl Foundation {
     }
 
     pub fn quality_scene_ready(&self, kind: QualityScene) -> bool {
+        match kind {
+            QualityScene::EslintHover => {
+                return self.diagnostic_hover.visible().is_some_and(|target| {
+                    target.diagnostic.server == crate::eslint::ESLINT_SERVER
+                        && target.diagnostic.header_detail() == "eslint · no-unused-vars"
+                });
+            }
+            QualityScene::Notice => return self.code_quality.notice.is_some(),
+            QualityScene::WorkerLive => {
+                return self.eslint_worker_pid().is_some()
+                    && self
+                        .active_diagnostic_codes()
+                        .iter()
+                        .any(|code| code == "no-unused-vars");
+            }
+            _ => {}
+        }
         let model = &self.problems_window.model;
         self.problems_window_showing()
             && match kind {
@@ -161,7 +221,44 @@ impl Foundation {
                         && model.tree().is_empty()
                         && self.code_quality.project.problems.status == Status::Untrusted
                 }
+                QualityScene::EslintProblems => {
+                    model.tab == Tab::Project && model.tree().len() == 8
+                }
+                QualityScene::EslintHover | QualityScene::Notice | QualityScene::WorkerLive => {
+                    false
+                }
             }
+    }
+
+    fn inject_scene_eslint(&mut self) {
+        use tempest_format::{EslintDiagnostic, EslintPosition, EslintReport};
+        let Some((doc, key, buffer)) = self
+            .documents
+            .active()
+            .and_then(|doc| Some((doc, doc.key()?.clone(), doc.server_snapshot()?)))
+        else {
+            return;
+        };
+        self.publish_eslint(
+            doc.id,
+            doc.version,
+            key,
+            buffer,
+            Some(EslintReport {
+                ignored: false,
+                diagnostics: vec![EslintDiagnostic {
+                    start: EslintPosition { line: 1, column: 6 },
+                    end: EslintPosition {
+                        line: 1,
+                        column: 12,
+                    },
+                    severity: tempest_format::Severity::Warning,
+                    message: "'coupon' is assigned a value but never used.".into(),
+                    rule: Some("no-unused-vars".into()),
+                    fatal: false,
+                }],
+            }),
+        );
     }
 }
 

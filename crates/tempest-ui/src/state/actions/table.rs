@@ -202,6 +202,7 @@ macro_rules! action_table {
             RerunTests, "RerunTests", "Rerun Tests", None, None, 5, Some(tests_rerun), true;
             RerunFailedTests, "RerunFailedTests", "Rerun Failed Tests", None, None, 5, Some(tests_rerun_failed), true;
             GoToTestOrSubject, "GoToTestOrSubject", "Go to Test or Subject", None, key("t", SHIFT | CMD), 5, Some(test_or_subject), true;
+            FixAllEslintProblems, "FixAllEslintProblems", "Fix All ESLint Problems", None, None, 3, Some(eslint_fix), true;
         }
     };
 }

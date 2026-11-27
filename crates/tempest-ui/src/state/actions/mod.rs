@@ -153,6 +153,7 @@ pub struct ActionContext {
     pub tests_have_failures: bool,
     pub can_go_to_test_or_subject: bool,
     pub problems_window_focused: bool,
+    pub eslint_active: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -527,4 +528,8 @@ fn tests_rerun_failed(c: &ActionContext) -> bool {
 
 fn test_or_subject(c: &ActionContext) -> bool {
     c.can_go_to_test_or_subject
+}
+
+fn eslint_fix(c: &ActionContext) -> bool {
+    text_command(c) && c.eslint_active
 }

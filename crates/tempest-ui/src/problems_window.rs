@@ -397,6 +397,7 @@ impl Foundation {
             }
             ProblemNode::Problem(problem) => {
                 let diagnostic = &problem.diagnostic;
+                let detail = diagnostic.header_detail();
                 el = el
                     .child(severity_icon(diagnostic.severity, a))
                     .child(
@@ -410,7 +411,8 @@ impl Foundation {
                         div()
                             .truncate()
                             .text_color(color(c.text_secondary))
-                            .child(diagnostic.header_detail()),
+                            .debug_selector(|| format!("problems-detail-{detail}"))
+                            .child(detail),
                     )
                     .children(
                         self.documents

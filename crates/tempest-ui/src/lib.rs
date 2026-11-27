@@ -227,3 +227,8 @@ mod code_quality;
 mod project_errors;
 #[cfg(all(test, unix))]
 mod project_errors_tests;
+
+mod eslint;
+#[cfg(all(test, unix))]
+mod eslint_tests;
+mod quality_edit;

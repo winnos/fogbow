@@ -1563,6 +1563,42 @@ pub const SCENES: &[Scene] = &[
             Step::Quality(super::quality_scenes::QualityScene::Untrusted),
         ],
     },
+    Scene {
+        name: "eslint-diagnostic-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::EslintHover),
+        ],
+    },
+    Scene {
+        name: "problems-window-eslint",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::EslintProblems),
+        ],
+    },
+    Scene {
+        name: "quality-notice",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Notice),
+        ],
+    },
+    Scene {
+        name: "quality-worker-live",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::WorkerLive),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
