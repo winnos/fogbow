@@ -16,6 +16,7 @@ struct Adapter {
     connections: Mutex<Vec<Arc<FakeConnection>>>,
     accepted: Condvar,
     start_failure: Mutex<Option<String>>,
+    capabilities: Mutex<HashMap<usize, Value>>,
     gates: Mutex<HashMap<(usize, String), Gate>>,
 }
 
@@ -69,6 +70,14 @@ impl FakeAdapter {
             .lock()
             .unwrap()
             .replace(message.to_owned());
+    }
+
+    pub(crate) fn set_capabilities(&self, index: usize, capabilities: Value) {
+        self.0
+            .capabilities
+            .lock()
+            .unwrap()
+            .insert(index, capabilities);
     }
 
     pub(crate) fn hold(&self, index: usize, command: &str) -> HeldRequest {
@@ -206,7 +215,7 @@ impl FakeConnection {
                         let _ = arrival.send(());
                         let _ = resumed.recv();
                     }
-                    if self.answer(adapter, request).is_err() {
+                    if self.answer(adapter, index, request).is_err() {
                         break;
                     }
                 }
@@ -221,12 +230,18 @@ impl FakeConnection {
         }
     }
 
-    fn answer(&self, adapter: &Adapter, request: Request) -> io::Result<()> {
+    fn answer(&self, adapter: &Adapter, index: usize, request: Request) -> io::Result<()> {
         let mut success = true;
         let mut message = None;
         let body = match request.command.as_str() {
-            "initialize"
-            | "setExceptionBreakpoints"
+            "initialize" => adapter
+                .capabilities
+                .lock()
+                .unwrap()
+                .get(&index)
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            "setExceptionBreakpoints"
             | "configurationDone"
             | "continue"
             | "next"

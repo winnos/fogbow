@@ -917,8 +917,15 @@ mod tests {
     }
 
     fn launch() -> (Project, FakeAdapter, Session, mpsc::Receiver<SessionEvent>) {
+        launch_with(|_| {})
+    }
+
+    fn launch_with(
+        configure: impl FnOnce(&FakeAdapter),
+    ) -> (Project, FakeAdapter, Session, mpsc::Receiver<SessionEvent>) {
         let project = Project::trusted();
         let (fake, connect) = FakeAdapter::new();
+        configure(&fake);
         let (session, events) = project.start(connect, "launch", Vec::new(), None);
         (project, fake, session, events)
     }
@@ -1456,7 +1463,16 @@ mod tests {
 
     #[test]
     fn line_conditional_and_logpoint_breakpoints_serialise_their_fields() {
-        let (_project, fake, session, _events) = launch();
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            fake.set_capabilities(
+                0,
+                json!({
+                    "supportsConditionalBreakpoints": true,
+                    "supportsHitConditionalBreakpoints": true,
+                    "supportsLogPoints": true,
+                }),
+            );
+        });
         session
             .set_breakpoints(
                 Path::new(SOURCE),
