@@ -129,7 +129,12 @@ impl Foundation {
         self.hide_dock_side(side, window, cx);
     }
 
-    fn hide_dock_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn hide_dock_side(
+        &mut self,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
         self.deactivate_dock_side(side, window, cx);
         if self.dock.active_on(side) == Some(ToolWindowId::Project) {
@@ -142,6 +147,27 @@ impl Foundation {
         } else {
             cx.notify();
         }
+    }
+
+    pub(crate) fn move_tool_window(
+        &mut self,
+        id: ToolWindowId,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let available = self.tool_window_available();
+        if self.dock.side_of(id) == side || !available(id) {
+            return;
+        }
+        let focused = self.dock.focused_side(&self.focus);
+        self.deactivate_dock_side(side, window, cx);
+        if let Some(focused) = focused.filter(|&focused| focused != side) {
+            self.deactivate_dock_side(focused, window, cx);
+        }
+        self.dock.move_to(id, side, &mut self.focus, available);
+        self.tooltips.hide_on_input();
+        self.focus_dock(side, window, cx);
     }
 
     pub(crate) fn focus_tool_window(
@@ -464,7 +490,7 @@ impl Foundation {
             .flex()
             .flex_1()
             .min_h(length(a.scales.space.step_0))
-            .child(self.stripe(Side::Left, &sides, a))
+            .child(self.stripe(Side::Left, &sides, a, cx))
             .child(
                 div()
                     .flex()
@@ -482,10 +508,15 @@ impl Foundation {
                     )
                     .children(self.dock_view(Side::Bottom, a, window, cx)),
             )
-            .child(self.stripe(Side::Right, &sides, a))
+            .child(self.stripe(Side::Right, &sides, a, cx))
     }
 
-    fn stripe_button(&mut self, entry: Entry<'_>, a: &ThemeAdapter) -> AnyElement {
+    fn stripe_button(
+        &mut self,
+        entry: Entry<'_>,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let button = entry.button;
         let action = button.action;
         let live = entry.window.is_some();
@@ -515,13 +546,20 @@ impl Foundation {
                         a.theme.color.text_disabled
                     })),
             );
-        if live {
+        if let Some(id) = entry.window {
             element = element
                 .cursor_pointer()
                 .when(!open, |el| {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                 })
                 .active(|style| style.bg(color(a.theme.color.fill_active)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_stripe_menu(id, event.position, cx);
+                    }),
+                )
                 .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
         }
         self.tooltips
@@ -529,7 +567,13 @@ impl Foundation {
             .into_any_element()
     }
 
-    fn stripe(&mut self, side: Side, sides: &[Side], a: &ThemeAdapter) -> Stateful<Div> {
+    fn stripe(
+        &mut self,
+        side: Side,
+        sides: &[Side],
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let right = side == Side::Right;
         let (id, groups) = if right {
             ("stripe-right", &[Side::Right][..])
@@ -549,10 +593,20 @@ impl Foundation {
             .flex_col()
             .items_center()
             .justify_between()
-            .children(groups.iter().map(|&side| self.stripe_group(side, sides, a)))
+            .children(
+                groups
+                    .iter()
+                    .map(|&side| self.stripe_group(side, sides, a, cx)),
+            )
     }
 
-    fn stripe_group(&mut self, side: Side, sides: &[Side], a: &ThemeAdapter) -> Stateful<Div> {
+    fn stripe_group(
+        &mut self,
+        side: Side,
+        sides: &[Side],
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let id = match side {
             Side::Left => "stripe-left-group",
             Side::Right => "stripe-right-group",
@@ -574,7 +628,7 @@ impl Foundation {
             .children(
                 entries
                     .into_iter()
-                    .map(|entry| self.stripe_button(entry, a)),
+                    .map(|entry| self.stripe_button(entry, a, cx)),
             )
     }
 }

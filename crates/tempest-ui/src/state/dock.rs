@@ -561,4 +561,32 @@ mod tests {
         assert_eq!(docks.side_of(ToolWindowId::Project), Side::Left);
         assert_eq!(docks.side_of(ToolWindowId::Terminal), Side::Bottom);
     }
+
+    #[test]
+    fn moving_a_window_makes_it_active_on_the_new_side() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.move_to(ToolWindowId::Run, Side::Right, &mut focus, |_| true);
+        assert_eq!(docks.side_of(ToolWindowId::Run), Side::Right);
+        assert!(docks.showing(ToolWindowId::Run));
+        assert_eq!(docks.focused_side(&focus), Some(Side::Right));
+    }
+
+    #[test]
+    fn the_side_it_left_falls_back_to_its_first_window() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.show(ToolWindowId::Run, &mut focus, |_| true);
+        docks.move_to(ToolWindowId::Run, Side::Right, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Terminal));
+    }
+
+    #[test]
+    fn a_side_left_empty_is_hidden() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
+        assert!(!docks.visible_on(Side::Left));
+        assert_eq!(docks.active_on(Side::Left), None);
+    }
 }

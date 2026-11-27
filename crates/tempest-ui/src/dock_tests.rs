@@ -415,3 +415,81 @@ fn a_side_tab_strip_lists_only_its_own_windows(cx: &mut TestAppContext) {
     assert_eq!(v.debug_bounds("dock-tab-run").unwrap(), run);
     assert!(!right.contains(&run.center()));
 }
+
+fn open_stripe_menu(target: &'static str, v: &mut VisualTestContext) {
+    let at = v.debug_bounds(target).unwrap().center();
+    v.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    v.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn the_stripe_menu_disables_the_current_side(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    open_stripe_menu("stripe-run", &mut v);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title(), "Move to");
+    });
+    click("menu-row-0-0", &mut v);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[1].rows;
+        assert!(rows[0].enabled && rows[1].enabled && !rows[2].enabled);
+    });
+    click("menu-row-1-0", &mut v);
+    open_stripe_menu("stripe-run", &mut v);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[0].title(), "Hide");
+    });
+    click("menu-row-0-0", &mut v);
+    assert!(v.debug_bounds("dock-left").is_none());
+}
+
+#[gpui::test]
+fn run_moved_to_the_left_still_opens_when_a_script_starts(cx: &mut TestAppContext) {
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    fixture.manager("exit 0");
+    let owner = fixture.view(cx);
+    let mut v = VisualTestContext::from_window(fixture.window.into(), cx);
+    open_stripe_menu("stripe-run", &mut v);
+    v.simulate_keystrokes("down right enter");
+    click("dock-hide-left", &mut v);
+    assert!(fixture.start("build", cx).is_some());
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Run), Side::Left);
+        assert!(view.dock.showing(ToolWindowId::Run));
+    });
+    assert!(v.debug_bounds("dock").is_none());
+}
+
+#[gpui::test]
+fn the_project_window_moved_right_keeps_tree_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    open_stripe_menu("stripe-project", &mut v);
+    v.simulate_keystrokes("down down right enter");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Project), Side::Right);
+        assert!(view.focus.owns(FocusRegion::Tree));
+    });
+    let project = v.debug_bounds("project-region").unwrap().center();
+    assert!(v.debug_bounds("dock-right").unwrap().contains(&project));
+}
+
+#[gpui::test]
+fn find_moved_to_a_side_hides_its_preview_when_too_narrow(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height) = (1440., 900.);
+    v.simulate_resize(size(px(width), px(height)));
+    click("stripe-find", &mut v);
+    owner.read_with(&v, |view, _| assert!(view.find_window.preview.visible));
+    open_stripe_menu("stripe-find", &mut v);
+    v.simulate_keystrokes("down down right enter");
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock.showing(ToolWindowId::Find));
+        assert_eq!(view.dock.side_of(ToolWindowId::Find), Side::Left);
+        assert!(!view.find_window.preview.visible);
+    });
+}

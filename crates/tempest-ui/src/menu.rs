@@ -6,7 +6,7 @@ use crate::{
     state::{
         actions::ActionId,
         label::single_line,
-        menu::{Effect, MenuState, Row, place, relative_path},
+        menu::{Effect, MenuState, Row, StripeCommand, place, relative_path},
         run_configs::Selection,
         toolbar::ADD_CONFIGURATION,
         tooltip::{Content, Rect},
@@ -251,6 +251,40 @@ impl Foundation {
         });
         self.menu_target = Some(request);
         self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    pub(crate) fn open_stripe_menu(
+        &mut self,
+        id: crate::state::dock::ToolWindowId,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let context = self.action_context();
+        if context.dialog_open || context.popup_open {
+            return;
+        }
+        self.commit_composition();
+        self.clear_menu(cx);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::menu::stripe_rows(
+                id,
+                self.dock.side_of(id),
+                self.dock.showing(id),
+            )),
+            anchor: Rect {
+                x: pointer.x.into(),
+                y: pointer.y.into(),
+                ..Rect::default()
+            },
+            protected: None,
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+            scroll: None,
+        });
         cx.notify();
     }
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
@@ -540,6 +574,13 @@ impl Foundation {
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
+            Effect::Stripe(command) => {
+                self.clear_menu(cx);
+                match command {
+                    StripeCommand::Hide(side) => self.hide_dock_side(side, window, cx),
+                    StripeCommand::Move(id, side) => self.move_tool_window(id, side, window, cx),
+                }
+            }
             Effect::None => {
                 if let Some(menu) = &self.menu {
                     menu.scroll_to_highlight();
