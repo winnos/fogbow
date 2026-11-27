@@ -46,6 +46,14 @@ pub(crate) struct Form {
 }
 
 impl Form {
+    fn script_manager(&self) -> Option<&'static str> {
+        self.model
+            .current()
+            .and_then(|entry| entry.package())
+            .and_then(|package| self.managers.get(package))
+            .map(|manager| manager.label())
+    }
+
     fn revalidate(&mut self, packages: &[Package], root: &Path, saved: &[RunConfiguration]) {
         let draft = self.model.validate(packages, root);
         self.changed = draft.len() != saved.len()
@@ -333,14 +341,22 @@ impl Foundation {
                 .enumerate()
                 .map(row)
                 .collect(),
-            Choice::Script => form
-                .model
-                .scripts(&self.run_config_packages)
-                .iter()
-                .map(|script| single_line(&script.name))
-                .enumerate()
-                .map(row)
-                .collect(),
+            Choice::Script => {
+                let manager = form.script_manager();
+                form.model
+                    .scripts(&self.run_config_packages)
+                    .iter()
+                    .map(|script| {
+                        let name = single_line(&script.name);
+                        match manager {
+                            Some(manager) => format!("{name} · {manager}"),
+                            None => name,
+                        }
+                    })
+                    .enumerate()
+                    .map(row)
+                    .collect()
+            }
         };
         if !rows.is_empty() {
             self.open_choice_menu(rows, form.anchors.get()[choice as usize], cx);
@@ -987,7 +1003,28 @@ impl Foundation {
             .cursor_pointer()
             .justify_between()
             .px(length(s.metric.picker_input_padding_x))
-            .child(div().min_w(length(s.space.step_0)).truncate().child(value))
+            .child(
+                div()
+                    .when(choice == Choice::Script, |el| el.flex_1())
+                    .min_w(length(s.space.step_0))
+                    .truncate()
+                    .child(value),
+            )
+            .when_some(
+                (choice == Choice::Script)
+                    .then(|| form.script_manager())
+                    .flatten(),
+                |el, manager| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "run-dialog-script-manager".into())
+                            .flex_shrink_0()
+                            .px(length(s.space.step_2))
+                            .text_color(color(a.theme.color.text_muted))
+                            .child(manager),
+                    )
+                },
+            )
             .child(
                 svg()
                     .path("icons/chevron-down.svg")

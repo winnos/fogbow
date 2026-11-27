@@ -600,3 +600,61 @@ fn package_labels_stay_relative_under_a_symlinked_root(cx: &mut TestAppContext) 
             .is_some()
     );
 }
+
+#[gpui::test]
+fn the_script_field_and_choices_name_the_manager_before_selection(cx: &mut TestAppContext) {
+    use crate::state::run_dialog::Dialog;
+
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"name":"example","packageManager":"yarn@4.1.0","scripts":{"dev":"vite","build":"vite build"}}"#,
+    )
+    .unwrap();
+    app.open();
+    app.click("run-dialog-add");
+    let root = app.root.clone();
+    app.update(|view, _, cx| {
+        view.run_dialog.as_mut().unwrap().model = Dialog::new(
+            &[RunConfiguration {
+                name: "Pick a script".into(),
+                target: Target::Script {
+                    package_dir: root.clone(),
+                    script: String::new(),
+                },
+            }],
+            Some(0),
+            &root,
+        );
+        cx.notify();
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-command-preview")
+            .is_none()
+    );
+    app.click("run-dialog-choice-2");
+    app.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[0].title(), "dev · Yarn Berry");
+        assert_eq!(rows[1].title(), "build · Yarn Berry");
+    });
+    assert!(
+        app.visual
+            .debug_bounds("run-dialog-script-manager")
+            .is_some()
+    );
+    app.visual.simulate_keystrokes("down enter");
+    app.read(|view, _| {
+        assert_eq!(
+            view.run_dialog
+                .as_ref()
+                .unwrap()
+                .model
+                .current()
+                .unwrap()
+                .script(),
+            Some("dev")
+        );
+    });
+}
