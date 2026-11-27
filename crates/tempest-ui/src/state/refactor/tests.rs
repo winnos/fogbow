@@ -855,6 +855,56 @@ fn extract_and_rename_can_continue_the_same_workspace_entry() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn merge_resolution_tabs_block_workspace_writes_and_renames() {
+    use crate::state::{git_view::GitView, merge::MergeTab};
+    use tempest_git::{ConflictKind, Entry as GitEntry};
+
+    let project = Project::new();
+    let path = project.write("conflicted.ts", "old");
+    let edits = || vec![edit(&path, vec![replace(0, 0, 3, "new")])];
+    let mut documents = Documents::default();
+    let mut history = record(project.resolve(edits()), &mut documents);
+    let apply_plan = project.resolve(vec![edit(&path, vec![replace(0, 0, 3, "different")])]);
+    let rename_plan = project.resolve(vec![rename(&path, &project.root.join("moved.ts"))]);
+    let (buffer, merge) = MergeTab::from_sides(
+        GitEntry::Conflicted {
+            path: "conflicted.ts".into(),
+            kind: ConflictKind::BothModified,
+            stages: Default::default(),
+        },
+        b"ours".to_vec(),
+        b"theirs".to_vec(),
+    );
+    let id = documents.open_view(path.clone(), GitView::Merge(merge));
+    documents.get_mut(id).unwrap().buffer = Some(buffer);
+    let captured = project
+        .resolve_with(
+            edits(),
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    assert!(captured.has_blocking_conflict());
+    let write_error = Application::apply(apply_plan, &mut documents, NOW)
+        .err()
+        .expect("merge tab should block applying edits");
+    let rename_error = Application::apply(rename_plan, &mut documents, NOW)
+        .err()
+        .expect("merge tab should block the rename");
+    let undo_error = history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap_err();
+    for error in [write_error, rename_error, undo_error] {
+        assert!(
+            error.to_string().contains("merge resolution tab"),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), b"new");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn rename_and_text_edits_replay_with_the_open_document_retargeted() {
     let project = Project::new();
     let old = project.write("old.ts", "before");

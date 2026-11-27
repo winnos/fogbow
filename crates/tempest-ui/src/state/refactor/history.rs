@@ -1,8 +1,8 @@
 use super::{
     apply::{
-        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_open_paths,
-        check_rename_destination, copy_tabs, existing_at, matches_bytes, retarget, write_bytes,
-        write_new,
+        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_merge_paths,
+        check_open_paths, check_rename_destination, copy_tabs, existing_at, matches_bytes,
+        retarget, write_bytes, write_new,
     },
     plan::{Conflict, FsOp},
 };
@@ -237,6 +237,7 @@ impl Entry {
             check_rename_destination(&self.root, from, to)?;
             existing_at(from, resource.stamp.as_ref().unwrap())?;
             check_open_paths(documents, from)?;
+            check_merge_paths(documents, to)?;
             for doc in documents.tabs.iter().filter(|doc| doc.view.is_none()) {
                 if doc.key().is_some_and(|key| key.path().starts_with(to)) {
                     // An interrupted apply can have moved the file before
@@ -249,6 +250,7 @@ impl Entry {
             }
             Ok(())
         } else if direction == Direction::Redo {
+            check_merge_paths(documents, path)?;
             check_destination(&self.root, path)
         } else {
             created_tab(documents, path, resource.created.as_ref().unwrap())?;
@@ -523,6 +525,7 @@ fn replay_copied_item(
 }
 
 fn created_tab(documents: &Documents, path: &Path, bytes: &[u8]) -> io::Result<Option<DocumentId>> {
+    check_merge_paths(documents, path)?;
     let Some(doc) = documents
         .tabs
         .iter()
@@ -547,6 +550,7 @@ fn check_file(
     documents: &Documents,
     direction: Direction,
 ) -> io::Result<Member> {
+    check_merge_paths(documents, path)?;
     if let Some(open) = &file.open
         && let Some(doc) = documents.get(open.id)
     {

@@ -1144,7 +1144,7 @@ impl Foundation {
         use crate::state::{
             lsp::{Answer, Command, Query},
             move_dialog::Transfer,
-            refactor::{EditPlan, Sources, resolve},
+            refactor::{EditPlan, resolve},
         };
         use tempest_lsp::{
             capabilities::FileOperationKind, code_action::EditSource, file_ops::FileRename,
@@ -1206,12 +1206,8 @@ impl Foundation {
         if generation.is_some() {
             self.sync_language_server(cx);
         }
-        let server = self.lsp_status.server;
         let epoch = self.lsp_epoch;
         let project = self.project.clone();
-        let sources = Sources::capture(&self.documents, |key| {
-            self.lsp_versions.get(&(server?, key.clone())).copied()
-        });
         let executor = cx.background_executor().clone();
         let validated = executor.spawn(async move {
             let mut rename =
@@ -1250,8 +1246,9 @@ impl Foundation {
                 let Some((generation, request)) = request else {
                     return Ok(plan);
                 };
-                let reply = this
+                let (reply, versions) = this
                     .update(cx, |this, _| {
+                        let versions = this.refactor_sources().versions();
                         let (send, reply) = tokio::sync::oneshot::channel();
                         if let Some(session) = &this.lsp_session {
                             session.send(Command::Request {
@@ -1264,7 +1261,7 @@ impl Foundation {
                                 reply: send,
                             });
                         }
-                        reply
+                        (reply, versions)
                     })
                     .map_err(|error| error.to_string())?;
                 let answer = reply
@@ -1275,6 +1272,11 @@ impl Foundation {
                     return Err("The TypeScript server changed while updating imports".into());
                 };
                 if let Some(edit) = edit {
+                    let sources = this
+                        .update(cx, |this, _| {
+                            this.refactor_sources().at_request(&versions, None)
+                        })
+                        .map_err(|error| error.to_string())?;
                     if !copying
                         && edit
                             .operations

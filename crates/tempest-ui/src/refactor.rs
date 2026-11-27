@@ -9,13 +9,17 @@ use crate::{
         focus::FocusRegion,
         intention_bulb::Target,
         lsp::{Event, workspace_edit_offsets},
-        refactor::{Application, Conflict, Direction, EditPlan, Entry, FsOp, Sources, resolve},
+        refactor::{
+            Application, Conflict, Direction, EditPlan, Entry, FsOp, SourceVersions, Sources,
+            resolve,
+        },
     },
 };
 use gpui::{Context, Window};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 use tempest_lsp::{
     code_action::EditSource,
@@ -144,6 +148,7 @@ pub(crate) struct RefactorState {
     applying: bool,
     paths: Vec<PathBuf>,
     documents: Vec<DocumentId>,
+    pub(crate) apply_versions: Option<Rc<SourceVersions>>,
     pub(crate) preview: Option<RefactorPreview>,
     request_id: u64,
     #[cfg(test)]
@@ -167,6 +172,14 @@ impl RefactorState {
 }
 
 impl Foundation {
+    pub(crate) fn refactor_sources(&self) -> Sources {
+        Sources::capture(&self.documents, |key| {
+            self.lsp_versions
+                .get(&(self.lsp_status.server?, key.clone()))
+                .copied()
+        })
+    }
+
     pub(crate) fn receive_apply_edit(&mut self, event: Event, cx: &mut Context<Self>) {
         let Event::ApplyEdit {
             server,
@@ -200,9 +213,12 @@ impl Foundation {
         self.refactor.cancel_pending_preview();
         let request_id = self.refactor.request_id;
         cx.notify();
-        let sources = Sources::capture(&self.documents, |key| {
+        let mut sources = Sources::capture(&self.documents, |key| {
             self.lsp_versions.get(&(server, key.clone())).copied()
         });
+        if let Some(versions) = &self.refactor.apply_versions {
+            sources = sources.at_request(versions, None);
+        }
         let task = cx
             .background_executor()
             .spawn(async move { resolve(&edit, encoding, &sources, &root) });

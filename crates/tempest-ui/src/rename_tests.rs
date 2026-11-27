@@ -26,6 +26,9 @@ const CHANGE: &str = "textDocument/didChange";
 const SCRIPT: &str = r#"
     if method in ('textDocument/didOpen', 'textDocument/didChange'):
         last_document = message['params']['textDocument']
+    if method == 'textDocument/didChange' and 'pending_rename' in globals():
+        send(dict(id=pending_rename, result=pending_edit))
+        del pending_rename
     if method == 'textDocument/prepareRename':
         if os.path.exists(log + '.refuse'):
             send(dict(id=message['id'], error=dict(code=-32602, message='This is a built-in symbol')))
@@ -45,7 +48,11 @@ const SCRIPT: &str = r#"
     if method == 'textDocument/rename':
         with open(log + '.rename-version', 'w') as destination:
             json.dump(last_document['version'], destination)
-        if os.path.exists(log + '.error'):
+        if os.path.exists(log + '.delay'):
+            pending_rename = message['id']
+            with open(log + '.edit') as source:
+                pending_edit = json.load(source)
+        elif os.path.exists(log + '.error'):
             send(dict(id=message['id'], error=dict(code=-32602, message='Choose a different name')))
         else:
             with open(log + '.edit') as source:
@@ -138,6 +145,57 @@ fn flushed(work: &mut Workbench, fixture: &Fixture, count: usize) {
 fn released(work: &mut Workbench, id: DocumentId) {
     work.until("the rename still holds the document", |work| {
         !work.read(|view, _| view.rename.holds(id))
+    });
+}
+
+#[gpui::test]
+fn rename_rejects_unversioned_ranges_after_another_open_document_changes(cx: &mut TestAppContext) {
+    run(cx, |work, fixture, path, id| {
+        let other = work.write("other.ts", BASE);
+        let other_id = work.open(&other);
+        work.open(path);
+        work.until("other document was not acknowledged", |work| {
+            work.read(|view, _| view.lsp_versions.keys().any(|(_, key)| key.path() == other))
+        });
+        fs::write(fixture.log.with_extension("jsonl.delay"), "").unwrap();
+        let edits = edit(&other, 0, &[4, 10]);
+        fs::write(
+            fixture.log.with_extension("jsonl.edit"),
+            json!({"changes": {uri(&other): edits["edits"]}}).to_string(),
+        )
+        .unwrap();
+        start(work, id);
+        type_text(work, "name");
+        work.keys("enter");
+        work.until("rename was not requested", |_| {
+            !frames(fixture, &[RENAME]).is_empty()
+        });
+        work.update(|view, _, cx| {
+            let doc = view.documents.get_mut(other_id).unwrap();
+            let tx = tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(0..0, "prefix ")],
+                doc.selections.clone(),
+                SelectionSet::caret(0),
+            );
+            doc.apply(&tx, EditKind::Isolated, std::time::Duration::ZERO)
+                .unwrap();
+            view.sync_language_server(cx);
+        });
+        work.until("rename reply was not processed", |work| {
+            work.read(|view, _| {
+                !view.rename.holds(id) && view.rename.pending.is_none() && !view.file_operation
+            })
+        });
+        assert_eq!(work.text(other_id), format!("prefix {BASE}"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), BASE);
+        work.read(|view, _| {
+            let (_, error) = view
+                .rename
+                .error
+                .as_ref()
+                .expect("expected stale edit rejection");
+            assert!(error.contains("other.ts"), "{error}");
+        });
     });
 }
 

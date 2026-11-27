@@ -19,7 +19,7 @@ use crate::{
         line_input::LineInput,
         lsp::{Answer, Command, Query},
         measurement,
-        refactor::{EditPlan, FsOp, Preview, Sources, resolve, resolve_bytes},
+        refactor::{EditPlan, FsOp, Preview, SourceVersions, Sources, resolve, resolve_bytes},
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -59,6 +59,7 @@ pub(crate) struct IntentionsPopup {
     parent: Option<(LineInput, ActionList)>,
     pub(crate) preview: PreviewState,
     fetch: Option<Task<()>>,
+    versions: Option<Rc<SourceVersions>>,
     eslint_fetch: Option<Task<()>>,
     delivery: Option<Task<()>>,
     accept_after_preview: bool,
@@ -157,6 +158,7 @@ impl IntentionsPopup {
             parent: None,
             preview: PreviewState::Empty,
             fetch: None,
+            versions: None,
             eslint_fetch: None,
             delivery: None,
             accept_after_preview: false,
@@ -405,11 +407,13 @@ impl Foundation {
             },
             trigger: Trigger::Invoked,
         };
+        let versions = Rc::new(self.refactor_sources().versions());
         let Some(incoming) = self.intentions_request(&target, query) else {
             self.close_intentions(cx);
             return;
         };
         let popup = self.intentions.as_mut().unwrap();
+        popup.versions = Some(versions);
         if let Some((input, list)) = popup.parent.take() {
             popup.input = input;
             popup.list = list;
@@ -553,22 +557,26 @@ impl Foundation {
             return;
         }
         let action = entry.choices[0].clone();
+        let listing_versions = popup.versions.clone();
         popup.preview = PreviewState::Loading;
         popup.delivery = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
-            let Some(incoming) = this
+            let Some((incoming, versions)) = this
                 .update(cx, |this, cx| {
-                    this.ensure_current_intentions(cx)
-                        .then(|| {
-                            this.intentions_request(
-                                &target,
-                                Query::Deliver {
-                                    action: action.clone(),
-                                    purpose: Purpose::Preview,
-                                },
-                            )
-                        })
-                        .flatten()
+                    if !this.ensure_current_intentions(cx) {
+                        return None;
+                    }
+                    let versions = listing_versions
+                        .filter(|_| action.edit.is_some())
+                        .unwrap_or_else(|| Rc::new(this.refactor_sources().versions()));
+                    let incoming = this.intentions_request(
+                        &target,
+                        Query::Deliver {
+                            action: action.clone(),
+                            purpose: Purpose::Preview,
+                        },
+                    )?;
+                    Some((incoming, versions))
                 })
                 .ok()
                 .flatten()
@@ -583,7 +591,7 @@ impl Foundation {
                     }
                     match answer {
                         Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
-                            this.resolve_intention(delivered, &target, &action.title, cx)
+                            this.resolve_intention(delivered, &target, &action.title, &versions, cx)
                         }
                         _ => None,
                     }
@@ -660,6 +668,7 @@ impl Foundation {
         delivered: Delivered,
         target: &Target,
         label: &str,
+        versions: &SourceVersions,
         cx: &Context<Self>,
     ) -> Option<Task<Result<Prepared, String>>> {
         let Delivered::Edit {
@@ -672,7 +681,6 @@ impl Foundation {
         };
         let connection = self.lsp_status.connection.as_ref()?;
         let root = self.canonical_file_operation_root.clone()?;
-        let server = self.lsp_status.server?;
         let encoding = match source {
             EditSource::TsserverRequest => Encoding::Utf16,
             _ => connection.encoding,
@@ -680,9 +688,7 @@ impl Foundation {
         if self.intentions_target().as_ref() != Some(target) {
             return None;
         }
-        let sources = Sources::capture(&self.documents, |key| {
-            self.lsp_versions.get(&(server, key.clone())).copied()
-        });
+        let sources = self.refactor_sources().at_request(versions, None);
         let label = label.to_owned();
         let target = target.clone();
         Some(cx.background_executor().spawn(async move {
@@ -757,8 +763,17 @@ impl Foundation {
         action: Action,
         cx: &mut Context<Self>,
     ) {
+        let versions = self
+            .intentions
+            .as_ref()
+            .and_then(|popup| popup.versions.clone())
+            .filter(|_| action.edit.is_some())
+            .unwrap_or_else(|| Rc::new(self.refactor_sources().versions()));
         self.close_intentions(cx);
-        if self.file_operation || self.save_batch.is_some() {
+        if self.file_operation
+            || self.save_batch.is_some()
+            || self.refactor.apply_versions.is_some()
+        {
             self.refactor_busy_notice(cx);
             return;
         }
@@ -773,17 +788,26 @@ impl Foundation {
         ) else {
             return;
         };
+        self.refactor.apply_versions = Some(versions.clone());
         cx.spawn(async move |this, cx| {
             let result = incoming.await;
             let task = this
                 .update(cx, |this, cx| {
+                    if this
+                        .refactor
+                        .apply_versions
+                        .as_ref()
+                        .is_some_and(|pending| Rc::ptr_eq(pending, &versions))
+                    {
+                        this.refactor.apply_versions = None;
+                    }
                     if this.intentions_target().as_ref() != Some(&target) {
                         return None;
                     }
                     match result {
                         Ok(Ok(Answer::Delivered(Delivered::Held))) => None,
                         Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
-                            this.resolve_intention(delivered, &target, &title, cx)
+                            this.resolve_intention(delivered, &target, &title, &versions, cx)
                         }
                         Ok(Err(error)) => {
                             this.intention_failed(error.to_string(), cx);

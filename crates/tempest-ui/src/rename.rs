@@ -452,6 +452,11 @@ impl Foundation {
         if new_name.trim().is_empty() || new_name.contains(['\r', '\n']) {
             return;
         }
+        let server = linked.server;
+        let versions = Sources::capture(&self.documents, |key| {
+            self.lsp_versions.get(&(server?, key.clone())).copied()
+        })
+        .versions();
         let Some(reply) = self.intentions_request(
             &linked.target,
             Query::Rename {
@@ -494,7 +499,8 @@ impl Foundation {
                     let root = this.canonical_file_operation_root.clone()?;
                     let sources = Sources::capture(&this.documents, |key| {
                         this.lsp_versions.get(&(server?, key.clone())).copied()
-                    });
+                    })
+                    .at_request(&versions, Some(target.key.path()));
                     this.rename.pending = Some(Pending {
                         byte: target.selection.head,
                         target: target.clone(),

@@ -154,7 +154,31 @@ struct OpenSource {
 #[derive(Default)]
 pub struct Sources {
     open: HashMap<PathBuf, OpenSource>,
+    merging: HashSet<PathBuf>,
+    stale: HashSet<PathBuf>,
 }
+
+#[derive(Default)]
+pub(crate) struct SourceVersions(HashMap<PathBuf, OpenVersion>);
+
+struct OpenVersion {
+    id: DocumentId,
+    local: u64,
+    protocol: Option<(u64, i32)>,
+}
+
+impl OpenVersion {
+    fn matches(&self, current: &Self) -> bool {
+        self.id == current.id
+            && self.local == current.local
+            // Acknowledgement may catch up with the text already queued
+            // before the request. Compare versions for the captured text.
+            && self.protocol.is_none_or(|version| {
+                version.0 != self.local || Some(version) == current.protocol
+            })
+    }
+}
+
 impl Sources {
     pub fn capture(
         documents: &Documents,
@@ -187,7 +211,55 @@ impl Sources {
                 ))
             })
             .collect();
-        Self { open }
+        let merging = documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.merge().is_some())
+            .map(|doc| {
+                doc.key()
+                    .map(|key| key.path().to_owned())
+                    .or_else(|| doc.path.canonicalize().ok())
+                    .unwrap_or_else(|| doc.path.clone())
+            })
+            .collect();
+        Self {
+            open,
+            merging,
+            stale: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn versions(&self) -> SourceVersions {
+        SourceVersions(
+            self.open
+                .iter()
+                .map(|(path, source)| {
+                    (
+                        path.clone(),
+                        OpenVersion {
+                            id: source.id,
+                            local: source.version,
+                            protocol: source.protocol,
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn at_request(mut self, request: &SourceVersions, rebased: Option<&Path>) -> Self {
+        let current = self.versions();
+        self.stale = request
+            .0
+            .keys()
+            .chain(current.0.keys())
+            .filter(|path| {
+                Some(path.as_path()) != rebased
+                    && !matches!((request.0.get(*path), current.0.get(*path)), (Some(requested), Some(current)) if requested.matches(current))
+            })
+            .cloned()
+            .collect();
+        self
     }
 }
 
@@ -645,7 +717,8 @@ fn plan_resource(plan: &mut EditPlan, op: FsOp, ignore_exists: bool) {
 
 fn check_version(sources: &Sources, path: &Path, expected: Option<i32>) -> Result<(), PlanError> {
     let open = sources.open.get(path);
-    if open.is_some_and(|source| source.pending)
+    if sources.stale.contains(path)
+        || open.is_some_and(|source| source.pending)
         || expected.is_some_and(|expected| {
             open.is_none_or(|source| source.protocol != Some((source.version, expected)))
         })
@@ -716,6 +789,9 @@ thread_local! {
 fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::Result<FilePlan> {
     #[cfg(test)]
     FILE_RESOLVES.with(|count| count.set(count.get() + 1));
+    if sources.merging.contains(path) {
+        return Err(io::Error::other("File is open in a merge resolution tab"));
+    }
     let mut stamp = None;
     let mut open_mtime = None;
     let (key, target, before) = if created {

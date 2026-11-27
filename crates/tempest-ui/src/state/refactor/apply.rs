@@ -372,6 +372,7 @@ impl Application {
         for file in &plan.files {
             let path = file.key.path();
             let check = (|| -> io::Result<()> {
+                check_merge_paths(documents, path)?;
                 match &file.target {
                     Target::Open { id, version } => {
                         let doc = documents
@@ -419,6 +420,7 @@ impl Application {
             let (path, to) = op.paths();
             let check = (|| -> io::Result<()> {
                 if let Some(to) = to {
+                    check_merge_paths(documents, to)?;
                     check_rename_destination(&plan.root, path, to)?;
                     let stamp = plan
                         .rename_stamps
@@ -427,6 +429,7 @@ impl Application {
                     existing_at(path, stamp)?;
                     check_open_paths(documents, path)?;
                 } else {
+                    check_merge_paths(documents, path)?;
                     check_destination(&plan.root, path)?;
                     if let Some(copy) = &plan.tree_copy {
                         existing_at(&copy.from, &copy.stamp)?;
@@ -764,6 +767,7 @@ fn map_selections(selections: &SelectionSet, changes: &[Change]) -> SelectionSet
 }
 
 pub(super) fn check_open_paths(documents: &Documents, from: &Path) -> io::Result<()> {
+    check_merge_paths(documents, from)?;
     for doc in &documents.tabs {
         let Some(key) = doc
             .key()
@@ -778,6 +782,17 @@ pub(super) fn check_open_paths(documents: &Documents, from: &Path) -> io::Result
         if Stamp::at(key.path())?.modified() != disk.known_mtime() {
             return Err(io::Error::other(SaveError::Conflict));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_merge_paths(documents: &Documents, path: &Path) -> io::Result<()> {
+    if documents.tabs.iter().any(|doc| {
+        doc.merge().is_some()
+            && (doc.path.starts_with(path)
+                || doc.key().is_some_and(|key| key.path().starts_with(path)))
+    }) {
+        return Err(io::Error::other("File is open in a merge resolution tab"));
     }
     Ok(())
 }
