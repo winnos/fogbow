@@ -1,4 +1,5 @@
 use std::{cmp::Reverse, collections::BTreeSet, ops::Range};
+use tempest_json::TokenKind;
 use tempest_text::{AppliedTransaction, Buffer};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -46,13 +47,15 @@ pub struct Span {
 }
 
 pub struct Highlighter {
-    query: Query,
+    query: Option<Query>,
     cursor: QueryCursor,
 }
 impl Highlighter {
     pub fn new(language: &LanguageConfig) -> Result<Self, tree_sitter::QueryError> {
         Ok(Self {
-            query: Query::new(&language.grammar, &language.highlight_query)?,
+            query: (language.id != "json5")
+                .then(|| Query::new(&language.grammar, &language.highlight_query))
+                .transpose()?,
             cursor: QueryCursor::new(),
         })
     }
@@ -64,15 +67,16 @@ impl Highlighter {
         if range.is_empty() {
             return Vec::new();
         }
+        let Some(query) = &self.query else {
+            return json5_spans(buffer, range);
+        };
         self.cursor.set_byte_range(range.clone());
-        let mut captures = self
-            .cursor
-            .captures(&self.query, tree.root_node(), |node: Node| {
-                buffer
-                    .chunks(node.byte_range())
-                    .expect("parsed node bounds")
-                    .map(str::as_bytes)
-            });
+        let mut captures = self.cursor.captures(query, tree.root_node(), |node: Node| {
+            buffer
+                .chunks(node.byte_range())
+                .expect("parsed node bounds")
+                .map(str::as_bytes)
+        });
         let mut raw = Vec::new();
         let mut events = Vec::new();
         while let Some((matched, index)) = captures.next() {
@@ -82,7 +86,7 @@ impl Highlighter {
             if clipped.is_empty() {
                 continue;
             }
-            let name = self.query.capture_names()[capture.index as usize];
+            let name = query.capture_names()[capture.index as usize];
             let priority = (
                 Reverse(node_range.len()),
                 name.matches('.').count(),
@@ -91,9 +95,7 @@ impl Highlighter {
             );
             events.push((clipped.start, true, priority));
             events.push((clipped.end, false, priority));
-            raw.push(Token::from_capture(
-                self.query.capture_names()[capture.index as usize],
-            ));
+            raw.push(Token::from_capture(name));
         }
         if let Some(start) = unfinished_comment(tree.root_node(), buffer) {
             let start = start.max(range.start);
@@ -136,6 +138,48 @@ impl Highlighter {
         }
         spans
     }
+}
+
+fn json5_spans(buffer: &Buffer, range: Range<usize>) -> Vec<Span> {
+    use TokenKind::*;
+
+    let source = buffer.to_string();
+    let (tokens, _) = tempest_json::tokenize(&source);
+    let mut spans = Vec::new();
+    let first = tokens.partition_point(|token| token.range.end <= range.start);
+    for (index, token) in tokens.iter().enumerate().skip(first) {
+        if token.range.start >= range.end {
+            break;
+        }
+        let can_be_key = match token.kind {
+            String | Identifier | True | False | Null => true,
+            Number => matches!(&source[token.range.clone()], "Infinity" | "NaN"),
+            _ => false,
+        };
+        let is_key = can_be_key
+            && tokens[index + 1..]
+                .iter()
+                .find(|next| !matches!(next.kind, Whitespace | LineComment | BlockComment))
+                .is_some_and(|next| next.kind == Colon);
+        let colour = if is_key {
+            Token::StringSpecialKey
+        } else {
+            match token.kind {
+                String => Token::String,
+                Number => Token::Number,
+                True | False | Null => Token::ConstantBuiltin,
+                LineComment | BlockComment => Token::Comment,
+                LBrace | RBrace | LBracket | RBracket => Token::PunctuationBracket,
+                Colon | Comma => Token::PunctuationDelimiter,
+                Identifier | Whitespace | Unknown => continue,
+            }
+        };
+        spans.push(Span {
+            range: token.range.start.max(range.start)..token.range.end.min(range.end),
+            token: colour,
+        });
+    }
+    spans
 }
 
 /// Keep old colours attached to their bytes while the new tree is parsing.

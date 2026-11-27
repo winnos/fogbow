@@ -70,7 +70,7 @@ fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
 
 static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
 
-static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
+static LANGUAGES: LazyLock<[LanguageConfig; 6]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -103,6 +103,24 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
             highlight_query: tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
             servers: &[],
         },
+        LanguageConfig {
+            id: "jsonc",
+            comment_tokens: Some(SCRIPT_COMMENTS),
+            extensions: &["jsonc"],
+            lsp_language_id: "jsonc",
+            grammar: tree_sitter_json::LANGUAGE.into(),
+            highlight_query: tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "json5",
+            comment_tokens: Some(SCRIPT_COMMENTS),
+            extensions: &["json5"],
+            lsp_language_id: "json5",
+            grammar: tree_sitter_json::LANGUAGE.into(),
+            highlight_query: tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
+        },
     ]
 });
 
@@ -118,6 +136,10 @@ pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConf
     languages()
         .iter()
         .find(|language| language.extensions.contains(&extension))
+}
+
+pub fn is_json_family(id: &str) -> bool {
+    matches!(id, "json" | "jsonc" | "json5")
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use tempest_syntax::{language_for_path, languages};
+use tempest_syntax::{is_json_family, language_for_path, languages};
 use tree_sitter::{Parser, Query};
 
 #[test]
@@ -31,11 +31,11 @@ fn language_for_path_maps_all_m1_extensions() {
 
 #[test]
 fn every_registered_highlight_query_compiles() {
-    assert_eq!(languages().len(), 4);
+    assert_eq!(languages().len(), 6);
     for language in languages() {
         let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
         assert!(query.capture_names().contains(&"string"), "{}", language.id);
-        if language.id != "json" {
+        if !is_json_family(language.id) {
             assert!(
                 query.capture_names().contains(&"keyword"),
                 "{}",
@@ -80,7 +80,7 @@ fn registered_grammars_parse_their_languages() {
 #[test]
 fn server_definitions_are_plain_lists_and_json_has_no_server() {
     for language in languages() {
-        if language.id == "json" {
+        if is_json_family(language.id) {
             assert!(language.servers.is_empty());
         } else {
             assert_eq!(language.servers.len(), 1);

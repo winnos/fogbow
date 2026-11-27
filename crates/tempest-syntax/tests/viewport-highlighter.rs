@@ -239,3 +239,56 @@ fn replacing_multiple_tokens_drops_deleted_colours_without_overlaps() {
         assert!(pair[0].range.end <= pair[1].range.start);
     }
 }
+
+#[test]
+fn jsonc_comments_are_comment_tokens_and_a_trailing_comma_keeps_its_neighbours_coloured() {
+    let text = "{\n  // leading\n  \"key\": [42, /* trailing */],\n}";
+    assert!(language_for_path("a.jsonc").is_some());
+    let result = spans("a.jsonc", text, 0..text.len());
+    for (needle, expected) in [
+        ("// leading", Token::Comment),
+        ("\"key\"", Token::StringSpecialKey),
+        ("42", Token::Number),
+        ("/* trailing */", Token::Comment),
+    ] {
+        assert_eq!(
+            token_at(&result, text.find(needle).unwrap()),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn json5_unquoted_keys_single_quotes_hex_and_trailing_commas_highlight_without_error_spans() {
+    let text =
+        "{ /* lead 😀 */ unquoted: 'single', 'quoted': 0x1F, true /* name */: false, list: [1,], }";
+    assert!(language_for_path("a.json5").is_some());
+    let result = spans("a.json5", text, 0..text.len());
+    for (needle, expected) in [
+        ("/* lead 😀 */", Token::Comment),
+        ("unquoted", Token::StringSpecialKey),
+        ("'single'", Token::String),
+        ("'quoted'", Token::StringSpecialKey),
+        ("0x1F", Token::Number),
+        ("true", Token::StringSpecialKey),
+        ("false", Token::ConstantBuiltin),
+        ("list", Token::StringSpecialKey),
+    ] {
+        let start = text.find(needle).unwrap();
+        for byte in start..start + needle.len() {
+            assert_eq!(token_at(&result, byte), Some(expected), "{needle}");
+        }
+    }
+    assert_eq!(
+        token_at(&result, text.find(",],").unwrap()),
+        Some(Token::PunctuationDelimiter),
+    );
+    let start = text.find("lead").unwrap();
+    assert_eq!(
+        spans("a.json5", text, start..start + 4),
+        [Span {
+            range: start..start + 4,
+            token: Token::Comment
+        }],
+    );
+}
