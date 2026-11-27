@@ -57,7 +57,7 @@ pub struct LineBreakpoint {
     pub row: usize,
     pub enabled: bool,
     pub options: Options,
-    id: BreakpointId,
+    pub(crate) id: BreakpointId,
 }
 
 #[derive(Clone, Default)]

@@ -375,6 +375,7 @@ tokens!(Metric {
     toolbar_project_min_width: f32 => "toolbar.project.min-width",
     toolbar_vcs_min_width: f32 => "toolbar.vcs.min-width",
     welcome_width: f32 => "welcome.width",
+    breakpoint_popover_width: f32 => "breakpoint-popover.width",
 
 });
 

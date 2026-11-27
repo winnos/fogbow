@@ -7,7 +7,7 @@ use crate::{
         scenes::BreakpointScene,
     },
 };
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use std::path::Path;
 use tempest_dap::{SessionEvent, SessionId, protocol::Breakpoint};
 
@@ -36,6 +36,7 @@ impl Foundation {
     ) {
         match kind {
             BreakpointScene::GutterKinds => self.arrange_gutter_kinds(root, window, cx),
+            kind => self.arrange_breakpoint_popover_scene(kind, root, window, cx),
         }
     }
 
@@ -110,6 +111,7 @@ impl Foundation {
     pub fn breakpoint_scene_ready(&self, kind: BreakpointScene) -> bool {
         match kind {
             BreakpointScene::GutterKinds => self.gutter_kinds_ready(),
+            kind => self.breakpoint_popover_scene_ready(kind),
         }
     }
 
@@ -141,5 +143,96 @@ impl Foundation {
                     })
                 })
             })
+    }
+
+    fn arrange_breakpoint_popover_scene(
+        &mut self,
+        kind: BreakpointScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_root.as_deref() != Some(root) {
+            self.open_project(root.to_owned(), cx);
+            window.set_window_title(&crate::project_switch::window_title(root));
+        }
+        let path = root.join(KINDS_FILE);
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        let row = 3;
+        if self.breakpoint_popover.is_some()
+            || !self.active_syntax_ready()
+            || self.breakpoint_geometry(row, window, cx).is_none()
+        {
+            return;
+        }
+        let create_logpoint = kind == BreakpointScene::PopoverLogpoint;
+        if !create_logpoint {
+            let conditional = matches!(
+                kind,
+                BreakpointScene::Popover | BreakpointScene::PopoverUnsupported
+            );
+            let id = doc.id;
+            let lines = &mut self.documents.get_mut(id).unwrap().breakpoints;
+            if lines.at(row).is_none() {
+                lines.toggle(row);
+            }
+            lines.set_options(
+                row,
+                Options {
+                    condition: conditional.then(|| "retries > 1".into()),
+                    hit_condition: (kind == BreakpointScene::Popover).then(|| ">= 3".into()),
+                    log_message: None,
+                },
+            );
+        }
+        if kind == BreakpointScene::PopoverUnsupported && !self.debug.controller.live() {
+            self.debug.controller.launch(LaunchRequest {
+                name: "Breakpoint support".into(),
+                root: root.to_owned(),
+                target: LaunchKind::Program(path.clone()),
+                args: Vec::new(),
+                cwd: root.to_owned(),
+                breakpoints: self.breakpoint_requests(),
+            });
+            let launch = self.debug.controller.launch_id();
+            let line = row as u32 + 1;
+            for payload in [
+                Payload::Reply(DebugReply::Started),
+                Payload::Event(SessionEvent::Breakpoints {
+                    session: SessionId::ROOT,
+                    source: path,
+                    breakpoints: vec![Breakpoint {
+                        id: None,
+                        verified: false,
+                        line: Some(line),
+                        message: Some(
+                            tempest_dap::protocol::UNSUPPORTED_CONDITIONAL_BREAKPOINTS.into(),
+                        ),
+                        source: None,
+                    }],
+                }),
+            ] {
+                self.update_debug(Update { launch, payload }, cx);
+            }
+        }
+        self.open_breakpoint_popover(row, create_logpoint, window, cx);
+        if kind == BreakpointScene::PopoverTelex {
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn breakpoint_popover_scene_ready(&self, kind: BreakpointScene) -> bool {
+        self.breakpoint_popover
+            .as_ref()
+            .is_some_and(|popup| popup.painted())
+            && self.breakpoint_popover_focused()
+            && self.active_syntax_ready()
+            && (kind != BreakpointScene::PopoverTelex || self.input_composition().is_some())
+            && (kind != BreakpointScene::PopoverUnsupported
+                || self.breakpoint_popover_warning().is_some())
     }
 }

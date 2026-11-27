@@ -24,6 +24,19 @@ Breakpoint options stay with their rows when the file closes and reopens.
 Hover a breakpoint to read its adapter message, including whether the
 adapter supports its options.
 
+Right-click or Control-click a breakpoint disc, or run **Edit Breakpoint…**
+with the caret on its line. The popover shows Enabled, Suspend, Condition,
+Hit count and Log message. Turn off Suspend to enter a log message with
+`{expr}` substitutions. Shift-click in the line-number gutter of a debuggable
+file to add a logpoint and focus Log message. Shift-click on an existing
+breakpoint opens it for editing. Option-click still toggles Enabled.
+
+Tab and Shift-Tab move between controls. Enter, Escape and clicking outside
+apply the draft and close the popover. A logpoint with an empty message becomes
+a suspending breakpoint and keeps its condition and hit count. Remove deletes
+the breakpoint. While composing marked text, Enter and Tab commit the mark and
+Escape cancels the mark. The popover stays open.
+
 ## Locating js-debug
 
 `locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,

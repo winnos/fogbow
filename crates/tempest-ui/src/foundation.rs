@@ -216,6 +216,7 @@ pub struct Foundation {
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
+    pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
 }
 
 impl Foundation {
@@ -394,6 +395,7 @@ impl Foundation {
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
             welcome: None,
+            breakpoint_popover: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1211,6 +1213,9 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.breakpoint_popover_focused() {
+            return self.breakpoint_popover.as_ref()?.text();
+        }
         if self.evaluate_focused() {
             return Some(&self.debug.evaluate_panel.input);
         }
@@ -1235,6 +1240,9 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.breakpoint_popover_focused() {
+            return self.breakpoint_popover.as_mut()?.text_mut();
+        }
         if self.evaluate_focused() {
             return Some(&mut self.debug.evaluate_panel.input);
         }
@@ -1603,6 +1611,10 @@ impl Foundation {
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         self.dock_action_context(&mut context);
         context.can_close_project = self.project_root.is_some() && self.project_switch_idle();
+        if self.breakpoint_popover_focused() {
+            context.can_toggle_breakpoint = false;
+            context.has_active_tab = self.text_target().is_some();
+        }
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1680,6 +1692,7 @@ impl Render for Foundation {
         self.sync_tests_panel(window, cx);
         self.sync_debug_configuration(cx);
         self.sync_test_debug_availability(cx);
+        let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2191,6 +2204,16 @@ impl Render for Foundation {
                 },
             )
             .when(
+                ActionId::EditBreakpoint.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::EditBreakpoint, window, cx| {
+                            this.edit_caret_breakpoint(window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
                 ActionId::DebugSelected.spec().enabled(&context, true),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::DebugSelected, window, cx| {
@@ -2460,6 +2483,12 @@ impl Render for Foundation {
                     }
                     return;
                 }
+                if this.breakpoint_popover_focused() {
+                    if this.breakpoint_popover_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if this.hunk_popup_key(event, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
                     cx.stop_propagation();
@@ -2661,6 +2690,9 @@ impl Render for Foundation {
             )
             .children(caret_panels)
             .children(self.render_hunk_popup(a, window, cx))
+            .children(
+                breakpoint_popover.and_then(|anchor| self.render_breakpoint_popover(anchor, a, cx)),
+            )
             .children(hover_panel)
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))

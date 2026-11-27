@@ -1175,3 +1175,21 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | Scene | Squall Dark | Squall Light | Check |
 | --- | --- | --- | --- |
 | `gutter-breakpoint-kinds` | pending-manager | pending-manager | Each of the three glyphs appears verified, unverified and disabled. Shape and fill distinguish the nine combinations within the original breakpoint bounds. |
+| `breakpoint-popover` | pending-manager | pending-manager | A conditional breakpoint has its condition and hit count visible. |
+| `breakpoint-popover-logpoint` | pending-manager | pending-manager | Suspend is off and Log message has the focus ring. |
+| `breakpoint-popover-telex` | pending-manager | pending-manager | The Condition field shows the underlined Telex mark “tiếng”. |
+| `breakpoint-popover-unsupported` | pending-manager | pending-manager | The adapter warning is readable under the fields. |
+
+### Bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Breakpoint popover | The popover has readable labels, fields and warning text in both themes, and a visible focus ring. It anchors below the disc and flips above near the editor's bottom edge. The original gutter widths and disc bounds stay fixed. | pending-manager |
+
+### Live input checklist
+
+| Action or observation | User result |
+|---|---|
+| Compose “tiếng” with Gõ Nhanh / Telex in Condition, Hit count and Log message. Check that the native candidate position follows the active field. Try Enter, Escape and Tab in separate compositions and check that the popover stays open and focus stays put. | pending-user |
+| Right-click a disc while composing in the source editor and check that the mark commits once before Condition takes focus. | pending-user |
+| Apply an edit by clicking another disc and check that the second breakpoint keeps its state. Apply another edit by clicking in the source and check that the caret moves and typing reaches the editor. | pending-user |

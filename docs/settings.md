@@ -400,6 +400,7 @@ expanded when recent projects are available.
 | `ResizeToolWindowUp` | Resize Tool Window Up | Unbound | Built |
 | `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
 | `CloseProject` | Close Project | Unbound | Built |
+| `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 <!-- /actions -->
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
@@ -481,6 +482,11 @@ runner for the active test file.
 
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
+
+Right-click or Control-click a breakpoint disc to edit it. Shift-click in the
+line-number gutter of a debuggable file to add a logpoint and focus Log message,
+or edit the breakpoint already there. You can also choose **Edit Breakpoint…**
+from the command palette with the caret on a breakpoint.
 
 ## Welcome screen and project layout
 

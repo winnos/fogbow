@@ -10,7 +10,11 @@ pub(crate) fn build(kind: BreakpointScene) -> io::Result<(tempfile::TempDir, Pat
         .tempdir()?;
     let root = temporary.path().canonicalize()?;
     match kind {
-        BreakpointScene::GutterKinds => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
+        BreakpointScene::GutterKinds
+        | BreakpointScene::Popover
+        | BreakpointScene::PopoverLogpoint
+        | BreakpointScene::PopoverTelex
+        | BreakpointScene::PopoverUnsupported => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
     }
     Ok((temporary, root))
 }

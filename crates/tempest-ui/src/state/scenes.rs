@@ -204,6 +204,10 @@ impl ChromeScene {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakpointScene {
     GutterKinds,
+    Popover,
+    PopoverLogpoint,
+    PopoverTelex,
+    PopoverUnsupported,
 }
 
 #[derive(Debug)]
@@ -1622,6 +1626,39 @@ pub const SCENES: &[Scene] = &[
             Step::Breakpoints(BreakpointScene::GutterKinds),
         ],
     },
+    Scene {
+        name: "breakpoint-popover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Breakpoints(BreakpointScene::Popover)],
+    },
+    Scene {
+        name: "breakpoint-popover-logpoint",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverLogpoint),
+        ],
+    },
+    Scene {
+        name: "breakpoint-popover-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverTelex),
+        ],
+    },
+    Scene {
+        name: "breakpoint-popover-unsupported",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverUnsupported),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1925,5 +1962,24 @@ mod tests {
                 Step::Breakpoints(BreakpointScene::GutterKinds)
             ]
         );
+    }
+
+    #[test]
+    fn the_breakpoint_popover_scenes_are_registered() {
+        for (name, kind) in [
+            ("breakpoint-popover", BreakpointScene::Popover),
+            (
+                "breakpoint-popover-logpoint",
+                BreakpointScene::PopoverLogpoint,
+            ),
+            ("breakpoint-popover-telex", BreakpointScene::PopoverTelex),
+            (
+                "breakpoint-popover-unsupported",
+                BreakpointScene::PopoverUnsupported,
+            ),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Breakpoints(kind)]);
+        }
     }
 }

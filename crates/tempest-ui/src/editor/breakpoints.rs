@@ -177,10 +177,63 @@ pub(super) fn paint_paused_arrow(
 }
 
 impl Foundation {
+    pub(crate) fn breakpoint_geometry(
+        &self,
+        row: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Bounds<Pixels>, f32)> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let (caret, area) = self.caret_anchor_rect(buffer.line_to_byte(row), window, cx)?;
+        let a = cx.global::<ThemeAdapter>();
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let disc = disc_bounds(
+            numbers_bounds(length(area.x), length(caret.y), caret.height, &lanes),
+            a,
+        );
+        Some((disc, area.x + lanes.width))
+    }
+
+    pub(crate) fn edit_caret_breakpoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        if let Some(row) = self.breakpoint_caret_row() {
+            self.open_breakpoint_popover(row, false, window, cx);
+        }
+    }
+
+    pub(super) fn edit_breakpoint_press_at(
+        &mut self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        if let Some(row) = self.breakpoint_row_at(press, bounds, false, window, cx) {
+            self.open_breakpoint_popover(row, shift, window, cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     pub(crate) fn can_toggle_breakpoint(&self) -> bool {
         self.documents
             .active()
             .is_some_and(Document::supports_breakpoints)
+    }
+
+    pub(super) fn supports_logpoint_gesture(&self) -> bool {
+        // Plain breakpoint toggles accept any saved source. The Shift gesture
+        // only claims line numbers in files the Node debugger can execute.
+        self.documents
+            .active()
+            .and_then(|doc| tempest_syntax::language_for_path(&doc.path))
+            .is_some_and(|language| matches!(language.id, "javascript" | "typescript" | "tsx"))
     }
 
     pub(crate) fn breakpoint_at_caret(&self) -> bool {

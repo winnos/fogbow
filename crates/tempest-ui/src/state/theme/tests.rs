@@ -897,3 +897,11 @@ fn window_chrome_tokens_match_the_approved_delta() {
     assert_eq!(scales.metric.toolbar_vcs_min_width, 64.);
     assert_eq!(scales.metric.welcome_width, 600.);
 }
+
+#[test]
+fn json_and_breakpoint_tokens_match_the_approved_delta() {
+    assert_eq!(
+        Scales::load().unwrap().metric.breakpoint_popover_width,
+        360.
+    );
+}

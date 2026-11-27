@@ -227,4 +227,7 @@ pub mod chrome_scenes;
 #[cfg(test)]
 mod json_dialect_tests;
 
+mod breakpoint_popover;
+#[cfg(test)]
+mod breakpoint_popover_tests;
 pub mod breakpoint_scenes;

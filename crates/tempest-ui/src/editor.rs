@@ -2564,6 +2564,16 @@ impl Element for EditorElement {
                         .hits(!event.modifiers.alt && row.change.is_some())
                         .breakpoint
                         .contains(&gutter_x));
+            let edit_breakpoint_target = hits_breakpoint_disc
+                && (event.button == MouseButton::Right || event.modifiers.control);
+            let logpoint_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::shift()
+                && within_row
+                && (hits_breakpoint_disc
+                    || lanes
+                        .hits(row.change.is_some())
+                        .breakpoint
+                        .contains(&gutter_x));
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
@@ -2605,6 +2615,17 @@ impl Element for EditorElement {
                         cx,
                     );
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if edit_breakpoint_target {
+                    this.edit_breakpoint_press_at(event.position, bounds, false, window, cx);
+                    return;
+                }
+                if logpoint_target
+                    && this.can_toggle_breakpoint()
+                    && this.supports_logpoint_gesture()
+                {
+                    this.edit_breakpoint_press_at(event.position, bounds, true, window, cx);
                     return;
                 }
                 let version = this.documents.active().unwrap().version;
