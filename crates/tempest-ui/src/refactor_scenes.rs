@@ -66,6 +66,8 @@ impl Foundation {
             | RefactorScene::IntentionsTelex
             | RefactorScene::IntentionsMultiFile
             | RefactorScene::IntentionsUnavailable
+            | RefactorScene::IntentionsEslint
+            | RefactorScene::IntentionsEslintLoading
             | RefactorScene::IntentionBulb
             | RefactorScene::IntentionBulbError
             | RefactorScene::IntentionBulbClamped => {
@@ -114,7 +116,9 @@ impl Foundation {
             RefactorScene::Intentions
             | RefactorScene::IntentionsTelex
             | RefactorScene::IntentionsMultiFile
-            | RefactorScene::IntentionsUnavailable => {
+            | RefactorScene::IntentionsUnavailable
+            | RefactorScene::IntentionsEslint
+            | RefactorScene::IntentionsEslintLoading => {
                 return self
                     .intentions
                     .as_ref()
@@ -328,6 +332,9 @@ impl Foundation {
                 "Convert to arrow function",
                 false,
             )],
+            RefactorScene::IntentionsEslint | RefactorScene::IntentionsEslintLoading => {
+                vec![action("quickfix", "Add explicit return type", true)]
+            }
             _ => vec![
                 action("quickfix", "Add explicit return type", true),
                 action("quickfix", "Add missing return annotation", false),
@@ -341,6 +348,43 @@ impl Foundation {
             ],
         };
         popup.list.replace(actions, &popup.input.text());
+        let eslint_edit = if scene == RefactorScene::IntentionsEslint {
+            use crate::eslint_actions::{EslintAction, FIX_ALL};
+            let edit = tempest_format::TextEdit {
+                range: anchor..anchor + "export function namedExample()".len(),
+                text: "export const namedExample = () =>".into(),
+            };
+            let suggestion = tempest_format::TextEdit {
+                range: anchor..anchor,
+                text: "/** Returns the named example. */\n".into(),
+            };
+            popup.list.replace_eslint(
+                [
+                    ("Fix func-style: Use a function expression", edit.clone()),
+                    ("Document namedExample", suggestion),
+                    (FIX_ALL, edit.clone()),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (title, fix))| EslintAction {
+                    identity: format!("eslint:{index}"),
+                    title: title.into(),
+                    fix,
+                })
+                .collect(),
+                "",
+            );
+            let index = 1;
+            popup
+                .list
+                .select(index, &popup.list.entry(index).identity());
+            Some(edit)
+        } else {
+            if scene == RefactorScene::IntentionsEslintLoading {
+                popup.list.begin_eslint();
+            }
+            None
+        };
         popup.preview = if scene == RefactorScene::IntentionsUnavailable {
             PreviewState::Unavailable
         } else {
@@ -349,7 +393,9 @@ impl Foundation {
             } else {
                 let Some(key) = doc.key() else { return false };
                 let sources = Sources::capture(&self.documents, |_| None);
-                let change = if scene == RefactorScene::IntentionsTelex {
+                let change = if let Some(edit) = eslint_edit {
+                    Change::new(edit.range, edit.text)
+                } else if scene == RefactorScene::IntentionsTelex {
                     Change::new(anchor..anchor, "const label = \"tiếng\";\n\n")
                 } else {
                     let offset = anchor + "export function namedExample()".len();

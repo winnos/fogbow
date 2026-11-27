@@ -3,6 +3,7 @@ use crate::{
     actions,
     anchored::{AnchoredLayer, CaretOverlays},
     diff_view::RowStyle,
+    eslint_actions::{self, EslintAction},
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
     refactor::{ExtractRename, Origin},
@@ -14,11 +15,11 @@ use crate::{
         documents::DocumentId,
         focus::FocusRegion,
         intention_bulb::Target,
-        intentions::{ActionList, Row},
+        intentions::{ActionList, Row, Section},
         line_input::LineInput,
         lsp::{Answer, Command, Query},
         measurement,
-        refactor::{EditPlan, FsOp, Preview, Sources, resolve},
+        refactor::{EditPlan, FsOp, Preview, Sources, resolve, resolve_bytes},
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -33,6 +34,7 @@ use std::{
     collections::HashSet,
     ops::Range,
     rc::Rc,
+    thread,
     time::Duration,
 };
 use tempest_lsp::{
@@ -40,6 +42,7 @@ use tempest_lsp::{
     lifecycle::Encoding,
     rpc::Error,
 };
+use tempest_text::Change;
 use tokio::sync::oneshot;
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(120);
@@ -56,6 +59,7 @@ pub(crate) struct IntentionsPopup {
     parent: Option<(LineInput, ActionList)>,
     pub(crate) preview: PreviewState,
     fetch: Option<Task<()>>,
+    eslint_fetch: Option<Task<()>>,
     delivery: Option<Task<()>>,
     accept_after_preview: bool,
     scroll: UniformListScrollHandle,
@@ -153,6 +157,7 @@ impl IntentionsPopup {
             parent: None,
             preview: PreviewState::Empty,
             fetch: None,
+            eslint_fetch: None,
             delivery: None,
             accept_after_preview: false,
             scroll: UniformListScrollHandle::new(),
@@ -171,6 +176,7 @@ impl IntentionsPopup {
             && !self.list.is_scope()
             && self.list.loaded
             && self.fetch.is_none()
+            && !self.list.eslint_loading
     }
 
     pub(crate) fn refactor_scene_ready(&self) -> bool {
@@ -298,7 +304,74 @@ impl Foundation {
         self.input.line_bounds = None;
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.focus_handle);
-        self.request_intentions(target, cx);
+        self.request_intentions(target.clone(), cx);
+        if !matches!(mode, Mode::Family(_)) {
+            self.request_eslint(target, cx);
+        }
+    }
+
+    fn request_eslint(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.server_trust() != Some(true) {
+            return;
+        }
+        let (Some(popup), Some(root), Some(buffer)) = (
+            self.intentions.as_mut(),
+            self.canonical_file_operation_root.clone(),
+            self.documents
+                .get(target.document)
+                .and_then(|doc| doc.buffer.as_ref()),
+        ) else {
+            return;
+        };
+        let buffer = buffer.snapshot();
+        let path_env = self.lsp_environment.path.clone();
+        let input = target.clone();
+        let (reply, incoming) = oneshot::channel();
+        // Keep a slow process off the executor that serves editor work.
+        if thread::Builder::new()
+            .name("tempest-eslint".into())
+            .spawn(move || {
+                let actions = eslint_actions::load(
+                    &tempest_format::Document {
+                        project_root: &root,
+                        path: input.key.path(),
+                        text: &buffer.serialize(),
+                        trusted: true,
+                        path_env: Some(&path_env),
+                    },
+                    &buffer,
+                    input.selection.head,
+                    || reply.is_closed(),
+                );
+                let _ = reply.send(actions);
+            })
+            .is_err()
+        {
+            return;
+        }
+        popup.list.begin_eslint();
+        popup.eslint_fetch = Some(cx.spawn(async move |this, cx| {
+            let actions = incoming.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .intentions
+                    .as_ref()
+                    .and_then(|popup| popup.target.as_ref())
+                    != Some(&target)
+                    || !this.ensure_current_intentions(cx)
+                {
+                    return;
+                }
+                let popup = this.intentions.as_mut().unwrap();
+                popup.eslint_fetch = None;
+                if let Some((input, list)) = &mut popup.parent {
+                    list.replace_eslint(actions, &input.text());
+                } else if popup.list.replace_eslint(actions, &popup.input.text()) {
+                    this.preview_intention(cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub(crate) fn intentions_request(
@@ -336,6 +409,10 @@ impl Foundation {
         if let Some((input, list)) = popup.parent.take() {
             popup.input = input;
             popup.list = list;
+        }
+        popup.eslint_fetch = None;
+        if popup.list.has_eslint() {
+            popup.list.replace_eslint(Vec::new(), &popup.input.text());
         }
         popup.anchor = target.selection.head;
         popup.target = Some(target.clone());
@@ -449,6 +526,15 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
+        if let Some(action) = &entry.eslint {
+            if popup.fetch.is_none()
+                && let Some(target) = popup.target.clone()
+            {
+                let action = action.clone();
+                self.preview_eslint(target, action, cx);
+            }
+            return;
+        }
         if entry.choices.is_empty() {
             return;
         }
@@ -508,22 +594,61 @@ impl Foundation {
                 None => PreviewState::Unavailable,
             };
             let _ = this.update(cx, |this, cx| {
-                if this.ensure_current_intentions(cx)
-                    && this
-                        .intentions
-                        .as_ref()
-                        .and_then(|popup| popup.target.as_ref())
-                        == Some(&target)
-                {
-                    let popup = this.intentions.as_mut().unwrap();
-                    popup.preview = preview;
-                    if popup.accept_after_preview && popup.input.composition().is_none() {
-                        this.accept_intention(false, cx);
-                    }
-                    cx.notify();
-                }
+                this.finish_intention_preview(&target, preview, cx);
             });
         }));
+    }
+
+    fn preview_eslint(&mut self, target: Target, action: EslintAction, cx: &mut Context<Self>) {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let sources = Sources::capture(&self.documents, |_| None);
+        let edit_target = target.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut plan = resolve_bytes(
+                &edit_target.key,
+                Some(edit_target.version),
+                vec![Change::new(action.fix.range, action.fix.text)],
+                &sources,
+                &root,
+            )?;
+            plan.label = action.title;
+            Ok::<_, crate::state::refactor::PlanError>(Prepared::new(plan))
+        });
+        let popup = self.intentions.as_mut().unwrap();
+        popup.preview = PreviewState::Loading;
+        popup.delivery = Some(cx.spawn(async move |this, cx| {
+            let preview = match task.await {
+                Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
+                Err(error) => PreviewState::Error(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.finish_intention_preview(&target, preview, cx);
+            });
+        }));
+    }
+
+    fn finish_intention_preview(
+        &mut self,
+        target: &Target,
+        preview: PreviewState,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ensure_current_intentions(cx)
+            && self
+                .intentions
+                .as_ref()
+                .and_then(|popup| popup.target.as_ref())
+                == Some(target)
+        {
+            let popup = self.intentions.as_mut().unwrap();
+            popup.preview = preview;
+            if popup.accept_after_preview && popup.input.composition().is_none() {
+                self.accept_intention(false, cx);
+            }
+            cx.notify();
+        }
     }
 
     fn resolve_intention(
@@ -580,7 +705,7 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
-        if entry.choices.is_empty() {
+        if entry.choices.is_empty() && entry.eslint.is_none() {
             let byte = popup.anchor;
             self.close_intentions(cx);
             self.begin_symbol_rename(byte, None, cx);
@@ -608,8 +733,9 @@ impl Foundation {
                 self.start_refactor(plan, origin, cx);
             }
             PreviewState::Unavailable | PreviewState::Empty => {
-                if let Some(target) = popup.target.clone() {
-                    let action = entry.choices[0].clone();
+                if let Some(target) = popup.target.clone()
+                    && let Some(action) = entry.choices.first().cloned()
+                {
                     self.deliver_intention_for_apply(target, action, cx);
                 }
             }
@@ -715,6 +841,16 @@ impl Foundation {
         };
         if self.documents.active != Some(popup.document) || !self.intentions_focused() {
             self.close_intentions(cx);
+            return;
+        }
+        let popup = self.intentions.as_ref().unwrap();
+        if (popup.list.has_eslint()
+            || popup
+                .parent
+                .as_ref()
+                .is_some_and(|(_, list)| list.has_eslint()))
+            && !self.ensure_current_intentions(cx)
+        {
             return;
         }
         let popup = self.intentions.as_mut().unwrap();
@@ -982,7 +1118,11 @@ impl Foundation {
                 .debug_selector(move || format!("intentions-section-{row}"))
                 .text_color(color(c.text_muted))
                 .text_size(length(s.typography.ui_xs.size))
-                .child(section.title())
+                .child(if section == Section::Eslint && popup.list.eslint_loading {
+                    "ESLint…"
+                } else {
+                    section.title()
+                })
                 .into_any_element(),
             Row::Action(index) => {
                 let identity = popup.list.entry(index).identity();

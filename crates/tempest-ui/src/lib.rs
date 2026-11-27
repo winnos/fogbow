@@ -231,5 +231,6 @@ mod intentions_tests;
 mod intention_bulb;
 mod rename;
 
+mod eslint_actions;
 mod move_dialog;
 pub(crate) mod refactor_popup;

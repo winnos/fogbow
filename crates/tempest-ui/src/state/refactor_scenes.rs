@@ -25,4 +25,6 @@ pub enum RefactorScene {
     TreeMoveDialogTelex,
     TreeMoveError,
     TreeCopyDialog,
+    IntentionsEslint,
+    IntentionsEslintLoading,
 }

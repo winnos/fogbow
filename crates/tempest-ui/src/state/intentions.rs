@@ -3,6 +3,8 @@ use super::popup::{Effect, Item, Popup};
 use std::collections::HashSet;
 use tempest_lsp::code_action::Action;
 
+use crate::eslint_actions::EslintAction;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Section {
     Preferred,
@@ -14,6 +16,7 @@ pub(crate) enum Section {
     Source,
     Rename,
     Project,
+    Eslint,
 }
 
 impl Section {
@@ -28,6 +31,7 @@ impl Section {
             Self::Source => "Source Actions",
             Self::Rename => "Rename",
             Self::Project => "Project",
+            Self::Eslint => "ESLint",
         }
     }
 
@@ -68,19 +72,26 @@ pub(crate) struct Entry {
     pub title: String,
     pub section: Section,
     pub choices: Vec<Action>,
+    pub eslint: Option<EslintAction>,
 }
 
 impl Entry {
+    fn kind(&self) -> Option<&str> {
+        if let Some(action) = &self.eslint {
+            Some(&action.identity)
+        } else {
+            self.choices
+                .first()
+                .and_then(|action| action.kind.as_deref())
+        }
+    }
+
     pub(crate) fn identity(&self) -> (Option<String>, String) {
-        (
-            self.choices.first().and_then(|action| action.kind.clone()),
-            self.title.clone(),
-        )
+        (self.kind().map(str::to_owned), self.title.clone())
     }
 
     fn matches_identity(&self, (kind, title): &(Option<String>, String)) -> bool {
-        self.choices.first().and_then(|action| action.kind.as_ref()) == kind.as_ref()
-            && &self.title == title
+        self.kind() == kind.as_deref() && &self.title == title
     }
 }
 
@@ -132,6 +143,7 @@ fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entr
             },
             section: Section::of(action),
             choices: vec![action.clone()],
+            eslint: None,
         });
     }
     entries
@@ -153,6 +165,7 @@ pub(crate) struct ActionList {
     pub(crate) rename: bool,
     pub(crate) refactor_families: bool,
     pub(crate) project_file: bool,
+    pub(crate) eslint_loading: bool,
 }
 
 impl ActionList {
@@ -167,17 +180,20 @@ impl ActionList {
             rename: false,
             refactor_families: false,
             project_file: false,
+            eslint_loading: false,
         }
     }
 
     pub(crate) fn replace(&mut self, actions: Vec<Action>, query: &str) {
         let selected = self.selected().map(Entry::identity);
+        let eslint = self.entries.split_off(self.eslint_start());
         self.entries = entries(&actions, !self.scopes, self.refactor_families);
         if self.rename {
             self.entries.push(Entry {
                 title: super::actions::ActionId::RenameSymbol.spec().title.into(),
                 section: Section::Rename,
                 choices: Vec::new(),
+                eslint: None,
             });
         }
         if self.project_file {
@@ -187,8 +203,53 @@ impl ActionList {
                     title: title.into(),
                     section: Section::Project,
                     choices: Vec::new(),
+                    eslint: None,
                 }));
         }
+        self.entries.extend(eslint);
+        let preserve = self.loaded || self.lost_selection || selected.is_some();
+        self.update_items(query, selected, preserve);
+        self.loaded = true;
+    }
+
+    pub(crate) fn begin_eslint(&mut self) {
+        self.eslint_loading = true;
+        self.rows.push(Row::Section(Section::Eslint));
+    }
+
+    pub(crate) fn replace_eslint(&mut self, actions: Vec<EslintAction>, query: &str) -> bool {
+        let selected = self.selected().map(Entry::identity);
+        self.eslint_loading = false;
+        self.entries.truncate(self.eslint_start());
+        self.entries.extend(actions.into_iter().map(|action| Entry {
+            title: action.title.clone(),
+            section: Section::Eslint,
+            choices: Vec::new(),
+            eslint: Some(action),
+        }));
+        self.update_items(
+            query,
+            selected.clone(),
+            selected.is_some() || self.lost_selection,
+        );
+        selected != self.selected().map(Entry::identity)
+    }
+
+    pub(crate) fn has_eslint(&self) -> bool {
+        self.eslint_loading || self.eslint_start() < self.entries.len()
+    }
+
+    fn eslint_start(&self) -> usize {
+        self.entries
+            .partition_point(|entry| entry.section != Section::Eslint)
+    }
+
+    fn update_items(
+        &mut self,
+        query: &str,
+        selected: Option<(Option<String>, String)>,
+        preserve: bool,
+    ) {
         self.picker.set_items(
             self.entries
                 .iter()
@@ -200,7 +261,7 @@ impl ActionList {
         );
         self.picker.filter(query);
         self.rebuild_rows();
-        if self.loaded {
+        if preserve {
             self.picker.selected = None;
             let keep_empty = selected.is_some() || self.lost_selection;
             if let Some(row) = selected
@@ -211,7 +272,6 @@ impl ActionList {
             }
             self.lost_selection = keep_empty && self.picker.selected.is_none();
         }
-        self.loaded = true;
     }
 
     pub(crate) fn filter(&mut self, query: &str) -> Option<bool> {
@@ -253,6 +313,9 @@ impl ActionList {
                 previous = Some(section);
             }
             self.rows.push(Row::Action(index));
+        }
+        if self.eslint_loading {
+            self.rows.push(Row::Section(Section::Eslint));
         }
     }
 

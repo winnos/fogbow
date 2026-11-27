@@ -1205,3 +1205,12 @@ shows Move… immediately after Rename.
 Capture `tree-copy-dialog` in both themes. The Copy dialog shows the selected
 name and destination fields together. Update the `menu-context-tree` baseline
 to include Copy… immediately after Move….
+
+### ESLint context actions
+
+Capture these scenes in Squall Dark and Squall Light.
+
+| Scene | Visual check |
+| --- | --- |
+| `intentions-popup-eslint` | The ESLint section follows the TypeScript rows and shows a fix, a suggestion and Fix all. The selected fix's diff appears beside the list. |
+| `intentions-popup-eslint-loading` | The TypeScript action and its preview remain visible while the ESLint… row shows that linting is in progress. |

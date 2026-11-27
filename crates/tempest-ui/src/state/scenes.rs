@@ -1728,6 +1728,24 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeCopyDialog),
         ],
     },
+    Scene {
+        name: "intentions-popup-eslint",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslint),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-eslint-loading",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslintLoading),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
