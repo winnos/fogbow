@@ -77,6 +77,7 @@ settings_schema! {
     typescript_tsdk: String, "typescript.tsdk", String, String::new(), None, "Directory containing tsserver.js; leave empty to select TypeScript automatically.";
     project_errors: bool, "problems.projectErrors", Boolean, true, None, "Check the whole project with the TypeScript compiler for the Project Errors tab.";
     eslint_enabled: bool, "eslint.enabled", Boolean, true, None, "Run the project's ESLint automatically when it is detected.";
+    prettier_enabled: bool, "prettier.enabled", Boolean, true, None, "Use the project's Prettier for Reformat Code and on-save reformat when the project declares it.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -298,6 +299,7 @@ mod tests {
             "typescript.tsdk",
             "problems.projectErrors",
             "eslint.enabled",
+            "prettier.enabled",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

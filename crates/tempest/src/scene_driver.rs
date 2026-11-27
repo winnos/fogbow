@@ -168,6 +168,7 @@ pub fn start(
             None
         };
         let mut quality_ready_frame = None;
+        let prettier_live = scene.steps.contains(&Step::PrettierLive);
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -220,6 +221,10 @@ pub fn start(
                         && view.trust_dialog_visible()
                     {
                         view.answer_folder_trust(true, cx);
+                    }
+                    if prettier_live && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                        return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
@@ -489,6 +494,10 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && quality_ready;
+            let arranged = arranged && (!prettier_live || cx.update(|_, cx| {
+                let view = view.read(cx);
+                view.documents_ready() && view.active_syntax_ready()
+            }).unwrap_or(false));
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -521,6 +530,14 @@ pub fn start(
                     eprintln!("tempest-scene-eslint-worker pid={pid}");
                 }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
+                if prettier_live {
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_action(
+                            tempest_ui::actions::action(tempest_ui::state::actions::ActionId::ReformatCode),
+                            cx,
+                        );
+                    });
+                }
                 break;
             }
             if started.elapsed() >= Duration::from_secs(30) {
@@ -637,6 +654,7 @@ fn arrange(
             Step::Tests(_) => {}
             Step::Refactor(_) => {}
             Step::Quality(_) => {}
+            Step::PrettierLive => view.open_document(root.join("prettier.ts"), cx),
         }
     }
 }

@@ -30,23 +30,19 @@ fn with_project(
     root: &Path,
     environment: Environment,
     trust: bool,
+    prettier: bool,
     suite: impl FnOnce(&mut Workbench),
 ) {
     cx.executor().allow_parking();
     let support = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root, cx);
     work.update(|view, _, cx| {
-        // This batch has one formatter. Once the setting is available, keep
-        // these TypeScript request tests explicitly on that route.
-        let prettier_available = settings::SETTINGS
-            .iter()
-            .any(|setting| setting.key == "prettier.enabled");
-        let source = if prettier_available {
-            r#"{"prettier.enabled":false,"problems.projectErrors":false,"eslint.enabled":false}"#
-        } else {
-            r#"{"problems.projectErrors":false,"eslint.enabled":false}"#
-        };
-        view.settings = settings::load(&Settings::default(), Some(source)).unwrap();
+        let source = json!({
+            "prettier.enabled": prettier,
+            "problems.projectErrors": false,
+            "eslint.enabled": false
+        });
+        view.settings = settings::load(&Settings::default(), Some(&source.to_string())).unwrap();
         view.lsp_environment = environment;
         view.begin_folder_trust(support.path().to_owned(), cx);
     });
@@ -71,6 +67,15 @@ fn with_fake(
     range_provider: bool,
     suite: impl FnOnce(&mut Workbench, &Fixture),
 ) {
+    with_fake_formatters(cx, range_provider, false, suite);
+}
+
+pub(crate) fn with_fake_formatters(
+    cx: &mut TestAppContext,
+    range_provider: bool,
+    prettier: bool,
+    suite: impl FnOnce(&mut Workbench, &Fixture),
+) {
     let fixture = Fixture::new(false);
     let range = if range_provider { "True" } else { "False" };
     let script = fs::read_to_string(&fixture.server).unwrap()
@@ -89,23 +94,24 @@ fn with_fake(
         &fixture.root,
         fixture.environment.clone(),
         true,
+        prettier,
         |work| suite(work, &fixture),
     );
 }
 
-fn open(work: &mut Workbench, name: &str, source: &str) -> DocumentId {
+pub(crate) fn open(work: &mut Workbench, name: &str, source: &str) -> DocumentId {
     let path = work.write(name, source);
     work.open(&path)
 }
 
-fn ready(work: &mut Workbench) {
+pub(crate) fn ready(work: &mut Workbench) {
     work.until(
         "the TypeScript formatter did not become available",
         |work| work.read(|view, _| view.action_context().server_ready),
     );
 }
 
-fn requests(fixture: &Fixture) -> Vec<Value> {
+pub(crate) fn requests(fixture: &Fixture) -> Vec<Value> {
     fixture
         .messages()
         .into_iter()
@@ -117,7 +123,7 @@ fn is_formatting(message: &Value) -> bool {
     matches!(message["method"].as_str(), Some(WHOLE | RANGE))
 }
 
-fn response(fixture: &Fixture, edits: Vec<Value>) {
+pub(crate) fn response(fixture: &Fixture, edits: Vec<Value>) {
     fs::write(
         fixture.log.with_extension("jsonl.edits"),
         json!(edits).to_string(),
@@ -140,7 +146,7 @@ fn active_document_mut(view: &mut Foundation) -> &mut Document {
     view.documents.get_mut(id).unwrap()
 }
 
-fn select(work: &mut Workbench, anchor: usize, head: usize) {
+pub(crate) fn select(work: &mut Workbench, anchor: usize, head: usize) {
     work.update(|view, _, cx| {
         active_document_mut(view).selections = SelectionSet {
             selections: vec![Selection { anchor, head }],
@@ -150,7 +156,7 @@ fn select(work: &mut Workbench, anchor: usize, head: usize) {
     work.settle();
 }
 
-fn wait_for_text(work: &mut Workbench, id: DocumentId, expected: &str) {
+pub(crate) fn wait_for_text(work: &mut Workbench, id: DocumentId, expected: &str) {
     work.until("formatting did not produce the expected text", |work| {
         work.text(id) == expected
     });
@@ -325,7 +331,7 @@ fn a_composition_started_while_waiting_is_not_overwritten(cx: &mut TestAppContex
     });
 }
 
-fn wait_for_rejected_edit(work: &mut Workbench) {
+pub(crate) fn wait_for_rejected_edit(work: &mut Workbench) {
     work.until("the stale edit was not rejected", |work| {
         work.read(|view, _| {
             view.code_quality
@@ -483,8 +489,11 @@ fn reformat_keeps_breakpoints_on_unchanged_lines(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn reformat_works_in_an_untrusted_folder(cx: &mut TestAppContext) {
+pub(crate) fn with_pinned_server(
+    cx: &mut TestAppContext,
+    prettier: bool,
+    suite: impl FnOnce(&mut Workbench, &Path),
+) {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/ts-sample")
         .canonicalize()
@@ -511,7 +520,26 @@ fn reformat_works_in_an_untrusted_folder(cx: &mut TestAppContext) {
     environment.path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&environment.path)))
             .unwrap();
-    with_project(cx, &root, environment, false, |work| {
+    with_project(cx, &root, environment, false, prettier, |work| {
+        suite(work, &trace)
+    });
+}
+
+pub(crate) fn formatting_methods(trace: &Path) -> Vec<String> {
+    fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|frame| frame["direction"] == "Sent" && is_formatting(&frame["message"]))
+        .map(|frame| frame["message"]["method"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[gpui::test]
+fn ts_sample_formatting_tests_disable_prettier_and_assert_the_server_request(
+    cx: &mut TestAppContext,
+) {
+    with_pinned_server(cx, false, |work, trace| {
         let id = open(work, "a.ts", SOURCE.trim_end());
         ready(work);
         assert!(work.read(|view, _| {
@@ -529,13 +557,6 @@ fn reformat_works_in_an_untrusted_folder(cx: &mut TestAppContext) {
         work.keys("alt-cmd-l");
         wait_for_text(work, id, FORMATTED.trim_end());
 
-        let outgoing: Vec<_> = fs::read_to_string(&trace)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|frame| frame["direction"] == "Sent" && is_formatting(&frame["message"]))
-            .map(|frame| frame["message"]["method"].as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(outgoing, [WHOLE, RANGE]);
+        assert_eq!(formatting_methods(trace), [WHOLE, RANGE]);
     });
 }

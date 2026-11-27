@@ -56,6 +56,7 @@ use their defaults. For example:
 | `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
 | `problems.projectErrors` | `true` | Run the TypeScript project check in trusted folders. |
 | `eslint.enabled` | `true` | Run the project's ESLint in trusted JavaScript and TypeScript workspaces. |
+| `prettier.enabled` | `true` | Use the project's Prettier for Reformat Code when the project declares it. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -537,3 +538,9 @@ You can give it a shortcut in `keymap.json` under `FixAllEslintProblems`.
 
 In a JavaScript or TypeScript editor, press ⌥⌘L or choose **Edit → Reformat Code**.
 The command formats the whole file or the selected text.
+
+With `prettier.enabled` on, Tempest uses Prettier when a `package.json` from
+the file's folder up to the project root lists `prettier` with a string version
+in `dependencies` or `devDependencies`. A Prettier configuration file is optional.
+The TypeScript formatter handles files without a declaration and all files when
+the setting is off.

@@ -92,11 +92,26 @@ After ESLint stops following a second crash, the status bar shows the reason.
 ## Reformat Code
 
 Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript or
-TypeScript editor with a ready TypeScript server. With a selection, Tempest
-applies only edits inside that selection. One Undo restores the original text.
+TypeScript editor. One Undo restores the original text.
 
-The formatter receives the effective indent size, tab width and indent style
+The TypeScript formatter requires a ready server. With a selection, Tempest
+applies only edits inside the selection. The formatter receives the effective
+indent size, tab width and indent style
 from EditorConfig and editor settings. The pinned TypeScript server applies
 these indentation options and can trim trailing whitespace. It leaves final
 newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
 final-newline rules to the whole-file result in the same undo step.
+
+### Prettier in the editor
+
+When `prettier.enabled` is true, Tempest uses the project's Prettier if a
+`package.json` between the file's directory and the project root declares
+`prettier` with a string version in `dependencies` or `devDependencies`.
+Prettier reads the project's configuration, if present, and honors
+`.prettierignore`. With a selection, Tempest passes the selected range to
+Prettier. An ignored file stays unchanged.
+
+Prettier requires a trusted project, Node.js on PATH and an installed
+project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
+the buffer unchanged and shows the reason in the status bar. Set
+`prettier.enabled` to false to use the TypeScript formatter instead.

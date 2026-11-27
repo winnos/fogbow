@@ -253,3 +253,6 @@ mod quality_edit;
 mod reformat;
 #[cfg(all(test, unix))]
 mod reformat_tests;
+
+#[cfg(all(test, unix))]
+mod prettier_tests;

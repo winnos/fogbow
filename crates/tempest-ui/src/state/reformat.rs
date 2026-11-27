@@ -6,18 +6,23 @@ use tempest_text::{Buffer, Change, SelectionSet, Transaction, TransactionError};
 use super::{documents::Document, settings::Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // The Prettier route is wired separately.
 pub(crate) enum Formatter {
     Tsserver,
     Prettier,
 }
 
 pub(crate) fn formatter(
-    _doc: &Document,
-    _project_root: Option<&Path>,
-    _settings: &Settings,
+    doc: &Document,
+    project_root: Option<&Path>,
+    settings: &Settings,
 ) -> Formatter {
-    Formatter::Tsserver
+    if settings.prettier_enabled
+        && project_root.is_some_and(|root| tempest_format::prettier_declared(root, &doc.path))
+    {
+        Formatter::Prettier
+    } else {
+        Formatter::Tsserver
+    }
 }
 
 pub(crate) fn cleanup_text(source: &str, config: &EditorConfig) -> String {

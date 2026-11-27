@@ -401,3 +401,67 @@ fn problems_scene_fixtures_outlive_the_ready_line() {
         fs::remove_dir_all(&scene.runtime).unwrap();
     }
 }
+
+#[test]
+fn sigterm_reaps_a_running_prettier_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("prettier-project");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"prettier":"3.9.10"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("prettier.ts"), "let a=1;\n").unwrap();
+    for (name, script) in [
+        ("node", "#!/bin/sh\nexit 0\n"),
+        (
+            "prettier",
+            "#!/bin/sh\n/bin/sleep 60 &\nprintf '%s %s\\n' \"$$\" \"$!\" > pids\nwait\n",
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut scene = Scene::start_fixture("quality-prettier-live", &root);
+    scene.wait_ready();
+    let pids = scene._temp.path().join("prettier-project/pids");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let (leader, descendant): (i32, i32) = loop {
+        if let Ok(pids) = fs::read_to_string(&pids)
+            && let Some((leader, descendant)) = pids
+                .strip_suffix("\n")
+                .and_then(|line| line.split_once(' '))
+        {
+            break (leader.parse().unwrap(), descendant.parse().unwrap());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Prettier did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&leader));
+    assert_eq!(unsafe { libc::getpgid(descendant) }, leader);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(leader),
+        "Prettier process group {leader} survived SIGTERM"
+    );
+}

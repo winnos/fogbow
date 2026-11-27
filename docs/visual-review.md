@@ -1256,3 +1256,9 @@ Capture these scenes in Squall Dark and Squall Light.
 | Input | Action | State |
 |---|---|---|
 | Fix All ESLint Problems | Invoke Fix All with a Gõ Nhanh mark active and confirm the mark commits before the fix. Start a new mark while ESLint is running and confirm the fix leaves the mark and the file intact. | pending-user |
+
+### Prettier scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `quality-prettier-notice` | pending-manager | pending-manager | The status bar reports that project-local Prettier could not be found. |

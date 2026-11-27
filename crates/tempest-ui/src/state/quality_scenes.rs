@@ -10,4 +10,5 @@ pub enum QualityScene {
     EslintProblems,
     Notice,
     WorkerLive,
+    PrettierNotice,
 }

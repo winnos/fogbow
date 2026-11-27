@@ -104,6 +104,9 @@ pub(crate) fn project_file(root: &Path, file: &Path) -> Result<PathBuf, Unavaila
             .strip_prefix(ancestor)
             .expect("ancestor is a prefix");
         if directory.starts_with(root) && !suffix.components().any(|c| c == Component::ParentDir) {
+            if suffix.as_os_str().is_empty() {
+                return Ok(directory);
+            }
             return Ok(directory.join(suffix));
         }
         break;

@@ -53,6 +53,12 @@ impl Foundation {
             }
             return;
         }
+        if kind == QualityScene::PrettierNotice {
+            let reason = tempest_format::Unavailable::ToolMissing(tempest_format::Tool::Prettier);
+            self.code_quality.notice = Some((reason.to_string(), None));
+            cx.notify();
+            return;
+        }
         if self.project_root.as_deref() != Some(root) {
             // Inject a snapshot without discovering a TypeScript server.
             self.folder_trust = None;
@@ -173,6 +179,7 @@ impl Foundation {
             | QualityScene::Untrusted
             | QualityScene::EslintProblems => Tab::Project,
             QualityScene::EslintHover | QualityScene::Notice | QualityScene::WorkerLive => return,
+            QualityScene::PrettierNotice => return,
         };
         if kind == QualityScene::Filtered {
             model.filters.toggle(Filter::Warnings);
@@ -198,6 +205,7 @@ impl Foundation {
                         .iter()
                         .any(|code| code == "no-unused-vars");
             }
+            QualityScene::PrettierNotice => return self.code_quality.notice.is_some(),
             _ => {}
         }
         let model = &self.problems_window.model;
@@ -227,6 +235,7 @@ impl Foundation {
                 QualityScene::EslintHover | QualityScene::Notice | QualityScene::WorkerLive => {
                     false
                 }
+                QualityScene::PrettierNotice => false,
             }
     }
 

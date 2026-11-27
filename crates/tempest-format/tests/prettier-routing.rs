@@ -291,6 +291,7 @@ mod routing {
         project.stub("printf '%s\\n' \"$@\" > args\n/bin/cat");
         let prefix = "const pre={value:\"tiếng Việt 🦀\"};\r\n";
         let text = format!("{prefix}{TEXT}const y={{b:2}};\n");
+        fs::write(&project.file, &text).unwrap();
         let start = prefix.len();
         let output = project
             .format(

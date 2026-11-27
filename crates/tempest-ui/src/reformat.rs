@@ -1,8 +1,13 @@
 //! Reformat the active buffer through the selected formatter.
 use gpui::{Context, Div, Stateful, Task, prelude::*};
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+use tempest_format::{ToolError, Unavailable, prettier_format_cancellable};
 use tempest_lsp::formatting::FormattingOptions;
-use tempest_text::Transaction;
+use tempest_text::{LineEnding, Transaction};
 
 use crate::{
     actions,
@@ -11,7 +16,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         documents::{Document, DocumentId},
         lsp::{Answer, Command, Query},
-        quality_edit::{ComputedEdit, StepFailure},
+        quality_edit::{ComputedEdit, StepFailure, changed_lines},
         reformat::{Formatter, apply_text_edits, format_changes, formatter},
         settings::Settings,
         test_subject::is_script_path,
@@ -21,6 +26,10 @@ use crate::{
 const UNAVAILABLE: &str = "The TypeScript server cannot format this file";
 const NO_RANGE_FORMATTING: &str = "The TypeScript server cannot format a selection";
 const CHANGED: &str = "The file changed before Reformat Code finished";
+const PRETTIER_TIMEOUT: Duration = Duration::from_secs(10);
+const PRETTIER_UNTRUSTED: &str =
+    "Folder is not trusted. Reopen it and choose Trust to run Prettier.";
+type FormatTask = Task<Result<ComputedEdit, StepFailure>>;
 
 pub(crate) fn register(
     element: Stateful<Div>,
@@ -61,46 +70,129 @@ pub(crate) fn options(doc: &Document, settings: &Settings) -> FormattingOptions 
 
 impl Foundation {
     pub(crate) fn reformat_action_context(&self, context: &mut ActionContext) {
+        let server_can_format = context.server_ready
+            && self
+                .lsp_status
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.capabilities.formatting);
         context.can_reformat = self
             .documents
             .active()
             .filter(|doc| formattable(doc))
             .is_some_and(|doc| {
-                match formatter(
-                    doc,
-                    self.canonical_file_operation_root.as_deref(),
-                    &self.settings,
-                ) {
-                    Formatter::Tsserver => {
-                        context.server_ready
-                            && self
-                                .lsp_status
-                                .connection
-                                .as_ref()
-                                .is_some_and(|connection| connection.capabilities.formatting)
-                    }
-                    Formatter::Prettier => false,
-                }
+                server_can_format
+                    || formatter(
+                        doc,
+                        self.canonical_file_operation_root.as_deref(),
+                        &self.settings,
+                    ) == Formatter::Prettier
             });
     }
 
+    /// Compute an edit without applying it. The caller can cancel a local tool run.
     pub(crate) fn format_edit(
         &mut self,
         id: DocumentId,
         selection: Option<Range<usize>>,
         cx: &mut Context<Self>,
-    ) -> Task<Result<ComputedEdit, StepFailure>> {
+    ) -> (FormatTask, Option<Arc<AtomicBool>>) {
         let Some(doc) = self.documents.get(id).filter(|doc| formattable(doc)) else {
-            return Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into())));
+            return (
+                Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into()))),
+                None,
+            );
         };
         match formatter(
             doc,
             self.canonical_file_operation_root.as_deref(),
             &self.settings,
         ) {
-            Formatter::Tsserver => self.tsserver_format_edit(id, selection, cx),
-            Formatter::Prettier => Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into()))),
+            Formatter::Tsserver => (self.tsserver_format_edit(id, selection, cx), None),
+            Formatter::Prettier => self.prettier_format_edit(id, selection, cx),
         }
+    }
+
+    fn prettier_format_edit(
+        &mut self,
+        id: DocumentId,
+        selection: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) -> (FormatTask, Option<Arc<AtomicBool>>) {
+        let (Some(root), Some((path, snapshot)), Some(version)) = (
+            self.canonical_file_operation_root.clone(),
+            self.documents
+                .get(id)
+                .and_then(|doc| Some((doc.path.clone(), doc.server_snapshot()?))),
+            self.quality_edit_version(id),
+        ) else {
+            return (
+                Task::ready(Err(StepFailure::Unavailable(
+                    "Prettier cannot format this file".into(),
+                ))),
+                None,
+            );
+        };
+        let path_env = self.lsp_environment.path.clone();
+        let trusted = self.server_trust() == Some(true);
+        let (cancel, finished) = self.code_quality.register();
+        let cancelled = cancel.clone();
+        let (send, receive) = futures::channel::oneshot::channel();
+        // Quit waits for reaping without polling GPUI, including its test executor.
+        let worker = std::thread::Builder::new()
+            .name("tempest-prettier".into())
+            .spawn(move || {
+                let text = snapshot.serialize();
+                let selection = selection.map(|range| match snapshot.line_ending() {
+                    LineEnding::Lf => range,
+                    LineEnding::Crlf => {
+                        range.start + snapshot.byte_to_line(range.start)
+                            ..range.end + snapshot.byte_to_line(range.end)
+                    }
+                });
+                let document = tempest_format::Document {
+                    project_root: &root,
+                    path: &path,
+                    text: &text,
+                    trusted,
+                    path_env: Some(&path_env),
+                };
+                let formatted =
+                    prettier_format_cancellable(&document, selection, PRETTIER_TIMEOUT, &cancelled);
+                let edit = formatted
+                    .map_err(|error| match error {
+                        ToolError::Unavailable(Unavailable::Untrusted) => {
+                            StepFailure::Unavailable(PRETTIER_UNTRUSTED.into())
+                        }
+                        ToolError::Unavailable(reason) => {
+                            StepFailure::Unavailable(reason.to_string())
+                        }
+                        error => {
+                            let project_prefix = format!("{}/", root.display());
+                            let reason = error.to_string().replace(&project_prefix, "");
+                            StepFailure::Failed(reason.lines().collect::<Vec<_>>().join(" "))
+                        }
+                    })
+                    .map(|output| ComputedEdit {
+                        version,
+                        changes: changed_lines(&snapshot, &output.text),
+                    });
+                let _ = send.send(edit);
+                let _ = finished.send(());
+            });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(error) => {
+                let failure = StepFailure::Failed(format!("Could not start Prettier. {error}"));
+                return (Task::ready(Err(failure)), None);
+            }
+        };
+        let task = cx.background_executor().spawn(async move {
+            let edit = receive.await;
+            let _ = worker.join();
+            edit.unwrap_or_else(|_| Err(StepFailure::Failed("Prettier worker stopped".into())))
+        });
+        (task, Some(cancel))
     }
 
     fn tsserver_format_edit(
@@ -192,12 +284,12 @@ impl Foundation {
             .find(|selection| !selection.is_empty())
             .map(|selection| selection.range());
         let key = doc.key().cloned();
-        let request = self.format_edit(id, selection, cx);
+        let (request, _) = self.format_edit(id, selection, cx);
         let epoch = self.lsp_epoch;
         cx.spawn(async move |this, cx| {
             let edit = request.await;
             let _ = this.update(cx, |this, cx| {
-                if this.lsp_epoch != epoch {
+                if this.lsp_epoch != epoch || this.code_quality.is_shutting_down() {
                     return;
                 }
                 let result = edit.and_then(|edit| {

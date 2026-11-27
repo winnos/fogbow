@@ -77,6 +77,7 @@ pub enum Step {
     Tests(TestScene),
     Refactor(super::refactor_scenes::RefactorScene),
     Quality(super::quality_scenes::QualityScene),
+    PrettierLive,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -1842,6 +1843,21 @@ pub const SCENES: &[Scene] = &[
             Step::ShowShell,
             Step::Quality(super::quality_scenes::QualityScene::WorkerLive),
         ],
+    },
+    Scene {
+        name: "quality-prettier-notice",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::PrettierNotice),
+        ],
+    },
+    Scene {
+        name: "quality-prettier-live",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::PrettierLive, Step::FocusEditor],
     },
 ];
 
