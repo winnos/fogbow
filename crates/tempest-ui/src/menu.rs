@@ -824,6 +824,8 @@ impl Foundation {
     ) -> AnyElement {
         let s = &a.scales;
         let id = row.action;
+        let current_project = row.project_path.is_some() && row.annotation == Some("Current");
+        let annotated = row.annotation.is_some() && !current_project;
         let bounds = self.menu.as_ref().unwrap().bounds.clone();
         let mut el = div()
             .id(("menu-row", depth * 32 + index))
@@ -837,12 +839,12 @@ impl Foundation {
             .flex()
             .items_center()
             .justify_between()
-            .gap(length(if row.annotation.is_some() {
+            .gap(length(if annotated {
                 s.space.step_2
             } else {
                 s.metric.menu_shortcut_gap
             }))
-            .text_color(color(if row.enabled && row.annotation.is_none() {
+            .text_color(color(if row.enabled && !annotated {
                 a.theme.color.text_primary
             } else {
                 a.theme.color.text_disabled
@@ -856,7 +858,7 @@ impl Foundation {
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(row.annotation.is_some(), |el| {
+            .when(annotated, |el| {
                 el.child(
                     svg()
                         .path("icons/circle.svg")
@@ -870,9 +872,7 @@ impl Foundation {
                 div()
                     .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
-                    .when(row.annotation.is_some(), |el| {
-                        el.flex_1().truncate().text_left()
-                    })
+                    .when(annotated, |el| el.flex_1().truncate().text_left())
                     .when(row.parent_label.is_some(), |el| {
                         el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
                     })
@@ -903,13 +903,22 @@ impl Foundation {
             );
         }
         if let Some(annotation) = row.annotation {
+            let tag = if current_project {
+                div()
+                    .debug_selector(move || format!("current-project-check-{depth}-{index}"))
+                    .text_color(color(a.theme.color.accent_fg))
+                    .child("✓")
+                    .into_any_element()
+            } else {
+                annotation.into_any_element()
+            };
             el = el.child(
                 div()
                     .debug_selector(move || format!("menu-annotation-{depth}-{index}"))
                     .flex_shrink_0()
                     .text_size(length(s.typography.ui_sm.size))
                     .text_right()
-                    .child(annotation),
+                    .child(tag),
             );
         }
         if row.has_submenu() {
@@ -1085,6 +1094,70 @@ mod tests {
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn visual_finding_c3_current_project_has_room_for_its_name_and_a_check(
+        cx: &mut TestAppContext,
+    ) {
+        use super::*;
+        init(cx);
+        let fixture = tempfile::Builder::new()
+            .prefix("tempest-header-scene-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = fixture.path().join("atlas-web");
+        std::fs::create_dir(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        cx.update(|app| {
+            crate::project_switch::install(fixture.path().join("support"), &canonical, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.project_root = Some(root.clone());
+            shell.canonical_file_operation_root = Some(canonical.clone());
+            shell.toggle_project_menu(cx);
+            shell
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        view.read_with(&visual, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+            assert_eq!(row.title(), "atlas-web");
+            assert_eq!(row.project_path.as_deref(), Some(canonical.as_path()));
+            assert_eq!(
+                row.parent_label.as_deref(),
+                canonical.parent().unwrap().to_str()
+            );
+        });
+        let title = visual.debug_bounds("menu-row-title-0-0").unwrap();
+        let name_width = visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            window
+                .text_system()
+                .shape_line(
+                    "atlas-web".into(),
+                    length(a.scales.typography.ui_md.size),
+                    &[TextRun {
+                        len: "atlas-web".len(),
+                        font: font(a.ui_family()),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+        });
+        assert!(
+            title.size.width >= name_width,
+            "the current project name needs {name_width}, but only {} is available",
+            title.size.width
+        );
+        assert!(visual.debug_bounds("recent-project-parent-0").is_some());
+        assert!(
+            visual.debug_bounds("current-project-check-0-0").is_some(),
+            "the current project row must show a check mark"
+        );
+    }
 
     #[gpui::test]
     fn menu_open_recent_scene_arranges_with_inline_rows(cx: &mut TestAppContext) {
