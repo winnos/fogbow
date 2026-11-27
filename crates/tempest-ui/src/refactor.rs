@@ -5,7 +5,7 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         dialog::{Choice, Dialog},
-        documents::DocumentId,
+        documents::{DocumentId, Documents},
         focus::FocusRegion,
         intention_bulb::Target,
         lsp::{ApplyOwner, ApplyResponder, Event, workspace_edit_offsets},
@@ -117,6 +117,13 @@ struct HeldEdit {
     owner: ApplyOwner,
     target: Target,
     responder: ApplyResponder,
+    members: Vec<DocumentId>,
+}
+
+impl HeldEdit {
+    fn has_closed_member(&self, documents: &Documents) -> bool {
+        self.members.iter().any(|id| documents.get(*id).is_none())
+    }
 }
 
 pub(crate) struct PendingAction {
@@ -220,7 +227,7 @@ impl Foundation {
                 .as_ref()
                 .and_then(|origin| origin.held.as_ref())
                 .is_some_and(|held| {
-                    !held.responder.is_pending() || preview.has_closed_member(&self.documents)
+                    !held.responder.is_pending() || held.has_closed_member(&self.documents)
                 })
         });
         if origin_closed || preview_invalid {
@@ -278,6 +285,7 @@ impl Foundation {
             owner,
             target,
             responder,
+            members: Vec::new(),
         });
         if self.refactor_blocked(&mut origin, cx) {
             return;
@@ -289,6 +297,12 @@ impl Foundation {
             self.lsp_versions.get(&(server, key.clone())).copied()
         })
         .at_request(&versions, None);
+        let open_paths: Vec<_> = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| doc.key().map(|key| (doc.id, key.clone())))
+            .collect();
         let task = cx
             .background_executor()
             .spawn(async move { resolve(&edit, encoding, &sources, &root) });
@@ -298,13 +312,27 @@ impl Foundation {
                 if this.refactor.request_id != request_id {
                     return;
                 }
+                if let Ok(plan) = &result {
+                    let members = &mut origin.held.as_mut().unwrap().members;
+                    members.extend(plan.files.iter().filter_map(|file| match file.target {
+                        crate::state::refactor::Target::Open { id, .. } => Some(id),
+                        _ => None,
+                    }));
+                    let paths: Vec<_> = plan.ops.iter().flat_map(resource_paths).collect();
+                    members.extend(open_paths.into_iter().filter_map(|(id, key)| {
+                        paths
+                            .iter()
+                            .any(|path| key.path().starts_with(path))
+                            .then_some(id)
+                    }));
+                }
                 if this.refactor_blocked(&mut origin, cx) {
                     return;
                 }
                 match result {
                     Ok(mut plan) => {
                         plan.source = EditSource::HeldApplyEdit;
-                        this.start_refactor(plan, origin, cx);
+                        this.start_refactor_ready(plan, origin, false, cx);
                     }
                     Err(error) => this.refactor_failed(origin, error.to_string(), cx),
                 }
@@ -333,14 +361,6 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         if origin.is_held() {
-            if plan.files.iter().any(|file| {
-                matches!(file.target, crate::state::refactor::Target::Open { id, .. }
-                    if self.documents.get(id).is_none())
-            }) {
-                let mut origin = origin;
-                origin.answer(Err("A document in the refactoring preview closed"));
-                return;
-            }
             self.refactor.clear_preview();
         } else {
             self.refactor.cancel_pending_preview();
@@ -370,6 +390,14 @@ impl Foundation {
     }
 
     fn refactor_blocked(&mut self, origin: &mut Origin, cx: &mut Context<Self>) -> bool {
+        if origin
+            .held
+            .as_ref()
+            .is_some_and(|held| held.has_closed_member(&self.documents))
+        {
+            origin.answer(Err("A document in the refactoring preview closed"));
+            return true;
+        }
         if origin.held.as_ref().is_some_and(|held| {
             !held.responder.is_pending()
                 || !self.action_document_is_live(&held.target)

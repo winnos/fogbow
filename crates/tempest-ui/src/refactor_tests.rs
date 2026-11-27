@@ -854,3 +854,45 @@ fn closing_an_open_preview_member_refuses_the_held_edit(cx: &mut TestAppContext)
         assert_disk(&[(&origin, b"old"), (&sibling, b"old")]);
     });
 }
+
+fn closing_resource_member(cx: &mut TestAppContext, directory: bool) {
+    with_server(cx, held_script(), |work, fixture| {
+        let old = work.root.join(if directory { "folder" } else { "old.ts" });
+        let new = work.root.join(if directory { "renamed" } else { "new.ts" });
+        let member = if directory {
+            fs::create_dir(&old).unwrap();
+            old.join("member.ts")
+        } else {
+            old.clone()
+        };
+        fs::write(&member, "old").unwrap();
+        let origin = work.write("origin.ts", "origin");
+        let member_id = work.open(&member);
+        work.open(&origin);
+        let edit = changes(vec![
+            json!({"kind":"rename","oldUri":uri(&old),"newUri":uri(&new)}),
+        ]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, _, cx| view.close_document(member_id, cx));
+        assert!(
+            work.read(|view, _| view.refactor.preview.is_none()),
+            "rename preview survived closing {}",
+            member.display()
+        );
+        assert_eq!(work.apply_response(fixture)["applied"], false);
+        assert_eq!(fs::read_to_string(member).unwrap(), "old");
+        assert!(!new.exists());
+    });
+}
+
+#[gpui::test]
+fn closing_a_renamed_file_refuses_the_held_edit(cx: &mut TestAppContext) {
+    closing_resource_member(cx, false);
+}
+
+#[gpui::test]
+fn closing_a_descendant_of_a_renamed_folder_refuses_the_held_edit(cx: &mut TestAppContext) {
+    closing_resource_member(cx, true);
+}
