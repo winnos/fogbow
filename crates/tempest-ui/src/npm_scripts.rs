@@ -1,7 +1,7 @@
 use std::{fs, io, path::PathBuf};
 
 use gpui::{prelude::*, *};
-use tempest_run::discover_scripts;
+use tempest_run::{detect, discover_scripts};
 
 use crate::{
     dock_panels::{empty_panel, header_control},
@@ -61,6 +61,13 @@ impl Foundation {
                     _ => return Err("Could not read package.json"),
                 }
             }
+            let packages = packages
+                .into_iter()
+                .map(|package| {
+                    let manager = detect(&package.dir, &root);
+                    (package, manager)
+                })
+                .collect::<Vec<_>>();
             Ok((root, packages))
         });
         self.npm_scripts.loading = Some(cx.spawn(async move |view, cx| {
@@ -71,7 +78,8 @@ impl Foundation {
                 match result {
                     Ok((root, packages)) => {
                         panel.model.replace(&root, packages.clone());
-                        view.run_config_packages = packages;
+                        view.run_config_packages =
+                            packages.into_iter().map(|(package, _)| package).collect();
                         view.recheck_run_selection();
                     }
                     Err(error) => {
@@ -157,7 +165,11 @@ impl Foundation {
                 .px(length(s.space.step_2))
                 .gap(length(s.space.step_1_5));
             match row {
-                Row::Package { name, relative } => row_box
+                Row::Package {
+                    name,
+                    relative,
+                    manager,
+                } => row_box
                     .text_color(color(c.text_secondary))
                     .child(
                         svg()
@@ -177,6 +189,14 @@ impl Foundation {
                             .text_color(color(c.text_muted))
                             .text_size(length(s.typography.ui_xs.size))
                             .child(relative.clone()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("npm-manager-{index}"))
+                            .flex_shrink_0()
+                            .text_color(color(c.text_muted))
+                            .text_size(length(s.typography.ui_xs.size))
+                            .child(*manager),
                     ),
                 Row::Script { label, .. } => {
                     let target = format!("npm-run-{index}");

@@ -487,7 +487,13 @@ impl Foundation {
         ];
         self.npm_scripts = Default::default();
         self.npm_scripts.scene = Some(step);
-        self.npm_scripts.model.replace(&root, packages);
+        self.npm_scripts.model.replace(
+            &root,
+            packages.into_iter().map(|package| {
+                let manager = tempest_run::detect(&package.dir, &root);
+                (package, manager)
+            }),
+        );
         cx.notify();
     }
 }
