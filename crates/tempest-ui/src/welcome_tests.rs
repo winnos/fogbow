@@ -420,3 +420,42 @@ fn the_filter_matches_name_and_parent_case_insensitively(cx: &mut TestAppContext
     work.input("tEMPEst");
     assert_eq!(work.visible_names(), ["Tempest"]);
 }
+
+#[gpui::test]
+fn a_repository_cloned_from_the_welcome_screen_opens_in_the_window(cx: &mut TestAppContext) {
+    use crate::{
+        git_test_support::{Fixture, WAIT},
+        state::dialog::Dialog,
+    };
+    let mut work = Workbench::new(cx, &[]);
+    let fixture = Fixture::new();
+    fixture.commit_file("README.md", "# Clone me\n");
+    let url = fixture.bare_remote();
+    fixture.git(&["push", "--", &url, "main"]);
+    let destination = fixture.root.with_file_name("remote");
+    let view = work.view();
+    view.update(&mut work.visual, |view, _| {
+        view.lsp_environment.path = fixture.path_env.clone();
+    });
+    work.click("welcome-clone");
+    assert!(work.visual.debug_bounds("clone-dialog").is_some());
+    work.keys("cmd-a");
+    work.input(&url);
+    work.keys("tab cmd-a");
+    work.input(destination.to_str().unwrap());
+    work.keys("enter");
+    view.read_with(&work.visual, |view, _| {
+        if let Some(form) = &view.clone_dialog {
+            form.finished.as_ref().unwrap().recv_timeout(WAIT).unwrap();
+        }
+    });
+    work.visual.run_until_parked();
+    view.read_with(&work.visual, |view, _| {
+        assert!(view.project_root.is_none());
+        assert!(view.dialog.as_ref().is_some_and(Dialog::is_clone_result));
+    });
+    work.keys("enter");
+    work.assert_project(&destination);
+    assert!(destination.join("README.md").is_file());
+    assert_eq!(Store::load(work.support.clone()).paths(), [destination]);
+}
