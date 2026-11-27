@@ -42,6 +42,13 @@ const SCRIPT: &str = r#"
                 send(dict(id='apply', method='workspace/applyEdit',
                           params=dict(label='Apply Extract', edit=json.load(source))))
     if message.get('id') == 'apply' and method is None:
+        if message['result']['applied'] and os.path.exists(log + '.second'):
+            with open(log + '.second') as source:
+                send(dict(id='second', method='workspace/applyEdit',
+                          params=dict(label='Second follow-up', edit=json.load(source))))
+        else:
+            send(dict(id=execute, result=None))
+    if message.get('id') == 'second' and method is None:
         send(dict(id=execute, result=None))
 "#;
 
@@ -914,5 +921,71 @@ fn resolved_action_refuses_offsets_from_an_older_open_member(cx: &mut TestAppCon
         assert_eq!(work.text(other_id), "new;old;");
         assert_eq!(fs::read_to_string(other).unwrap(), "old;");
         assert_eq!(wire(server, "codeAction/resolve").len(), 1);
+    });
+}
+
+#[gpui::test]
+fn additional_followup_is_refused_before_opening_a_preview(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let path = work.write("source.ts", TEXT);
+        let first = work.write("first.ts", "old");
+        let second = work.write("second.ts", "old");
+        let mut action = inline(&path, "Fix declaration", "quickfix", "let");
+        action["command"] = json!({"title":"Finish the fix","command":"example.followup"});
+        data(server, "actions", json!([action]));
+        data(
+            server,
+            "edit",
+            json!({"documentChanges":[edit_file(&first, 3, "new", None)]}),
+        );
+        data(
+            server,
+            "second",
+            json!({"documentChanges":[edit_file(&second, 3, "new", None)]}),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        ready(work, clock);
+        work.keys("enter");
+        work.until("first follow-up did not stage its edit", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        work.keys("cmd-enter");
+        assert_eq!(work.apply_response(server), json!({"applied": true}));
+        work.until("second follow-up was neither refused nor staged", |work| {
+            server
+                .messages()
+                .iter()
+                .any(|frame| frame["id"] == "second")
+                || work.read(|view, _| view.refactor.preview.is_some())
+        });
+        assert!(
+            work.read(|view, _| view.refactor.preview.is_none()),
+            "second follow-up opened a preview"
+        );
+        let reply = server
+            .messages()
+            .into_iter()
+            .find(|frame| frame["id"] == "second")
+            .unwrap();
+        assert_eq!(reply["result"]["applied"], false);
+        assert!(
+            reply["result"]["failureReason"]
+                .as_str()
+                .unwrap()
+                .contains("one follow-up edit")
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "old");
+        work.until("additional follow-up refusal was not shown", |work| {
+            work.read(|view, _| {
+                view.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.body.contains("one follow-up edit"))
+            })
+        });
+        work.keys("escape cmd-z");
+        assert_eq!(work.text(id), TEXT);
+        assert_eq!(fs::read_to_string(first).unwrap(), "old");
     });
 }

@@ -693,3 +693,37 @@ fn a_delayed_push_after_the_origin_closes_is_refused() {
         session.shutdown().await;
     });
 }
+
+#[test]
+fn a_cancelled_command_that_does_not_drain_restarts_the_transport() {
+    tests::runtime().block_on(async {
+        let fixture = fixture(&format!(
+            "{ACTIONS}\n    if method == 'workspace/executeCommand':\n        send(dict(id='apply', method='workspace/applyEdit', params=dict(edit=dict(changes={{}}))))\n"
+        ));
+        let (session, mut events, key, connection) = open(&fixture).await;
+        let action = fetch(&session, &key, &connection).await;
+        let result = send(
+            &session,
+            Some(&key),
+            connection.generation,
+            VERSION,
+            deliver(action),
+        );
+        let (responder, unsolicited) = apply_event(&mut events).await;
+        assert!(!unsolicited);
+        drop(responder);
+        drop(result);
+        let fresh = loop {
+            if let Event::State {
+                connection: Some(fresh),
+                ..
+            } = next(&mut events).await
+            {
+                break fresh;
+            }
+        };
+        assert_eq!(fresh.generation, connection.generation + 1);
+        assert_eq!(fetch(&session, &key, &fresh).await.title, "Fix all");
+        session.shutdown().await;
+    });
+}

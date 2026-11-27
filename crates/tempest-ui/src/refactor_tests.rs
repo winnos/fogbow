@@ -896,3 +896,64 @@ fn closing_a_renamed_file_refuses_the_held_edit(cx: &mut TestAppContext) {
 fn closing_a_descendant_of_a_renamed_folder_refuses_the_held_edit(cx: &mut TestAppContext) {
     closing_resource_member(cx, true);
 }
+
+#[gpui::test]
+fn late_edit_from_a_cancelled_command_cannot_own_the_next_preview(cx: &mut TestAppContext) {
+    const SCRIPT: &str = r#"
+    if method == 'workspace/executeCommand':
+        def push(edit_id, label):
+            with open(log + '.edit') as edit:
+                send(dict(id=edit_id, method='workspace/applyEdit',
+                          params=dict(label=label, edit=json.load(edit))))
+        if 'first_execute' not in globals():
+            first_execute = message['id']
+            push('apply', 'First command')
+        else:
+            second_execute = message['id']
+            if 'first_drained' in globals():
+                push('next', 'Second command')
+    if message.get('id') == 'apply' and method is None:
+        import threading
+        threading.Timer(1, lambda: push('late', 'Cancelled command')).start()
+    if message.get('id') == 'late' and method is None:
+        send(dict(id=first_execute, result=None))
+        first_drained = True
+        if 'second_execute' in globals():
+            push('next', 'Second command')
+    if message.get('id') == 'next' and method is None:
+        send(dict(id=second_execute, result=None))
+"#;
+    with_server(cx, SCRIPT, |work, fixture| {
+        let path = work.write("origin.ts", "old");
+        let id = work.open(&path);
+        let edit = changes(vec![edit_file(&path, 3, "new", None)]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, window, cx| {
+            view.hide_dock_side(crate::state::dock::Side::Bottom, window, cx)
+        });
+        assert_eq!(work.apply_response(fixture)["applied"], false);
+        work.command();
+        wait_for_preview(work);
+        let title = work.read(|view, _| {
+            view.refactor
+                .preview
+                .as_ref()
+                .unwrap()
+                .origin
+                .as_ref()
+                .unwrap()
+                .label
+                .clone()
+        });
+        assert_eq!(title, "Second command");
+        let late = fixture
+            .messages()
+            .into_iter()
+            .find(|frame| frame["id"] == "late")
+            .unwrap();
+        assert_eq!(late["result"]["applied"], false);
+        assert_eq!(work.text(id), "old");
+    });
+}

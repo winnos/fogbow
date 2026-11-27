@@ -1,5 +1,8 @@
 //! Session commands own snapshots; all I/O and serialization runs on its runtime thread.
-use futures::future::{Either, select};
+use futures::{
+    FutureExt,
+    future::{Either, select},
+};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -73,6 +76,7 @@ pub struct UsageTarget {
 pub use tempest_lsp::references::REFERENCE_LIMIT as USAGE_LIMIT;
 pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
 pub(crate) const REFACTOR_PREVIEW_WAITING: &str = "A refactoring preview is waiting";
+const FOLLOWUP_EDIT_LIMIT: &str = "Only one follow-up edit is supported per command";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -834,6 +838,7 @@ async fn sync_documents(
                         {
                             let timeout = request_timeout;
                             let apply_commands = apply_commands.clone();
+                            let followup = matches!(query, Query::Followup { .. });
                             let owner_id = match &query {
                                 Query::ApplyAction { owner_id, .. }
                                 | Query::Followup { owner_id, .. } => Some(*owner_id),
@@ -867,28 +872,37 @@ async fn sync_documents(
                                 _ => Vec::new(),
                             };
                             tokio::spawn(async move {
+                                if reply.is_closed() {
+                                    return;
+                                }
                                 let request = request_at_version(
-                                    connection,
+                                    connection.clone(),
                                     key,
                                     snapshot,
                                     query,
                                     version,
                                     &diagnostics,
                                 );
-                                let timed = async {
-                                    if let Some(origin) = origin {
-                                        apply_commands.deliver(timeout, origin, request).await?
-                                    } else {
-                                        tokio::time::timeout(timeout, request)
-                                            .await
-                                            .map_err(|_| request_timeout_error())?
+                                let result = if let Some(origin) = origin {
+                                    apply_commands
+                                        .deliver(
+                                            &connection,
+                                            timeout,
+                                            origin,
+                                            request,
+                                            reply.closed(),
+                                            followup,
+                                        )
+                                        .await
+                                } else {
+                                    let timed = tokio::time::timeout(timeout, request);
+                                    match select(Box::pin(timed), Box::pin(reply.closed())).await {
+                                        Either::Left((result, _)) => {
+                                            result.unwrap_or_else(|_| Err(request_timeout_error()))
+                                        }
+                                        Either::Right(_) => return,
                                     }
                                 };
-                                let result =
-                                    match select(Box::pin(timed), Box::pin(reply.closed())).await {
-                                        Either::Left((result, _)) => result,
-                                        Either::Right(_) => return,
-                                    };
                                 let _ = reply.send(result);
                             });
                         } else {
@@ -974,6 +988,7 @@ async fn sync_documents(
                                 responder,
                                 owner,
                             },
+                            ApplyReply::Refused => continue,
                             ApplyReply::Unsolicited(responder) => Event::ApplyEdit {
                                 server: id,
                                 generation: connection.generation,
@@ -1504,9 +1519,11 @@ pub struct ApplyResponder(Arc<Mutex<Option<Responder>>>, ApplyWait);
 struct ApplyWait {
     phase: watch::Sender<ApplyPhase>,
     timeout: std::time::Duration,
+    followup: bool,
 }
 
 enum ApplyReply {
+    Refused,
     Owned(ApplyOwner, ApplyResponder),
     Unsolicited(Responder),
 }
@@ -1514,6 +1531,20 @@ enum ApplyReply {
 impl ApplyResponder {
     pub fn respond(self, result: Result<Value, ResponseError>) {
         if let Some(responder) = self.0.lock().unwrap().take() {
+            let wait = &self.1;
+            if wait.followup && result.as_ref().is_ok_and(|value| value["applied"] == true) {
+                wait.phase.send_if_modified(|phase| {
+                    if matches!(phase, ApplyPhase::Held) {
+                        *phase = ApplyPhase::Followup {
+                            deadline: Instant::now() + wait.timeout,
+                            refused: false,
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
             responder.respond(result);
         }
     }
@@ -1525,11 +1556,16 @@ impl ApplyResponder {
 
 impl Drop for ApplyResponder {
     fn drop(&mut self) {
-        drop(self.0.lock().unwrap().take());
+        let abandoned = self.0.lock().unwrap().take().is_some();
         let wait = &self.1;
         wait.phase.send_if_modified(|phase| {
             if matches!(phase, ApplyPhase::Held) {
-                *phase = ApplyPhase::Waiting(Instant::now() + wait.timeout);
+                let deadline = Instant::now() + wait.timeout;
+                *phase = if abandoned {
+                    ApplyPhase::Refused(deadline)
+                } else {
+                    ApplyPhase::Waiting(deadline)
+                };
                 true
             } else {
                 false
@@ -1542,6 +1578,7 @@ impl Drop for ApplyResponder {
 enum ApplyPhase {
     Waiting(Instant),
     Held,
+    Followup { deadline: Instant, refused: bool },
     Refused(Instant),
 }
 
@@ -1551,10 +1588,17 @@ struct ApplyCommands {
     pending: Mutex<Option<PendingApply>>,
 }
 
+struct ExecuteFrame {
+    id: u64,
+    sent_at: std::time::Instant,
+    completed: bool,
+}
+
 struct PendingApply {
-    execute_id: Option<u64>,
+    execute: Option<ExecuteFrame>,
     owner: ApplyOwner,
     timeout: std::time::Duration,
+    followup: bool,
     phase: watch::Sender<ApplyPhase>,
     responder: Option<Weak<Mutex<Option<Responder>>>>,
 }
@@ -1602,9 +1646,15 @@ impl ApplyCommands {
         // Resolve and tsserver lookups cannot own an applyEdit.
         if let Some(pending) = self.pending.lock().unwrap().as_mut() {
             if executing {
-                pending.execute_id = Some(id);
-            } else if completed && pending.execute_id == Some(id) {
-                pending.execute_id = None;
+                pending.execute = Some(ExecuteFrame {
+                    id,
+                    sent_at: std::time::Instant::now(),
+                    completed: false,
+                });
+            } else if completed
+                && let Some(execute) = pending.execute.as_mut().filter(|execute| execute.id == id)
+            {
+                execute.completed = true;
             }
         }
     }
@@ -1616,23 +1666,40 @@ impl ApplyCommands {
         versions: &HashMap<DocumentKey, u64>,
     ) -> ApplyReply {
         let mut pending = self.pending.lock().unwrap();
-        let available = pending.as_ref().is_some_and(|pending| {
-            matches!(*pending.phase.borrow(), ApplyPhase::Waiting(deadline) if Instant::now() < deadline)
-        });
-        if available
-            && let Some(pending) = pending.as_mut()
-            && let Some(request_id) = pending.execute_id
-            && pending.owner.generation == generation
+        let Some(pending) = pending.as_mut() else {
+            return ApplyReply::Unsolicited(response);
+        };
+        // The event can wait in the session queue past its command's response.
+        let Some(execute) = pending.execute.as_ref().filter(|execute| {
+            !execute.completed
+                && response.received_at() > execute.sent_at
+                && pending.owner.generation == generation
+        }) else {
+            return ApplyReply::Unsolicited(response);
+        };
+        let phase = *pending.phase.borrow();
+        if let ApplyPhase::Followup { deadline, .. } = phase {
+            pending.phase.send_replace(ApplyPhase::Followup {
+                deadline,
+                refused: true,
+            });
+            response.respond(Ok(serde_json::json!({
+                "applied": false, "failureReason": FOLLOWUP_EDIT_LIMIT,
+            })));
+            return ApplyReply::Refused;
+        }
+        if matches!(phase, ApplyPhase::Waiting(deadline) if Instant::now() < deadline)
             && versions.get(&pending.owner.key) == Some(&pending.owner.version)
         {
             let response = Arc::new(Mutex::new(Some(response)));
             pending.responder = Some(Arc::downgrade(&response));
             pending.phase.send_replace(ApplyPhase::Held);
             let mut owner = pending.owner.clone();
-            owner.request_id = request_id;
+            owner.request_id = execute.id;
             let wait = ApplyWait {
                 phase: pending.phase.clone(),
                 timeout: pending.timeout,
+                followup: pending.followup,
             };
             return ApplyReply::Owned(owner, ApplyResponder(response, wait));
         }
@@ -1643,9 +1710,13 @@ impl ApplyCommands {
         if let Some(pending) = self.pending.lock().unwrap().as_ref()
             && belongs(pending)
         {
-            pending
-                .phase
-                .send_replace(ApplyPhase::Refused(Instant::now() + pending.timeout));
+            pending.phase.send_if_modified(|phase| {
+                if matches!(phase, ApplyPhase::Refused(_)) {
+                    return false;
+                }
+                *phase = ApplyPhase::Refused(Instant::now() + pending.timeout);
+                true
+            });
             pending.drop_response();
         }
     }
@@ -1660,11 +1731,15 @@ impl ApplyCommands {
 
     async fn deliver<T>(
         &self,
+        connection: &Connection,
         timeout: std::time::Duration,
         owner: ApplyOwner,
-        request: impl Future<Output = T>,
+        request: impl Future<Output = Result<T, Error>>,
+        cancelled: impl Future<Output = ()>,
+        followup: bool,
     ) -> Result<T, Error> {
         // applyEdit carries no parent ID. Keep one executeCommand in flight.
+        let mut cancelled = std::pin::pin!(cancelled.fuse());
         let deadline = Instant::now() + timeout;
         let _serial = match self.serial.try_lock() {
             Ok(slot) => slot,
@@ -1673,28 +1748,31 @@ impl ApplyCommands {
                 if self.preview_waiting() {
                     return Err(waiting());
                 }
-                tokio::time::timeout_at(deadline, self.serial.lock())
-                    .await
-                    .map_err(|_| {
+                let lock = tokio::time::timeout_at(deadline, self.serial.lock());
+                match select(&mut cancelled, Box::pin(lock)).await {
+                    Either::Left(_) => return Err(Error::Closed),
+                    Either::Right((slot, _)) => slot.map_err(|_| {
                         if self.preview_waiting() {
                             waiting()
                         } else {
                             request_timeout_error()
                         }
-                    })?
+                    })?,
+                }
             }
         };
-        let (phase, mut state) = watch::channel(ApplyPhase::Waiting(deadline));
+        let (phase_sender, mut state) = watch::channel(ApplyPhase::Waiting(deadline));
         *self.pending.lock().unwrap() = Some(PendingApply {
-            execute_id: None,
+            execute: None,
             owner,
             timeout,
-            phase,
+            followup,
+            phase: phase_sender.clone(),
             responder: None,
         });
         let _pending = ApplySlot(&self.pending);
         let mut request = std::pin::pin!(request);
-        loop {
+        let result = loop {
             let phase = *state.borrow_and_update();
             let changed = async {
                 match phase {
@@ -1702,7 +1780,9 @@ impl ApplyCommands {
                         let _ = state.changed().await;
                         Ok(())
                     }
-                    ApplyPhase::Waiting(deadline) | ApplyPhase::Refused(deadline) => {
+                    ApplyPhase::Waiting(deadline)
+                    | ApplyPhase::Refused(deadline)
+                    | ApplyPhase::Followup { deadline, .. } => {
                         tokio::time::timeout_at(deadline, state.changed())
                             .await
                             .map(|_| ())
@@ -1710,10 +1790,42 @@ impl ApplyCommands {
                     }
                 }
             };
-            match select(&mut request, Box::pin(changed)).await {
-                Either::Left((result, _)) => return Ok(result),
-                Either::Right((result, _)) => result?,
+            let wait = select(Box::pin(changed), &mut cancelled);
+            match select(&mut request, wait).await {
+                Either::Left((result, _)) => break result,
+                Either::Right((Either::Left((Ok(()), _)), _)) => {}
+                Either::Right((Either::Left((Err(error), _)), _)) => {
+                    if matches!(phase, ApplyPhase::Refused(_)) {
+                        connection.router.close();
+                    }
+                    break Err(error);
+                }
+                Either::Right((Either::Right(_), _)) => {
+                    self.refuse(|_| true);
+                    // A command can still send edits after its UI waiter drops.
+                    // Keep an observed execute request alive until its response.
+                    // Without a sent frame, the request may still be queued, so
+                    // retire the transport before relinquishing ownership.
+                    if self
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_none_or(|pending| pending.execute.is_none())
+                    {
+                        connection.router.close();
+                        return Err(Error::Closed);
+                    }
+                }
             }
+        };
+        if matches!(
+            *phase_sender.borrow(),
+            ApplyPhase::Followup { refused: true, .. }
+        ) {
+            Err(Error::Protocol(FOLLOWUP_EDIT_LIMIT.into()))
+        } else {
+            result
         }
     }
 }
