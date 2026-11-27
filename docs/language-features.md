@@ -171,8 +171,9 @@ apply it or open its multi-file preview. The lightbulb appears next to the
 line's text when actions are available. Inside the Find field, ⌥Enter still
 selects all matches and ⌥⌘C toggles Match Case.
 
-Press ⌃T to open **Refactor This**. Type to filter or press a number from 1
-through 9 once the results settle. The **Refactor** menu enables its commands
+Press ⌃T to open **Refactor This**. Type to filter the results. With an empty
+filter, press a number from 1 through 9 once the results settle.
+The **Refactor** menu enables its commands
 according to the current selection. TypeScript can offer extract variable,
 constant, function, type alias or interface, inline variable, default and
 named export conversion, parameters to a destructured object, and rewrites

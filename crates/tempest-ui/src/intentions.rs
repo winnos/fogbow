@@ -181,6 +181,7 @@ impl IntentionsPopup {
     pub(crate) fn numbered(&self) -> bool {
         self.mode == Mode::Refactor
             && !self.list.is_scope()
+            && self.input.buffer.len_bytes() == 0
             && self.list.loaded
             && self.fetch.is_none()
             && !self.list.eslint_loading
@@ -1063,11 +1064,13 @@ impl Foundation {
                 }
                 "tab" => (),
                 _ if event.keystroke.modifiers == Modifiers::default()
+                    && !composing
                     && matches!(key, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-                    && self
-                        .intentions
-                        .as_ref()
-                        .is_some_and(|p| p.mode == Mode::Refactor && !p.list.is_scope()) =>
+                    && self.intentions.as_ref().is_some_and(|p| {
+                        p.mode == Mode::Refactor
+                            && !p.list.is_scope()
+                            && p.input.buffer.len_bytes() == 0
+                    }) =>
                 {
                     self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), window, cx);
                 }

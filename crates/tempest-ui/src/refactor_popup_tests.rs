@@ -200,6 +200,36 @@ fn invoked(fixture: &Fixture) -> Vec<Value> {
 }
 
 #[gpui::test]
+fn digits_are_inserted_into_a_nonempty_refactor_filter(cx: &mut TestAppContext) {
+    run(cx, SOURCE, |work, fixture, path, id, _| {
+        data(
+            fixture,
+            "actions",
+            json!([inline(
+                path,
+                SOURCE,
+                "Convert to ES2015",
+                "refactor.rewrite.arrow",
+                "changed"
+            )]),
+        );
+        open(work);
+        assert!(
+            titles(work)
+                .iter()
+                .any(|title| title == "Convert to ES2015")
+        );
+        work.keys("e s 2 0 1 5");
+        assert_eq!(
+            work.read(|view, _| view.intentions.as_ref().map(|popup| popup.input.text())),
+            Some("es2015".to_owned())
+        );
+        assert_eq!(titles(work), ["Convert to ES2015"]);
+        assert_eq!(work.text(id), SOURCE);
+    });
+}
+
+#[gpui::test]
 fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppContext) {
     run(cx, SOURCE, |work, fixture, path, _, _| {
         let mut rows = scoped_actions(path).as_array().unwrap().clone();
@@ -233,7 +263,7 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
         assert!(work.bounds("refactor-picker-heading").is_some());
         work.keys("f u n c");
         assert_eq!(titles(work), ["Extract Function…"]);
-        work.keys("1");
+        work.keys("enter");
         assert_eq!(
             titles(work),
             [
