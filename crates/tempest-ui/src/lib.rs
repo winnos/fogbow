@@ -222,3 +222,8 @@ mod problems_window;
 #[cfg(test)]
 mod problems_window_tests;
 pub mod quality_scenes;
+
+mod code_quality;
+mod project_errors;
+#[cfg(all(test, unix))]
+mod project_errors_tests;

@@ -3,12 +3,14 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        diagnostics::Severity,
         dock::ToolWindowId,
         documents::DocumentId,
         focus::FocusRegion,
         problems_window::{
             DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
         },
+        project_problems::Status,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -81,6 +83,10 @@ impl Foundation {
     }
 
     pub(crate) fn sync_problems_window(&mut self) {
+        let generation = self.problems_server_generation();
+        self.problems_window
+            .model
+            .retain_publishes(generation, |id| self.documents.get(id).is_some());
         if !self.problems_window_showing() {
             return;
         }
@@ -95,12 +101,14 @@ impl Foundation {
                 version: doc.version,
                 revision: doc.diagnostics.revision,
                 entries: &doc.diagnostics.entries,
+                typescript_published: self.problems_window.model.has_published(generation, doc.id),
             })
             .collect::<Vec<_>>();
         self.problems_window.model.rebuild(&Inputs {
             canonical_root: self.canonical_file_operation_root.as_deref(),
             active: self.documents.active,
             documents: &documents,
+            project: &self.code_quality.project.problems,
         });
     }
 
@@ -155,10 +163,16 @@ impl Foundation {
     }
 
     fn activate_problem(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ProblemNode::Problem(problem)) = self.problems_window.model.tree().get(key) else {
-            return;
+        let problem = match self.problems_window.model.tree().get(key) {
+            Some(ProblemNode::Problem(problem)) => problem.clone(),
+            Some(ProblemNode::Compiler(row)) => {
+                if let Some(location) = row.location.clone() {
+                    self.activate_project_problem(location, window, cx);
+                }
+                return;
+            }
+            _ => return,
         };
-        let problem = problem.clone();
         self.switch_document(problem.document, window, cx);
         let Some(byte) = self
             .documents
@@ -185,10 +199,19 @@ impl Foundation {
         let rows = model.tree().len();
         let c = &a.theme.color;
         let s = &a.scales;
+        let status = &self.code_quality.project.problems.status;
+        let project_message = status.message();
+        let header_message = (model.tab == Tab::Project
+            && (matches!(status, Status::Checking) || rows > 0))
+            .then_some(project_message)
+            .flatten();
         let empty = match model.tab {
             Tab::File if self.problems_waiting_for_server() => "Waiting for the TypeScript server…",
             Tab::File => "No problems in this file",
-            Tab::Project => "No problems found",
+            Tab::Project if !matches!(status, Status::Checking) => {
+                project_message.unwrap_or("No problems found")
+            }
+            Tab::Project => "",
         };
         div()
             .id("problems-window")
@@ -228,6 +251,14 @@ impl Foundation {
                             }))
                     }))
                     .child(div().flex_1())
+                    .children(header_message.map(|message| {
+                        div()
+                            .debug_selector(|| "problems-project-status".into())
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .text_color(color(c.text_muted))
+                            .child(crate::state::label::single_line(message))
+                    }))
                     .children(Filter::ALL.map(|filter| {
                         let id = match filter {
                             Filter::Errors => "problems-errors",
@@ -257,7 +288,7 @@ impl Foundation {
                         .items_center()
                         .justify_center()
                         .text_color(color(c.text_muted))
-                        .child(empty),
+                        .child(empty.to_owned()),
                 )
             })
             .when(rows > 0, |el| {
@@ -394,6 +425,30 @@ impl Foundation {
                                     .child(format!("{line}:{column}"))
                             }),
                     );
+            }
+            ProblemNode::Compiler(row) => {
+                el = el
+                    .child(severity_icon(Severity::Error, a))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(crate::state::label::single_line(&row.message)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(color(c.text_secondary))
+                            .child(format!("tsc {}", row.code)),
+                    )
+                    .children(row.location.as_ref().map(|location| {
+                        div()
+                            .flex_shrink_0()
+                            .font_family(a.code_family())
+                            .text_color(color(c.text_secondary))
+                            .child(format!("{}:{}", location.line, location.column))
+                    }));
             }
         }
         el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {

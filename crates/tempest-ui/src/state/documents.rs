@@ -358,6 +358,7 @@ pub struct Documents {
     activation: u64,
     pub recent: super::recent::Recent,
     pub(crate) breakpoints: super::breakpoints::Breakpoints,
+    successful_save_revision: u64,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -715,6 +716,12 @@ impl Documents {
         *doc.viewport.borrow_mut() = Default::default();
         Ok(())
     }
+
+    /// Counts writes even when the saved history version stays the same or the tab closes.
+    pub(crate) fn successful_save_revision(&self) -> u64 {
+        self.successful_save_revision
+    }
+
     pub fn complete_save(
         &mut self,
         id: DocumentId,
@@ -729,7 +736,9 @@ impl Documents {
                 doc.file = Some(disk);
                 doc.saved_history_version = history_version;
                 doc.dirty = doc.history.version() != history_version;
-                Ok(!doc.dirty)
+                let clean = !doc.dirty;
+                self.successful_save_revision += 1;
+                Ok(clean)
             }
             Err((disk, error)) => {
                 doc.file = Some(disk);

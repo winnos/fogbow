@@ -9,6 +9,7 @@ use crate::{
         diagnostics::{Diagnostic, Severity},
         dock::ToolWindowId,
         problems_window::{Filter, Tab},
+        project_problems::Status,
         quality_scenes::QualityScene,
     },
 };
@@ -44,7 +45,11 @@ impl Foundation {
             self.open_project(root.to_owned(), cx);
             window.set_window_title(&crate::project_switch::window_title(root));
             for (path, _) in FILES.into_iter().rev() {
-                self.open_document(root.join(path), cx);
+                if !matches!(kind, QualityScene::ProjectErrors | QualityScene::Untrusted)
+                    || path == FILES[0].0
+                {
+                    self.open_document(root.join(path), cx);
+                }
             }
             return;
         }
@@ -52,7 +57,7 @@ impl Foundation {
         {
             return;
         }
-        if kind != QualityScene::Empty {
+        if !matches!(kind, QualityScene::Empty | QualityScene::Untrusted) {
             for doc in &mut self.documents.tabs {
                 let diagnostics = match doc.path.strip_prefix(root).ok().and_then(Path::to_str) {
                     Some("src/cart.ts") => vec![
@@ -87,10 +92,44 @@ impl Foundation {
                 doc.diagnostics.revision += 1;
             }
         }
+        self.sync_project_errors(cx);
+        self.code_quality.project.problems.status = if kind == QualityScene::Untrusted {
+            Status::Untrusted
+        } else {
+            Status::Done
+        };
+        if kind == QualityScene::ProjectErrors {
+            let file = |path: &str, code: &str, message: &str| tempest_format::TscDiagnostic {
+                location: Some(tempest_format::TscLocation {
+                    path: root.join(path),
+                    line: 1,
+                    column: 17,
+                }),
+                code: code.into(),
+                message: message.into(),
+            };
+            let project = &mut self.code_quality.project.problems;
+            project.replace(vec![
+                tempest_format::TscDiagnostic {
+                    location: None,
+                    code: "TS2688".into(),
+                    message: "Cannot find type definition file for 'shipping'.".into(),
+                },
+                file(FILES[1].0, "TS2304", "Cannot find name 'selectCarrier'."),
+                file(
+                    FILES[2].0,
+                    "TS6133",
+                    "'rate' is declared but its value is never read.",
+                ),
+            ]);
+        }
         let model = &mut self.problems_window.model;
         model.tab = match kind {
             QualityScene::File | QualityScene::Empty => Tab::File,
-            QualityScene::Project | QualityScene::Filtered => Tab::Project,
+            QualityScene::Project
+            | QualityScene::Filtered
+            | QualityScene::ProjectErrors
+            | QualityScene::Untrusted => Tab::Project,
         };
         if kind == QualityScene::Filtered {
             model.filters.toggle(Filter::Warnings);
@@ -112,6 +151,16 @@ impl Foundation {
                         && model.tree().len() == 6
                 }
                 QualityScene::Empty => model.tab == Tab::File && model.tree().is_empty(),
+                QualityScene::ProjectErrors => {
+                    model.tab == Tab::Project
+                        && model.tree().len() == 9
+                        && self.code_quality.project.problems.status == Status::Done
+                }
+                QualityScene::Untrusted => {
+                    model.tab == Tab::Project
+                        && model.tree().is_empty()
+                        && self.code_quality.project.problems.status == Status::Untrusted
+                }
             }
     }
 }

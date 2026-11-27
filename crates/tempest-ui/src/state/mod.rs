@@ -112,3 +112,5 @@ pub mod breakpoints;
 
 pub mod problems_window;
 pub mod quality_scenes;
+
+pub mod project_problems;

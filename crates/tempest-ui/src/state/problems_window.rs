@@ -4,11 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tempest_format::TscDiagnostic;
 use tempest_lsp::lifecycle::ServerId;
 
 use super::{
     diagnostics::{Diagnostic, Severity},
     documents::DocumentId,
+    project_problems::ProjectProblems,
     virtual_tree::{Node, VirtualTree},
 };
 
@@ -90,6 +92,10 @@ impl Counts {
         self.0[filter as usize]
     }
 
+    fn add_errors(&mut self, count: usize) {
+        self.0[Filter::Errors as usize] += count;
+    }
+
     fn add(&mut self, severity: Severity) {
         self.0[Filter::for_severity(severity) as usize] += 1;
     }
@@ -98,6 +104,7 @@ impl Counts {
 pub enum ProblemNode {
     File { label: String, counts: Counts },
     Problem(Problem),
+    Compiler(TscDiagnostic),
 }
 
 #[derive(Clone)]
@@ -130,12 +137,14 @@ pub struct DocumentInput<'a> {
     pub version: u64,
     pub revision: u64,
     pub entries: &'a [Diagnostic],
+    pub typescript_published: bool,
 }
 
 pub struct Inputs<'a> {
     pub canonical_root: Option<&'a Path>,
     pub active: Option<DocumentId>,
     pub documents: &'a [DocumentInput<'a>],
+    pub project: &'a ProjectProblems,
 }
 
 #[derive(PartialEq, Eq)]
@@ -144,7 +153,8 @@ struct Stamp {
     filters: Filters,
     active: Option<DocumentId>,
     root: Option<PathBuf>,
-    documents: Vec<(DocumentId, Option<PathBuf>, u64)>,
+    documents: Vec<(DocumentId, Option<PathBuf>, u64, bool)>,
+    project_revision: Option<u64>,
 }
 
 pub(crate) type ServerGeneration = (u64, Option<ServerId>, Option<u64>);
@@ -157,7 +167,7 @@ pub struct Model {
     file: VirtualTree<ProblemNode>,
     project: VirtualTree<ProblemNode>,
     stamp: Option<Stamp>,
-    known_groups: HashSet<DocumentId>,
+    known_groups: HashSet<String>,
     published: Option<(ServerGeneration, HashSet<DocumentId>)>,
 }
 
@@ -181,6 +191,20 @@ impl Model {
             })
     }
 
+    pub(crate) fn retain_publishes(
+        &mut self,
+        generation: ServerGeneration,
+        is_open: impl Fn(DocumentId) -> bool,
+    ) {
+        if let Some((published, documents)) = &mut self.published {
+            if *published == generation {
+                documents.retain(|id| is_open(*id));
+            } else {
+                self.published = None;
+            }
+        }
+    }
+
     pub fn tree(&self) -> &VirtualTree<ProblemNode> {
         match self.tab {
             Tab::File => &self.file,
@@ -197,19 +221,27 @@ impl Model {
 
     pub fn rebuild(&mut self, inputs: &Inputs<'_>) -> bool {
         let root = inputs.canonical_root;
+        let project_revision = (self.tab == Tab::Project).then_some(inputs.project.revision);
         if self.stamp.as_ref().is_some_and(|stamp| {
             stamp.tab == self.tab
                 && stamp.filters == self.filters
                 && stamp.active == inputs.active
                 && stamp.root.as_deref() == root
+                && stamp.project_revision == project_revision
                 && stamp
                     .documents
                     .iter()
-                    .map(|(id, path, revision)| (*id, path.as_deref(), *revision))
-                    .eq(inputs
-                        .documents
-                        .iter()
-                        .map(|doc| (doc.id, doc.canonical_path, doc.revision)))
+                    .map(|(id, path, revision, published)| {
+                        (*id, path.as_deref(), *revision, *published)
+                    })
+                    .eq(inputs.documents.iter().map(|doc| {
+                        (
+                            doc.id,
+                            doc.canonical_path,
+                            doc.revision,
+                            doc.typescript_published,
+                        )
+                    }))
         }) {
             return false;
         }
@@ -227,10 +259,18 @@ impl Model {
             filters: self.filters,
             active: inputs.active,
             root: root.map(Path::to_owned),
+            project_revision,
             documents: inputs
                 .documents
                 .iter()
-                .map(|doc| (doc.id, doc.canonical_path.map(Path::to_owned), doc.revision))
+                .map(|doc| {
+                    (
+                        doc.id,
+                        doc.canonical_path.map(Path::to_owned),
+                        doc.revision,
+                        doc.typescript_published,
+                    )
+                })
                 .collect(),
         });
 
@@ -238,8 +278,9 @@ impl Model {
         let mut roots = Vec::new();
         let mut groups = Vec::new();
         let mut expand = Vec::new();
+        let mut open_paths = HashSet::new();
         for doc in inputs.documents {
-            if doc.entries.is_empty() || self.tab == Tab::File && Some(doc.id) != inputs.active {
+            if self.tab == Tab::File && Some(doc.id) != inputs.active {
                 continue;
             }
             let mut file_counts = Counts::default();
@@ -247,37 +288,74 @@ impl Model {
                 counts.add(diagnostic.severity);
                 file_counts.add(diagnostic.severity);
             }
-            let children = problem_rows(doc, self.filters);
+            let mut children = problem_rows(doc, self.filters);
             if self.tab == Tab::File {
                 roots = children;
-            } else if !children.is_empty() {
-                let worst = doc
-                    .entries
-                    .iter()
-                    .map(|diagnostic| diagnostic.severity)
-                    .min()
-                    .unwrap();
-                let label = relative_label(root, doc.canonical_path.unwrap_or(doc.path));
-                let part = doc.id.to_string();
-                if self.known_groups.insert(doc.id) {
-                    expand.push(vec![part.clone()]);
+                continue;
+            }
+
+            let mut worst = doc
+                .entries
+                .iter()
+                .map(|diagnostic| diagnostic.severity)
+                .min();
+            if let Some(path) = doc.canonical_path {
+                open_paths.insert(path);
+                if !doc.typescript_published
+                    && let Some(rows) = inputs.project.rows.get(&Some(path.to_owned()))
+                {
+                    worst = Some(Severity::Error);
+                    counts.add_errors(rows.len());
+                    file_counts.add_errors(rows.len());
+                    children.extend(compiler_rows(rows, self.filters));
                 }
-                groups.push((
-                    worst,
-                    label.clone(),
-                    Node {
-                        part,
-                        value: ProblemNode::File {
-                            label,
-                            counts: file_counts,
-                        },
-                        expandable: true,
-                        children: Some(children),
-                    },
+            }
+            if !children.is_empty() {
+                let label = relative_label(root, doc.canonical_path.unwrap_or(doc.path));
+                let part = doc
+                    .canonical_path
+                    .map_or_else(|| doc.id.to_string(), file_group_key);
+                groups.push(problem_group(
+                    worst.unwrap(),
+                    part,
+                    label,
+                    file_counts,
+                    children,
                 ));
             }
         }
         if self.tab == Tab::Project {
+            for (path, rows) in &inputs.project.rows {
+                if path
+                    .as_deref()
+                    .is_some_and(|path| open_paths.contains(path))
+                {
+                    continue;
+                }
+                counts.add_errors(rows.len());
+                let children = compiler_rows(rows, self.filters);
+                if children.is_empty() {
+                    continue;
+                }
+                let mut file_counts = Counts::default();
+                file_counts.add_errors(rows.len());
+                let (part, label) = path.as_deref().map_or_else(
+                    || ("project".into(), "Project".into()),
+                    |path| (file_group_key(path), relative_label(root, path)),
+                );
+                groups.push(problem_group(
+                    Severity::Error,
+                    part,
+                    label,
+                    file_counts,
+                    children,
+                ));
+            }
+            for (_, _, group) in &groups {
+                if self.known_groups.insert(group.part.clone()) {
+                    expand.push(vec![group.part.clone()]);
+                }
+            }
             groups.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
             roots = groups.into_iter().map(|(_, _, node)| node).collect();
         }
@@ -292,6 +370,44 @@ impl Model {
         }
         true
     }
+}
+
+fn file_group_key(path: &Path) -> String {
+    format!("file:{path:?}")
+}
+
+fn problem_group(
+    severity: Severity,
+    part: String,
+    label: String,
+    counts: Counts,
+    children: Vec<Node<ProblemNode>>,
+) -> (Severity, String, Node<ProblemNode>) {
+    (
+        severity,
+        label.clone(),
+        Node {
+            part,
+            value: ProblemNode::File { label, counts },
+            expandable: true,
+            children: Some(children),
+        },
+    )
+}
+
+fn compiler_rows(rows: &[TscDiagnostic], filters: Filters) -> Vec<Node<ProblemNode>> {
+    if !filters.includes(Filter::Errors) {
+        return Vec::new();
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| Node {
+            part: format!("tsc/{index}"),
+            value: ProblemNode::Compiler(row.clone()),
+            expandable: false,
+            children: None,
+        })
+        .collect()
 }
 
 fn problem_rows(doc: &DocumentInput<'_>, filters: Filters) -> Vec<Node<ProblemNode>> {

@@ -22,14 +22,18 @@ fn document<'a>(id: DocumentId, path: &'a str, entries: &'a [Diagnostic]) -> Doc
         version: 0,
         revision: 0,
         entries,
+        typescript_published: false,
     }
 }
+
+static EMPTY_PROJECT: std::sync::OnceLock<ProjectProblems> = std::sync::OnceLock::new();
 
 fn inputs<'a>(documents: &'a [DocumentInput<'a>]) -> Inputs<'a> {
     Inputs {
         canonical_root: Some(Path::new("/project")),
         active: Some(1),
         documents,
+        project: EMPTY_PROJECT.get_or_init(ProjectProblems::default),
     }
 }
 
@@ -116,6 +120,7 @@ fn labels_are_project_relative_through_a_symlinked_root() {
         version: 0,
         revision: 0,
         entries: &entries,
+        typescript_published: false,
     }];
     let mut model = Model {
         tab: Tab::Project,
@@ -219,4 +224,164 @@ fn rebuild_is_skipped_when_no_revision_changed() {
     assert!(!model.rebuild(&inputs(&documents)));
     assert_eq!(model.tree().len(), 1);
     assert_eq!(model.tree().rebuilds(), rebuilds);
+}
+
+fn compiler_row(path: Option<&Path>) -> TscDiagnostic {
+    TscDiagnostic {
+        location: path.map(|path| tempest_format::TscLocation {
+            path: path.to_owned(),
+            line: 1,
+            column: 1,
+        }),
+        code: "TS2322".into(),
+        message: "Incompatible type".into(),
+    }
+}
+
+fn project_model() -> Model {
+    Model {
+        tab: Tab::Project,
+        ..Model::default()
+    }
+}
+
+fn compiler_count(model: &Model) -> usize {
+    model
+        .tree()
+        .rows()
+        .iter()
+        .filter(|row| matches!(model.tree().get(&row.key), Some(ProblemNode::Compiler(_))))
+        .count()
+}
+
+#[test]
+fn live_diagnostics_hide_tsc_rows_for_an_open_file() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_row(Some(Path::new("/project/a.ts")))]);
+    let live = [diagnostic(1, Severity::Warning)];
+    let mut doc = document(1, "/project/a.ts", &live);
+    doc.typescript_published = true;
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&[doc])
+    });
+    assert_eq!(positions(&model), [(1, 1)]);
+    assert_eq!(labels(&model), ["a.ts"]);
+    assert_eq!(compiler_count(&model), 0);
+    assert_eq!(model.counts.get(Filter::Errors), 0);
+}
+
+#[test]
+fn unopened_files_keep_their_tsc_rows() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_row(Some(Path::new("/project/open.ts"))),
+        compiler_row(Some(Path::new("/project/unopened.ts"))),
+    ]);
+    let documents = [document(1, "/project/open.ts", &[])];
+    let input = Inputs {
+        project: &project,
+        ..inputs(&documents)
+    };
+    let mut model = project_model();
+    model.rebuild(&input);
+    assert_eq!(labels(&model), ["open.ts", "unopened.ts"]);
+    assert_eq!(compiler_count(&model), 2);
+    model.tab = Tab::File;
+    model.rebuild(&input);
+    assert!(model.tree().is_empty());
+    assert_eq!(model.counts.get(Filter::Errors), 0);
+}
+
+#[test]
+fn clearing_the_last_live_error_does_not_resurrect_its_tsc_row() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_row(Some(Path::new("/project/a.ts")))]);
+    let live = [diagnostic(1, Severity::Error)];
+    let mut documents = [document(1, "/project/a.ts", &live)];
+    documents[0].typescript_published = true;
+    let mut model = project_model();
+    let rebuild = |model: &mut Model, docs: &[DocumentInput<'_>]| {
+        model.rebuild(&Inputs {
+            project: &project,
+            ..inputs(docs)
+        });
+    };
+    rebuild(&mut model, &documents);
+    assert_eq!(positions(&model), [(1, 1)]);
+    documents[0].entries = &[];
+    documents[0].revision += 1;
+    rebuild(&mut model, &documents);
+    assert!(model.tree().is_empty());
+    documents[0].typescript_published = false;
+    rebuild(&mut model, &documents);
+    assert_eq!(compiler_count(&model), 1, "a new server has no publish yet");
+    rebuild(&mut model, &[]);
+    assert_eq!(compiler_count(&model), 1, "closed files use project rows");
+}
+
+#[test]
+fn fileless_errors_go_to_the_project_group() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_row(None)]);
+    let mut model = project_model();
+    let input = Inputs {
+        project: &project,
+        ..inputs(&[])
+    };
+    model.rebuild(&input);
+    assert_eq!(labels(&model), ["Project"]);
+    assert_eq!(compiler_count(&model), 1);
+    model.filters.toggle(Filter::Errors);
+    model.rebuild(&input);
+    assert!(model.tree().is_empty());
+    assert_eq!(model.counts.get(Filter::Errors), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn tsc_rows_overlay_open_files_when_the_root_was_opened_through_a_symlink() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/index.ts"), "").unwrap();
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let canonical = alias.canonicalize().unwrap();
+    let opened = alias.join("src/index.ts");
+    let key = opened.canonicalize().unwrap();
+    let mut project = ProjectProblems::default();
+    project.replace(tempest_format::parse_tsc_output(
+        &canonical,
+        &format!("{}(1,1): error TS2322: Incompatible type", opened.display()),
+    ));
+    let entries = [diagnostic(0, Severity::Warning)];
+    let mut documents = [DocumentInput {
+        id: 1,
+        canonical_path: Some(&key),
+        path: &opened,
+        version: 0,
+        revision: 0,
+        entries: &[],
+        typescript_published: false,
+    }];
+    let rebuild = |model: &mut Model, docs: &[DocumentInput<'_>]| {
+        model.rebuild(&Inputs {
+            canonical_root: Some(&canonical),
+            project: &project,
+            ..inputs(docs)
+        });
+    };
+    let mut model = project_model();
+    rebuild(&mut model, &documents);
+    assert_eq!(labels(&model), ["src/index.ts"]);
+    assert_eq!(compiler_count(&model), 1);
+    documents[0].entries = &entries;
+    documents[0].typescript_published = true;
+    documents[0].revision += 1;
+    rebuild(&mut model, &documents);
+    assert_eq!(labels(&model), ["src/index.ts"]);
+    assert_eq!(positions(&model), [(1, 0)]);
+    assert_eq!(compiler_count(&model), 0);
 }

@@ -218,6 +218,7 @@ pub struct Foundation {
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) problems_window: crate::problems_window::ProblemsWindow,
+    pub(crate) code_quality: crate::code_quality::CodeQuality,
 }
 
 impl Foundation {
@@ -394,6 +395,7 @@ impl Foundation {
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
             problems_window: Default::default(),
+            code_quality: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1792,6 +1794,7 @@ impl Render for Foundation {
         self.sync_commit_preview(cx);
         self.sync_find_window(cx);
         self.sync_find_preview(window.viewport_size().width, cx);
+        self.sync_project_errors(cx);
         self.sync_problems_window();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection

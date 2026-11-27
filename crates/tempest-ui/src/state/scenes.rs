@@ -1545,6 +1545,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "problems-window-project-errors",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::ProjectErrors),
+        ],
+    },
+    Scene {
+        name: "problems-window-untrusted",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Untrusted),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

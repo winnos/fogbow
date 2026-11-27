@@ -62,3 +62,6 @@ impl process::Output {
         }
     }
 }
+
+mod tsc;
+pub use tsc::{TscDiagnostic, TscError, TscLocation, check_typescript_project, parse_tsc_output};

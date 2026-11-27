@@ -1137,3 +1137,10 @@ Approve, Fix or pending-user.
 | Input | Action | State |
 |---|---|---|
 | Problems and the editor | Open Problems with ⌘6, select a diagnostic, and jump with Enter, F4, and double-click. Compose tiếng in the editor with Problems visible. Check that Enter, Escape and Tab act only on the composition and that double-click commits it before jumping. | pending-user |
+
+### Project Errors scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `problems-window-project-errors` | pending-manager | pending-manager | Check the Project group, unopened-file paths and live diagnostics from the open file. |
+| `problems-window-untrusted` | pending-manager | pending-manager | The Project Errors tab explains how to trust the folder. |

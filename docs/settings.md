@@ -54,6 +54,7 @@ use their defaults. For example:
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
 | `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
+| `problems.projectErrors` | `true` | Run the TypeScript project check in trusted folders. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -473,3 +474,14 @@ runner for the active test file.
 
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
+
+
+## Project check
+
+The Problems dock's **Project Errors** tab checks the saved files in a trusted
+folder with a root `tsconfig.json`. Set `problems.projectErrors` to `false` to
+turn off the background compiler. The Problems dock continues to display live
+editor diagnostics. If a check exceeds two minutes, reopening the project or
+toggling the setting re-enables automatic checks.
+
+[Compiler selection and project limits](format-and-lint.md#project-check)

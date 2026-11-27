@@ -27,3 +27,22 @@ Fixing adds `--fix-dry-run`. `Fixed` contains the ESLint output as `Formatted`, 
 `run_on_save` blocks on the calling thread. It observes cancellation between steps and before returning the final edit. A tool already running uses its step timeout. `start_on_save` runs the same pipeline on a worker thread and calls its completion callback once on that thread. The caller queues the `SaveOutcome` back to the editor, checks that the buffer version still matches the original snapshot, applies the edit and line-ending change, and writes the file.
 
 Real-tool tests use a 60-second per-tool timeout. Prepare the pinned dependencies with [fixtures/ts-sample/prepare.sh](../fixtures/ts-sample/prepare.sh) before the tests. See the public exports in [tempest-format](../crates/tempest-format/src/lib.rs).
+
+## Project check
+
+In a trusted folder with a root `tsconfig.json`, **Problems → Project Errors**
+runs `tsc --noEmit --pretty false -p tsconfig.json` from the project root.
+Tempest runs Node from PATH and uses `node_modules/typescript/bin/tsc`, or
+`bin/tsc` next to the configured `typescript.tsdk` directory. Fileless compiler
+errors appear under **Project**. An open file's TypeScript diagnostics take
+precedence as soon as the language server publishes for it, even if the batch
+is empty.
+
+A completed save schedules a check after one second. Saves during a check
+queue one follow-up. When a check exceeds two minutes, automatic checks pause
+until you reopen the project or turn `problems.projectErrors` off and back on.
+
+The check covers the root config's TypeScript program. Solution-style configs
+which list only project references require a separate build-mode check
+(`tsc -b`) to visit the referenced projects. TypeScript may write
+`.tsbuildinfo` when incremental or composite compilation is enabled.

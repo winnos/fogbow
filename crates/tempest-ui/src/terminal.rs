@@ -539,6 +539,7 @@ impl Foundation {
         }));
         exits.extend(debug_exit);
         exits.extend(self.shutdown_test_runs());
+        exits.extend(self.code_quality.shutdown());
         exits
     }
 
