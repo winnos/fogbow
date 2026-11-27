@@ -6,6 +6,7 @@ use std::{
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
+    future::BoxFuture,
 };
 use gpui::{prelude::*, *};
 use tempest_git::{Cancel, SyncError};
@@ -32,6 +33,7 @@ pub(crate) struct Form {
     scroll: [Cell<f32>; 2],
     generation: u64,
     cancel: Option<Cancel>,
+    exited: Option<oneshot::Receiver<()>>,
     preview_progress: bool,
     #[cfg(test)]
     pub finished: Option<std::sync::mpsc::Receiver<()>>,
@@ -101,6 +103,7 @@ impl Foundation {
             scroll: Default::default(),
             generation: 0,
             cancel: None,
+            exited: None,
             preview_progress: false,
             #[cfg(test)]
             finished: None,
@@ -226,6 +229,8 @@ impl Foundation {
         let target = destination.clone();
         let (mut progress_tx, mut progress_rx) = mpsc::channel(32);
         let (result_tx, result_rx) = oneshot::channel();
+        let (exit, exited) = oneshot::channel();
+        form.exited = Some(exited);
         #[cfg(test)]
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         #[cfg(test)]
@@ -244,6 +249,7 @@ impl Foundation {
                 &cancel,
             );
             drop(progress_tx);
+            let _ = exit.send(());
             let _ = result_tx.send(result);
             #[cfg(test)]
             let _ = finished_tx.send(());
@@ -279,6 +285,15 @@ impl Foundation {
         .detach();
     }
 
+    pub(crate) fn shutdown_clone(&mut self) -> Option<BoxFuture<'static, ()>> {
+        let form = self.clone_dialog.as_mut()?;
+        form.cancel.as_ref()?.cancel();
+        let exited = form.exited.take()?;
+        Some(Box::pin(async move {
+            let _ = exited.await;
+        }))
+    }
+
     fn finish_clone(
         &mut self,
         result: Option<Result<(), SyncError>>,
@@ -290,6 +305,7 @@ impl Foundation {
             return;
         };
         form.cancel = None;
+        form.exited = None;
         match result {
             Some(Ok(())) if form.preview_progress => {}
             Some(Ok(())) => {
