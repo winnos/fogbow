@@ -441,6 +441,47 @@ fn participating_tab_stays_isolated_between_disk_write_and_autosave(cx: &mut Tes
     assert_disk(&[(&open, b"new"), (&disk, b"new")]);
 }
 
+fn find_replace_during_refactor(cx: &mut TestAppContext, all: bool) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "old");
+    let disk = work.write("disk.ts", "old");
+    let id = work.open(&open);
+    work.keys("alt-cmd-f tab");
+    work.visual.simulate_input("replacement");
+    work.settle();
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 3, "old old", None),
+        edit_file(&disk, 3, "new", None),
+    ]));
+    work.update(|view, _, cx| {
+        view.start_refactor(plan, Origin::new("Rename"), cx);
+        assert!(view.refactor_document_busy(id));
+    });
+    if all {
+        work.visual.dispatch_action(crate::actions::ReplaceAll);
+    } else {
+        work.visual.dispatch_action(crate::actions::ReplaceOne);
+    }
+    work.until("refactor did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert_eq!(work.text(id), "old old");
+    assert_disk(&[(&open, b"old old"), (&disk, b"new")]);
+    work.keys("escape cmd-z");
+    assert_eq!(work.text(id), "old");
+    assert_disk(&[(&open, b"old"), (&disk, b"old")]);
+}
+
+#[gpui::test]
+fn find_replace_one_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+    find_replace_during_refactor(cx, false);
+}
+
+#[gpui::test]
+fn find_replace_all_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+    find_replace_during_refactor(cx, true);
+}
+
 #[gpui::test]
 fn failed_later_disk_write_rolls_back_an_earlier_disk_write(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture_project(cx);

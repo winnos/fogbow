@@ -32,7 +32,7 @@ const COMMAND: &str = "_typescript.applyFixAllCodeAction";
 pub(crate) struct Workbench {
     pub(crate) root: PathBuf,
     owner: Entity<Foundation>,
-    visual: VisualTestContext,
+    pub(crate) visual: VisualTestContext,
 }
 
 impl Workbench {

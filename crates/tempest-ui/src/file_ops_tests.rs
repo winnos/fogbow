@@ -1979,6 +1979,69 @@ mod tree_import_updates {
     }
 
     #[gpui::test]
+    fn vcs_reload_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+        use crate::{
+            file_ops::TreeRename,
+            git_test_support::Fixture,
+            refactor::Origin,
+            state::git::{Ready, Repo},
+        };
+
+        let fixture = Fixture::new();
+        let repo = fixture.open();
+        let status = repo.status().unwrap();
+        let ready = Ready {
+            worktree: repo.worktree().to_owned(),
+            head: status.head,
+            entries: status.entries,
+            sequence: repo.sequence().unwrap(),
+        };
+        let mut work = Workbench::new(&fixture.root, cx);
+        let source = work.write("util.ts", "source");
+        let target = work.root.join("moved.ts");
+        let importer = work.write("open.ts", "old");
+        let id = work.open(&importer);
+        let plan = work.plan(json!({"documentChanges": [
+            edit_file(&importer, 3, "new", None),
+            {"kind": "rename", "oldUri": uri(&source), "newUri": uri(&target)},
+        ]}));
+        let mut origin = Origin::new("Rename");
+        origin.tree_rename = Some(TreeRename {
+            old: source.clone(),
+            new: target.clone(),
+            canonical_old: source,
+            canonical_new: target.clone(),
+            warn_imports: false,
+        });
+        let (release, gate) = futures::channel::oneshot::channel();
+        work.update(|view, _, cx| {
+            view.test_rename_gate = Some(gate);
+            view.start_refactor(plan, origin, cx);
+        });
+        work.until("rename did not reach its disk boundary", |_| {
+            target.exists()
+        });
+        assert_eq!(work.text(id), "new");
+        assert_bytes(&importer, "new");
+        work.update(|view, _, cx| {
+            assert!(view.refactor_document_busy(id));
+            assert!(!view.documents.get(id).unwrap().dirty);
+            view.git.state.repo = Repo::Ready(ready);
+            fs::write(&importer, "independent").unwrap();
+            let file = fs::File::open(&importer).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+                .unwrap();
+            view.refresh_vcs_documents(cx);
+        });
+        work.settle();
+        let during_refactor = work.text(id);
+        release.send(()).unwrap();
+        idle(&mut work);
+        assert_eq!(during_refactor, "new");
+        assert_bytes(&importer, "independent");
+    }
+
+    #[gpui::test]
     fn move_awaits_clean_source_save_and_retargets_the_open_tab(cx: &mut TestAppContext) {
         server(cx, |work, fixture, id| {
             let old = work.write("util.ts", "old");

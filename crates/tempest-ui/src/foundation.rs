@@ -1559,6 +1559,7 @@ impl Foundation {
                     .active()
                     .is_some_and(|d| d.read_only_reason.is_some()),
             document_writable: !trash_locked
+                && !self.active_refactor_document_busy()
                 && self
                     .documents
                     .active()
