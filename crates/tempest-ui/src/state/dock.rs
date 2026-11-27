@@ -210,6 +210,8 @@ pub struct Docks {
     placements: Vec<(ToolWindowId, Side)>,
     focused: Side,
     maximized: bool,
+    hidden_sides: Option<[bool; 3]>,
+    last_window: Option<ToolWindowId>,
 }
 
 impl Docks {
@@ -222,6 +224,8 @@ impl Docks {
             placements: Vec::new(),
             focused: Side::Bottom,
             maximized: false,
+            hidden_sides: None,
+            last_window: None,
         }
     }
 
@@ -299,6 +303,13 @@ impl Docks {
 
     pub fn focus_side(&mut self, side: Side) {
         self.focused = side;
+        if let Some(id) = self.active_on(side).filter(|&id| self.showing(id)) {
+            self.last_window = Some(id);
+        }
+    }
+
+    pub fn last_window(&self) -> Option<ToolWindowId> {
+        self.last_window
     }
 
     pub fn focused_side(&self, focus: &FocusState) -> Option<Side> {
@@ -362,6 +373,25 @@ impl Docks {
         }
         if owned_focus {
             focus.set(FocusRegion::Editor);
+        }
+    }
+
+    pub fn can_toggle_all(&self) -> bool {
+        self.any_visible() || self.hidden_sides.is_some()
+    }
+
+    pub fn toggle_all(&mut self, focus: &mut FocusState, available: impl Fn(ToolWindowId) -> bool) {
+        if self.any_visible() {
+            self.hidden_sides = Some(Side::ALL.map(|side| self.visible_on(side)));
+            for side in Side::ALL {
+                self.hide(side, focus);
+            }
+        } else if let Some(hidden) = self.hidden_sides.take() {
+            for (side, visible) in Side::ALL.into_iter().zip(hidden) {
+                let mut layout = self.side_layout(side, &available);
+                layout.visible = visible && layout.active.is_some();
+                self.restore_side(side, layout);
+            }
         }
     }
 

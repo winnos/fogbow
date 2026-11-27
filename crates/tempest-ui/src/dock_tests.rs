@@ -668,3 +668,107 @@ fn hiding_the_dock_clears_maximise(cx: &mut TestAppContext) {
     assert!(v.debug_bounds("dock").is_none());
     assert!(v.debug_bounds("editor-column").is_some());
 }
+
+#[gpui::test]
+fn shift_escape_hides_the_focused_side(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4");
+    click("stripe-npm-scripts", &mut v);
+    v.simulate_keystrokes("shift-escape");
+    assert!(v.debug_bounds("dock-right").is_none());
+    assert!(v.debug_bounds("dock").is_some());
+    owner.read_with(&v, |view, _| assert!(view.editor_focused()));
+}
+
+fn run_dock_palette_action(title: &str, v: &mut VisualTestContext) {
+    v.simulate_keystrokes("cmd-shift-p");
+    v.simulate_input(title);
+    v.simulate_keystrokes("enter");
+    v.update(|window, app| window.simulate_next_frame(app));
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn hide_all_then_again_restores_the_same_sides(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-npm-scripts", &mut v);
+    v.simulate_keystrokes("cmd-4");
+    let original = owner.read_with(&v, |view, _| view.dock_layout());
+    run_dock_palette_action("Hide All Tool Windows", &mut v);
+    for selector in ["dock-left", "dock-right", "dock"] {
+        assert!(v.debug_bounds(selector).is_none(), "{selector}");
+    }
+    run_dock_palette_action("Hide All Tool Windows", &mut v);
+    owner.read_with(&v, |view, _| assert_eq!(view.dock_layout(), original));
+}
+
+#[gpui::test]
+fn jump_to_last_tool_window_refocuses_it(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-npm-scripts", &mut v);
+    v.simulate_keystrokes("shift-escape");
+    assert!(v.debug_bounds("dock-right").is_none());
+    run_dock_palette_action("Jump to Last Tool Window", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.tool_window_focused(ToolWindowId::NpmScripts));
+        assert_eq!(view.dock.focused_side(&view.focus), Some(Side::Right));
+    });
+}
+
+#[gpui::test]
+fn ctrl_alt_arrows_resize_the_focused_dock(cx: &mut TestAppContext) {
+    let (_, mut v) = shell(cx);
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    let step = px(ThemeAdapter::new(Appearance::Dark)
+        .scales
+        .metric
+        .dock_resize_step);
+    click("stripe-npm-scripts", &mut v);
+    let right = v.debug_bounds("dock-right").unwrap().size.width;
+    v.simulate_keystrokes("ctrl-alt-left");
+    assert_eq!(
+        v.debug_bounds("dock-right").unwrap().size.width,
+        right + step
+    );
+    v.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(v.debug_bounds("dock-right").unwrap().size.width, right);
+    v.simulate_keystrokes("cmd-4");
+    let bottom = v.debug_bounds("dock").unwrap().size.height;
+    v.simulate_keystrokes("ctrl-alt-up");
+    assert_eq!(v.debug_bounds("dock").unwrap().size.height, bottom + step);
+    v.simulate_keystrokes("ctrl-alt-down");
+    assert_eq!(v.debug_bounds("dock").unwrap().size.height, bottom);
+}
+
+#[gpui::test]
+fn ctrl_alt_arrows_resize_the_project_dock_from_tree_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    click("project-region", &mut v);
+    owner.read_with(&v, |view, _| assert!(view.focus.owns(FocusRegion::Tree)));
+    let original = v.debug_bounds("dock-left").unwrap().size.width;
+    let step = px(ThemeAdapter::new(Appearance::Dark)
+        .scales
+        .metric
+        .dock_resize_step);
+    v.simulate_keystrokes("ctrl-alt-right");
+    assert_eq!(
+        v.debug_bounds("dock-left").unwrap().size.width,
+        original + step
+    );
+    v.simulate_keystrokes("ctrl-alt-left");
+    assert_eq!(v.debug_bounds("dock-left").unwrap().size.width, original);
+}
+
+#[gpui::test]
+fn escape_returns_to_the_editor_from_a_side_dock(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-npm-scripts", &mut v);
+    v.simulate_keystrokes("escape");
+    assert!(v.debug_bounds("dock-right").is_some());
+    owner.read_with(&v, |view, _| assert!(view.editor_focused()));
+}

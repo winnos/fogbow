@@ -1788,3 +1788,20 @@ fn trash_refuses_a_file_replaced_at_the_same_path_after_confirmation_is_shown(
         );
     });
 }
+
+#[gpui::test]
+fn escape_in_the_tree_keeps_its_tree_meaning(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("old.ts");
+    fs::write(&file, "text").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&file, "down down down down down down enter");
+    work.read(|view, _| assert!(view.tree_edit.is_some()));
+    work.keys("escape");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_none());
+        assert!(view.dock.showing(crate::state::dock::ToolWindowId::Project));
+        assert!(view.focus.owns(crate::state::focus::FocusRegion::Tree));
+    });
+    assert!(file.exists());
+}

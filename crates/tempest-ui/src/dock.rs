@@ -42,13 +42,34 @@ impl Render for StripeDragPreview {
 }
 
 impl Foundation {
+    pub(crate) fn dock_key_context<'a>(&self, context: &'a str) -> &'a str {
+        if self.focus.owns(FocusRegion::Tree) && self.dock.showing(ToolWindowId::Project) {
+            "Tempest ProjectTree"
+        } else {
+            context
+        }
+    }
+
+    pub(crate) fn dock_action_context(&self, context: &mut ActionContext) {
+        let focused = self.dock.focused_side(&self.focus);
+        let terminal = self.terminal_focused();
+        context.side_dock_focused = matches!(focused, Some(Side::Left | Side::Right)) && !terminal;
+        context.bottom_dock_focused =
+            focused == Some(Side::Bottom) && !terminal && !self.dock.maximized();
+        context.can_toggle_tool_windows = self.dock.can_toggle_all();
+        context.can_jump_to_tool_window = self
+            .dock
+            .last_window()
+            .is_some_and(self.tool_window_available());
+    }
+
     pub(crate) fn register_dock_actions(
         &self,
         node: Stateful<Div>,
         context: &ActionContext,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        node.when(
+        let node = node.when(
             ActionId::MaximizeToolWindow.spec().enabled(context, true),
             |el| {
                 el.on_action(
@@ -57,7 +78,68 @@ impl Foundation {
                     }),
                 )
             },
-        )
+        );
+        let enabled = |id: ActionId| id.spec().enabled(context, true);
+        node.when(enabled(ActionId::HideAllToolWindows), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::HideAllToolWindows, window, cx| {
+                    this.toggle_all_tool_windows(window, cx);
+                }),
+            )
+        })
+        .when(enabled(ActionId::JumpToLastToolWindow), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::JumpToLastToolWindow, window, cx| {
+                    if let Some(id) = this.dock.last_window() {
+                        this.show_tool_window(id, window, cx);
+                    }
+                }),
+            )
+        })
+        .when(enabled(ActionId::ResizeToolWindowLeft), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ResizeToolWindowLeft, window, cx| {
+                    this.resize_dock_by_key(false, window, cx);
+                }),
+            )
+        })
+        .when(enabled(ActionId::ResizeToolWindowRight), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ResizeToolWindowRight, window, cx| {
+                    this.resize_dock_by_key(true, window, cx);
+                }),
+            )
+        })
+        .when(enabled(ActionId::ResizeToolWindowUp), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ResizeToolWindowUp, window, cx| {
+                    this.resize_dock_by_key(false, window, cx);
+                }),
+            )
+        })
+        .when(enabled(ActionId::ResizeToolWindowDown), |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ResizeToolWindowDown, window, cx| {
+                    this.resize_dock_by_key(true, window, cx);
+                }),
+            )
+        })
+    }
+
+    fn toggle_all_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.dock.focused_side(&self.focus);
+        if focused.is_some() {
+            self.deactivate_dock_panel(window, cx);
+        }
+        self.cancel_tree_edit(cx);
+        let available = self.tool_window_available();
+        self.dock.toggle_all(&mut self.focus, available);
+        self.tooltips.hide_on_input();
+        if focused.is_some() && !self.dock.any_visible() {
+            self.focus_editor(window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn toggle_maximized_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,6 +387,31 @@ impl Foundation {
     pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
         let (body, limits) = Self::dock_limits(a, window);
         self.dock.resize(Side::Bottom, height, body, limits);
+    }
+
+    fn resize_dock_by_key(&mut self, positive: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(side) = self.dock.focused_side(&self.focus) else {
+            return;
+        };
+        let a = cx.global::<ThemeAdapter>();
+        let (body, limits, extent) = if side == Side::Bottom {
+            let (body, limits) = Self::dock_limits(a, window);
+            (body, limits, limits.clamp(self.dock.extent(side), body))
+        } else {
+            let (body, limits) = Self::side_dock_limits(a, window.viewport_size().width);
+            let Some(id) = self.dock.active_on(side) else {
+                return;
+            };
+            (body, limits, self.dock.drawn_extent(id, body, limits))
+        };
+        let step = a.scales.metric.dock_resize_step;
+        let delta = if positive == (side == Side::Left) {
+            step
+        } else {
+            -step
+        };
+        self.dock.resize(side, extent + delta, body, limits);
+        cx.notify();
     }
 
     fn drag_dock(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -393,6 +393,12 @@ expanded when recent projects are available.
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
 | `MaximizeToolWindow` | Maximize Tool Window | `cmd-"` | Built |
+| `HideAllToolWindows` | Hide All Tool Windows | Unbound | Built |
+| `JumpToLastToolWindow` | Jump to Last Tool Window | Unbound | Built |
+| `ResizeToolWindowLeft` | Resize Tool Window Left | Unbound | Built |
+| `ResizeToolWindowRight` | Resize Tool Window Right | Unbound | Built |
+| `ResizeToolWindowUp` | Resize Tool Window Up | Unbound | Built |
+| `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
 
 <!-- /actions -->
 
@@ -433,6 +439,14 @@ Tool Window. The terminal consumes these strokes even when it has no bytes
 to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
+
+⇧Esc hides the focused dock. From the editor or Find bar it targets the bottom dock.
+⇧⌘' maximizes or restores the bottom dock. macOS reports it as `cmd-"` in the keymap.
+⌃⌥← and ⌃⌥→ move the divider of the focused side dock, including when the Project tree
+has focus. ⌃⌥↑ and ⌃⌥↓ move the divider of the focused bottom dock. Terminal sends
+these arrows to the shell. Hide All Tool Windows remembers the open docks so a second
+invocation can restore them. Use the command palette or bind it and Jump to Last Tool
+Window in `keymap.json`.
 
 ## Search bindings
 

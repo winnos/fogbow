@@ -948,6 +948,33 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([MaximizeToolWindow]).collect(),
         ),
+        (
+            ActionContext {
+                side_dock_focused: true,
+                can_toggle_tool_windows: true,
+                can_jump_to_tool_window: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    HideAllToolWindows,
+                    JumpToLastToolWindow,
+                    ResizeToolWindowLeft,
+                    ResizeToolWindowRight,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                bottom_dock_focused: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ResizeToolWindowUp, ResizeToolWindowDown])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1024,6 +1051,12 @@ fn enabled_rule_table() {
             RerunFailedTests,
             GoToTestOrSubject,
             MaximizeToolWindow,
+            HideAllToolWindows,
+            JumpToLastToolWindow,
+            ResizeToolWindowLeft,
+            ResizeToolWindowRight,
+            ResizeToolWindowUp,
+            ResizeToolWindowDown,
         ]))
         .copied()
         .collect()
@@ -1309,6 +1342,12 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RerunFailedTests,
         GoToTestOrSubject,
         MaximizeToolWindow,
+        HideAllToolWindows,
+        JumpToLastToolWindow,
+        ResizeToolWindowLeft,
+        ResizeToolWindowRight,
+        ResizeToolWindowUp,
+        ResizeToolWindowDown,
     ]
     .into_iter()
     .collect();
@@ -1439,4 +1478,16 @@ fn maximise_is_disabled_while_the_bottom_dock_is_hidden() {
         ..ActionContext::default()
     };
     assert!(!ActionId::MaximizeToolWindow.spec().enabled(&context, true));
+}
+
+#[test]
+fn f12_and_cmd_shift_f12_still_navigate() {
+    for (id, key) in [
+        (ActionId::GoToDefinition, "f12"),
+        (ActionId::GoToTypeDefinition, "shift-cmd-f12"),
+        (ActionId::ActualSize, "cmd-0"),
+        (ActionId::Commit, "cmd-k"),
+    ] {
+        assert_eq!(id.spec().shortcut.unwrap().keystroke(), key);
+    }
 }

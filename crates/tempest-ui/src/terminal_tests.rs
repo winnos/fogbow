@@ -556,3 +556,31 @@ fn a_device_attributes_query_is_answered_on_the_pty(cx: &mut TestAppContext) {
     });
     f.quit(cx);
 }
+
+#[gpui::test]
+fn ctrl_alt_arrows_reach_the_shell_inside_terminal(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, true);
+    let marker = f.inject(
+        r#"
+        stty raw -echo
+        touch "$1.ready"
+        exec dd bs=1 count=24 of="$1.arrows" 2>/dev/null
+        "#,
+        cx,
+    );
+    f.open(cx);
+    wait(cx, |_| marker.with_extension("ready").exists());
+    let extent = |cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            view.dock.extent(crate::state::dock::Side::Bottom)
+        })
+    };
+    let height = extent(cx);
+    f.keys("ctrl-alt-left ctrl-alt-right ctrl-alt-up ctrl-alt-down", cx);
+    wait(cx, |_| {
+        fs::read(marker.with_extension("arrows"))
+            .is_ok_and(|bytes| bytes == b"\x1b[1;7D\x1b[1;7C\x1b[1;7A\x1b[1;7B")
+    });
+    assert_eq!(extent(cx), height);
+    f.quit(cx);
+}

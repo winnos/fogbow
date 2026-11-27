@@ -1201,7 +1201,9 @@ impl Foundation {
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_editor_from_dock(cx);
+        if self.dock.focused_side(&self.focus) == Some(crate::state::dock::Side::Bottom) {
+            self.restore_editor_from_dock(cx);
+        }
         self.focus_region(FocusRegion::Editor, window, cx);
         self.reset_caret(cx);
     }
@@ -1602,6 +1604,7 @@ impl Foundation {
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
+        self.dock_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1773,6 +1776,7 @@ impl Render for Foundation {
         } else {
             "Tempest"
         };
+        let key_context = self.dock_key_context(key_context);
         let key_context = if self.debug.controller.live() {
             std::borrow::Cow::Owned(format!("{key_context} Debugging"))
         } else {

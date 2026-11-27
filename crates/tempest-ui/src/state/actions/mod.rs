@@ -153,6 +153,10 @@ pub struct ActionContext {
     pub tests_have_failures: bool,
     pub can_go_to_test_or_subject: bool,
     pub bottom_dock_visible: bool,
+    pub side_dock_focused: bool,
+    pub bottom_dock_focused: bool,
+    pub can_toggle_tool_windows: bool,
+    pub can_jump_to_tool_window: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -531,4 +535,20 @@ fn test_or_subject(c: &ActionContext) -> bool {
 
 fn bottom_dock_open(c: &ActionContext) -> bool {
     c.bottom_dock_visible
+}
+
+fn side_dock_focused(c: &ActionContext) -> bool {
+    c.side_dock_focused
+}
+
+fn bottom_dock_focused(c: &ActionContext) -> bool {
+    c.bottom_dock_focused
+}
+
+fn can_toggle_tool_windows(c: &ActionContext) -> bool {
+    c.can_toggle_tool_windows
+}
+
+fn can_jump_to_tool_window(c: &ActionContext) -> bool {
+    c.can_jump_to_tool_window
 }

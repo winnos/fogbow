@@ -370,6 +370,7 @@ tokens!(Metric {
     tests_tree_width: f32 => "tests.tree.width",
     gutter_run_padding_left: f32 => "gutter.run-padding-left",
     dock_editor_min_width: f32 => "dock.editor.min-width",
+    dock_resize_step: f32 => "dock.resize.step",
 
 });
 
