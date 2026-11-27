@@ -5,7 +5,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use tempest_json::{Draft, Mode, SchemaSet, bundled, bundled_for_uri, parse};
+use tempest_json::{Draft, Mode, SchemaSet, bundled, bundled_by_name, bundled_for_uri, parse};
 
 const ALLOWED_UNBUNDLED: &[&str] = &[
     "https://json.schemastore.org/ava.json",
@@ -145,6 +145,59 @@ fn schema_store_aliases_cover_both_hosts_schemes_and_suffixes() {
     ] {
         assert!(bundled_for_uri(unrelated).is_none(), "{unrelated}");
     }
+}
+
+#[test]
+fn vendor_alias_uris_resolve_to_their_bundled_schema() {
+    for (name, alias, uri) in [
+        (
+            "tsconfig",
+            "http://json.schemastore.org/tsconfig",
+            "https://json.schemastore.org/tsconfig",
+        ),
+        (
+            "package",
+            "https://www.schemastore.org/package",
+            "https://json.schemastore.org/package.json",
+        ),
+        (
+            "jsconfig",
+            "https://www.schemastore.org/jsconfig",
+            "https://json.schemastore.org/jsconfig.json",
+        ),
+        (
+            "prettierrc",
+            "http://json.schemastore.org/prettierrc",
+            "https://www.schemastore.org/prettierrc.json",
+        ),
+    ] {
+        let by_uri = bundled_for_uri(uri).unwrap();
+        assert_eq!(by_uri.name, name);
+        assert!(by_uri.aliases.contains(&alias), "{alias}");
+        assert!(std::ptr::eq(bundled_for_uri(alias).unwrap(), by_uri));
+        assert!(std::ptr::eq(
+            bundled_for_uri(&format!("{alias}#")).unwrap(),
+            by_uri
+        ));
+        assert!(bundled_for_uri(&format!("{alias}#/properties")).is_none());
+    }
+    assert!(bundled_for_uri("https://json.schemastore.org/vscode-launch.json").is_none());
+}
+
+#[test]
+fn bundled_by_name_accepts_short_names_with_and_without_json() {
+    for name in ["package", "tsconfig", "prettierrc"] {
+        let schema = bundled_by_name(name).unwrap();
+        assert_eq!(schema.name, name);
+        assert!(std::ptr::eq(
+            bundled_by_name(&format!("{name}.json")).unwrap(),
+            schema
+        ));
+        assert!(std::ptr::eq(bundled_for_uri(schema.uri).unwrap(), schema));
+        assert!(bundled_for_uri(name).is_none());
+        assert!(bundled_by_name(schema.uri).is_none());
+    }
+    assert!(bundled_by_name("missing").is_none());
 }
 
 fn provenance(root: &Path) -> BTreeMap<String, String> {
