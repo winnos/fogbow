@@ -111,6 +111,15 @@ impl Foundation {
                 s.metric.toolbar_selector_min_width,
                 s.metric.toolbar_selector_max_width,
             );
+        let live_run = self.run_configs.selected().and_then(|configuration| {
+            let identity = self.selected_run_identity(configuration);
+            self.runs
+                .model
+                .entries()
+                .iter()
+                .find(|run| run.identity == identity && run.state.can_stop())
+                .map(|run| run.id)
+        });
         let branch = self.vcs_label();
         let mut widths = HeaderWidths::default();
         for widget in [
@@ -121,6 +130,12 @@ impl Foundation {
             Widget::Settings,
         ] {
             widths.set(widget, WidgetWidth::fixed(s.metric.toolbar_button_width));
+        }
+        if live_run.is_some() {
+            widths.set(
+                Widget::Stop,
+                WidgetWidth::fixed(s.metric.toolbar_button_width),
+            );
         }
         widths.set(
             Widget::Selector,
@@ -263,6 +278,7 @@ impl Foundation {
             (Widget::Selector, ActionId::RunConfigurations),
             (Widget::Run, ActionId::RunSelected),
             (Widget::Debug, ActionId::DebugSelected),
+            (Widget::Stop, ActionId::Stop),
             (Widget::Settings, ActionId::Settings),
         ] {
             let width = plan.width(widget);
@@ -274,7 +290,20 @@ impl Foundation {
                 .find(|control| control.action == action)
                 .expect("registered toolbar control");
             let handler = action != ActionId::RunConfigurations || self.can_edit_configurations();
-            let enabled = action.spec().enabled(&context, handler);
+            let run_action = match widget {
+                Widget::Run => live_run.map(|id| (id, true)),
+                Widget::Stop => live_run.map(|id| (id, false)),
+                _ => None,
+            };
+            let enabled = match run_action {
+                Some((_, rerun)) => !context.dialog_open && (!rerun || self.can_start_run()),
+                None => action.spec().enabled(&context, handler),
+            };
+            let icon = if matches!(run_action, Some((_, true))) {
+                Some("icons/refresh-cw.svg")
+            } else {
+                control.icon
+            };
             let tint = if enabled {
                 a.theme.color.text_secondary
             } else {
@@ -304,10 +333,22 @@ impl Foundation {
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
-                            window.dispatch_action(actions::action(action), cx)
+                            if let Some((id, rerun)) = run_action {
+                                if let Some(owner) = toolbar_owner(window, cx) {
+                                    owner.update(cx, |this, cx| {
+                                        if rerun {
+                                            this.rerun(id, cx);
+                                        } else {
+                                            this.stop_run(id, cx);
+                                        }
+                                    });
+                                }
+                            } else {
+                                window.dispatch_action(actions::action(action), cx);
+                            }
                         })
                 });
-            button = if let Some(icon) = control.icon {
+            button = if let Some(icon) = icon {
                 button.child(
                     svg()
                         .path(icon)
@@ -359,9 +400,14 @@ impl Foundation {
             } else {
                 None
             };
-            let tooltip = reason.map_or(Content::ToolbarAction(action), |message| {
-                Content::Text(message.into())
-            });
+            let tooltip = if let Some((_, rerun)) = run_action {
+                let verb = if rerun { "Rerun" } else { "Stop" };
+                Content::Text(format!("{verb} {config_label}"))
+            } else {
+                reason.map_or(Content::ToolbarAction(action), |message| {
+                    Content::Text(message.into())
+                })
+            };
             right = right.child(self.tooltips.anchor(control.target, tooltip, button, a));
         }
         if plan.overflow_width > 0. {
@@ -868,7 +914,10 @@ mod tests {
         let config = visual.debug_bounds("toolbar-configurations").unwrap();
         assert!(f32::from(title.left() - project.right()) >= 24.);
         assert!(f32::from(config.left() - title.right()) >= 24.);
-        for control in CONTROLS {
+        for control in CONTROLS
+            .iter()
+            .filter(|control| control.action != ActionId::Stop)
+        {
             let bounds = visual.debug_bounds(control.target).unwrap();
             assert!((f32::from(bounds.center().y) - f32::from(project.center().y)).abs() < 1.);
             visual.update(|window, cx| {

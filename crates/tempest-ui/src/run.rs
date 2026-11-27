@@ -165,7 +165,7 @@ impl Foundation {
             .and_then(|entry| self.configuration_problem(entry));
     }
 
-    fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
+    pub(crate) fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
         match self.run_configs.selected {
             Some(Selection::Saved(_)) => Identity::Saved(entry.name.clone()),
             _ => Identity::from(&entry.target),

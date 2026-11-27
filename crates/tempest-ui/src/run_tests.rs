@@ -1244,3 +1244,93 @@ mod lifetime_and_trust {
         );
     }
 }
+
+#[gpui::test]
+fn header_stop_stops_the_selected_configuration_not_the_active_tab(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let selected = f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    let active = f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    select_build_for_toolbar(&f, cx);
+    assert_eq!(
+        f.view(cx)
+            .read_with(cx, |view, _| view.runs.model.current().unwrap().id),
+        active
+    );
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    visual.run_until_parked();
+    assert_eq!(
+        f.view(cx).read_with(cx, |view, _| view
+            .tooltips
+            .content_for("toolbar-run")
+            .unwrap()
+            .lines()),
+        ["Rerun build"]
+    );
+    click_toolbar_run_control(&mut visual, "toolbar-stop");
+    wait(cx, |cx| matches!(f.state(selected, cx), State::Exited(_)));
+    build.assert_stopped();
+    assert!(!test.stopped());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("toolbar-stop").is_none());
+    assert!(visual.debug_bounds("toolbar-run").is_some());
+    assert_eq!(
+        f.view(cx).read_with(cx, |view, _| view
+            .tooltips
+            .content_for("toolbar-run")
+            .unwrap()
+            .lines()),
+        ["Run Configuration (⇧F10)"]
+    );
+    cx.quit();
+    test.assert_stopped();
+}
+
+#[gpui::test]
+fn header_rerun_restarts_the_selected_configuration(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    select_build_for_toolbar(&f, cx);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    click_toolbar_run_control(&mut visual, "toolbar-run");
+    let restarted = f.wait_for_job("build", 1, cx);
+    build.assert_stopped();
+    assert!(!test.stopped());
+    assert_eq!(f.leaders("test").len(), 1);
+    cx.quit();
+    test.assert_stopped();
+    restarted.assert_stopped();
+}
+
+fn select_build_for_toolbar(f: &Fixture, cx: &mut TestAppContext) {
+    f.view(cx).update(cx, |view, cx| {
+        view.run_configs.record_script(Target::Script {
+            package_dir: f.project.clone(),
+            script: "build".into(),
+        });
+        view.recheck_run_selection();
+        cx.notify();
+    });
+}
+
+fn click_toolbar_run_control(visual: &mut gpui::VisualTestContext, target: &'static str) {
+    visual.run_until_parked();
+    let bounds = visual.debug_bounds(target).expect(target);
+    visual.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_mouse_up(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+}
