@@ -1,6 +1,5 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefactorScene {
-    Conflicts,
     UndoConflict,
     Preview,
     PreviewConflicts,

@@ -19,7 +19,6 @@ pub enum Choice {
     UpdateProject,
     ResolveConflicts,
     OpenCloned,
-    RefactorAnyway,
     ReplayRefactor,
     ReplayRefactorOthers,
 }
@@ -331,15 +330,6 @@ impl Dialog {
 }
 
 impl Dialog {
-    pub fn refactor_conflicts(body: String) -> Self {
-        Self::refactor_choice(
-            "Refactoring conflicts".into(),
-            body,
-            Choice::RefactorAnyway,
-            "Refactor Anyway",
-        )
-    }
-
     pub fn refactor_history(
         title: String,
         action: &'static str,
@@ -372,7 +362,7 @@ impl Dialog {
         self.buttons.last().is_some_and(|button| {
             matches!(
                 button.choice,
-                Choice::RefactorAnyway | Choice::ReplayRefactor | Choice::ReplayRefactorOthers
+                Choice::ReplayRefactor | Choice::ReplayRefactorOthers
             )
         })
     }

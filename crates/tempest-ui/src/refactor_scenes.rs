@@ -46,11 +46,6 @@ impl Foundation {
                 self.arrange_symbol_rename_scene(scene, window, cx);
                 return;
             }
-            RefactorScene::Conflicts => Dialog::refactor_conflicts(
-                "src/services/cache.ts: Rename collides with the existing Cache type.\n\
-                 src/session/store.ts: A change annotation requires confirmation."
-                    .into(),
-            ),
             RefactorScene::UndoConflict => Dialog::refactor_history(
                 "Could not Undo all refactoring changes".into(),
                 "Undo Others",
@@ -104,7 +99,6 @@ impl Foundation {
             | RefactorScene::RenameDialog
             | RefactorScene::RenameDialogTelex
             | RefactorScene::RenameUnavailable => return self.symbol_rename_scene_ready(scene),
-            RefactorScene::Conflicts => Choice::RefactorAnyway,
             RefactorScene::UndoConflict => Choice::ReplayRefactorOthers,
             RefactorScene::Preview
             | RefactorScene::PreviewConflicts

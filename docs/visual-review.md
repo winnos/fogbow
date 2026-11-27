@@ -1119,7 +1119,6 @@ Approve, Fix or pending-user.
 
 | Scene | Surface |
 |---|---|
-| `refactor-conflicts` | Refactoring conflicts with two affected paths and Refactor Anyway |
 | `refactor-undo-conflict` | Workspace undo conflict with the affected path and Undo Others |
 | `refactor-preview` | Three files with a collapsed group, an excluded edit and the selected file diff |
 | `refactor-preview-conflicts` | Two conflicts before the edits, with Refactor Anyway disabled |
@@ -1129,7 +1128,6 @@ Approve, Fix or pending-user.
 
 | Surface | Check in Squall Dark and Squall Light | Result |
 |---|---|---|
-| Refactoring conflicts | Both paths and reasons are legible. The buttons stay visible and Cancel has focus initially. | pending-manager |
 | Workspace undo conflict | The edited path and the Undo Others label are legible. The focus ring moves between the two choices. | pending-manager |
 | Refactor Preview | Check file and edit checkboxes, collapse arrows, and the selected file's addition and removal rows. | pending-manager |
 | Refactor Preview conflicts | Check the blocking and confirmation rows, conflict details, and disabled Refactor Anyway. | pending-manager |
@@ -1141,7 +1139,7 @@ Approve, Fix or pending-user.
 |---|---|
 | Apply a language-server edit across an open file and unopened files. Press ⌘Z once and confirm every file is restored, then press ⇧⌘Z and confirm the changes return on disk. | pending-user |
 | Toggle preview checkboxes with the mouse and Space, resize the dock, then switch themes while it is open. Check the selection, exclusions and diff. | pending-user |
-| Open a conflict prompt. Press Escape to cancel, then reopen it and use Tab and Enter to confirm the selected choice. | pending-user |
+| Open a workspace undo conflict. Press Escape to cancel. Reopen it and use Tab and Enter to choose Undo Others. | pending-user |
 
 ### Context actions
 
