@@ -493,3 +493,62 @@ fn find_moved_to_a_side_hides_its_preview_when_too_narrow(cx: &mut TestAppContex
         assert!(!view.find_window.preview.visible);
     });
 }
+
+fn drag_stripe_icon(icon: &'static str, group: &'static str, v: &mut VisualTestContext) {
+    let start = v.debug_bounds(icon).unwrap().center();
+    let end = v.debug_bounds(group).unwrap().center();
+    let modifiers = Modifiers::default();
+    let drag_threshold_distance = 4.;
+    v.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    v.simulate_mouse_move(
+        point(start.x + px(drag_threshold_distance), start.y),
+        MouseButton::Left,
+        modifiers,
+    );
+    v.run_until_parked();
+    v.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    v.run_until_parked();
+    v.simulate_mouse_up(end, MouseButton::Left, modifiers);
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn dropping_an_icon_on_the_right_stripe_moves_its_window(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    drag_stripe_icon("stripe-run", "stripe-right-group", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Run), Side::Right);
+        assert!(view.dock.showing(ToolWindowId::Run));
+    });
+    let icon = v.debug_bounds("stripe-run").unwrap().center();
+    assert!(
+        v.debug_bounds("stripe-right-group")
+            .unwrap()
+            .contains(&icon)
+    );
+}
+
+#[gpui::test]
+fn dropping_an_icon_on_its_own_group_changes_nothing(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    let layout = owner.read_with(&v, |view, _| view.dock_layout());
+    drag_stripe_icon("stripe-run", "stripe-bottom-group", &mut v);
+    owner.read_with(&v, |view, _| assert_eq!(view.dock_layout(), layout));
+}
+
+#[gpui::test]
+fn a_click_without_a_drag_still_toggles(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-npm-scripts", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock.showing(ToolWindowId::NpmScripts))
+    });
+    click("stripe-npm-scripts", &mut v);
+    assert!(v.debug_bounds("dock-right").is_none());
+}

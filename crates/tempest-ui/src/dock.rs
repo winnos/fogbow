@@ -14,6 +14,32 @@ use gpui::{prelude::*, *};
 
 struct DockResize;
 
+struct StripeDrag {
+    id: ToolWindowId,
+    source: Side,
+}
+
+struct StripeDragPreview(&'static str);
+
+impl Render for StripeDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let a = cx.global::<ThemeAdapter>();
+        div()
+            .size(length(a.scales.metric.stripe_button_size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(length(a.scales.radius.sm))
+            .bg(color(a.theme.color.fill_active))
+            .child(
+                svg()
+                    .path(self.0)
+                    .size(length(a.scales.metric.icon_md))
+                    .text_color(color(a.theme.color.text_primary)),
+            )
+    }
+}
+
 impl Foundation {
     pub(crate) fn tool_window_available(&self) -> impl Fn(ToolWindowId) -> bool + use<> {
         |_| true
@@ -547,6 +573,8 @@ impl Foundation {
                     })),
             );
         if let Some(id) = entry.window {
+            let source = self.dock.side_of(id);
+            let icon = button.icon;
             element = element
                 .cursor_pointer()
                 .when(!open, |el| {
@@ -560,6 +588,9 @@ impl Foundation {
                         this.open_stripe_menu(id, event.position, cx);
                     }),
                 )
+                .on_drag(StripeDrag { id, source }, move |_, _, _, cx| {
+                    cx.new(|_| StripeDragPreview(icon))
+                })
                 .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
         }
         self.tooltips
@@ -619,12 +650,25 @@ impl Foundation {
             side,
             self.tool_window_available(),
         );
+        let highlight = color(a.theme.color.fill_hover);
         div()
             .id(id)
             .debug_selector(move || id.into())
+            .min_h(length(a.scales.metric.stripe_button_size))
+            .w(length(a.scales.metric.stripe_button_size))
             .flex()
             .flex_col()
             .gap(length(a.scales.space.step_1))
+            .drag_over::<StripeDrag>(move |style, drag, _, _| {
+                if drag.source == side {
+                    style
+                } else {
+                    style.bg(highlight)
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &StripeDrag, window, cx| {
+                this.move_tool_window(drag.id, side, window, cx);
+            }))
             .children(
                 entries
                     .into_iter()
