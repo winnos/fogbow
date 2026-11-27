@@ -385,3 +385,193 @@ fn tsc_rows_overlay_open_files_when_the_root_was_opened_through_a_symlink() {
     assert_eq!(positions(&model), [(1, 0)]);
     assert_eq!(compiler_count(&model), 0);
 }
+
+fn compiler_at(path: &Path, line: usize) -> TscDiagnostic {
+    TscDiagnostic {
+        location: Some(tempest_format::TscLocation {
+            path: path.to_owned(),
+            line,
+            column: 1,
+        }),
+        code: "TS2322".into(),
+        message: format!("Incompatible type {line}"),
+    }
+}
+
+#[test]
+fn an_empty_project_has_no_rows_and_zero_counts_on_both_tabs() {
+    let project = ProjectProblems::default();
+    for root in [Some(Path::new("/project")), None] {
+        for tab in [Tab::File, Tab::Project] {
+            let mut model = Model {
+                tab,
+                ..Model::default()
+            };
+            assert!(model.rebuild(&Inputs {
+                canonical_root: root,
+                active: None,
+                documents: &[],
+                project: &project,
+            }));
+            assert!(model.tree().is_empty());
+            for filter in Filter::ALL {
+                assert_eq!(model.counts.get(filter), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_whose_problems_clear_and_return_comes_back_expanded() {
+    let entries = [diagnostic(1, Severity::Error)];
+    let mut documents = [document(1, "/project/a.ts", &entries)];
+    let mut model = project_model();
+    model.rebuild(&inputs(&documents));
+    assert_eq!(model.tree().len(), 2);
+    documents[0].entries = &[];
+    documents[0].revision += 1;
+    model.rebuild(&inputs(&documents));
+    assert!(model.tree().is_empty());
+    documents[0].entries = &entries;
+    documents[0].revision += 1;
+    model.rebuild(&inputs(&documents));
+    assert_eq!(labels(&model), ["a.ts"]);
+    assert_eq!(positions(&model), [(1, 1)]);
+}
+
+#[test]
+fn switching_the_project_root_forgets_groups_and_selection() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_row(None)]);
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&[])
+    });
+    let group = model.tree().rows()[0].key.clone();
+    model.tree_mut().select(Some(group.clone()));
+    model.tree_mut().toggle(&group);
+    assert_eq!(compiler_count(&model), 0);
+    model.rebuild(&Inputs {
+        canonical_root: Some(Path::new("/other")),
+        project: &project,
+        ..inputs(&[])
+    });
+    assert_eq!(model.tree().selected(), None);
+    assert_eq!(labels(&model), ["Project"]);
+    assert_eq!(compiler_count(&model), 1);
+}
+
+#[test]
+fn the_errors_toggle_hides_compiler_rows_but_keeps_their_count() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_at(Path::new("/project/b.ts"), 1),
+        compiler_at(Path::new("/project/b.ts"), 2),
+        compiler_row(None),
+    ]);
+    let mut model = project_model();
+    let rebuild = |model: &mut Model| {
+        model.rebuild(&Inputs {
+            project: &project,
+            ..inputs(&[])
+        });
+    };
+    rebuild(&mut model);
+    assert_eq!(compiler_count(&model), 3);
+    model.filters.toggle(Filter::Errors);
+    rebuild(&mut model);
+    assert!(model.tree().is_empty());
+    assert_eq!(model.counts.get(Filter::Errors), 3);
+}
+
+#[test]
+fn eslint_rows_stay_when_typescript_publishes_over_compiler_rows() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_at(Path::new("/project/a.ts"), 1)]);
+    let eslint = [Diagnostic {
+        server: ServerId(u64::MAX),
+        source: Some("eslint".into()),
+        code: Some("no-unused-vars".into()),
+        ..diagnostic(4, Severity::Warning)
+    }];
+    let mut documents = [document(1, "/project/a.ts", &eslint)];
+    let mut model = project_model();
+    let rebuild = |model: &mut Model, docs: &[DocumentInput<'_>]| {
+        model.rebuild(&Inputs {
+            project: &project,
+            ..inputs(docs)
+        });
+    };
+    rebuild(&mut model, &documents);
+    assert_eq!(labels(&model), ["a.ts"]);
+    assert_eq!(
+        (compiler_count(&model), positions(&model)),
+        (1, vec![(1, 4)])
+    );
+    documents[0].typescript_published = true;
+    rebuild(&mut model, &documents);
+    assert_eq!(
+        (compiler_count(&model), positions(&model)),
+        (0, vec![(1, 4)])
+    );
+    assert_eq!(model.counts.get(Filter::Warnings), 1);
+    assert_eq!(model.counts.get(Filter::Errors), 0);
+}
+
+#[test]
+fn files_outside_the_root_or_without_a_root_show_their_name() {
+    let entries = [diagnostic(1, Severity::Error)];
+    let documents = [document(1, "/elsewhere/lib/x.ts", &entries)];
+    for root in [Some(Path::new("/project")), None] {
+        let mut model = project_model();
+        model.rebuild(&Inputs {
+            canonical_root: root,
+            ..inputs(&documents)
+        });
+        assert_eq!(labels(&model), ["x.ts"]);
+    }
+}
+
+#[test]
+fn thousands_of_live_and_compiler_problems_group_and_count_exactly() {
+    let paths = (0..2_000)
+        .map(|index| PathBuf::from(format!("/project/disk/{index:04}.ts")))
+        .collect::<Vec<_>>();
+    let mut project = ProjectProblems::default();
+    project.replace(
+        paths
+            .iter()
+            .flat_map(|path| (1..=3).map(|line| compiler_at(path, line)))
+            .collect(),
+    );
+    let open = (0..500)
+        .map(|index| format!("/project/open/{index:03}.ts"))
+        .collect::<Vec<_>>();
+    let entries = [
+        diagnostic(1, Severity::Warning),
+        diagnostic(2, Severity::Warning),
+        diagnostic(3, Severity::Info),
+        diagnostic(4, Severity::Hint),
+    ];
+    let documents = open
+        .iter()
+        .enumerate()
+        .map(|(index, path)| document(index as DocumentId + 1, path, &entries))
+        .collect::<Vec<_>>();
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&documents)
+    });
+    assert_eq!(model.counts.get(Filter::Errors), 6_000);
+    assert_eq!(model.counts.get(Filter::Warnings), 1_000);
+    assert_eq!(model.counts.get(Filter::Info), 1_000);
+    assert_eq!(model.tree().len(), 2_500 + 6_000 + 2_000);
+    let labels = labels(&model);
+    assert_eq!(labels.len(), 2_500);
+    assert_eq!(labels[0], "disk/0000.ts");
+    assert_eq!(labels[1_999], "disk/1999.ts");
+    assert_eq!(labels[2_000], "open/000.ts");
+    assert_eq!(labels[2_499], "open/499.ts");
+}

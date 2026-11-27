@@ -381,3 +381,43 @@ mod routing {
         assert!(matches!(result, Err(ToolError::Cancelled)), "{result:?}");
     }
 }
+
+mod declared_boundary {
+    use std::{fs, os::unix::fs::symlink, path::Path};
+
+    use tempest_format::prettier_declared;
+
+    const DECLARED: &str = r#"{"devDependencies":{"prettier":"3.9.10"}}"#;
+
+    #[test]
+    fn a_declaration_seen_through_a_symlinked_root_routes_to_prettier() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("package.json"), DECLARED).unwrap();
+        let alias = dir.path().join("alias");
+        symlink(&project, &alias).unwrap();
+        assert!(prettier_declared(&alias, &alias.join("src/a.ts")));
+        assert!(prettier_declared(&alias, Path::new("src/a.ts")));
+    }
+
+    #[test]
+    fn a_file_symlinked_in_from_outside_the_root_is_not_declared() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("package.json"), DECLARED).unwrap();
+        fs::write(outside.join("a.ts"), "").unwrap();
+        symlink(outside.join("a.ts"), project.join("a.ts")).unwrap();
+        assert!(!prettier_declared(&project, &project.join("a.ts")));
+    }
+
+    #[test]
+    fn a_missing_project_root_is_not_declared() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        assert!(!prettier_declared(&gone, &gone.join("a.ts")));
+    }
+}

@@ -106,3 +106,49 @@ mod config {
         );
     }
 }
+
+mod config_edges {
+    use super::*;
+
+    #[test]
+    fn a_directory_named_like_a_config_is_not_a_config() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("eslint.config.js")).unwrap();
+        fs::create_dir(dir.path().join(".eslintrc")).unwrap();
+        assert_eq!(eslint_config(dir.path(), Path::new("a.js")), None);
+    }
+
+    #[test]
+    fn a_malformed_package_json_is_not_a_legacy_config() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.json"), r#"{"eslintConfig": {"#).unwrap();
+        assert_eq!(eslint_config(dir.path(), Path::new("a.js")), None);
+    }
+
+    #[test]
+    fn a_monorepo_root_package_json_eslintconfig_covers_a_sub_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("packages/web");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), r#"{"name":"web"}"#).unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"private":true,"eslintConfig":{"root":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            eslint_config(dir.path(), &package.join("src/a.js")),
+            Some(EslintConfig::Legacy)
+        );
+    }
+
+    #[test]
+    fn an_unsaved_file_in_a_missing_directory_still_finds_the_root_config() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("eslint.config.mjs"), "").unwrap();
+        assert_eq!(
+            eslint_config(dir.path(), Path::new("not/yet/created.ts")),
+            Some(EslintConfig::Flat)
+        );
+    }
+}

@@ -351,3 +351,53 @@ fn signal_quit_reaps_the_eslint_worker_process_group() {
         );
     }
 }
+
+#[test]
+fn problems_scene_fixtures_outlive_the_ready_line() {
+    for name in [
+        "problems-window-file",
+        "problems-window-project",
+        "problems-window-filtered",
+        "problems-window-empty",
+        "problems-window-project-errors",
+        "problems-window-untrusted",
+        "eslint-diagnostic-hover",
+        "problems-window-eslint",
+        "quality-notice",
+    ] {
+        let Some(mut scene) = Scene::start(name) else {
+            return;
+        };
+        scene.wait_ready();
+        let root = fs::read_dir(&scene.runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("tempest-problems-")
+            })
+            .unwrap_or_else(|| panic!("{name}: fixture root missing at ready\n{}", scene.log()));
+        assert!(root.join("src").is_dir(), "{name}: fixture has no sources");
+
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            root.join("src").is_dir(),
+            "{name}: fixture disappeared after ready"
+        );
+        let log = scene.log();
+        assert!(!log.contains("tempest-scene-failed"), "{name}\n{log}");
+
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+        assert!(!root.exists(), "{name}: fixture survived quit");
+        fs::remove_dir_all(&scene.runtime).unwrap();
+    }
+}

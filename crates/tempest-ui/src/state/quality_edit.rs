@@ -122,4 +122,59 @@ mod tests {
         assert_eq!(buffer.to_string(), new);
         assert_eq!(selections, SelectionSet::caret(0));
     }
+
+    fn apply(old: &str, new: &str, caret: usize) -> (String, SelectionSet, usize) {
+        let mut buffer = Buffer::new(old);
+        let mut selections = SelectionSet::caret(caret);
+        let changes = changed_lines(&buffer, new);
+        let count = changes.len();
+        let edit = ComputedEdit {
+            version: EditVersion {
+                document: 0,
+                composition: 0,
+            },
+            changes,
+        };
+        edit.transaction(selections.clone())
+            .apply(&mut buffer, &mut selections)
+            .unwrap();
+        (buffer.to_string(), selections, count)
+    }
+
+    #[test]
+    fn edge_texts_reproduce_the_output_exactly() {
+        let cases = [
+            ("", ""),
+            ("same\ntext\n", "same\ntext\n"),
+            ("", "let a = 1;\n"),
+            ("let a = 1;\nlet b = 2;\n", ""),
+            ("let a = 1", "let a = 1;\n"),
+            ("let a = 1;\n", "let a = 1;"),
+            ("a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"),
+            ("\n\n\nx\n", "x\n"),
+            ("x\n", "\n\n\nx\n"),
+            (
+                "const s = \"tiếng Việt 🦀\"\n",
+                "const s = 'tiếng Việt 🦀';\n",
+            ),
+            ("one\ntwo\nthree\nfour\n", "zero\none\nthree\nfour\nfive\n"),
+        ];
+        for (old, new) in cases {
+            let (text, _, count) = apply(old, new, 0);
+            assert_eq!(text, Buffer::new(new).to_string(), "{old:?} -> {new:?}");
+            if old == new {
+                assert_eq!(count, 0, "identical output must make no change");
+            }
+        }
+    }
+
+    #[test]
+    fn a_caret_on_an_unchanged_line_follows_its_line() {
+        let old = "a\nkeep me\nb\n";
+        let new = "x\ny\na\nkeep me\nB\n";
+        let caret = old.find("me").unwrap();
+        let (text, selections, _) = apply(old, new, caret);
+        assert_eq!(text, new);
+        assert_eq!(selections, SelectionSet::caret(new.find("me").unwrap()));
+    }
 }

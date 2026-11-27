@@ -448,3 +448,59 @@ mod joined {
         assert_eq!(editor.buffer.to_string(), "a");
     }
 }
+
+mod joined_after_undo {
+    use super::*;
+    use tempest_text::UndoGroupToken;
+
+    fn replace(
+        editor: &mut Editor,
+        token: Option<UndoGroupToken>,
+        range: Range<usize>,
+        text: &str,
+    ) -> Option<UndoGroupToken> {
+        let caret = range.start + text.len();
+        let transaction = Transaction::new(
+            vec![Change::new(range, text)],
+            editor.selections.clone(),
+            SelectionSet::caret(caret),
+        );
+        editor
+            .history
+            .apply_joined(
+                token,
+                &transaction,
+                &mut editor.buffer,
+                &mut editor.selections,
+            )
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_token_whose_step_was_undone_opens_a_fresh_group() {
+        let mut editor = Editor::new("a");
+        let first = replace(&mut editor, None, 0..1, "b");
+        editor.undo();
+        assert_eq!(editor.buffer.to_string(), "a");
+        replace(&mut editor, first, 0..1, "c");
+        editor.undo();
+        assert_eq!(editor.buffer.to_string(), "a");
+        assert!(!editor.history.can_undo());
+    }
+
+    #[test]
+    fn a_token_never_joins_an_earlier_typing_group_left_after_undo() {
+        let mut editor = Editor::new("");
+        editor.type_text("ab");
+        editor.history.break_group();
+        let first = replace(&mut editor, None, 0..2, "AB");
+        editor.undo();
+        assert_eq!(editor.buffer.to_string(), "ab");
+        replace(&mut editor, first, 2..2, ";");
+        editor.undo();
+        assert_eq!(editor.buffer.to_string(), "ab");
+        editor.undo();
+        assert_eq!(editor.buffer.to_string(), "");
+    }
+}

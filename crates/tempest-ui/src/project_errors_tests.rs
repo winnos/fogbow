@@ -530,3 +530,64 @@ fn project_error_scenes_reach_idle_with_injected_data(cx: &mut TestAppContext) {
         }
     }
 }
+
+const FAILING_ONCE: &str = r#"
+printf '%s\n' "$$" >> launches
+if [ ! -f failed-once ]; then
+  : > failed-once
+  echo 'RangeError: Maximum call stack size exceeded' >&2
+  exit 3
+fi
+printf 'error TS18003: No inputs were found\n'
+exit 2
+"#;
+
+fn status(owner: &Entity<Foundation>, cx: &mut TestAppContext) -> Status {
+    owner.read_with(cx, |view, _| {
+        match &view.code_quality.project.problems.status {
+            Status::Off => Status::Off,
+            Status::Untrusted => Status::Untrusted,
+            Status::Unavailable(reason) => Status::Unavailable(reason.clone()),
+            Status::Checking => Status::Checking,
+            Status::Done => Status::Done,
+            Status::Failed(reason) => Status::Failed(reason.clone()),
+        }
+    })
+}
+
+#[gpui::test]
+fn a_trusted_project_without_tsconfig_explains_why_and_spawns_nothing(cx: &mut TestAppContext) {
+    let project = Project::new(HOLDING_COMPILER, true);
+    fs::remove_file(project.root.join("tsconfig.json")).unwrap();
+    let (window, owner) = workbench(cx, &project, None);
+    wait(cx, |cx| {
+        status(&owner, cx) == Status::Unavailable("No tsconfig.json at the project root".into())
+    });
+    let mut visual = show_project_tab(&owner, window, cx);
+    assert!(visual.debug_bounds("problems-project-empty").is_some());
+    assert!(visual.debug_bounds("problems-list").is_none());
+    assert!(project.launches().is_empty());
+}
+
+#[gpui::test]
+fn a_crashed_compiler_shows_its_reason_and_the_next_save_recovers(cx: &mut TestAppContext) {
+    let project = Project::new(FAILING_ONCE, true);
+    let (window, owner) = workbench(cx, &project, None);
+    wait(cx, |cx| matches!(status(&owner, cx), Status::Failed(_)));
+    let Status::Failed(reason) = status(&owner, cx) else {
+        unreachable!()
+    };
+    assert!(reason.contains("Maximum call stack"), "{reason}");
+    let mut visual = show_project_tab(&owner, window, cx);
+    assert!(visual.debug_bounds("problems-project-empty").is_some());
+    drop(visual);
+    save(&owner, window, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait(cx, |cx| {
+        status(&owner, cx) == Status::Done
+            && owner.read_with(cx, |view, _| {
+                view.code_quality.project.problems.rows.contains_key(&None)
+            })
+    });
+    assert_eq!(project.launches().len(), 2);
+}

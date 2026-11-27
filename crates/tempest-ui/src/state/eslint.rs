@@ -130,4 +130,38 @@ mod tests {
         scheduler.saved(1, edit);
         assert_eq!(scheduler.next(), Some((edit, 1)));
     }
+
+    #[test]
+    fn closing_a_document_while_it_lints_frees_the_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ts");
+        std::fs::write(&path, "").unwrap();
+        let key = DocumentKey::new(path).unwrap();
+        let mut scheduler = Scheduler::default();
+        let now = Instant::now();
+        scheduler.observe(1, &key, 0, now);
+        scheduler.observe(2, &key, 0, now);
+        scheduler.start(1);
+        scheduler.retain(|id, _| id != 1);
+        scheduler.finish(1, &key, Some(0), true);
+        assert!(!scheduler.is_running());
+        assert!(!scheduler.configured(1, &key));
+        assert_eq!(scheduler.next(), Some((now, 2)));
+    }
+
+    #[test]
+    fn a_lint_of_the_current_version_is_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ts");
+        std::fs::write(&path, "").unwrap();
+        let key = DocumentKey::new(path).unwrap();
+        let mut scheduler = Scheduler::default();
+        let now = Instant::now();
+        scheduler.observe(1, &key, 3, now);
+        scheduler.start(1);
+        scheduler.finish(1, &key, Some(3), true);
+        scheduler.observe(1, &key, 3, now + Duration::from_secs(1));
+        assert_eq!(scheduler.next(), None);
+        assert!(scheduler.configured(1, &key));
+    }
 }

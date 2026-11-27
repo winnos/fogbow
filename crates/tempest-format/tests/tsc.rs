@@ -202,3 +202,150 @@ wait"#,
         });
     }
 }
+
+#[cfg(unix)]
+mod failure_and_scale {
+    use super::*;
+    use std::{fmt::Write as _, os::unix::fs::PermissionsExt};
+
+    fn node(root: &Path, source: &str) {
+        let node = root.join("node");
+        fs::write(&node, format!("#!/bin/sh\n{source}\n")).unwrap();
+        fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn compiler(root: &Path) {
+        fs::create_dir_all(root.join("node_modules/typescript/bin")).unwrap();
+        fs::write(root.join("node_modules/typescript/bin/tsc"), "").unwrap();
+    }
+
+    fn check(root: &Path, path_env: &Path) -> Result<Vec<TscDiagnostic>, TscError> {
+        check_typescript_project(
+            root,
+            None,
+            true,
+            path_env.as_os_str(),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        )
+    }
+
+    #[test]
+    fn an_empty_project_without_tsconfig_reports_it_and_spawns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        compiler(dir.path());
+        node(dir.path(), ": > spawned");
+        assert_eq!(check(dir.path(), dir.path()), Err(TscError::MissingConfig));
+        assert!(!dir.path().join("spawned").exists());
+    }
+
+    #[test]
+    fn a_tsconfig_without_a_local_compiler_reports_missing_compiler() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("tsconfig.json"), "{}").unwrap();
+        node(dir.path(), ": > spawned");
+        assert_eq!(
+            check(dir.path(), dir.path()),
+            Err(TscError::MissingCompiler)
+        );
+        assert!(!dir.path().join("spawned").exists());
+    }
+
+    #[test]
+    fn no_node_on_path_reports_missing_node() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("tsconfig.json"), "{}").unwrap();
+        compiler(dir.path());
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(check(dir.path(), empty.path()), Err(TscError::MissingNode));
+    }
+
+    #[test]
+    fn a_compiler_that_crashes_without_diagnostics_fails_with_its_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("tsconfig.json"), "{}").unwrap();
+        compiler(dir.path());
+        node(dir.path(), "echo 'RangeError: heap exhausted' >&2\nexit 1");
+        let Err(TscError::Failed(reason)) = check(dir.path(), dir.path()) else {
+            panic!("a crash must not read as a clean project");
+        };
+        assert!(reason.contains("code 1"), "{reason}");
+        assert!(reason.contains("heap exhausted"), "{reason}");
+    }
+
+    #[test]
+    fn ten_thousand_errors_all_arrive_in_compiler_order() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("tsconfig.json"), "{}").unwrap();
+        compiler(dir.path());
+        fs::create_dir(dir.path().join("src")).unwrap();
+        for file in ["a.ts", "b.ts"] {
+            fs::write(dir.path().join("src").join(file), "").unwrap();
+        }
+        let mut output = String::new();
+        for line in 1..=10_000 {
+            let file = if line % 2 == 0 { "a.ts" } else { "b.ts" };
+            writeln!(
+                output,
+                "src/{file}({line},1): error TS2322: Problem number {line}."
+            )
+            .unwrap();
+        }
+        fs::write(dir.path().join("out.txt"), output).unwrap();
+        node(dir.path(), "/bin/cat out.txt\nexit 2");
+        let rows = check(dir.path(), dir.path()).unwrap();
+        assert_eq!(rows.len(), 10_000);
+        let lines = rows
+            .iter()
+            .map(|row| row.location.as_ref().unwrap().line)
+            .collect::<Vec<_>>();
+        assert_eq!(lines, (1..=10_000).collect::<Vec<_>>());
+        assert_eq!(rows[9_999].message, "Problem number 10000.");
+    }
+
+    #[test]
+    fn a_symlinked_root_gives_canonical_paths_and_project_relative_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("tsconfig.json"), "{}").unwrap();
+        fs::write(project.join("src/a.ts"), "").unwrap();
+        compiler(&project);
+        node(
+            &project,
+            r#"root=$(/bin/pwd -P)
+printf "src/a.ts(2,3): error TS2307: Cannot find module '%s/src/b'.\n" "$root"
+printf "  Imported from '%s/src/a.ts'.\n" "$root"
+exit 2"#,
+        );
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        let rows = check(&alias, &alias).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].location.as_ref().unwrap().path,
+            project.canonicalize().unwrap().join("src/a.ts")
+        );
+        assert_eq!(
+            rows[0].message,
+            "Cannot find module 'src/b'.\n  Imported from 'src/a.ts'."
+        );
+    }
+}
+
+#[test]
+fn a_row_for_a_file_deleted_during_the_check_drops_with_its_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("kept.ts"), "").unwrap();
+    let output = "kept.ts(1,1): error TS1000: first.\n\
+gone.ts(2,2): error TS2000: removed.\n  gone detail.\n\
+kept.ts(3,3): error TS3000: last.\n";
+    let rows = parse_tsc_output(&root, output);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.code.as_str(), row.message.as_str()))
+            .collect::<Vec<_>>(),
+        [("TS1000", "first."), ("TS3000", "last.")]
+    );
+}
