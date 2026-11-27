@@ -989,3 +989,27 @@ fn the_palette_closes_the_project(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_welcome(workbench.window, cx);
 }
+
+#[gpui::test]
+fn first_visit_persists_the_inherited_layout_without_an_edit(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.simulate_keystrokes(workbench.window.into(), "cmd-4");
+    let inherited = workbench
+        .foundation(cx)
+        .read_with(cx, |view, _| view.dock_layout());
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    workbench
+        .foundation(cx)
+        .read_with(cx, |view, _| assert_eq!(view.dock_layout(), inherited));
+    cx.quit();
+
+    let path = workbench.directory.join("layout/v1").join(format!(
+        "{}.json",
+        tempest_project::path_key(&workbench.new)
+    ));
+    let layout: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(layout["docks"]["bottom"]["active"], "run");
+    assert_eq!(layout["docks"]["bottom"]["visible"], true);
+}

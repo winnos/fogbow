@@ -328,12 +328,13 @@ impl Foundation {
                     "Tempest".into(),
                 ),
             };
-            view.update(cx, |view, _| {
+            view.update(cx, |view, cx| {
                 if let Some(dock_layout) = dock_layout
                     && view.project_root.is_some()
                     && !view.has_saved_dock_layout()
                 {
                     view.restore_dock_layout(dock_layout);
+                    view.mark_dock_layout_dirty(cx);
                 }
                 view.terminal_environment = environment;
             });
