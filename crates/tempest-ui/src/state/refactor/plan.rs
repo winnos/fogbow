@@ -547,7 +547,18 @@ pub fn resolve(
     sources: &Sources,
     root: &Path,
 ) -> Result<EditPlan, PlanError> {
-    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    resolve_with_source(edit, encoding, sources, root, EditSource::Inline)
+}
+
+/// Resolve a delivered edit against the snapshot used by its producer.
+pub fn resolve_with_source(
+    edit: &WorkspaceEdit,
+    encoding: Encoding,
+    sources: &Sources,
+    root: &Path,
+    source: EditSource,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", source, root)?;
     let mut slots = HashMap::new();
     let mut resolved: Vec<Composition> = Vec::new();
     let mut blocked = HashSet::new();
@@ -655,12 +666,38 @@ pub fn resolve(
                     }
                     point
                 };
+                let disk = matches!(composer.file.target, Target::Disk { .. });
+                let buffer = composer.current()?;
+                let edit_end = |point| {
+                    let mut point = with_bom(point);
+                    if source == EditSource::TsserverRequest
+                        && point.line.checked_add(2) == Some(buffer.line_count())
+                        && buffer.line_to_byte(point.line + 1) == buffer.len_bytes()
+                        && let Some(line) = buffer.line(point.line)
+                    {
+                        // The pinned server can report EOF after the final newline
+                        // as an offset on the preceding line.
+                        let cr = usize::from(
+                            disk && buffer.line_ending() == tempest_text::LineEnding::Crlf,
+                        );
+                        let after_newline = cr
+                            + line
+                                .chunks()
+                                .map(|chunk| chunk.encode_utf16().count())
+                                .sum::<usize>();
+                        if point.character == after_newline {
+                            point.line += 1;
+                            point.character = 0;
+                        }
+                    }
+                    point
+                };
                 let offsets = workspace_edit_offsets(
-                    composer.current()?,
+                    buffer,
                     encoding,
                     edits.iter().map(|edit| tempest_lsp::sync::Range {
                         start: with_bom(edit.range.start),
-                        end: with_bom(edit.range.end),
+                        end: edit_end(edit.range.end),
                     }),
                 )
                 .ok_or_else(|| PlanError::InvalidRange(original.clone()))?;

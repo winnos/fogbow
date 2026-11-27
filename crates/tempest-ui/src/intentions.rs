@@ -19,7 +19,9 @@ use crate::{
         line_input::LineInput,
         lsp::{Answer, Command, Query},
         measurement,
-        refactor::{EditPlan, FsOp, Preview, SourceVersions, Sources, resolve, resolve_bytes},
+        refactor::{
+            EditPlan, FsOp, Preview, SourceVersions, Sources, resolve_bytes, resolve_with_source,
+        },
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -584,6 +586,16 @@ impl Foundation {
                 return;
             };
             let answer = incoming.await;
+            if let Ok(Err(error)) = &answer {
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_intention_preview(
+                        &target,
+                        PreviewState::Error(error.to_string()),
+                        cx,
+                    );
+                });
+                return;
+            }
             let task = this
                 .update(cx, |this, cx| {
                     if !this.ensure_current_intentions(cx) {
@@ -692,9 +704,8 @@ impl Foundation {
         let label = label.to_owned();
         let target = target.clone();
         Some(cx.background_executor().spawn(async move {
-            let mut plan =
-                resolve(&edit, encoding, &sources, &root).map_err(|error| error.to_string())?;
-            plan.source = source;
+            let mut plan = resolve_with_source(&edit, encoding, &sources, &root, source)
+                .map_err(|error| error.to_string())?;
             plan.label = label;
             let rename = rename.and_then(|position| ExtractRename::new(target, position, &plan));
             let mut prepared = Prepared::new(plan);

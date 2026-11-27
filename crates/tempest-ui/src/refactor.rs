@@ -52,10 +52,9 @@ impl ExtractRename {
     }
 
     fn applies_to(&self, plan: &EditPlan) -> bool {
-        plan.ops.is_empty()
-            && plan.files.iter().any(|file| {
-                file.key.path() == self.target.key.path() && file.changes == self.changes
-            })
+        plan.files
+            .iter()
+            .any(|file| file.key.path() == self.target.key.path() && file.changes == self.changes)
     }
 
     fn begin(self, view: &mut Foundation, from_preview: bool, cx: &mut Context<Foundation>) {
@@ -241,11 +240,6 @@ impl Foundation {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn receive_refactor_rename_request(&mut self, event: Event) {
-        // The linked-rename session will take ownership of this deferred reply.
-        drop(event);
     }
 
     pub(crate) fn start_refactor(

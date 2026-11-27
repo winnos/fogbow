@@ -170,7 +170,6 @@ impl Foundation {
                 });
             }
             Event::ApplyEdit { .. } => self.receive_apply_edit(event, cx),
-            Event::RenameRequest { .. } => self.receive_refactor_rename_request(event),
             _ => (),
         }
         self.restart_for_pending_tsdk(cx);

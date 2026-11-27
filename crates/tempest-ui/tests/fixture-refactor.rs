@@ -1828,3 +1828,109 @@ mod engine {
         });
     }
 }
+
+#[test]
+fn pinned_refactor_new_file_is_staged_until_confirmation() {
+    run(async {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let file = "src/refactor/move-source.ts";
+        let statement = "export function migrated() { return 42; }";
+        fs::write(root.join(file), format!("{statement}\n")).unwrap();
+        let source = Source::read(&root, file);
+        let mut probe = Probe::start(&root).await;
+        probe.open(&source).await;
+        let mut row = action(
+            probe.connection(),
+            &source,
+            &Case {
+                file,
+                needle: statement,
+                selection: true,
+                kind: "refactor.move.newFile",
+                refactor: "Move to a new file",
+                action: "Move to a new file",
+            },
+        )
+        .await;
+        let body = preview(probe.connection(), &row).await;
+        let new_file = body["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edit| {
+                edit["fileName"]
+                    .as_str()
+                    .is_some_and(|path| !Path::new(path).exists())
+            })
+            .unwrap_or_else(|| panic!("no new target in {body}"));
+        let path = PathBuf::from(new_file["fileName"].as_str().unwrap());
+        assert!(path.starts_with(&root));
+        assert!(!path.exists(), "pull request wrote the destination");
+
+        // Move-symbol stays outside the UI action allowlist. Send this real
+        // getEditsForRefactor payload through the supported delivery route.
+        row.kind = Some("refactor.rewrite.function.arrow".into());
+        let connection = probe.connection();
+        let uri = source.uri.clone();
+        let mut delivery = tokio::spawn(async move {
+            code_action::deliver(connection, &uri, &row, Purpose::Apply).await
+        });
+        let result = match futures::future::select(&mut delivery, Box::pin(pushed_edit(&mut probe)))
+            .await
+        {
+            futures::future::Either::Left((result, _)) => result.unwrap().unwrap(),
+            futures::future::Either::Right(((_, responder), delivery)) => {
+                let before_confirmation = path.exists();
+                responder.respond(Ok(json!({"applied":false,"failureReason":CANCELLED})));
+                delivery.await.unwrap().unwrap();
+                eprintln!(
+                    "Pinned server destination before confirmation: {before_confirmation}; after cancellation: {}",
+                    path.exists()
+                );
+                assert!(
+                    !before_confirmation,
+                    "Enter created {path:?} before confirmation"
+                );
+                panic!("expected a staged plan");
+            }
+        };
+        assert!(!path.exists(), "Enter created {path:?} before confirmation");
+        let Delivered::Edit {
+            edit,
+            source: EditSource::TsserverRequest,
+            ..
+        } = result
+        else {
+            panic!("expected a staged edit, got {result:?}");
+        };
+        use tempest_ui::state::{
+            documents::Documents,
+            refactor::{
+                Application, Direction, Preview, Sources, WorkspaceHistory, resolve_with_source,
+            },
+        };
+        let mut documents = Documents::default();
+        let plan = resolve_with_source(
+            &edit,
+            Encoding::Utf16,
+            &Sources::default(),
+            &root,
+            EditSource::TsserverRequest,
+        )
+        .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let preview = Preview::new(plan);
+        assert!(!path.exists());
+        let entry = Application::apply(preview.plan(), &mut documents, Duration::ZERO).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(statement));
+        let mut history = WorkspaceHistory::default();
+        history.record(entry);
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        probe.stop().await;
+    });
+}

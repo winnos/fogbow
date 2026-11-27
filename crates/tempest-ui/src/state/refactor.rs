@@ -10,7 +10,7 @@ pub use history::{Direction, Entry, WorkspaceHistory};
 pub(crate) use plan::SourceVersions;
 pub use plan::{
     Conflict, EditPlan, FileKey, FilePlan, FsOp, PlanError, Sources, Target,
-    line_endings_round_trip, resolve, resolve_bytes,
+    line_endings_round_trip, resolve, resolve_bytes, resolve_with_source,
 };
 pub use preview::{Preview, PreviewDiff, Row};
 

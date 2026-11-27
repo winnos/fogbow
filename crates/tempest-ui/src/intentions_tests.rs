@@ -396,7 +396,7 @@ fn arrows_preview_inline_resolved_and_tsserver_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut TestAppContext) {
+fn bad_tsserver_previews_refuse_the_unsafe_command(cx: &mut TestAppContext) {
     fixture(cx, |work, server, clock| {
         let path = work.write("source.ts", TEXT);
         data(
@@ -413,7 +413,7 @@ fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut Test
             json!({"documentChanges":[edit_file(&path, 5, "let", None)]}),
         );
         let id = source(work, &path);
-        for (index, response) in [
+        for response in [
             json!({"error":{"code":-32603,"message":"Internal error"}}),
             json!({"result":null}),
             json!({"result":{"edits":"x"}}),
@@ -424,43 +424,20 @@ fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut Test
                     "start":{"line":1,"offset":7}, "end":{"line":1,"offset":10}, "newText":"local"
                 }]}]
             }}}),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             data(server, "ts", response);
             open_popup(work);
             work.keys("down");
-            work.until("preview should be unavailable", |work| {
+            work.until("preview should report the invalid reply", |work| {
                 clock.advance_clock(Duration::from_millis(15));
-                work.read(|view, _| matches!(popup(view).preview, PreviewState::Unavailable))
+                work.read(|view, _| matches!(popup(view).preview, PreviewState::Error(_)))
             });
-            assert!(work.bounds("intentions-preview-unavailable").is_some());
-            assert_eq!(commands(server, APPLY_REFACTOR).len(), index);
-            assert_eq!(work.text(id), TEXT);
             work.keys("enter");
-            work.until("held edit should open the dock preview", |work| {
-                work.read(|view, _| view.refactor.preview.is_some() && view.dock.visible)
-            });
-            assert_eq!(commands(server, APPLY_REFACTOR).len(), index + 1);
+            assert!(work.read(|view, _| view.dialog.is_some() && view.refactor.preview.is_none()));
+            assert!(commands(server, APPLY_REFACTOR).is_empty());
             assert_eq!(work.text(id), TEXT);
-            work.click(if index == 4 {
-                "refactor-preview-apply"
-            } else {
-                "refactor-preview-cancel"
-            });
-            work.until("the held edit was not answered", |_| {
-                server
-                    .messages()
-                    .iter()
-                    .filter(|frame| {
-                        frame["id"] == "apply" && frame["result"]["applied"] == json!(index == 4)
-                    })
-                    .count()
-                    == if index == 4 { 1 } else { index + 1 }
-            });
+            work.keys("escape");
         }
-        assert_eq!(work.text(id), "let old = old;\n");
     });
 }
 

@@ -579,9 +579,12 @@ fn stale_action_delivery_sends_no_tsserver_request() {
         for (version, stale) in [(VERSION, true), (VERSION + 1, false)] {
             let result = answer(send(&session, Some(&key), connection.generation, version, Query::Deliver {
                 action: action.clone(), purpose: code_action::Purpose::Preview,
-            })).await.unwrap();
-            assert!(if stale { matches!(result, Answer::Stale) }
-            else { matches!(result, Answer::Delivered(code_action::Delivered::PreviewUnavailable)) });
+            })).await;
+            if stale {
+                assert!(matches!(result, Ok(Answer::Stale)));
+            } else {
+                assert!(matches!(result, Err(Error::Protocol(_))));
+            }
         }
         session.shutdown().await;
         assert_eq!(frame(&fixture.messages(), "workspace/executeCommand"), json!({
