@@ -1,4 +1,4 @@
-use super::UNAVAILABLE;
+use super::{NameKind, UNAVAILABLE, quoted_range};
 use crate::{
     refactor_test_support::{Workbench, uri, with_server},
     state::{
@@ -16,7 +16,7 @@ use crate::{
 use gpui::{EntityInputHandler, TestAppContext};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use tempest_text::{EditCommand, EditKind, SelectionSet};
+use tempest_text::{Buffer, EditCommand, EditKind, SelectionSet};
 
 const BASE: &str = "let old = old;\n";
 const EDITED: &str = "let name = name;\n";
@@ -145,6 +145,55 @@ fn flushed(work: &mut Workbench, fixture: &Fixture, count: usize) {
 fn released(work: &mut Workbench, id: DocumentId) {
     work.until("the rename still holds the document", |work| {
         !work.read(|view, _| view.rename.holds(id))
+    });
+}
+
+#[test]
+fn prepared_name_context_accepts_unicode_private_and_quoted_names() {
+    let binding = NameKind::prepared(&Buffer::new("old"), &(0..3));
+    for name in ["tiếng", "$value", "_new2", "a\u{200c}b"] {
+        assert!(binding.accepts(name), "{name}");
+    }
+    for name in ["while", "\u{200c}a", "🚀", "two words"] {
+        assert!(!binding.accepts(name), "{name}");
+    }
+
+    let private = NameKind::prepared(&Buffer::new("#old"), &(0..4));
+    assert!(private.accepts("#tiếng"));
+    assert!(!private.accepts("tiếng"));
+
+    let source = Buffer::new("\"old\"; obj.old;");
+    let property = NameKind::prepared(&source, &(1..4));
+    assert!(property.accepts("two words"));
+    assert!(!property.accepts("two \"words\""));
+    assert!(!quoted_range(&source, &(11..14)));
+}
+
+#[gpui::test]
+fn invalid_binding_names_do_not_send_rename_requests(cx: &mut TestAppContext) {
+    run(cx, |work, fixture, path, id| {
+        response(fixture, vec![edit(path, 0, &[4, 10])]);
+        for (dialog, name) in [(false, "two words"), (true, "class"), (true, "2names")] {
+            start(work, id);
+            if dialog {
+                work.keys("shift-f6");
+            }
+            type_text(work, name);
+            work.keys("enter");
+            work.read(|view, _| {
+                assert!(
+                    view.rename
+                        .linked
+                        .as_ref()
+                        .is_some_and(|linked| linked.request.is_none()),
+                    "an invalid binding name started a rename: {name}"
+                );
+            });
+            assert!(frames(fixture, &[RENAME]).is_empty());
+            assert_eq!(fs::read_to_string(path).unwrap(), BASE);
+            work.keys("escape");
+            assert_eq!(work.text(id), BASE);
+        }
     });
 }
 
