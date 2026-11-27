@@ -74,6 +74,49 @@ impl SourceBreakpoint {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Capabilities {
+    #[serde(rename = "supportsConditionalBreakpoints")]
+    pub conditional: bool,
+    #[serde(rename = "supportsHitConditionalBreakpoints")]
+    pub hit_conditional: bool,
+    #[serde(rename = "supportsLogPoints")]
+    pub log_points: bool,
+    #[serde(rename = "exceptionBreakpointFilters")]
+    pub exception_filters: Vec<ExceptionFilter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ExceptionFilter {
+    pub filter: String,
+    pub label: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+pub const UNSUPPORTED_LOG_POINTS: &str = "Debug adapter does not support logpoints";
+pub const UNSUPPORTED_CONDITIONAL_BREAKPOINTS: &str =
+    "Debug adapter does not support conditional breakpoints";
+pub const UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS: &str =
+    "Debug adapter does not support breakpoint hit counts";
+
+pub fn unsupported_reason(
+    breakpoint: &SourceBreakpoint,
+    capabilities: &Capabilities,
+) -> Option<&'static str> {
+    if breakpoint.log_message.is_some() && !capabilities.log_points {
+        Some(UNSUPPORTED_LOG_POINTS)
+    } else if breakpoint.condition.is_some() && !capabilities.conditional {
+        Some(UNSUPPORTED_CONDITIONAL_BREAKPOINTS)
+    } else if breakpoint.hit_condition.is_some() && !capabilities.hit_conditional {
+        Some(UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Breakpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]

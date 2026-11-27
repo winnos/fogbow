@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use tempest_dap::protocol::{
-    Event, Message, Request, Response, Source, SourceBreakpoint, StackFrame,
+    Capabilities, Event, ExceptionFilter, Message, Request, Response, Source, SourceBreakpoint,
+    StackFrame, UNSUPPORTED_CONDITIONAL_BREAKPOINTS, UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS,
+    UNSUPPORTED_LOG_POINTS, unsupported_reason,
 };
 
 #[test]
@@ -113,4 +115,77 @@ fn source_breakpoint_serialises_hit_condition_and_omits_it_when_absent() {
         hit
     );
     assert_eq!(serde_json::to_value(line).unwrap(), json!({"line": 4}));
+}
+
+#[test]
+fn capabilities_decode_the_breakpoint_flags_and_exception_filters() {
+    let capabilities: Capabilities = serde_json::from_value(json!({
+        "supportsConditionalBreakpoints": true,
+        "supportsHitConditionalBreakpoints": true,
+        "supportsLogPoints": true,
+        "supportsConfigurationDoneRequest": true,
+        "exceptionBreakpointFilters": [
+            {"filter": "all", "label": "Caught Exceptions"},
+            {"filter": "uncaught", "label": "Uncaught Exceptions",
+             "description": "Stops on uncaught exceptions", "default": true}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        capabilities,
+        Capabilities {
+            conditional: true,
+            hit_conditional: true,
+            log_points: true,
+            exception_filters: vec![
+                ExceptionFilter {
+                    filter: "all".into(),
+                    label: "Caught Exceptions".into(),
+                    description: None,
+                    default: false,
+                },
+                ExceptionFilter {
+                    filter: "uncaught".into(),
+                    label: "Uncaught Exceptions".into(),
+                    description: Some("Stops on uncaught exceptions".into()),
+                    default: true,
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<Capabilities>(json!({})).unwrap(),
+        Capabilities::default()
+    );
+}
+
+#[test]
+fn unsupported_reason_names_the_first_missing_capability() {
+    let mut capabilities = Capabilities::default();
+    let breakpoint = SourceBreakpoint {
+        condition: Some("i > 0".into()),
+        hit_condition: Some("2".into()),
+        log_message: Some("i = {i}".into()),
+        ..SourceBreakpoint::line(7)
+    };
+    assert_eq!(
+        unsupported_reason(&breakpoint, &capabilities),
+        Some(UNSUPPORTED_LOG_POINTS)
+    );
+    capabilities.log_points = true;
+    assert_eq!(
+        unsupported_reason(&breakpoint, &capabilities),
+        Some(UNSUPPORTED_CONDITIONAL_BREAKPOINTS)
+    );
+    capabilities.conditional = true;
+    assert_eq!(
+        unsupported_reason(&breakpoint, &capabilities),
+        Some(UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS)
+    );
+    capabilities.hit_conditional = true;
+    assert_eq!(unsupported_reason(&breakpoint, &capabilities), None);
+    assert_eq!(
+        unsupported_reason(&SourceBreakpoint::line(7), &Capabilities::default()),
+        None
+    );
 }
