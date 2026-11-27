@@ -844,8 +844,7 @@ fn close_project_waits_for_a_held_git_write_to_exit(cx: &mut TestAppContext) {
     visual.update(|window, app| {
         owner.update(app, |view, cx| view.request_close_project(window, cx));
     });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("welcome-open-folder").is_some());
+    crate::git_test_support::wait_for_welcome(&mut visual);
     assert_eq!(exited.try_recv(), Ok(true));
     assert_eq!(socket.read(&mut [0]).unwrap(), 0, "the Git hook survived");
 }

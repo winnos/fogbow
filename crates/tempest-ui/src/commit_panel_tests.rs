@@ -1249,3 +1249,30 @@ fn line_staging_with_a_held_index_lock_leaves_the_index(cx: &mut TestAppContext)
         );
     });
 }
+
+#[gpui::test]
+fn close_project_stops_a_held_pre_commit_hook(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, staged());
+    let hook = work.fixture.sleeping_hook("pre-commit");
+    work.message("Update file");
+    work.click("commit-submit");
+    let socket = hook.wait_until_running();
+
+    work.update(|view, window, cx| view.request_close_project(window, cx));
+    crate::git_test_support::wait_for_welcome(&mut work.visual);
+    crate::git_test_support::assert_hook_stopped(socket, "Close Project");
+    assert_eq!(work.fixture.git(&["show", "HEAD:file.txt"]), "before");
+}
+
+#[gpui::test]
+fn app_quit_stops_a_held_pre_commit_hook(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, staged());
+    let hook = work.fixture.sleeping_hook("pre-commit");
+    work.message("Update file");
+    work.click("commit-submit");
+    let socket = hook.wait_until_running();
+
+    cx.quit();
+    crate::git_test_support::assert_hook_stopped(socket, "app quit");
+    assert_eq!(work.fixture.git(&["show", "HEAD:file.txt"]), "before");
+}

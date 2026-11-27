@@ -334,10 +334,8 @@ impl Foundation {
                     {
                         return Ok(CommitOutcome::Published);
                     }
-                    repo.commit_amend(&message)?;
-                } else {
-                    repo.commit(&message)?;
                 }
+                repo.commit_cancellable(&message, amend, cancel)?;
                 Ok::<_, GitError>(CommitOutcome::Committed(
                     push.then(|| push_commit(repo, progress, cancel)),
                 ))
