@@ -1192,4 +1192,27 @@ impl Foundation {
         }
         false
     }
+
+    pub(crate) fn arrange_manager_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(form) = &self.run_dialog else {
+            self.open_run_dialog(window, cx);
+            return false;
+        };
+        let Some(entry) = form.model.current() else {
+            return false;
+        };
+        let manager = entry
+            .package()
+            .and_then(|path| form.managers.get(path))
+            .copied();
+        let ready = manager.is_some_and(|detected| detected.label() == "Yarn Berry")
+            && command_preview(manager, entry.script()).as_deref() == Some("yarn run build")
+            && form.anchors.get()[Choice::Package as usize].width > 0.;
+        self.hold_scene_caret(cx);
+        ready
+    }
 }

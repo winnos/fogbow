@@ -36,15 +36,26 @@ fn main() {
         }
         project
     });
-    let title = project
-        .as_deref()
-        .map_or_else(|| "Tempest".to_owned(), project_switch::window_title);
     let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
         tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);
         })
     });
+    let chrome = scene.and_then(scene_driver::chrome_kind);
+    let chrome_fixture = chrome.and_then(|kind| {
+        scene_driver::chrome_fixture(kind).unwrap_or_else(|error| {
+            eprintln!("tempest-scene-failed: chrome fixture: {error}");
+            std::process::exit(1);
+        })
+    });
+    let project = chrome_fixture
+        .as_ref()
+        .map(|(_, root)| root.clone())
+        .or(project);
+    let title = project
+        .as_deref()
+        .map_or_else(|| "Tempest".to_owned(), project_switch::window_title);
     let temporary_trust = scene.map(|_| {
         tempfile::Builder::new()
             .prefix("tempest-scene-")
@@ -92,6 +103,9 @@ fn main() {
         cx.set_global(RuntimeTrust {
             _temporary: temporary_trust,
         });
+        if let Some((temporary, _)) = chrome_fixture {
+            scene_driver::keep_chrome_fixture(temporary, cx);
+        }
         tempest_ui::measurement::mark("app callback");
         cx.on_app_quit(|cx| {
             tempest_ui::measurement::collect(cx);

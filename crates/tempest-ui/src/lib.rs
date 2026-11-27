@@ -221,3 +221,5 @@ mod test_subject_tests;
 mod welcome;
 #[cfg(test)]
 mod welcome_tests;
+
+pub mod chrome_scenes;

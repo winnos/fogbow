@@ -75,6 +75,7 @@ pub enum Step {
     Search(SearchScene),
     Debug(DebugScene),
     Tests(TestScene),
+    Chrome(ChromeScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -171,6 +172,12 @@ pub enum TestScene {
     WindowSearchTelex,
     SubjectChooser,
     GutterMenuDebug,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeScene {
+    NpmScriptsManagers,
+    RunConfigManager,
 }
 
 #[derive(Debug)]
@@ -1502,6 +1509,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
     },
+    Scene {
+        name: "npm-scripts-managers",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::NpmScriptsManagers)],
+    },
+    Scene {
+        name: "run-config-manager",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::RunConfigManager)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1773,5 +1792,15 @@ mod tests {
             find("debug-test-paused").unwrap().steps,
             &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
         );
+    }
+
+    #[test]
+    fn chrome_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("npm-scripts-managers", ChromeScene::NpmScriptsManagers),
+            ("run-config-manager", ChromeScene::RunConfigManager),
+        ] {
+            assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
+        }
     }
 }
