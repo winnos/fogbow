@@ -687,6 +687,9 @@ impl Foundation {
                     .gap(length(s.space.step_1_5))
                     .px(length(s.metric.dock_tab_padding_x))
                     .text_color(tint)
+                    .when(side != Side::Bottom, |el| {
+                        el.min_w(length(s.space.step_0)).overflow_hidden()
+                    })
                     .when(selected, |el| {
                         el.bg(color(c.fill_active)).child(
                             div()
@@ -713,7 +716,15 @@ impl Foundation {
                                     .text_color(tint)
                             }),
                     )
-                    .child(spec.title)
+                    .child(if side == Side::Bottom {
+                        spec.title.into_any_element()
+                    } else {
+                        div()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(spec.title)
+                            .into_any_element()
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_tool_window(id, window, cx);
                         if id == ToolWindowId::Terminal {
@@ -730,6 +741,7 @@ impl Foundation {
             .justify_center()
             .w(length(s.metric.toolbar_button_width))
             .h(length(s.metric.toolbar_button_height))
+            .when(side != Side::Bottom, |el| el.flex_shrink_0())
             .rounded(length(s.radius.sm))
             .hover(|style| style.bg(color(c.fill_hover)))
             .cursor_pointer()
@@ -749,7 +761,16 @@ impl Foundation {
             .flex_shrink_0()
             .h(length(s.metric.dock_tabstrip_height))
             .pr(length(s.metric.dock_tab_padding_x))
-            .child(div().flex().flex_1().h_full().children(tabs))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .when(side != Side::Bottom, |el| {
+                        el.min_w(length(s.space.step_0)).overflow_hidden()
+                    })
+                    .children(tabs),
+            )
             .when(side == Side::Bottom, |el| {
                 let id = "dock-maximize";
                 let (icon, tooltip) = if maximized {

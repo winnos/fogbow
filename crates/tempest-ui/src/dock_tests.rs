@@ -1017,3 +1017,33 @@ fn quick_open_restores_the_editor_from_a_maximized_dock(cx: &mut TestAppContext)
     assert_eq!(state(&owner, &v).0, "another document");
     assert!(v.debug_bounds("editor-column").is_some());
 }
+
+#[gpui::test]
+fn the_side_dock_hide_control_fits_at_minimum_width_with_many_tabs(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height) = (1000., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            for id in [
+                ToolWindowId::Find,
+                ToolWindowId::Run,
+                ToolWindowId::Debug,
+                ToolWindowId::Services,
+                ToolWindowId::NpmScripts,
+            ] {
+                view.move_tool_window(id, Side::Right, window, cx);
+            }
+        })
+    });
+    v.run_until_parked();
+    drag_side_splitter("dock-resize-right", width / 2., &mut v);
+    let dock = v.debug_bounds("dock-right").unwrap();
+    let hide = v.debug_bounds("dock-hide-right").unwrap();
+    let metric = ThemeAdapter::new(Appearance::Dark).scales.metric;
+    assert_eq!(dock.size.width, px(metric.tree_width_min));
+    assert_eq!(hide.size.width, px(metric.toolbar_button_width));
+    assert!(hide.right() <= dock.right(), "{hide:?} clips in {dock:?}");
+    click("dock-hide-right", &mut v);
+    assert!(v.debug_bounds("dock-right").is_none());
+}
