@@ -482,3 +482,21 @@ runner for the active test file.
 
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
+
+## Welcome screen and project layout
+
+Start Tempest without a folder argument to see the welcome screen. Search up
+to 50 recent projects, choose Open Folder or Clone Repository, or open Settings
+and Keymap in an editor tab. File › Close Project returns to welcome in the
+same window. Older Tempest versions can trim the shared recent-projects list
+to 10 when they record a project.
+
+Tempest saves tool window positions, visibility, and sizes for each opened
+folder in `layout/v1/<key>.json` under the application support directory. The
+key identifies the canonical folder so a symlink to the same folder uses the
+same layout. The file stays outside the repository. A corrupt file or an
+unsupported version restores the default layout.
+
+Hide All Tool Windows and Jump to Last Tool Window are unbound by default so
+Tempest can retain the existing editor and tool window shortcuts. Run either
+action from the command palette or assign a binding in `keymap.json`.
