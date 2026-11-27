@@ -122,25 +122,25 @@ impl Foundation {
         });
         let branch = self.vcs_label();
         let mut widths = HeaderWidths::default();
-        for widget in [
-            Widget::Back,
-            Widget::Forward,
-            Widget::Run,
-            Widget::Debug,
+        widths.set(
             Widget::Settings,
-        ] {
-            widths.set(widget, WidgetWidth::fixed(s.metric.toolbar_button_width));
-        }
-        if live_run.is_some() {
+            WidgetWidth::fixed(s.metric.toolbar_button_width),
+        );
+        if !self.is_projectless_workbench() {
+            for widget in [Widget::Back, Widget::Forward, Widget::Run, Widget::Debug] {
+                widths.set(widget, WidgetWidth::fixed(s.metric.toolbar_button_width));
+            }
+            if live_run.is_some() {
+                widths.set(
+                    Widget::Stop,
+                    WidgetWidth::fixed(s.metric.toolbar_button_width),
+                );
+            }
             widths.set(
-                Widget::Stop,
-                WidgetWidth::fixed(s.metric.toolbar_button_width),
+                Widget::Selector,
+                WidgetWidth::new(config_width, s.metric.toolbar_selector_min_width),
             );
         }
-        widths.set(
-            Widget::Selector,
-            WidgetWidth::new(config_width, s.metric.toolbar_selector_min_width),
-        );
         if self.project_root.is_some() {
             widths.set(
                 Widget::Project,
@@ -173,12 +173,19 @@ impl Foundation {
         if plan.width(Widget::Selector) == 0. {
             self.run_widget_bounds.set(Rect::default());
         }
-        let title = Title::for_path(
-            self.project_root
-                .as_deref()
-                .unwrap_or(std::path::Path::new("")),
-            self.documents.active().map(|doc| doc.path.as_path()),
-        )
+        let title = if self.is_projectless_workbench() {
+            Title {
+                name: "Tempest".into(),
+                ..Title::default()
+            }
+        } else {
+            Title::for_path(
+                self.project_root
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new("")),
+                self.documents.active().map(|doc| doc.path.as_path()),
+            )
+        }
         .fit(plan.title_budget, measure);
         let title_width = measure(&title.directory, false) + measure(&title.name, true);
         let project_bounds = self.project_widget_bounds.clone();
@@ -561,6 +568,35 @@ mod tests {
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
         });
+    }
+
+    #[gpui::test]
+    fn the_welcome_header_shows_only_settings_and_the_title(cx: &mut TestAppContext) {
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.welcome = Some(crate::welcome::Welcome::new());
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toolbar-settings").is_some());
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        let header = visual.debug_bounds("titlebar").unwrap();
+        let hairline = visual.update(|_, cx| cx.global::<ThemeAdapter>().scales.border.hairline);
+        assert!(f32::from(title.center().x - header.center().x).abs() <= hairline);
+        for target in [
+            "Back",
+            "Forward",
+            "toolbar-project",
+            "toolbar-vcs",
+            "toolbar-configurations",
+            "toolbar-run",
+            "toolbar-debug",
+            "toolbar-overflow",
+        ] {
+            assert!(visual.debug_bounds(target).is_none(), "{target}");
+        }
     }
 
     #[gpui::test]

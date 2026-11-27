@@ -39,8 +39,19 @@ struct ProjectSwitch {
 impl gpui::Global for ProjectSwitch {}
 
 pub fn install(directory: PathBuf, project: &Path, refresh_menus: fn(&mut App), cx: &mut App) {
+    install_for_launch(directory, Some(project), refresh_menus, cx);
+}
+
+pub fn install_for_launch(
+    directory: PathBuf,
+    project: Option<&Path>,
+    refresh_menus: fn(&mut App),
+    cx: &mut App,
+) {
     let mut recent = Store::load(directory);
-    if let Err(error) = recent.record(project) {
+    if let Some(project) = project
+        && let Err(error) = recent.record(project)
+    {
         eprintln!("Could not record recent project: {error}");
     }
     cx.set_global(ProjectSwitch {
@@ -91,6 +102,19 @@ pub fn build_root(
             view.open_project(project, cx);
         }
         view.begin_folder_trust(directory, cx);
+        view
+    })
+}
+
+pub fn build_welcome_root(
+    window: &mut Window,
+    cx: &mut App,
+    directory: PathBuf,
+    settings: Result<Settings, ConfigError>,
+) -> Entity<Foundation> {
+    cx.new(|cx| {
+        let mut view = Foundation::with_settings(window, cx, directory, settings);
+        view.welcome = Some(crate::welcome::Welcome::new());
         view
     })
 }
@@ -253,7 +277,7 @@ impl Foundation {
         let replace = move |window: &mut Window, cx: &mut App| {
             let Ok(dock_layout) = outgoing.update(cx, |view, _| {
                 view.flush_dock_layout();
-                view.dock_layout()
+                (!view.is_projectless_workbench()).then(|| view.dock_layout())
             }) else {
                 return;
             };
@@ -267,7 +291,9 @@ impl Foundation {
             let title = window_title(&project);
             let view = build_root(window, cx, project, None, directory, settings);
             view.update(cx, |view, _| {
-                if !view.has_saved_dock_layout() {
+                if let Some(dock_layout) = dock_layout
+                    && !view.has_saved_dock_layout()
+                {
                     view.restore_dock_layout(dock_layout);
                 }
                 view.terminal_environment = environment;

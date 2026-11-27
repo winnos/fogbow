@@ -135,6 +135,10 @@ impl Foundation {
     }
 
     pub(crate) fn dock_action_context(&self, context: &mut ActionContext) {
+        if self.is_projectless_workbench() {
+            context.dock_visible = false;
+            return;
+        }
         let focused = self.dock.focused_side(&self.focus);
         let terminal = self.terminal_focused();
         context.side_dock_focused = matches!(focused, Some(Side::Left | Side::Right)) && !terminal;
@@ -309,6 +313,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_projectless_workbench() {
+            return;
+        }
         let available = self.tool_window_available();
         if !available(id) {
             return;
@@ -339,6 +346,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_projectless_workbench() {
+            return;
+        }
         let available = self.tool_window_available();
         if !available(id) {
             return;
@@ -823,6 +833,9 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        if self.welcome_visible() {
+            return self.render_welcome(a, cx);
+        }
         let maximized = self.dock.maximized();
         let editor = div()
             .id("editor-column")
@@ -863,6 +876,13 @@ impl Foundation {
                     })
                     .children(self.problem_widget(a, cx)),
             );
+        if self.is_projectless_workbench() {
+            return div()
+                .flex()
+                .flex_1()
+                .min_h(length(a.scales.space.step_0))
+                .child(editor);
+        }
         let sides: Vec<_> = TOOL_WINDOWS
             .iter()
             .map(|spec| self.dock.side_of(spec.id))

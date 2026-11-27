@@ -265,6 +265,7 @@
     "dock.editor.min-width": 320,
     "dock.resize.step": 24,
     "toolbar.project.min-width": 72,
-    "toolbar.vcs.min-width": 64
+    "toolbar.vcs.min-width": 64,
+    "welcome.width": 600
   }
 }

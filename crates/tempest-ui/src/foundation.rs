@@ -215,6 +215,7 @@ pub struct Foundation {
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
+    pub(crate) welcome: Option<crate::welcome::Welcome>,
 }
 
 impl Foundation {
@@ -392,6 +393,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
+            welcome: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -2413,6 +2415,10 @@ impl Render for Foundation {
                     if this.run_dialog_key(event, window, cx) {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if this.welcome_key(event, window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.evaluate_focused() {

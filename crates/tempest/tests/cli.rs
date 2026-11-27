@@ -1,16 +1,33 @@
 use std::process::Command;
 
 #[test]
-fn no_folder_argument_prints_usage_and_exits_nonzero() {
+fn a_missing_folder_argument_exits_with_an_error() {
+    let directory = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .arg(directory.path().join("missing"))
         .env_remove("TEMPEST_SCENE")
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .starts_with("Usage: tempest <folder>")
+            .starts_with("Cannot open project folder:")
+    );
+}
+
+#[test]
+fn a_file_argument_exits_with_an_error() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .arg(file.path())
+        .env_remove("TEMPEST_SCENE")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim(),
+        "Project path must be a folder"
     );
 }
 

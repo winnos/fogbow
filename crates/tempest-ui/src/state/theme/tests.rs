@@ -895,4 +895,5 @@ fn window_chrome_tokens_match_the_approved_delta() {
     assert_eq!(scales.metric.dock_resize_step, 24.);
     assert_eq!(scales.metric.toolbar_project_min_width, 72.);
     assert_eq!(scales.metric.toolbar_vcs_min_width, 64.);
+    assert_eq!(scales.metric.welcome_width, 600.);
 }

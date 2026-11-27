@@ -217,3 +217,7 @@ mod tests_panel_tests;
 mod test_subject;
 #[cfg(test)]
 mod test_subject_tests;
+
+mod welcome;
+#[cfg(test)]
+mod welcome_tests;
