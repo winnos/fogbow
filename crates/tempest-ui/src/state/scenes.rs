@@ -1746,6 +1746,12 @@ pub const SCENES: &[Scene] = &[
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslintLoading),
         ],
     },
+    Scene {
+        name: "perf-refactor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2017,5 +2023,13 @@ mod tests {
             find("debug-test-paused").unwrap().steps,
             &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
         );
+    }
+
+    #[test]
+    fn perf_refactor_is_registered() {
+        let scene = find("perf-refactor").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(scene.tree_required);
+        assert!(!scene.tooltip_required);
     }
 }

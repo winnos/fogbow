@@ -1747,6 +1747,72 @@ class ForegroundTraceTests(unittest.TestCase):
         check_foreground_trace([stale, active, departed], 42, 11)
 
 
+class RefactorReadingsTests(unittest.TestCase):
+    def record(self):
+        return {'refactor': {
+            'complete': True, 'action_count': 5_000, 'preview_edit_count': 10_000,
+            'preview_file_count': 500, 'code_action_open_ms': 110,
+            'code_action_filter_ms': list(range(100, 0, -1)),
+            'code_action_scroll_ms': list(range(300, 0, -1)),
+            'refactor_preview_open_ms': 510,
+            'refactor_preview_scroll_ms': list(range(600, 0, -2)),
+        }}
+
+    def test_complete_refactor_record_reports_all_five_informational_rows(self):
+        values = perf.refactor_readings(self.record())
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            'code_action_open_ms | informational | 110.000 ms | informational; above report threshold 100 ms',
+            'code_action_filter_keystroke_p95 | informational | 95.000 ms | informational; above report threshold 10 ms',
+            'code_action_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'refactor_preview_open_ms | informational | 510.000 ms | informational; above report threshold 500 ms',
+            'refactor_preview_scroll_frame_p95 | informational | 570.000 ms | informational; above report threshold 10 ms',
+        ])
+
+    def test_no_refactor_run_reports_all_five_rows_as_not_measured(self):
+        rows, missed = perf.compare({}, perf.refactor_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            f'{name} | informational | n/a | NOT MEASURED'
+            for name in ('code_action_open_ms', 'code_action_filter_keystroke_p95',
+                         'code_action_scroll_frame_p95', 'refactor_preview_open_ms',
+                         'refactor_preview_scroll_frame_p95')
+        ])
+
+    def test_missing_or_incomplete_workload_record_is_rejected(self):
+        for record in ({}, {'refactor': None}, {'refactor': {'complete': False}}):
+            with self.subTest(record=record):
+                with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+                    perf.refactor_readings(record)
+
+    def test_insufficient_workload_rows_or_files_are_rejected(self):
+        for field in ('action_count', 'preview_edit_count', 'preview_file_count'):
+            with self.subTest(field=field):
+                record = self.record()
+                record['refactor'][field] -= 1
+                with self.assertRaisesRegex(RuntimeError, field):
+                    perf.refactor_readings(record)
+
+    def test_each_sample_series_rejects_too_few_or_invalid_timings(self):
+        for field in ('code_action_filter_ms', 'code_action_scroll_ms', 'refactor_preview_scroll_ms'):
+            for update in (lambda samples: samples.pop(), lambda samples: samples.__setitem__(0, float('nan'))):
+                with self.subTest(field=field, update=update):
+                    record = self.record()
+                    update(record['refactor'][field])
+                    with self.assertRaisesRegex(RuntimeError, 'valid samples'):
+                        perf.refactor_readings(record)
+
+    def test_open_timings_must_be_present_and_nonnegative(self):
+        for field in ('code_action_open_ms', 'refactor_preview_open_ms'):
+            for invalid in (None, -1, True, float('inf')):
+                with self.subTest(field=field, invalid=invalid):
+                    record = self.record()
+                    record['refactor'][field] = invalid
+                    with self.assertRaisesRegex(RuntimeError, 'invalid timing'):
+                        perf.refactor_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

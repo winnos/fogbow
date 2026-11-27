@@ -169,6 +169,15 @@ impl RefactorPreview {
             self.model.borrow_mut().toggle(index);
         }
     }
+
+    pub(crate) fn measurement_scroll(&self) -> &UniformListScrollHandle {
+        &self.list_scroll
+    }
+
+    pub(crate) fn select_first_measurement_file(&mut self) {
+        // The synthetic plan begins with its blocking conflict, then the files.
+        self.select(1);
+    }
 }
 
 impl Foundation {
@@ -414,7 +423,15 @@ impl Foundation {
             },
         )
         .size_full()
-        .track_scroll(&panel.list_scroll);
+        .track_scroll(&panel.list_scroll)
+        .when(crate::measurement::refactor_measurement_active(), |list| {
+            let model = panel.model.borrow();
+            let plan = model.baseline();
+            list.with_decoration(crate::measurement::RefactorListPaint::preview(
+                plan.files.len(),
+                plan.ops.len() + plan.conflicts.len(),
+            ))
+        });
         div()
             .id("refactor-preview")
             .debug_selector(|| "refactor-preview".into())

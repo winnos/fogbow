@@ -193,6 +193,10 @@ impl IntentionsPopup {
     pub(crate) fn scene_ready(&self) -> bool {
         self.bounds.get().width > 0. && self.preview_bounds.get().width > 0.
     }
+
+    pub(crate) fn measurement_scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
 }
 
 pub(crate) fn register(
@@ -1065,7 +1069,17 @@ impl Foundation {
                                 }),
                             )
                             .size_full()
-                            .track_scroll(&popup.scroll),
+                            .track_scroll(&popup.scroll)
+                            .when(
+                                crate::measurement::refactor_measurement_active(),
+                                |list| {
+                                    list.with_decoration(
+                                        crate::measurement::RefactorListPaint::actions(
+                                            popup.input.revision,
+                                        ),
+                                    )
+                                },
+                            ),
                         )
                     })
                     .when(count == 0, |el| {

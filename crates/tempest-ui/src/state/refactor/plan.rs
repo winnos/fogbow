@@ -910,3 +910,42 @@ pub(super) fn apply_to_buffer(
         .apply(buffer, &mut selections)?;
     Ok(())
 }
+
+impl EditPlan {
+    pub(crate) fn synthetic_for_measurement(root: &Path) -> Self {
+        use crate::state::measurement::RefactorReadings;
+
+        let edits_per_file = RefactorReadings::PREVIEW_EDITS / RefactorReadings::PREVIEW_FILES;
+        let source = "const original = calculate();\n";
+        let before = Buffer::new(&source.repeat(edits_per_file));
+        let changes = before
+            .to_string()
+            .match_indices("original")
+            .map(|(start, name)| Change::new(start..start + name.len(), "renamed"))
+            .collect::<Vec<_>>();
+        let files = (0..RefactorReadings::PREVIEW_FILES)
+            .map(|file| FilePlan {
+                key: FileKey::Created(root.join(format!("measure-refactor/file-{file:03}.ts"))),
+                target: Target::Created,
+                before: before.snapshot(),
+                changes: changes.clone(),
+                annotations: vec![None; changes.len()],
+                annotation: None,
+                stamp: None,
+                open_mtime: None,
+            })
+            .collect();
+        Self {
+            label: "Rename original to renamed".into(),
+            source: EditSource::Inline,
+            files,
+            ops: Vec::new(),
+            // These snapshots exist only for display. The normal apply guard
+            // must refuse the plan even if it is taken out of the preview.
+            conflicts: vec![Conflict::blocking(root, "Synthetic measurement snapshots")],
+            root: root.to_owned(),
+            rename_stamps: HashMap::new(),
+            tree_copy: None,
+        }
+    }
+}
