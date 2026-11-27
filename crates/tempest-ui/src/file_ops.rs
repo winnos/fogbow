@@ -1123,8 +1123,27 @@ impl Foundation {
         preview: bool,
         cx: &mut Context<Self>,
     ) {
+        use crate::state::move_dialog::Transfer;
+
+        let transfer = if moving {
+            Transfer::Move
+        } else {
+            Transfer::Rename
+        };
+        self.request_tree_transfer(old, new, transfer, preview, cx);
+    }
+
+    pub(crate) fn request_tree_transfer(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        transfer: crate::state::move_dialog::Transfer,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         use crate::state::{
             lsp::{Answer, Command, Query},
+            move_dialog::Transfer,
             refactor::{EditPlan, Sources, resolve},
         };
         use tempest_lsp::{
@@ -1165,7 +1184,8 @@ impl Foundation {
         let generation = supported
             .filter(|_| update_imports && ready)
             .map(|c| c.generation);
-        if generation.is_none() && !preview {
+        let copying = transfer == Transfer::Copy;
+        if !copying && generation.is_none() && !preview {
             if self.file_operation {
                 self.refactor_busy_notice(cx);
             } else {
@@ -1176,10 +1196,10 @@ impl Foundation {
         let Some(root) = self.canonical_file_operation_root.clone() else {
             return;
         };
-        let verb = if moving { "Move" } else { "Rename" };
         let name = old.file_name().unwrap_or_default().to_string_lossy();
-        let mut origin = crate::refactor::Origin::new(format!("{verb} '{name}'"));
+        let mut origin = crate::refactor::Origin::new(format!("{} '{name}'", transfer.verb()));
         origin.preview = preview;
+        origin.warn_copy_imports = copying && update_imports && generation.is_none();
         if !self.start_tree_rename_request(&mut origin, cx) {
             return;
         }
@@ -1199,8 +1219,14 @@ impl Foundation {
             rename.warn_imports = update_imports && generation.is_none();
             let mut plan = EditPlan::empty("", EditSource::Inline, &root)
                 .map_err(|error| error.to_string())?;
-            plan.push_tree_rename(rename.canonical_old.clone(), rename.canonical_new.clone())
-                .map_err(|conflict| conflict.reason)?;
+            let from = rename.canonical_old.clone();
+            let to = rename.canonical_new.clone();
+            if copying {
+                plan.push_tree_copy(from, to)
+            } else {
+                plan.push_tree_rename(from, to)
+            }
+            .map_err(|conflict| conflict.reason)?;
             Ok::<_, String>((rename, plan, root))
         });
         cx.notify();
@@ -1218,7 +1244,9 @@ impl Foundation {
                         Ok::<_, String>((generation, request))
                     })
                     .transpose()?;
-                origin.tree_rename = Some(rename);
+                if !copying {
+                    origin.tree_rename = Some(rename);
+                }
                 let Some((generation, request)) = request else {
                     return Ok(plan);
                 };
@@ -1247,10 +1275,11 @@ impl Foundation {
                     return Err("The TypeScript server changed while updating imports".into());
                 };
                 if let Some(edit) = edit {
-                    if edit
-                        .operations
-                        .iter()
-                        .any(|operation| !matches!(operation, Operation::Edit { .. }))
+                    if !copying
+                        && edit
+                            .operations
+                            .iter()
+                            .any(|operation| !matches!(operation, Operation::Edit { .. }))
                     {
                         return Err(
                             "The TypeScript server returned unexpected file operations".into()
@@ -1258,12 +1287,18 @@ impl Foundation {
                     }
                     let edits = executor
                         .spawn(async move {
-                            resolve(&edit, encoding, &sources, &root)
-                                .map_err(|error| error.to_string())
+                            if copying {
+                                plan.resolve_copy_edits(edit, encoding, &sources)?;
+                            } else {
+                                let edits = resolve(&edit, encoding, &sources, &root)
+                                    .map_err(|error| error.to_string())?;
+                                plan.files = edits.files;
+                                plan.conflicts = edits.conflicts;
+                            }
+                            Ok::<_, String>(plan)
                         })
                         .await?;
-                    plan.files = edits.files;
-                    plan.conflicts = edits.conflicts;
+                    return Ok(edits);
                 }
                 Ok(plan)
             }
@@ -1313,7 +1348,7 @@ impl Foundation {
         }
     }
 
-    fn show_tree_import_notice(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_tree_import_notice(&mut self, cx: &mut Context<Self>) {
         let timer = cx
             .background_executor()
             .timer(std::time::Duration::from_secs(4));

@@ -1201,3 +1201,7 @@ Capture `tree-move-dialog`, `tree-move-dialog-telex`, `tree-move-error`, and
 `menu-context-tree` in Squall Dark and Light. Verify the destination selection,
 the Telex mark, and the inline name collision message. The tree context menu
 shows Move… immediately after Rename.
+
+Capture `tree-copy-dialog` in both themes. The Copy dialog shows the selected
+name and destination fields together. Update the `menu-context-tree` baseline
+to include Copy… immediately after Move….

@@ -1,8 +1,8 @@
 use super::{
     history::{Direction, Entry, FileRecord, OpenRecord, ResourceRecord},
     plan::{
-        Conflict, EditPlan, FsOp, Target, apply_to_buffer, checked_path, line_endings_round_trip,
-        vacant,
+        Conflict, EditPlan, FilePlan, FsOp, Target, TreeCopy, apply_to_buffer, checked_path,
+        line_endings_round_trip, vacant,
     },
 };
 use crate::state::{
@@ -11,7 +11,9 @@ use crate::state::{
     file_policy::FILE_THRESHOLDS,
 };
 use std::{
+    collections::BTreeMap,
     fmt, fs,
+    hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -157,26 +159,7 @@ pub(super) fn write_bytes(
 
 pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
     check_destination(root, path)?;
-    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().unwrap();
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    let stage = loop {
-        let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-        let stage = parent.join(format!(
-            ".tempest-refactor-{}-{sequence}",
-            std::process::id()
-        ));
-        match builder.create(&stage) {
-            Ok(()) => break stage,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    };
+    let stage = create_stage(path.parent().unwrap())?;
     let staged = stage.join("file");
     let result = (|| {
         let mut file = fs::OpenOptions::new()
@@ -195,6 +178,28 @@ pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<St
     }
     let _ = fs::remove_dir(stage);
     result
+}
+
+fn create_stage(parent: &Path) -> io::Result<PathBuf> {
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    loop {
+        let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let stage = parent.join(format!(
+            ".tempest-refactor-{}-{sequence}",
+            std::process::id()
+        ));
+        match builder.create(&stage) {
+            Ok(()) => return Ok(stage),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub(super) fn check_destination(root: &Path, path: &Path) -> io::Result<()> {
@@ -377,6 +382,12 @@ impl Application {
                     check_open_paths(documents, path)?;
                 } else {
                     check_destination(&plan.root, path)?;
+                    if let Some(copy) = &plan.tree_copy {
+                        existing_at(&copy.from, &copy.stamp)?;
+                        if !copy_tabs(documents, path).is_empty() {
+                            return Err(io::Error::other("The copy destination is open"));
+                        }
+                    }
                 }
                 Ok(())
             })();
@@ -532,6 +543,17 @@ impl Application {
     pub fn apply_ops(&mut self) -> Result<(), ApplyError> {
         for op in &self.plan.ops {
             let (path, _) = op.paths();
+            if let Some(copy) = &self.plan.tree_copy {
+                let copied = publish_copy(&self.plan.root, copy, path, &self.plan.files)
+                    .map_err(|err| ApplyError::at(path, err))?;
+                self.entry.resources.push(ResourceRecord {
+                    op: op.clone(),
+                    stamp: None,
+                    created: None,
+                    copied: Some(copied),
+                });
+                continue;
+            }
             let (stamp, created) = match op {
                 FsOp::Rename { from, to } => {
                     let current = self.rename_baseline(from).verify()?;
@@ -558,6 +580,7 @@ impl Application {
                 op: op.clone(),
                 stamp: Some(stamp),
                 created,
+                copied: None,
             });
         }
         Ok(())
@@ -601,6 +624,7 @@ impl Application {
             op: self.plan.ops[0].clone(),
             stamp: Some(rename.0),
             created: None,
+            copied: None,
         });
     }
 
@@ -706,6 +730,164 @@ pub(super) fn check_open_paths(documents: &Documents, from: &Path) -> io::Result
         }
     }
     Ok(())
+}
+
+pub(super) fn copy_tabs(documents: &Documents, path: &Path) -> Vec<DocumentId> {
+    documents
+        .tabs
+        .iter()
+        .filter(|doc| {
+            !doc.is_diff()
+                && (doc.path.starts_with(path)
+                    || doc.key().is_some_and(|key| key.path().starts_with(path)))
+        })
+        .map(|doc| doc.id)
+        .collect()
+}
+
+type CopyManifest = BTreeMap<PathBuf, (Stamp, fs::Permissions, Option<u64>)>;
+
+pub(super) struct CopiedItem {
+    manifest: CopyManifest,
+    fingerprints: RandomState,
+    pub(super) trashed: Option<PathBuf>,
+}
+
+impl CopiedItem {
+    pub(super) fn verify(&self, path: &Path) -> io::Result<()> {
+        if copy_manifest(path, &self.fingerprints)? != self.manifest {
+            return Err(io::Error::other("The copied item changed on disk"));
+        }
+        Ok(())
+    }
+}
+
+fn publish_copy(
+    root: &Path,
+    copy: &TreeCopy,
+    path: &Path,
+    edits: &[FilePlan],
+) -> io::Result<CopiedItem> {
+    check_destination(root, path)?;
+    existing_at(&copy.from, &copy.stamp)?;
+    let stage = create_stage(path.parent().unwrap())?;
+    let result = stage_copy(root, copy, path, edits, &stage.join("item"));
+    let _ = fs::remove_dir_all(stage);
+    result
+}
+
+fn stage_copy(
+    root: &Path,
+    copy: &TreeCopy,
+    path: &Path,
+    edits: &[FilePlan],
+    staged: &Path,
+) -> io::Result<CopiedItem> {
+    copy_saved_item(&copy.from, staged)?;
+    existing_at(&copy.from, &copy.stamp)?;
+    for file in edits {
+        let item = file_ops::renamed_path(file.key.path(), path, staged)
+            .ok_or_else(|| io::Error::other("An import edit is outside the copy"))?;
+        let mut buffer = file.before.snapshot();
+        let before = buffer.serialize();
+        if read_bytes(&item, before.len() as u64)? != before.as_bytes() {
+            return Err(io::Error::other(
+                "Save the source file before copying its import edits",
+            ));
+        }
+        apply_to_buffer(&mut buffer, file.changes.clone()).map_err(io::Error::other)?;
+        fs::write(item, buffer.serialize())?;
+    }
+    let fingerprints = RandomState::new();
+    let manifest = copy_manifest(staged, &fingerprints)?;
+    check_destination(root, path)?;
+    file_ops::exclusive_rename(staged, path)?;
+    Ok(CopiedItem {
+        manifest,
+        fingerprints,
+        trashed: None,
+    })
+}
+
+fn open_copy_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Expected a regular file"));
+    }
+    Ok(file)
+}
+
+fn copy_saved_item(from: &Path, to: &Path) -> io::Result<()> {
+    let baseline = Stamp::at(from)?;
+    if baseline.directory {
+        fs::create_dir(to)?;
+        for item in fs::read_dir(from)? {
+            let item = item?;
+            copy_saved_item(&item.path(), &to.join(item.file_name()))?;
+        }
+    } else {
+        let mut file = open_copy_file(from)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)?;
+        io::copy(&mut file, &mut output)?;
+        output.set_permissions(file.metadata()?.permissions())?;
+    }
+    existing_at(from, &baseline)
+}
+
+fn copy_manifest(root: &Path, fingerprints: &RandomState) -> io::Result<CopyManifest> {
+    fn collect(
+        path: &Path,
+        root: &Path,
+        fingerprints: &RandomState,
+        manifest: &mut CopyManifest,
+    ) -> io::Result<()> {
+        let stamp = Stamp::at(path)?;
+        let permissions = fs::symlink_metadata(path)?.permissions();
+        let digest = if stamp.directory {
+            for item in fs::read_dir(path)? {
+                collect(&item?.path(), root, fingerprints, manifest)?;
+            }
+            None
+        } else {
+            Some(file_fingerprint(path, stamp.len, fingerprints)?)
+        };
+        existing_at(path, &stamp)?;
+        manifest.insert(
+            path.strip_prefix(root).unwrap().to_owned(),
+            (stamp, permissions, digest),
+        );
+        Ok(())
+    }
+    let mut manifest = BTreeMap::new();
+    collect(root, root, fingerprints, &mut manifest)?;
+    Ok(manifest)
+}
+
+fn file_fingerprint(
+    path: &Path,
+    mut remaining: u64,
+    fingerprints: &RandomState,
+) -> io::Result<u64> {
+    let mut file = open_copy_file(path)?;
+    let mut hasher = fingerprints.build_hasher();
+    let mut bytes = [0; 16 * 1024];
+    while remaining > 0 {
+        let count = remaining.min(bytes.len() as u64) as usize;
+        file.read_exact(&mut bytes[..count])?;
+        hasher.write(&bytes[..count]);
+        remaining -= count as u64;
+    }
+    Ok(hasher.finish())
 }
 
 pub(super) fn retarget<'a>(

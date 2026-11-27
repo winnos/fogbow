@@ -2158,6 +2158,222 @@ mod tree_import_updates {
             });
         });
     }
+
+    fn open_copy(work: &mut Workbench, source: &Path, name: &str, folder: &str) {
+        work.update(|view, window, cx| view.open_copy_dialog(source.to_owned(), window, cx));
+        work.mark(name);
+        work.keys("enter tab");
+        work.mark(folder);
+        work.keys("enter");
+    }
+
+    #[gpui::test]
+    fn copy_rewrites_only_the_new_files_imports_and_uses_one_undo_step(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, importer| {
+            let before = "import './dep';";
+            let after = "import '../dep';";
+            let source = work.write("example.ts", before);
+            let source_tab = work.open(&source);
+            let closed = work.write("closed.ts", OLD);
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let target = work.root.join("sub/copied-example.ts");
+            set_response(
+                fixture,
+                vec![
+                    edit_file(&source, before.len() as u32, after, None),
+                    edit_file(
+                        &work.root.join("open.ts"),
+                        (OLD.len() - 1) as u32,
+                        MOVED.trim_end(),
+                        None,
+                    ),
+                    edit_file(&closed, (OLD.len() - 1) as u32, MOVED.trim_end(), None),
+                    json!({"kind": "delete", "uri": uri(&closed)}),
+                ],
+            );
+            open_copy(work, &source, "copied-example.ts", "sub");
+            work.keys("tab enter");
+            work.until("Copy preview did not open", |work| {
+                work.read(|view, _| view.refactor.preview.is_some())
+            });
+            assert!(!target.exists());
+            assert!(work.bounds("refactor-preview-row-2").is_some());
+            work.keys("cmd-enter");
+            work.until("TypeScript copy did not finish", |work| {
+                target.exists() && work.read(|view, _| !view.file_operation)
+            });
+            assert_bytes(&target, after);
+            assert_bytes(&source, before);
+            assert_eq!(work.text(source_tab), before);
+            assert_bytes(&closed, OLD);
+            assert_bytes(&work.root.join("open.ts"), OLD);
+            assert_eq!(work.text(importer), OLD);
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|frame| frame["method"] == "textDocument/didChange")
+            );
+            requested(fixture, &uri(&source), &uri(&target));
+            accept_tree_replay(work, "cmd-z", "Undo Copy 'example.ts' (1 file)?");
+            assert!(!target.exists());
+            assert_bytes(&source, before);
+            work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+            fs::write(&source, "changed after Copy").unwrap();
+            accept_tree_replay(work, "shift-cmd-z", "Redo Copy 'example.ts' (1 file)?");
+            assert_bytes(&target, after);
+            assert_bytes(&source, "changed after Copy");
+        });
+    }
+
+    #[gpui::test]
+    fn folder_copy_updates_nested_imports_and_preserves_raw_files(cx: &mut TestAppContext) {
+        server(cx, |work, fixture, _| {
+            let before = "import '../../dep';";
+            let after = "import '../../../dep';";
+            fs::create_dir_all(work.root.join("source/nested/empty")).unwrap();
+            fs::create_dir(work.root.join("sub")).unwrap();
+            let source = work.root.join("source");
+            let target = work.root.join("sub/copied-folder");
+            let original = work.write("source/nested/index.ts", before);
+            let binary = [0, 255, 13, 10];
+            work.write("source/nested/picture.bin", binary);
+            let copy = target.join("nested/index.ts");
+            let mut edit = edit_file(&original, before.len() as u32, after, None);
+            edit["textDocument"]["uri"] = json!(format!("{}/nested/index.ts", uri(&target)));
+            set_response(fixture, vec![edit]);
+            open_copy(work, &source, "copied-folder", "sub");
+            work.keys("enter");
+            work.until("Copy did not publish the folder", |work| {
+                target.exists() && work.read(|view, _| !view.file_operation)
+            });
+            requested(fixture, &uri(&source), &uri(&target));
+            assert_bytes(&original, before);
+            assert_bytes(&copy, after);
+            assert_eq!(fs::read(target.join("nested/picture.bin")).unwrap(), binary);
+            assert!(target.join("nested/empty").is_dir());
+            let opened = work.open(&copy);
+            accept_tree_replay(work, "cmd-z", "Undo Copy 'source' (1 file)?");
+            assert!(!target.exists());
+            assert!(work.read(|view, _| view.documents.get(opened).is_none()));
+            accept_tree_replay(work, "shift-cmd-z", "Redo Copy 'source' (1 file)?");
+            assert_bytes(&copy, after);
+        });
+    }
+
+    #[gpui::test]
+    fn copy_undo_refuses_a_changed_descendant(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = root.join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        let original = work.write("source/nested/item.txt", "old");
+        let copy = root.join("copy/nested/item.txt");
+        open_copy(&mut work, &source, "copy", ".");
+        work.keys("enter");
+        work.until("Copy did not publish the folder", |work| {
+            copy.exists() && work.read(|view, _| !view.file_operation)
+        });
+        let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+        fs::write(&copy, "new").unwrap();
+        fs::File::open(&copy)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        accept_tree_replay(&mut work, "cmd-z", "Undo Copy 'source' (1 file)?");
+        assert_bytes(&copy, "new");
+        assert_bytes(&original, "old");
+        work.read(|view, _| {
+            assert!(view.workspace_history.newest(Direction::Undo).is_some());
+            assert!(view.workspace_history.newest(Direction::Redo).is_none());
+            assert!(
+                view.dialog
+                    .as_ref()
+                    .unwrap()
+                    .body
+                    .contains("The copied item changed on disk")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn copy_preview_refuses_a_destination_created_after_planning(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = work.write("source.txt", "original");
+        open_copy(&mut work, &source, "copy.txt", ".");
+        work.keys("tab enter");
+        work.until("Copy preview did not open", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        let occupied = work.write("copy.txt", "other writer");
+        work.keys("cmd-enter");
+        work.until("Copy preview did not report the collision", |work| {
+            work.read(|view, _| {
+                view.refactor
+                    .preview
+                    .as_ref()
+                    .and_then(|panel| panel.stale_reason())
+                    .is_some()
+            })
+        });
+        assert_bytes(&source, "original");
+        assert_bytes(&occupied, "other writer");
+        work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+    }
+
+    #[gpui::test]
+    fn copy_refuses_a_symbolic_link_descendant_without_publishing(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut work = Workbench::new(&root, cx);
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        let external = outside.path().join("item.txt");
+        fs::write(&external, "outside bytes").unwrap();
+        let original = work.write("source/local.txt", "inside bytes");
+        std::os::unix::fs::symlink(&external, source.join("link.txt")).unwrap();
+        open_copy(&mut work, &source, "copy", ".");
+        work.keys("enter");
+        work.until("Copy did not report the unsafe source", |work| {
+            work.read(|view, _| view.dialog.is_some() && !view.file_operation)
+        });
+        assert!(!root.join("copy").exists());
+        assert!(fs::read_dir(&root).unwrap().all(|item| {
+            !item
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tempest-refactor-")
+        }));
+        assert_bytes(&external, "outside bytes");
+        assert_bytes(&original, "inside bytes");
+        work.read(|view, _| assert!(view.workspace_history.newest(Direction::Undo).is_none()));
+    }
+
+    #[gpui::test]
+    fn refactor_this_opens_copy_for_the_current_file(cx: &mut TestAppContext) {
+        server(cx, |work, _, id| {
+            work.keys("ctrl-t");
+            work.until("project action did not arrive", |work| {
+                work.read(|view, _| {
+                    view.intentions
+                        .as_ref()
+                        .is_some_and(|popup| popup.list.loaded)
+                })
+            });
+            work.keys("c o p y enter");
+            work.read(|view, _| {
+                assert!(view.move_dialog.is_some());
+                assert_eq!(view.move_text().unwrap().text(), "open.ts");
+                assert_eq!(view.documents.active, Some(id));
+            });
+            assert!(work.bounds("tree-copy-dialog").is_some());
+        });
+    }
 }
 
 #[gpui::test]

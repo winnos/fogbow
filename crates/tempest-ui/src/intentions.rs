@@ -274,7 +274,7 @@ impl Foundation {
         popup.mode = mode;
         popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
         popup.list.refactor_families = mode == Mode::Refactor;
-        popup.list.move_file = mode == Mode::Refactor
+        popup.list.project_file = mode == Mode::Refactor
             && self
                 .canonical_file_operation_root
                 .as_ref()
@@ -820,11 +820,13 @@ impl Foundation {
 
 impl Foundation {
     fn accept_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.intentions.as_ref().is_some_and(|popup| {
-            popup.list.selected().is_some_and(|entry| {
-                matches!(entry.section, crate::state::intentions::Section::Project)
-            })
-        }) {
+        let project_copy = self
+            .intentions
+            .as_ref()
+            .and_then(|popup| popup.list.selected())
+            .filter(|entry| matches!(entry.section, crate::state::intentions::Section::Project))
+            .map(|entry| entry.title == crate::state::refactor_menu::COPY_FILE_TITLE);
+        if let Some(copy) = project_copy {
             if self.ensure_current_intentions(cx)
                 && let Some(popup) = self.intentions.as_ref()
                 && popup.fetch.is_none()
@@ -833,7 +835,11 @@ impl Foundation {
             {
                 let source = doc.path.clone();
                 self.close_intentions(cx);
-                self.open_move_dialog(source, window, cx);
+                if copy {
+                    self.open_copy_dialog(source, window, cx);
+                } else {
+                    self.open_move_dialog(source, window, cx);
+                }
             }
         } else {
             self.accept_intention(false, cx);

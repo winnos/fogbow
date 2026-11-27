@@ -33,6 +33,13 @@ pub struct EditPlan {
     pub conflicts: Vec<Conflict>,
     pub(super) root: PathBuf,
     pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
+    pub(super) tree_copy: Option<TreeCopy>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TreeCopy {
+    pub from: PathBuf,
+    pub stamp: Stamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +223,72 @@ impl EditPlan {
             ops: Vec::new(),
             conflicts: Vec::new(),
             rename_stamps: HashMap::new(),
+            tree_copy: None,
         })
+    }
+
+    pub(crate) fn push_tree_copy(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
+        if !from.starts_with(&self.root) || from == self.root || to.starts_with(&from) {
+            return Err(Conflict::blocking(&from, "Invalid project copy paths"));
+        }
+        let stamp = Stamp::at(&from).map_err(|error| Conflict::blocking(&from, error))?;
+        self.push_op(FsOp::Create { path: to })?;
+        self.tree_copy = Some(TreeCopy { from, stamp });
+        Ok(())
+    }
+
+    pub(crate) fn is_tree_copy(&self) -> bool {
+        self.tree_copy.is_some()
+    }
+
+    /// Resolve the server's positions against the original files, then place
+    /// only those edits under the new copy. Both URI spellings can refer to
+    /// the same original file before the copy exists.
+    pub(crate) fn resolve_copy_edits(
+        &mut self,
+        mut edit: WorkspaceEdit,
+        encoding: Encoding,
+        sources: &Sources,
+    ) -> Result<(), String> {
+        use crate::state::file_ops::{rename_uri, renamed_path};
+        let Some(copy) = &self.tree_copy else {
+            return Err("Missing copy source".into());
+        };
+        let [FsOp::Create { path: to }] = self.ops.as_slice() else {
+            return Err("Missing copy destination".into());
+        };
+        edit.operations = edit
+            .operations
+            .into_iter()
+            .filter_map(|mut operation| {
+                let Operation::Edit { uri, .. } = &mut operation else {
+                    return None;
+                };
+                let path = uri_path(uri).ok()?;
+                if path.starts_with(&copy.from) {
+                    return Some(Ok(operation));
+                }
+                let old = renamed_path(&path, to, &copy.from)?;
+                *uri = match rename_uri(&old) {
+                    Ok(uri) => uri,
+                    Err(error) => return Some(Err(error.to_string())),
+                };
+                Some(Ok(operation))
+            })
+            .collect::<Result<_, _>>()?;
+        let edits = resolve(&edit, encoding, sources, &self.root).map_err(|err| err.to_string())?;
+        for mut file in edits.files {
+            let Some(target) = renamed_path(file.key.path(), &copy.from, to) else {
+                return Err("The copy's import edit resolves outside its source".into());
+            };
+            file.key = FileKey::Created(target);
+            file.target = Target::Created;
+            file.stamp = None;
+            file.open_mtime = None;
+            self.files.push(file);
+        }
+        self.conflicts = edits.conflicts;
+        Ok(())
     }
 
     /// Add a resource operation from the tree or the server to this plan.

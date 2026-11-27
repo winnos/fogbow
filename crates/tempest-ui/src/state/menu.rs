@@ -123,6 +123,7 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
         Row::separator(),
         a(Rename),
         a(MoveFile),
+        a(CopyFile),
         a(MoveToTrash),
     ]
 }
@@ -440,6 +441,7 @@ mod tests {
             ActionId::RevealInFinder,
             ActionId::Rename,
             ActionId::MoveFile,
+            ActionId::CopyFile,
             ActionId::MoveToTrash,
             ActionId::Open,
         ] {
@@ -564,10 +566,11 @@ mod tests {
                     None,
                     Some(ActionId::Rename),
                     Some(ActionId::MoveFile),
+                    Some(ActionId::CopyFile),
                     Some(ActionId::MoveToTrash)
                 ]
             );
-            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 8);
+            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 9);
             assert_eq!(
                 rows[2].children.iter().map(Row::title).collect::<Vec<_>>(),
                 ["File…", "Folder…"]

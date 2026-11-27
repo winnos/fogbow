@@ -4,7 +4,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Transfer {
+    Rename,
+    Move,
+    Copy,
+}
+
+impl Transfer {
+    pub(crate) fn verb(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename",
+            Self::Move => "Move",
+            Self::Copy => "Copy",
+        }
+    }
+}
+
 pub(crate) fn destination(root: &Path, source: &Path, value: &str) -> io::Result<PathBuf> {
+    transfer_destination(root, source, value, None)
+}
+
+pub(crate) fn transfer_destination(
+    root: &Path,
+    source: &Path,
+    value: &str,
+    copy_name: Option<&str>,
+) -> io::Result<PathBuf> {
     let value = value.trim();
     if value.is_empty() || value.contains(['\0', '\r', '\n']) {
         return Err(io::Error::other("Enter a destination folder"));
@@ -21,13 +47,31 @@ pub(crate) fn destination(root: &Path, source: &Path, value: &str) -> io::Result
         .ok_or_else(|| io::Error::other("The item has no parent"))?
         .canonicalize()?;
     let source = parent.join(name);
-    if folder.starts_with(&source) {
-        return Err(io::Error::other("Cannot move this item into itself"));
+    if !source.starts_with(root) {
+        return Err(io::Error::other("Choose a source inside the project"));
     }
-    if folder == parent {
+    if folder.starts_with(&source) {
+        return Err(io::Error::other(if copy_name.is_some() {
+            "Cannot copy this item into itself"
+        } else {
+            "Cannot move this item into itself"
+        }));
+    }
+    if copy_name.is_none() && folder == parent {
         return Err(io::Error::other("The item is already in this folder"));
     }
-    let target = folder.join(name);
+    if let Some(copy_name) = copy_name {
+        use super::file_ops::{case_insensitive, validate_name};
+        let entries = tempest_project::list_dir(&folder).map_err(io::Error::other)?;
+        let name = validate_name(copy_name, None, &entries, case_insensitive(&folder))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("Enter a name"))?;
+        return vacant_target(folder.join(name));
+    }
+    vacant_target(folder.join(name))
+}
+
+fn vacant_target(target: PathBuf) -> io::Result<PathBuf> {
     match fs::symlink_metadata(&target) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target),
         Err(error) => Err(error),

@@ -991,7 +991,7 @@ fn enabled_rule_table() {
                 tree_item_selected: true,
                 ..ready()
             },
-            live.iter().copied().chain([MoveFile]).collect(),
+            live.iter().copied().chain([MoveFile, CopyFile]).collect(),
         ),
     ];
     assert_eq!(
@@ -1081,6 +1081,7 @@ fn enabled_rule_table() {
             ConvertExport,
             ConvertParametersToObject,
             MoveFile,
+            CopyFile,
         ]))
         .copied()
         .collect()

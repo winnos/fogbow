@@ -26,6 +26,7 @@ impl Foundation {
         let dialog = match scene {
             RefactorScene::TreeMoveDialog
             | RefactorScene::TreeMoveDialogTelex
+            | RefactorScene::TreeCopyDialog
             | RefactorScene::TreeMoveError => {
                 self.arrange_move_scene(scene, window, cx);
                 return;
@@ -80,6 +81,7 @@ impl Foundation {
         let choice = match scene {
             RefactorScene::TreeMoveDialog
             | RefactorScene::TreeMoveDialogTelex
+            | RefactorScene::TreeCopyDialog
             | RefactorScene::TreeMoveError => return self.move_scene_ready(scene),
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex

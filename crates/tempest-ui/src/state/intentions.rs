@@ -152,7 +152,7 @@ pub(crate) struct ActionList {
     lost_selection: bool,
     pub(crate) rename: bool,
     pub(crate) refactor_families: bool,
-    pub(crate) move_file: bool,
+    pub(crate) project_file: bool,
 }
 
 impl ActionList {
@@ -166,7 +166,7 @@ impl ActionList {
             lost_selection: false,
             rename: false,
             refactor_families: false,
-            move_file: false,
+            project_file: false,
         }
     }
 
@@ -180,12 +180,14 @@ impl ActionList {
                 choices: Vec::new(),
             });
         }
-        if self.move_file {
-            self.entries.push(Entry {
-                title: super::refactor_menu::MOVE_FILE_TITLE.into(),
-                section: Section::Project,
-                choices: Vec::new(),
-            });
+        if self.project_file {
+            use super::refactor_menu::{COPY_FILE_TITLE, MOVE_FILE_TITLE};
+            self.entries
+                .extend([MOVE_FILE_TITLE, COPY_FILE_TITLE].map(|title| Entry {
+                    title: title.into(),
+                    section: Section::Project,
+                    choices: Vec::new(),
+                }));
         }
         self.picker.set_items(
             self.entries

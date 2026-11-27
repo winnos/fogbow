@@ -1,7 +1,8 @@
 use super::{
     apply::{
-        ApplyError, SaveRequest, Stamp, check_destination, check_open_paths,
-        check_rename_destination, existing_at, matches_bytes, retarget, write_bytes, write_new,
+        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_open_paths,
+        check_rename_destination, copy_tabs, existing_at, matches_bytes, retarget, write_bytes,
+        write_new,
     },
     plan::{Conflict, FsOp},
 };
@@ -82,6 +83,7 @@ pub(super) struct ResourceRecord {
     pub op: FsOp,
     pub stamp: Option<Stamp>,
     pub created: Option<Arc<[u8]>>,
+    pub copied: Option<CopiedItem>,
 }
 
 pub struct Entry {
@@ -216,6 +218,9 @@ impl Entry {
     ) -> io::Result<()> {
         let resource = &self.resources[index];
         let (path, to) = resource.op.paths();
+        if let Some(copy) = &resource.copied {
+            return check_copied_item(copy, &self.root, path, documents, direction);
+        }
         if let Some(to) = to {
             let (from, to) = if direction == Direction::Undo {
                 (to, path)
@@ -297,13 +302,19 @@ impl Entry {
                     self.refresh_rename(index, direction);
                     if direction == Direction::Undo
                         && let FsOp::Create { path } = &self.resources[index].op
-                        && let Some(id) = documents
+                    {
+                        if self.resources[index].copied.is_some() {
+                            for id in copy_tabs(documents, path) {
+                                documents.close(id);
+                            }
+                        } else if let Some(id) = documents
                             .tabs
                             .iter()
                             .find(|doc| doc.view.is_none() && doc.matches_file_path(path))
                             .map(|doc| doc.id)
-                    {
-                        documents.close(id);
+                        {
+                            documents.close(id);
+                        }
                     }
                 }
                 Step::File(index, member) => {
@@ -390,6 +401,10 @@ impl Entry {
                 let resource = &mut self.resources[*index];
                 let (path, to) = resource.op.paths();
                 let unmodified = |reason: io::Error| (ApplyError::at(path, reason), false);
+                if let Some(copy) = &mut resource.copied {
+                    return replay_copied_item(copy, &self.root, path, documents, direction)
+                        .map_err(unmodified);
+                }
                 if let Some(to) = to {
                     let (from, to) = if direction == Direction::Undo {
                         (to, path)
@@ -432,6 +447,64 @@ impl Entry {
             }
         }
     }
+}
+
+fn check_copied_item(
+    copy: &CopiedItem,
+    root: &Path,
+    path: &Path,
+    documents: &Documents,
+    direction: Direction,
+) -> io::Result<()> {
+    let tabs = copy_tabs(documents, path);
+    if direction == Direction::Redo {
+        if !tabs.is_empty() {
+            return Err(io::Error::other("The copy destination is open"));
+        }
+        check_destination(root, path)?;
+        return copy.verify(copy_in_trash(copy)?);
+    }
+    for doc in tabs.into_iter().filter_map(|id| documents.get(id)) {
+        if doc.dirty || doc.merge().is_some() {
+            return Err(io::Error::other("The copied item has unsaved changes"));
+        }
+        if doc.file.is_none() {
+            return Err(io::Error::other(
+                "The copied item has a file operation in progress",
+            ));
+        }
+    }
+    copy.verify(path)
+}
+
+fn copy_in_trash(copy: &CopiedItem) -> io::Result<&Path> {
+    copy.trashed
+        .as_deref()
+        .ok_or_else(|| io::Error::other("The copy is no longer available in the Trash"))
+}
+
+fn replay_copied_item(
+    copy: &mut CopiedItem,
+    root: &Path,
+    path: &Path,
+    documents: &mut Documents,
+    direction: Direction,
+) -> io::Result<()> {
+    if direction == Direction::Undo {
+        for id in copy_tabs(documents, path) {
+            documents.prepare_document(id);
+        }
+    }
+    check_copied_item(copy, root, path, documents, direction)?;
+    if direction == Direction::Undo {
+        copy.trashed = crate::trash::move_to_trash(path)?;
+        #[cfg(test)]
+        TRASHED.with(|path| path.replace(copy.trashed.clone()));
+    } else {
+        file_ops::exclusive_rename(copy_in_trash(copy)?, path)?;
+        copy.trashed = None;
+    }
+    Ok(())
 }
 
 fn created_tab(documents: &Documents, path: &Path, bytes: &[u8]) -> io::Result<Option<DocumentId>> {

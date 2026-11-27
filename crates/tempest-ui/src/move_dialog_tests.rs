@@ -84,7 +84,7 @@ fn tab_keeps_the_mark_and_destination_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn move_shortcut_is_scoped_to_tree_focus_and_f5_is_reserved_for_copy(cx: &mut TestAppContext) {
+fn move_and_copy_shortcuts_are_scoped_to_tree_focus(cx: &mut TestAppContext) {
     let (_temp, mut work, source) = setup(cx);
     work.open(&source);
     work.keys("f5 f6");
@@ -122,7 +122,12 @@ fn move_shortcut_is_scoped_to_tree_focus_and_f5_is_reserved_for_copy(cx: &mut Te
     };
     assert!(binding(&mut work, "f5", ActionId::CopyFile));
     work.keys("f5");
-    assert!(work.read(|view, _| view.move_dialog.is_none()));
+    work.read(|view, _| {
+        let form = view.move_dialog.as_ref().unwrap();
+        assert_eq!(form.source, source);
+        assert!(form.name.is_some());
+    });
+    work.keys("escape");
     work.keys("f6");
     work.read(|view, _| assert_eq!(view.move_dialog.as_ref().unwrap().source, source));
     work.keys("escape");
@@ -130,6 +135,142 @@ fn move_shortcut_is_scoped_to_tree_focus_and_f5_is_reserved_for_copy(cx: &mut Te
     work.settle();
     assert!(!binding(&mut work, "f5", ActionId::CopyFile));
     assert!(!binding(&mut work, "f6", ActionId::MoveFile));
+}
+
+fn composing_copy(
+    cx: &mut TestAppContext,
+    field: usize,
+) -> (tempfile::TempDir, Workbench, PathBuf) {
+    let (temp, mut work, source) = setup(cx);
+    work.update(|view, window, cx| view.open_copy_dialog(source.clone(), window, cx));
+    work.settle();
+    if field == super::DESTINATION {
+        work.keys("tab");
+    }
+    work.mark("tiếng");
+    work.read(|view, _| {
+        assert_eq!(view.move_dialog.as_ref().unwrap().focused, field);
+        assert_eq!(view.move_text().unwrap().text(), "tiếng");
+        assert!(view.move_text().unwrap().composition().is_some());
+    });
+    (temp, work, source)
+}
+
+fn copy_composition_key(cx: &mut TestAppContext, field: usize, key: &str) {
+    let (_temp, mut work, source) = composing_copy(cx, field);
+    work.keys(key);
+    work.read(|view, _| {
+        let form = view.move_dialog.as_ref().unwrap();
+        assert_eq!(form.focused, field);
+        assert!(!form.pending);
+        assert!(!view.file_operation);
+        let input = view.move_text().unwrap();
+        match key {
+            "enter" => {
+                assert_eq!(input.buffer.serialize(), "tiếng");
+                assert!(input.composition().is_none());
+            }
+            "escape" => {
+                let original = if field == super::NAME { "util.ts" } else { "." };
+                assert_eq!(input.text(), original);
+                assert!(input.composition().is_none());
+            }
+            _ => {
+                assert_eq!(input.text(), "tiếng");
+                assert!(input.composition().is_some());
+            }
+        }
+    });
+    assert_eq!(fs::read_dir(work.root.join("sub")).unwrap().count(), 0);
+    assert!(source.exists());
+}
+
+#[gpui::test]
+fn copy_name_enter_commits_only_the_composition(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::NAME, "enter");
+}
+
+#[gpui::test]
+fn copy_name_escape_clears_only_the_composition(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::NAME, "escape");
+}
+
+#[gpui::test]
+fn copy_name_tab_keeps_composition_and_focus(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::NAME, "tab");
+}
+
+#[gpui::test]
+fn copy_destination_enter_commits_only_the_composition(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::DESTINATION, "enter");
+}
+
+#[gpui::test]
+fn copy_destination_escape_clears_only_the_composition(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::DESTINATION, "escape");
+}
+
+#[gpui::test]
+fn copy_destination_tab_keeps_composition_and_focus(cx: &mut TestAppContext) {
+    copy_composition_key(cx, super::DESTINATION, "tab");
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn copy_collision_keeps_both_files_and_allows_a_new_name(cx: &mut TestAppContext) {
+    let (_temp, mut work, source) = setup(cx);
+    let occupied = work.write("sub/util.ts", "occupied");
+    work.update(|view, window, cx| view.open_copy_dialog(source.clone(), window, cx));
+    work.keys("tab");
+    work.mark("sub");
+    work.keys("enter enter");
+    work.until("copy did not show the name collision", |work| {
+        work.read(|view, _| {
+            view.move_dialog.as_ref().is_some_and(|form| {
+                form.error.as_deref() == Some(crate::state::file_ops::NAME_COLLISION)
+            })
+        })
+    });
+    assert!(work.bounds("move-error").is_some());
+    assert_eq!(fs::read_to_string(&occupied).unwrap(), "occupied");
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        "export const value = 1;"
+    );
+    work.keys("shift-tab");
+    work.mark("copied.ts");
+    work.keys("enter enter");
+    let copied = work.root.join("sub/copied.ts");
+    work.until("copy did not finish", |work| {
+        copied.exists() && work.read(|view, _| !view.file_operation)
+    });
+    assert_eq!(fs::read(&copied).unwrap(), fs::read(&source).unwrap());
+    assert_eq!(fs::read_to_string(&occupied).unwrap(), "occupied");
+    assert!(work.bounds("tree-import-notice").is_some());
+}
+
+#[gpui::test]
+fn copy_scene_renders_both_fields_in_both_squall_themes(cx: &mut TestAppContext) {
+    let (_temp, mut work, _) = setup(cx);
+    let scene = RefactorScene::TreeCopyDialog;
+    assert!(
+        find("tree-copy-dialog")
+            .unwrap()
+            .steps
+            .contains(&Step::Refactor(scene))
+    );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.update(|view, window, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            view.arrange_refactor_scene(scene, window, cx);
+        });
+        work.settle();
+        assert!(work.read(|view, _| view.refactor_scene_ready(scene)));
+        for field in ["tree-copy-dialog", "copy-name", "copy-destination"] {
+            assert!(work.bounds(field).is_some(), "{field} should be visible");
+        }
+        work.keys("escape");
+    }
 }
 
 #[gpui::test]

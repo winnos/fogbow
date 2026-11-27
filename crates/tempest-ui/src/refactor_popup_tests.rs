@@ -227,6 +227,7 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
                 "Extract Function…",
                 "Rename Symbol…",
                 "Move File…",
+                "Copy File…",
             ]
         );
         assert!(work.bounds("refactor-picker-heading").is_some());
@@ -539,7 +540,13 @@ fn the_list_refresh_preserves_action_identity_and_leaves_a_vanished_selection_in
         work.keys("ctrl-t down");
         assert_eq!(
             titles(work),
-            ["First", "Selected", "Rename Symbol…", "Move File…"]
+            [
+                "First",
+                "Selected",
+                "Rename Symbol…",
+                "Move File…",
+                "Copy File…"
+            ]
         );
         assert!(work.read(|view, _| !view.intentions.as_ref().unwrap().numbered()));
         work.keys("2");

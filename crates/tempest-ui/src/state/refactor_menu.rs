@@ -122,3 +122,4 @@ pub(crate) fn is_refactoring(action: &Action) -> bool {
 }
 
 pub(crate) const MOVE_FILE_TITLE: &str = "Move File…";
+pub(crate) const COPY_FILE_TITLE: &str = "Copy File…";

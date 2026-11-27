@@ -105,6 +105,7 @@ pub(crate) struct Origin {
     pub(crate) continue_history: Option<u64>,
     held: Option<HeldEdit>,
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
+    pub(crate) warn_copy_imports: bool,
 }
 
 struct HeldEdit {
@@ -122,6 +123,7 @@ impl Origin {
             continue_history: None,
             held: None,
             tree_rename: None,
+            warn_copy_imports: false,
         }
     }
 
@@ -251,7 +253,7 @@ impl Foundation {
         // The planner's non-blocking conflict rows are change confirmations.
         if origin.preview
             || origin.is_held()
-            || (origin.tree_rename.is_some() && !plan.conflicts.is_empty())
+            || ((origin.tree_rename.is_some() || plan.is_tree_copy()) && !plan.conflicts.is_empty())
             || plan.conflicts.iter().any(|row| !row.blocking)
         {
             if gate_held {
@@ -483,6 +485,9 @@ impl Foundation {
                         }
                         this.finish_refactor_gate();
                         this.refresh_refactor(&before, &resources, false, cx);
+                        if origin.warn_copy_imports {
+                            this.show_tree_import_notice(cx);
+                        }
                         origin.answer(Ok(()));
                         if can_continue_rename
                             && let Some(continuation) = origin.continuation.take()

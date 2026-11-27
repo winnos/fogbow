@@ -24,4 +24,5 @@ pub enum RefactorScene {
     TreeMoveDialog,
     TreeMoveDialogTelex,
     TreeMoveError,
+    TreeCopyDialog,
 }

@@ -1,4 +1,4 @@
-//! Move a project item into a selected project directory.
+//! Move or copy a project item into a selected project directory.
 use crate::{
     actions,
     foundation::Foundation,
@@ -8,7 +8,7 @@ use crate::{
         focus::FocusRegion,
         line_input::LineInput,
         measurement::Target,
-        move_dialog::destination,
+        move_dialog::{Transfer, destination, transfer_destination},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -21,6 +21,8 @@ use tempest_text::{Buffer, Selection, SelectionSet};
 
 pub(crate) struct Form {
     pub(crate) input: LineInput,
+    name: Option<LineInput>,
+    name_scroll: Cell<f32>,
     source: PathBuf,
     previous_focus: FocusRegion,
     scroll: Cell<f32>,
@@ -29,23 +31,55 @@ pub(crate) struct Form {
     error: Option<String>,
 }
 
+const DESTINATION: usize = 0;
+const PREVIEW: usize = 1;
+const APPLY: usize = 2;
+const CANCEL: usize = 3;
+const NAME: usize = 4;
+
 pub(crate) fn register(
     element: Stateful<Div>,
     context: &ActionContext,
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
-    element.when(
-        ActionId::MoveFile.spec().enabled(context, true),
-        |element| {
-            element.on_action(cx.listener(|this, _: &actions::MoveFile, window, cx| {
-                if this.menu_target.is_some() {
-                    this.run_refactor_gated_tree_action(ActionId::MoveFile, window, cx);
-                } else if let Some(source) = this.selected_move_source(cx) {
-                    this.open_move_dialog(source, window, cx);
-                }
-            }))
+    element
+        .when(
+            ActionId::MoveFile.spec().enabled(context, true),
+            |element| {
+                element.on_action(cx.listener(|this, _: &actions::MoveFile, window, cx| {
+                    if this.menu_target.is_some() {
+                        this.run_refactor_gated_tree_action(ActionId::MoveFile, window, cx);
+                    } else if let Some(source) = this.selected_move_source(cx) {
+                        this.open_move_dialog(source, window, cx);
+                    }
+                }))
+            },
+        )
+        .when(
+            ActionId::CopyFile.spec().enabled(context, true),
+            |element| {
+                element.on_action(cx.listener(|this, _: &actions::CopyFile, window, cx| {
+                    if this.menu_target.is_some() {
+                        this.run_refactor_gated_tree_action(ActionId::CopyFile, window, cx);
+                    } else if let Some(source) = this.selected_move_source(cx) {
+                        this.open_copy_dialog(source, window, cx);
+                    }
+                }))
+            },
+        )
+}
+
+fn selected_input(initial: &str) -> LineInput {
+    LineInput {
+        buffer: Buffer::new(initial),
+        selections: SelectionSet {
+            selections: vec![Selection {
+                anchor: 0,
+                head: initial.len(),
+            }],
         },
-    )
+        ..LineInput::default()
+    }
 }
 
 impl Foundation {
@@ -61,6 +95,25 @@ impl Foundation {
     pub(crate) fn open_move_dialog(
         &mut self,
         source: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_transfer_dialog(source, Transfer::Move, window, cx);
+    }
+
+    pub(crate) fn open_copy_dialog(
+        &mut self,
+        source: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_transfer_dialog(source, Transfer::Copy, window, cx);
+    }
+
+    fn open_transfer_dialog(
+        &mut self,
+        source: PathBuf,
+        transfer: Transfer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -89,27 +142,22 @@ impl Foundation {
             .and_then(|parent| parent.strip_prefix(root).ok())
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let initial = parent.to_string_lossy();
-        let input = LineInput {
-            buffer: Buffer::new(&initial),
-            selections: SelectionSet {
-                selections: vec![Selection {
-                    anchor: 0,
-                    head: initial.len(),
-                }],
-            },
-            ..LineInput::default()
-        };
+        let input = selected_input(&parent.to_string_lossy());
+        let name = (transfer == Transfer::Copy)
+            .then(|| selected_input(&source.file_name().unwrap_or_default().to_string_lossy()));
+        let focused = if name.is_some() { NAME } else { DESTINATION };
         self.commit_composition();
         self.cancel_tree_edit(cx);
         self.clear_menu(cx);
         self.popup_generation = self.popup_generation.wrapping_add(1);
         self.move_dialog = Some(Form {
             input,
+            name,
+            name_scroll: Cell::new(0.),
             source,
             previous_focus: self.focus.owner(),
             scroll: Cell::new(0.),
-            focused: 0,
+            focused,
             pending: false,
             error: None,
         });
@@ -118,13 +166,27 @@ impl Foundation {
     }
 
     pub(crate) fn move_text(&self) -> Option<&LineInput> {
-        let form = self.move_dialog.as_ref()?;
-        (self.dialog.is_none() && form.focused == 0).then_some(&form.input)
+        let form = self
+            .move_dialog
+            .as_ref()
+            .filter(|_| self.dialog.is_none())?;
+        match form.focused {
+            DESTINATION => Some(&form.input),
+            NAME => form.name.as_ref(),
+            _ => None,
+        }
     }
 
     pub(crate) fn move_text_mut(&mut self) -> Option<&mut LineInput> {
-        let form = self.move_dialog.as_mut()?;
-        (self.dialog.is_none() && form.focused == 0).then_some(&mut form.input)
+        let form = self
+            .move_dialog
+            .as_mut()
+            .filter(|_| self.dialog.is_none())?;
+        match form.focused {
+            DESTINATION => Some(&mut form.input),
+            NAME => form.name.as_mut(),
+            _ => None,
+        }
     }
 
     fn refresh_move_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,10 +218,21 @@ impl Foundation {
         form.error = None;
         let text = form.input.text();
         let revision = form.input.revision;
+        let name = form.name.as_ref().map(LineInput::text);
+        let name_revision = form.name.as_ref().map(|input| input.revision);
+        let transfer = if name.is_some() {
+            Transfer::Copy
+        } else {
+            Transfer::Move
+        };
         let generation = self.popup_generation;
         let source = form.source.clone();
         let task = cx.background_executor().spawn(async move {
-            let result = destination(&root, &source, &text);
+            let result = if let Some(name) = name.as_deref() {
+                transfer_destination(&root, &source, &text, Some(name))
+            } else {
+                destination(&root, &source, &text)
+            };
             (source, result)
         });
         cx.notify();
@@ -174,11 +247,19 @@ impl Foundation {
                     return;
                 };
                 form.pending = false;
-                if form.input.revision == revision && form.input.composition().is_none() {
+                if form.input.revision == revision
+                    && form.input.composition().is_none()
+                    && form.name.as_ref().map(|input| input.revision) == name_revision
+                    && form
+                        .name
+                        .as_ref()
+                        .and_then(LineInput::composition)
+                        .is_none()
+                {
                     match result {
                         Ok(target) => {
                             this.dismiss_move_dialog(window, cx);
-                            this.request_tree_rename(source, target, true, preview, cx);
+                            this.request_tree_transfer(source, target, transfer, preview, cx);
                         }
                         Err(error) => form.error = Some(error.to_string()),
                     }
@@ -209,20 +290,25 @@ impl Foundation {
             return true;
         }
         let focused = form.focused;
+        let count = if form.name.is_some() {
+            NAME + 1
+        } else {
+            CANCEL + 1
+        };
         match key {
             "escape" => self.dismiss_move_dialog(window, cx),
             "enter" => self.move_button(focused, window, cx),
             "tab" => {
                 self.move_dialog.as_mut().unwrap().focused = (focused
                     + if event.keystroke.modifiers.shift {
-                        3
+                        count - 1
                     } else {
                         1
                     })
-                    % 4;
+                    % count;
                 self.refresh_move_input(window, cx);
             }
-            _ if focused == 0 => return self.line_input_key(event, cx),
+            _ if matches!(focused, DESTINATION | NAME) => return self.line_input_key(event, cx),
             _ => (),
         }
         true
@@ -232,10 +318,10 @@ impl Foundation {
         if self.input_composition().is_some() {
             self.commit_composition();
             self.refresh_move_input(window, cx);
-        } else if button == 3 {
+        } else if button == CANCEL {
             self.dismiss_move_dialog(window, cx);
         } else {
-            self.submit_move(button == 1, window, cx);
+            self.submit_move(button == PREVIEW, window, cx);
         }
     }
 
@@ -250,7 +336,12 @@ impl Foundation {
             .filter(|_| self.dialog.is_none())?;
         let s = &a.scales;
         let c = &a.theme.color;
-        let owner = cx.entity();
+        let transfer = if form.name.is_some() {
+            Transfer::Copy
+        } else {
+            Transfer::Move
+        };
+        let verb = transfer.verb();
         let focused_border = |focused| {
             color(if focused {
                 c.focus_ring
@@ -258,76 +349,101 @@ impl Foundation {
                 c.border_default
             })
         };
-        let field = div()
-            .id("move-destination")
-            .debug_selector(|| "move-destination".into())
-            .h(length(s.metric.form_field_height))
-            .border(length(s.border.hairline))
-            .border_color(focused_border(form.focused == 0))
-            .rounded(length(s.radius.sm))
-            .bg(color(c.surface_editor))
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let position = if this.move_text().is_some() {
-                        this.character_index_for_point(event.position, window, cx)
-                    } else {
-                        None
-                    };
-                    this.commit_composition();
-                    if let Some(form) = &mut this.move_dialog {
-                        form.focused = 0;
-                        if let Some(position) = position {
-                            let byte = form.input.buffer.utf16_offset_to_byte(position);
-                            form.input.select_pointer(
-                                byte,
-                                event.modifiers.shift,
-                                event.click_count,
-                            );
+        let field = |field| {
+            let owner = cx.entity();
+            let (id, placeholder) = match (field, form.name.is_some()) {
+                (NAME, _) => ("copy-name", "Item name"),
+                (_, true) => ("copy-destination", "Project-relative folder"),
+                _ => ("move-destination", "Project-relative folder"),
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .h(length(s.metric.form_field_height))
+                .border(length(s.border.hairline))
+                .border_color(color(if form.focused == field {
+                    c.focus_ring
+                } else {
+                    c.border_default
+                }))
+                .rounded(length(s.radius.sm))
+                .bg(color(c.surface_editor))
+                .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let position = if this
+                            .move_dialog
+                            .as_ref()
+                            .is_some_and(|form| form.focused == field)
+                        {
+                            this.character_index_for_point(event.position, window, cx)
+                        } else {
+                            None
+                        };
+                        this.commit_composition();
+                        if let Some(form) = &mut this.move_dialog {
+                            form.focused = field;
+                            if let (Some(position), Some(input)) = (position, this.move_text_mut())
+                            {
+                                let byte = input.buffer.utf16_offset_to_byte(position);
+                                input.select_pointer(
+                                    byte,
+                                    event.modifiers.shift,
+                                    event.click_count,
+                                );
+                            }
+                            this.refresh_move_input(window, cx);
                         }
-                        this.refresh_move_input(window, cx);
-                    }
-                }),
-            )
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx: &mut App| {
-                        let painted = owner.update(cx, |view, cx| {
-                            let form = view.move_dialog.as_ref()?;
-                            let bounds = paint_query(
-                                view,
-                                QueryPaint {
-                                    input: &form.input,
-                                    placeholder: "Project-relative folder",
-                                    scroll: &form.scroll,
-                                    target: Target::LineInput {
-                                        session: view.popup_generation,
-                                        revision: form.input.revision,
-                                        generation: view.input.composition_generation,
-                                    },
-                                },
-                                bounds,
-                                window,
-                                cx,
-                            );
-                            view.move_text()?;
-                            view.input.line_bounds = Some(bounds);
-                            Some((view.focus_handle.clone(), bounds))
-                        });
-                        if let Some((focus, bounds)) = painted {
-                            window.handle_input(
-                                &focus,
-                                ElementInputHandler::new(bounds, owner),
-                                cx,
-                            );
-                        }
-                    },
+                    }),
                 )
-                .size_full(),
-            );
-        let buttons = [(1, "Preview"), (2, "Move"), (3, "Cancel")]
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx: &mut App| {
+                            let painted = owner.update(cx, |view, cx| {
+                                let form = view.move_dialog.as_ref()?;
+                                let (input, scroll) = if field == NAME {
+                                    (form.name.as_ref()?, &form.name_scroll)
+                                } else {
+                                    (&form.input, &form.scroll)
+                                };
+                                let bounds = paint_query(
+                                    view,
+                                    QueryPaint {
+                                        input,
+                                        placeholder,
+                                        scroll,
+                                        target: Target::LineInput {
+                                            session: view.popup_generation,
+                                            revision: input.revision,
+                                            generation: view.input.composition_generation,
+                                        },
+                                    },
+                                    bounds,
+                                    window,
+                                    cx,
+                                );
+                                if form.focused != field {
+                                    return None;
+                                }
+                                view.move_text()?;
+                                view.input.line_bounds = Some(bounds);
+                                Some((view.focus_handle.clone(), bounds))
+                            });
+                            if let Some((focus, bounds)) = painted {
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, owner),
+                                    cx,
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+        };
+        let buttons = [(PREVIEW, "Preview"), (APPLY, verb), (CANCEL, "Cancel")]
             .into_iter()
             .map(|(id, label)| {
                 div()
@@ -342,18 +458,18 @@ impl Foundation {
                     .rounded(length(s.radius.md))
                     .border(length(s.border.hairline))
                     .border_color(focused_border(form.focused == id))
-                    .bg(color(if id == 2 {
+                    .bg(color(if id == APPLY {
                         c.accent_base
                     } else {
                         c.fill_active
                     }))
-                    .text_color(color(if id == 2 {
+                    .text_color(color(if id == APPLY {
                         c.text_on_accent
                     } else {
                         c.text_primary
                     }))
                     .child(label)
-                    .when(!form.pending || id == 3, |el| {
+                    .when(!form.pending || id == CANCEL, |el| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
                             this.move_button(id, window, cx);
                         }))
@@ -376,7 +492,10 @@ impl Foundation {
                 .justify_center()
                 .child(
                     div()
-                        .debug_selector(|| "tree-move-dialog".into())
+                        .debug_selector(move || match transfer {
+                            Transfer::Copy => "tree-copy-dialog".into(),
+                            _ => "tree-move-dialog".into(),
+                        })
                         .absolute()
                         .top(relative(s.metric.dialog_top_fraction))
                         .w(length(s.metric.dialog_width))
@@ -393,10 +512,13 @@ impl Foundation {
                             div()
                                 .text_size(length(s.typography.ui_lg.size))
                                 .truncate()
-                                .child(format!("Move {item}")),
+                                .child(format!("{verb} {item}")),
                         )
+                        .when(form.name.is_some(), |dialog| {
+                            dialog.child("Name").child(field(NAME))
+                        })
                         .child("Destination folder")
-                        .child(field)
+                        .child(field(DESTINATION))
                         .children(form.error.as_ref().map(|error| {
                             div()
                                 .debug_selector(|| "move-error".into())
@@ -425,7 +547,12 @@ impl Foundation {
         let Some(root) = self.project_root.as_ref() else {
             return;
         };
-        self.open_move_dialog(root.join("src/refactor/consumer.ts"), window, cx);
+        let source = root.join("src/refactor/consumer.ts");
+        if scene == TreeCopyDialog {
+            self.open_copy_dialog(source, window, cx);
+        } else {
+            self.open_move_dialog(source, window, cx);
+        }
         if scene == TreeMoveDialogTelex {
             self.replace_and_mark_text_in_range(None, "tiếng", Some(5..5), window, cx);
         } else if scene == TreeMoveError
@@ -443,6 +570,7 @@ impl Foundation {
         use crate::state::refactor_scenes::RefactorScene::*;
         self.move_dialog.as_ref().is_some_and(|form| match scene {
             TreeMoveDialog => true,
+            TreeCopyDialog => form.name.is_some(),
             TreeMoveDialogTelex => {
                 form.input.composition().is_some() && form.input.text() == "tiếng"
             }
