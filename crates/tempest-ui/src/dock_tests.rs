@@ -801,6 +801,23 @@ fn persisted_shell(
 }
 
 #[gpui::test]
+fn visual_finding_c4_project_rows_start_at_the_top_of_the_dock_panel(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("a.ts"), "text").unwrap();
+    let (_, mut v) = persisted_shell(project.path(), support.path(), cx);
+    let panel = v.debug_bounds("dock-panel-left").unwrap();
+    let first = v.debug_bounds("tree-row-0").unwrap();
+    let border = v.read(|app| px(app.global::<ThemeAdapter>().scales.border.hairline));
+    assert_eq!(
+        first.top(),
+        panel.top() + border,
+        "the tree must start directly below the dock tab without a second header"
+    );
+}
+
+#[gpui::test]
 fn the_layout_returns_after_reopening_the_same_folder(cx: &mut TestAppContext) {
     init(cx);
     let project = tempfile::tempdir().unwrap();
