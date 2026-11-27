@@ -576,8 +576,8 @@ fn multi_file_preview_link_opens_the_existing_refactor_tab(cx: &mut TestAppConte
         work.click("intentions-open-preview");
         work.until("Refactor Preview did not open", |work| {
             work.read(|view, _| {
-                view.dock.visible
-                    && view.dock.active == crate::state::dock::ToolWindowId::RefactorPreview
+                view.dock
+                    .showing(crate::state::dock::ToolWindowId::RefactorPreview)
             })
         });
         assert_eq!(work.text(id), TEXT);
@@ -841,7 +841,10 @@ fn advertised_followup_runs_after_the_primary_commit_and_shares_undo(cx: &mut Te
         assert!(commands(server, "example.followup").is_empty());
         work.keys("enter");
         work.until("follow-up did not stage its edit", |work| {
-            work.read(|view, _| view.refactor.preview.is_some() && view.dock.visible)
+            work.read(|view, _| {
+                view.refactor.preview.is_some()
+                    && view.dock.visible_on(crate::state::dock::Side::Bottom)
+            })
         });
         assert_eq!(work.text(id), "let old = old;\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "let old = old;\n");

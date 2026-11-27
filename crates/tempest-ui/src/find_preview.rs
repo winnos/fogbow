@@ -178,10 +178,10 @@ impl Foundation {
     }
 
     pub(crate) fn sync_find_preview(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        let metric = &cx.global::<ThemeAdapter>().scales.metric;
-        let visible = self.dock.visible
-            && self.dock.active == ToolWindowId::Find
-            && width
+        let a = cx.global::<ThemeAdapter>();
+        let metric = &a.scales.metric;
+        let visible = self.dock.showing(ToolWindowId::Find)
+            && self.tool_window_width(ToolWindowId::Find, width, a)
                 >= length(metric.find_window_tree_width + metric.find_window_preview_min_width);
         let target = visible.then(|| self.find_preview_target()).flatten();
         let preview = &mut self.find_window.preview;
@@ -240,8 +240,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         if self.find_window.preview.target.as_ref() != Some(&target)
-            || !self.dock.visible
-            || self.dock.active != ToolWindowId::Find
+            || !self.dock.showing(ToolWindowId::Find)
             || self.find_preview_target().as_ref() != Some(&target)
         {
             return;
@@ -363,8 +362,11 @@ impl Foundation {
                         };
                         let a = cx.global::<ThemeAdapter>();
                         let code = &a.scales.typography.code_md;
-                        let width = f32::from(window.viewport_size().width)
-                            - a.scales.metric.find_window_tree_width;
+                        let width = f32::from(view.tool_window_width(
+                            ToolWindowId::Find,
+                            window.viewport_size().width,
+                            a,
+                        )) - a.scales.metric.find_window_tree_width;
                         let number_columns = source.lines.end.ilog10() + 1;
                         let inset = 3. * a.scales.space.step_2 + number_columns as f32 * code.size;
                         let columns = ((width - inset) / code.size).max(1.) as usize;

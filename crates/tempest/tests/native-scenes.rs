@@ -31,7 +31,8 @@ impl Scene {
         }
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
         let bin = sample.join("node_modules/.bin");
-        if !bin.join("typescript-language-server").is_file() {
+        let projectless = matches!(name, "welcome" | "welcome-search" | "welcome-empty");
+        if !projectless && !bin.join("typescript-language-server").is_file() {
             eprintln!("skipped: the prepared TypeScript fixture is missing");
             return None;
         }
@@ -41,15 +42,19 @@ impl Scene {
             .unwrap_or_else(|error| error.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let fixture = temp.path().join("ts-sample");
-        assert!(
-            Command::new("/bin/cp")
-                .arg("-R")
-                .arg(sample)
-                .arg(&fixture)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tempest"));
+        if !projectless {
+            assert!(
+                Command::new("/bin/cp")
+                    .arg("-R")
+                    .arg(sample)
+                    .arg(&fixture)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            command.arg(fixture);
+        }
         let runtime = temp.path().join("runtime");
         fs::create_dir(&runtime).unwrap();
         let log = temp.path().join("scene.log");
@@ -57,8 +62,7 @@ impl Scene {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path =
             std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_tempest"))
-            .arg(fixture)
+        let child = command
             .env("TEMPEST_SCENE", name)
             .env("TEMPEST_APPEARANCE", "dark")
             .env("TMPDIR", &runtime)
@@ -292,4 +296,39 @@ fn signal_quit_reaps_native_scene_process_groups() {
         );
         fs::remove_dir_all(&scene.runtime).unwrap();
     }
+}
+
+#[test]
+fn header_running_scene_reaps_its_child_on_sigterm() {
+    let Some(mut scene) = Scene::start("header-running") else {
+        return;
+    };
+    scene.wait_ready();
+    scene.record_groups();
+    assert!(
+        !scene.groups.is_empty(),
+        "header run child missing at ready"
+    );
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success());
+    for &group in &scene.groups {
+        assert!(!group_exists(group), "run group {group} survived quit");
+    }
+}
+
+#[test]
+fn a_launch_with_no_folder_reaches_the_welcome_scene() {
+    let Some(mut scene) = Scene::start("welcome-search") else {
+        return;
+    };
+    scene.wait_ready();
+    assert!(!scene._temp.path().join("ts-sample").exists());
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success());
 }

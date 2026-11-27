@@ -459,10 +459,10 @@ impl Foundation {
     }
 
     fn cycle_dock_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.active == ToolWindowId::Run {
+        if self.tool_window_focused(ToolWindowId::Run) {
             self.cycle_run_tab(next, cx);
         }
-        if self.dock.active == ToolWindowId::Terminal
+        if self.tool_window_focused(ToolWindowId::Terminal)
             && let Some(panel) = &self.terminal
         {
             let panel = panel.read(cx);
@@ -539,6 +539,8 @@ impl Foundation {
         }));
         exits.extend(debug_exit);
         exits.extend(self.shutdown_test_runs());
+        exits.extend(self.shutdown_git());
+        exits.extend(self.shutdown_clone());
         exits
     }
 

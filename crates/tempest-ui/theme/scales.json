@@ -71,6 +71,11 @@
       "size": 13,
       "line": 18,
       "weight": 500
+    },
+    "ui.welcome-title": {
+      "size": 28,
+      "line": 36,
+      "weight": 600
     }
   },
   "space": {
@@ -262,6 +267,11 @@
     "gutter.run-icon-size": 12,
     "tests.tree.width": 360,
     "gutter.run-padding-left": 4,
+    "dock.editor.min-width": 320,
+    "dock.resize.step": 24,
+    "toolbar.project.min-width": 72,
+    "toolbar.vcs.min-width": 64,
+    "welcome.width": 600,
     "intentions.width": 336,
     "intentions.preview.width": 420
   }

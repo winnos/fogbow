@@ -74,6 +74,23 @@ pub fn collect_cancellable(
     termination: Termination,
     cancelled: &AtomicBool,
 ) -> Result<Collected, ProcessError> {
+    collect_with_cancel_check(spec, stdin, timeout, limits, termination, &|| {
+        cancelled.load(Ordering::Acquire)
+    })
+}
+
+/// Collect output while polling the caller's cancellation signal.
+///
+/// Cancellation uses the supplied termination policy, reaps the child, and
+/// returns an interrupted I/O error.
+pub fn collect_with_cancel_check(
+    spec: &Spec,
+    stdin: &[u8],
+    timeout: Duration,
+    limits: Limits,
+    termination: Termination,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Collected, ProcessError> {
     check_cancelled(cancelled)?;
     let started = Instant::now();
     #[cfg(unix)]
@@ -238,7 +255,7 @@ fn wait_for_exit(
     started: Instant,
     timeout: Duration,
     overflow: &Receiver<Stream>,
-    cancelled: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), ProcessError> {
     loop {
         check_cancelled(cancelled)?;
@@ -256,8 +273,8 @@ fn wait_for_exit(
     }
 }
 
-fn check_cancelled(cancelled: &AtomicBool) -> Result<(), ProcessError> {
-    if cancelled.load(Ordering::Acquire) {
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), ProcessError> {
+    if cancelled() {
         Err(ProcessError::Io(io::ErrorKind::Interrupted.into()))
     } else {
         Ok(())

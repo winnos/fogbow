@@ -17,7 +17,6 @@ use crate::{
         diff_view::RowKind,
         dock::ToolWindowId,
         documents::DocumentId,
-        focus::FocusRegion,
         git::Repo,
         git_view::DiffBase,
         line_input::LineInput,
@@ -129,11 +128,11 @@ impl Foundation {
     }
 
     fn commit_visible(&self) -> bool {
-        self.dock.visible && self.dock.active == ToolWindowId::Commit
+        self.dock.showing(ToolWindowId::Commit)
     }
 
     fn commit_focused(&self) -> bool {
-        self.dock_focused() && self.commit_visible() && self.clone_dialog.is_none()
+        self.tool_window_focused(ToolWindowId::Commit) && self.clone_dialog.is_none()
     }
 
     pub(crate) fn commit_message_focused(&self) -> bool {
@@ -335,10 +334,8 @@ impl Foundation {
                     {
                         return Ok(CommitOutcome::Published);
                     }
-                    repo.commit_amend(&message)?;
-                } else {
-                    repo.commit(&message)?;
                 }
+                repo.commit_cancellable(&message, amend, cancel)?;
                 Ok::<_, GitError>(CommitOutcome::Committed(
                     push.then(|| push_commit(repo, progress, cancel)),
                 ))
@@ -445,7 +442,7 @@ impl Foundation {
             self.commit_composition();
         }
         self.commit.focus = focus;
-        self.focus_region(FocusRegion::Dock, window, cx);
+        self.focus_tool_window(ToolWindowId::Commit, window, cx);
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -1223,7 +1220,7 @@ fn push_commit(repo: &Repository, progress: &mut dyn FnMut(Progress), cancel: &C
 impl Foundation {
     pub(crate) fn commit_stage_context(&self) -> bool {
         self.commit_visible()
-            && self.focus.owns(FocusRegion::Dock)
+            && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(ToolWindowId::Commit))
             && matches!(self.commit.focus, Focus::Files | Focus::Preview)
             && self.commit.model.as_ref().is_some_and(|model| {
                 !model.busy && (self.commit.focus != Focus::Preview || model.preview.is_some())

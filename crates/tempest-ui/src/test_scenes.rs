@@ -213,8 +213,7 @@ impl Foundation {
             kind,
             TestScene::GutterIcons | TestScene::GutterMenu | TestScene::GutterMenuDebug
         ) {
-            return self.dock.visible
-                && self.dock.active == ToolWindowId::Tests
+            return self.dock.showing(ToolWindowId::Tests)
                 && match kind {
                     TestScene::WindowEmpty => self.tests.state.last.is_none(),
                     TestScene::WindowSearchTelex => {
@@ -265,7 +264,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dock.visible || self.dock.active != ToolWindowId::Tests {
+        if !self.dock.showing(ToolWindowId::Tests) {
             self.toggle_tool_window(ToolWindowId::Tests, window, cx);
         }
         if kind == TestScene::WindowEmpty {

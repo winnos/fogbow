@@ -1,6 +1,7 @@
 //! Context-menu decisions and geometry shared by every in-window menu.
 use super::{
     actions::{ActionContext, ActionId},
+    dock::{Side, ToolWindowId},
     tooltip::Rect,
 };
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ pub struct Row {
     pub configuration: Option<usize>,
     pub annotation: Option<&'static str>,
     pub disabled_reason: Option<&'static str>,
+    stripe: Option<StripeCommand>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -31,6 +33,7 @@ impl Row {
             configuration: None,
             annotation: None,
             disabled_reason: None,
+            stripe: None,
         }
     }
     pub fn separator() -> Self {
@@ -45,6 +48,7 @@ impl Row {
             configuration: None,
             annotation: None,
             disabled_reason: None,
+            stripe: None,
         }
     }
     pub fn recent_project(path: &Path) -> Self {
@@ -87,6 +91,8 @@ impl Row {
             && self.project_path.is_none()
             && self.choice.is_none()
             && self.configuration.is_none()
+            && self.stripe.is_none()
+            && self.children.is_empty()
     }
 
     pub fn title(&self) -> &str {
@@ -98,6 +104,40 @@ impl Row {
     pub fn has_submenu(&self) -> bool {
         !self.children.is_empty() || self.action == Some(ActionId::OpenRecent)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripeCommand {
+    Hide(Side),
+    Move(ToolWindowId, Side),
+}
+
+pub fn stripe_rows(id: ToolWindowId, side: Side, showing: bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if showing {
+        rows.push(Row {
+            label: Some("Hide".into()),
+            enabled: true,
+            stripe: Some(StripeCommand::Hide(side)),
+            ..Row::separator()
+        });
+    }
+    rows.push(Row {
+        label: Some("Move to".into()),
+        enabled: true,
+        children: Side::ALL
+            .into_iter()
+            .zip(["Left", "Right", "Bottom"])
+            .map(|(target, title)| Row {
+                label: Some(title.into()),
+                enabled: target != side,
+                stripe: Some(StripeCommand::Move(id, target)),
+                ..Row::separator()
+            })
+            .collect(),
+        ..Row::separator()
+    });
+    rows
 }
 pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
     use ActionId::*;
@@ -183,6 +223,7 @@ pub enum Effect {
     Close,
     Pick(usize),
     SelectConfiguration(usize),
+    Stripe(StripeCommand),
 }
 impl MenuState {
     pub fn new(rows: Vec<Row>) -> Self {
@@ -234,6 +275,7 @@ impl MenuState {
             return Effect::None;
         }
         if item.has_submenu() {
+            self.hover(depth, Some(row), 0);
             self.open_submenu(depth, row);
             Effect::None
         } else if let Some(path) = &item.project_path {
@@ -242,6 +284,8 @@ impl MenuState {
             Effect::Pick(choice)
         } else if let Some(index) = item.configuration {
             Effect::SelectConfiguration(index)
+        } else if let Some(command) = item.stripe {
+            Effect::Stripe(command)
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }

@@ -887,3 +887,13 @@ fn debug_and_test_tokens_match_the_approved_delta() {
         }
     }
 }
+
+#[test]
+fn window_chrome_tokens_match_the_approved_delta() {
+    let scales = Scales::load().unwrap();
+    assert_eq!(scales.metric.dock_editor_min_width, 320.);
+    assert_eq!(scales.metric.dock_resize_step, 24.);
+    assert_eq!(scales.metric.toolbar_project_min_width, 72.);
+    assert_eq!(scales.metric.toolbar_vcs_min_width, 64.);
+    assert_eq!(scales.metric.welcome_width, 600.);
+}

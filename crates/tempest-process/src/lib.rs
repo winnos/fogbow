@@ -96,3 +96,5 @@ impl std::error::Error for ProcessError {
         }
     }
 }
+
+pub use collect::collect_with_cancel_check;

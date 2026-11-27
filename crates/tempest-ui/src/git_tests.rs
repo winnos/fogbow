@@ -801,3 +801,50 @@ mod git_markers {
         });
     }
 }
+
+#[gpui::test]
+fn close_project_waits_for_a_held_git_write_to_exit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "initial");
+    fixture.bare_remote();
+    let hook = fixture.sleeping_hook("pre-push");
+    let owner = window(cx);
+    cx.update(|app| {
+        crate::project_switch::install(fixture.support.clone(), &fixture.root, |_| {}, app);
+    });
+    owner.update(cx, |view, cx| {
+        view.open_project(fixture.root.clone(), cx);
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let session = GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap();
+        view.install_git_session(session, cx);
+    });
+    let (send, exited) = mpsc::channel();
+    owner.update(cx, |view, _| {
+        assert!(view.git_write(
+            "Push",
+            true,
+            move |repo, progress, cancel| {
+                let result = repo.push(
+                    &PushOptions {
+                        remote: Some("origin".into()),
+                        ..PushOptions::default()
+                    },
+                    progress,
+                    cancel,
+                );
+                let _ = send.send(matches!(result, Err(SyncError::Cancelled)));
+                result
+            },
+            |_, _, _| {},
+        ));
+    });
+    let mut socket = hook.wait_until_running();
+    let window = cx.update(|app| app.windows()[0]);
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| view.request_close_project(window, cx));
+    });
+    crate::git_test_support::wait_for_welcome(&mut visual);
+    assert_eq!(exited.try_recv(), Ok(true));
+    assert_eq!(socket.read(&mut [0]).unwrap(), 0, "the Git hook survived");
+}

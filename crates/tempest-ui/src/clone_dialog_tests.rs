@@ -402,24 +402,7 @@ fn not_now_keeps_the_project(cx: &mut TestAppContext) {
 #[gpui::test]
 fn cancel_during_a_clone_removes_the_destination_and_returns_to_editing(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, Appearance::Dark);
-    let hook = work.fixture.sleeping_hook("post-checkout");
-    let template = work
-        .fixture
-        .root
-        .with_file_name("clone-template")
-        .join("hooks");
-    fs::create_dir_all(&template).unwrap();
-    fs::copy(
-        work.fixture.root.join(".git/hooks/post-checkout"),
-        template.join("post-checkout"),
-    )
-    .unwrap();
-    let launcher = work.fixture.root.with_file_name("bin").join("git");
-    let script = fs::read_to_string(&launcher).unwrap().replace(
-        "exec git \"$@\"",
-        "exec git -c \"init.templateDir=$PWD/clone-template\" \"$@\"",
-    );
-    fs::write(launcher, script).unwrap();
+    let hook = hold_clone_checkout(&work);
 
     work.valid_url();
     work.keys("enter");
@@ -579,4 +562,45 @@ fn escape_while_composing_in_the_directory_field_does_not_close_the_dialog(
     assert!(!work.fixture.root.with_file_name("tiếng").exists());
     work.keys("escape");
     work.read(|view, _| assert!(view.clone_dialog.is_none()));
+}
+
+fn hold_clone_checkout(work: &Workbench) -> crate::git_test_support::HeldHook {
+    let hook = work.fixture.sleeping_hook("post-checkout");
+    let template = work
+        .fixture
+        .root
+        .with_file_name("clone-template")
+        .join("hooks");
+    fs::create_dir_all(&template).unwrap();
+    fs::copy(
+        work.fixture.root.join(".git/hooks/post-checkout"),
+        template.join("post-checkout"),
+    )
+    .unwrap();
+    let launcher = work.fixture.root.with_file_name("bin").join("git");
+    let script = fs::read_to_string(&launcher).unwrap().replace(
+        "exec git \"$@\"",
+        "exec git -c \"init.templateDir=$PWD/clone-template\" \"$@\"",
+    );
+    fs::write(launcher, script).unwrap();
+
+    hook
+}
+
+#[gpui::test]
+fn app_shutdown_waits_for_projectless_clone_cleanup(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, Appearance::Dark, false);
+    work.visual.dispatch_action(actions::CloneRepository);
+    work.visual.run_until_parked();
+    let hook = hold_clone_checkout(&work);
+    let destination = work.destination.clone();
+    work.valid_url();
+    work.keys("tab");
+    work.set(destination.to_str().unwrap());
+    work.keys("enter");
+    let mut socket = hook.wait_until_running();
+    assert!(destination.join("README.md").is_file());
+    cx.quit();
+    assert!(!destination.exists(), "quit returned before clone cleanup");
+    assert_eq!(socket.read(&mut [0]).unwrap(), 0, "the clone hook survived");
 }

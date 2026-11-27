@@ -21,7 +21,7 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench, PathBuf) {
     fs::write(&source, "export const value = 1;").unwrap();
     let mut work = Workbench::new(&root, cx);
     work.update(|view, window, cx| {
-        if !view.panel.visible {
+        if !view.dock.showing(crate::state::dock::ToolWindowId::Project) {
             view.toggle_project(window, cx);
         }
     });
@@ -135,6 +135,66 @@ fn move_and_copy_shortcuts_are_scoped_to_tree_focus(cx: &mut TestAppContext) {
     work.settle();
     assert!(!binding(&mut work, "f5", ActionId::CopyFile));
     assert!(!binding(&mut work, "f6", ActionId::MoveFile));
+}
+
+#[gpui::test]
+fn move_and_copy_follow_the_project_tool_window_to_another_dock(cx: &mut TestAppContext) {
+    use crate::state::dock::{Side, ToolWindowId};
+    let (_temp, mut work, source) = setup(cx);
+    work.open(&source);
+    work.until("tree did not list source", |work| {
+        work.read(|view, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(&source)
+                .is_some()
+        })
+    });
+    work.update(|view, window, cx| {
+        view.move_tool_window(ToolWindowId::Project, Side::Right, window, cx);
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.state.select(tree.state.key_for_path(&source).unwrap());
+            cx.notify();
+        });
+    });
+    work.settle();
+    work.read(|view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Project), Side::Right);
+        assert!(view.dock.showing(ToolWindowId::Project));
+        assert!(view.focus.owns(FocusRegion::Tree));
+    });
+    let tree_context = |work: &mut Workbench| {
+        work.update(|_, window, _| {
+            window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("ProjectTree"))
+        })
+    };
+    assert!(tree_context(&mut work));
+    work.keys("f5");
+    work.read(|view, _| {
+        let form = view.move_dialog.as_ref().unwrap();
+        assert_eq!(form.source, source);
+        assert!(form.name.is_some());
+    });
+    work.keys("escape");
+    work.keys("f6");
+    work.read(|view, _| {
+        let form = view.move_dialog.as_ref().unwrap();
+        assert_eq!(form.source, source);
+        assert!(form.name.is_none());
+    });
+    work.keys("escape");
+    work.update(|view, window, cx| view.toggle_project(window, cx));
+    work.settle();
+    assert!(work.read(|view, _| !view.dock.showing(ToolWindowId::Project)));
+    assert!(!tree_context(&mut work));
+    work.keys("f5 f6");
+    assert!(work.read(|view, _| view.move_dialog.is_none()));
 }
 
 fn composing_copy(

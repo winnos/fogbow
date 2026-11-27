@@ -6,11 +6,11 @@ use std::{
 };
 
 use tempest_process::{
-    Collected, Limits, ProcessError, Running, Spec, Termination, collect, spawn,
+    Collected, Limits, ProcessError, Running, Spec, Termination, collect_with_cancel_check, spawn,
 };
 use tempest_project::TrustStore;
 
-use crate::GitError;
+use crate::{Cancel, GitError};
 
 const FIXED_ARGS: &[&str] = &[
     "--literal-pathspecs",
@@ -78,15 +78,24 @@ impl Git {
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
     ) -> Result<Vec<u8>, GitError> {
-        let output = self.invoke_raw_with_env(args, stdin, mode, timeout, extra)?;
-        if output.code == Some(0) {
-            Ok(output.stdout)
-        } else {
-            Err(GitError::Failed {
-                code: output.code,
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            })
-        }
+        successful_stdout(self.invoke_raw_with_env(args, stdin, mode, timeout, extra, None)?)
+    }
+
+    pub(crate) fn invoke_write(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        timeout: Option<Duration>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Vec<u8>, GitError> {
+        successful_stdout(self.invoke_raw_with_env(
+            args,
+            stdin,
+            Mode::Write,
+            timeout,
+            &[],
+            cancel,
+        )?)
     }
 
     /// Collect stdout, stderr and the raw exit code for callers that interpret nonzero exits.
@@ -97,7 +106,7 @@ impl Git {
         mode: Mode,
         timeout: Option<Duration>,
     ) -> Result<Collected, GitError> {
-        self.invoke_raw_with_env(args, stdin, mode, timeout, &[])
+        self.invoke_raw_with_env(args, stdin, mode, timeout, &[], None)
     }
 
     fn invoke_raw_with_env(
@@ -107,16 +116,18 @@ impl Git {
         mode: Mode,
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
+        cancel: Option<&Cancel>,
     ) -> Result<Collected, GitError> {
         let spec = self.spec(args, mode, extra);
         let (default_timeout, termination) = mode.policy();
         self.preflight()?;
-        let output = collect(
+        let output = collect_with_cancel_check(
             &spec,
             stdin,
             timeout.unwrap_or(default_timeout),
             LIMITS,
             termination,
+            &|| cancel.is_some_and(Cancel::is_cancelled),
         )
         .map_err(|error| match error {
             ProcessError::TimedOut => GitError::TimedOut,
@@ -163,6 +174,17 @@ impl Git {
             #[cfg(test)]
             &self.extra_env,
         )
+    }
+}
+
+fn successful_stdout(output: Collected) -> Result<Vec<u8>, GitError> {
+    if output.code == Some(0) {
+        Ok(output.stdout)
+    } else {
+        Err(GitError::Failed {
+            code: output.code,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
     }
 }
 

@@ -236,7 +236,10 @@ fn switching_with_dirty_tabs_asks_once_and_cancel_keeps_the_project(cx: &mut Tes
         assert!(view.quit_dialog_visible());
         assert_eq!(view.dialog.as_ref().unwrap().body, Dialog::unsaved(2).body);
         assert_eq!(view.close_targets.as_ref().unwrap().len(), 2);
-        assert_eq!(view.pending_project.as_ref(), Some(&workbench.new));
+        assert_eq!(
+            view.pending_project.as_ref(),
+            Some(&SwitchTarget::Folder(workbench.new.clone()))
+        );
         view.respond_dialog(Choice::Cancel, cx);
     });
     cx.run_until_parked();
@@ -358,7 +361,7 @@ fn a_missing_recent_folder_shows_a_notice_and_is_removed(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_open_recent_binding_expands_the_toolbar_submenu(cx: &mut TestAppContext) {
+fn the_open_recent_binding_selects_the_first_inline_row(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     cx.update(|app| {
         app.bind_keys([gpui::KeyBinding::new(
@@ -375,16 +378,17 @@ fn the_open_recent_binding_expands_the_toolbar_submenu(cx: &mut TestAppContext) 
             .menu
             .as_ref()
             .expect("project menu opened by the binding");
-        assert_eq!(menu.state.levels.len(), 2);
+        assert_eq!(menu.state.levels.len(), 1);
+        assert_eq!(menu.state.levels[0].highlighted, Some(0));
         assert_eq!(
-            menu.state.levels[1].rows[0].project_path.as_ref(),
+            menu.state.levels[0].rows[0].project_path.as_ref(),
             Some(&workbench.old)
         );
     });
 }
 
 #[gpui::test]
-fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppContext) {
+fn choosing_an_inline_recent_row_switches_the_project(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     cx.update(|cx| {
         cx.global_mut::<ProjectSwitch>()
@@ -394,14 +398,15 @@ fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppCont
     });
     cx.dispatch_action(workbench.window.into(), actions::ProjectMenu);
     workbench.foundation(cx).read_with(cx, |view, _| {
-        let row = view.menu.as_ref().unwrap().state.levels[0]
-            .rows
-            .iter()
-            .find(|row| row.action == Some(ActionId::OpenRecent))
-            .unwrap();
-        assert!(row.enabled);
-        assert_eq!(row.children.len(), 2);
-        for (row, path) in row.children.iter().zip([&workbench.new, &workbench.old]) {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        let recent = rows.iter().filter(|row| row.project_path.is_some());
+        assert_eq!(recent.clone().count(), 2);
+        for (row, path) in recent.zip([&workbench.new, &workbench.old]) {
+            assert!(row.enabled);
+            assert_eq!(
+                row.annotation,
+                (*path == workbench.old).then_some("Current")
+            );
             assert_eq!(row.title(), path.file_name().unwrap().to_str().unwrap());
             assert_eq!(
                 row.parent_label.as_deref(),
@@ -410,7 +415,7 @@ fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppCont
             assert_eq!(row.project_path.as_ref(), Some(path));
         }
     });
-    cx.simulate_keystrokes(workbench.window.into(), "down down down down right enter");
+    cx.simulate_keystrokes(workbench.window.into(), "down enter");
     cx.run_until_parked();
     workbench.assert_project(&workbench.new, cx);
 }
@@ -639,7 +644,10 @@ fn standalone_save_conflict_cancels_pending_switch_and_close_targets(cx: &mut Te
     cx.run_until_parked();
     owner.read_with(cx, |view, _| {
         assert!(view.quit_dialog_visible());
-        assert_eq!(view.pending_project.as_ref(), Some(&workbench.new));
+        assert_eq!(
+            view.pending_project.as_ref(),
+            Some(&SwitchTarget::Folder(workbench.new.clone()))
+        );
     });
 }
 
@@ -659,4 +667,349 @@ fn picker_restart_tracks_the_replaced_live_server_for_quit(cx: &mut TestAppConte
         wait_for(cx, || !process_group_alive(old));
         assert_eq!(tracked, 1, "quit cannot join the replaced server");
     });
+}
+
+#[gpui::test]
+fn the_project_menu_lists_ten_recent_projects_inline(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.update(|app| {
+        let recent = &mut app.global_mut::<ProjectSwitch>().recent;
+        for index in 0..14 {
+            recent
+                .record(&workbench.old.with_file_name(format!("project-{index}")))
+                .unwrap();
+        }
+        recent.record(&workbench.old).unwrap();
+    });
+    cx.dispatch_action(workbench.window.into(), actions::ProjectMenu);
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        let menu = view.menu.as_ref().unwrap();
+        assert_eq!(menu.state.levels.len(), 1);
+        let rows = &menu.state.levels[0].rows;
+        assert_eq!(rows[0].project_path.as_ref(), Some(&workbench.old));
+        assert_eq!(rows[0].annotation, Some("Current"));
+        let paths = rows.iter().filter_map(|row| row.project_path.as_deref());
+        let expected = std::iter::once(workbench.old.clone())
+            .chain(
+                (5..14)
+                    .rev()
+                    .map(|i| workbench.old.with_file_name(format!("project-{i}"))),
+            )
+            .collect::<Vec<_>>();
+        assert!(paths.eq(expected.iter().map(PathBuf::as_path)));
+        assert!(rows.iter().all(|row| !row.has_submenu()));
+        assert_eq!(
+            rows.iter().filter_map(|row| row.action).collect::<Vec<_>>(),
+            [
+                ActionId::OpenFolder,
+                ActionId::CloneRepository,
+                ActionId::CloseProject,
+                ActionId::RevealInFinder,
+                ActionId::CopyPath
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn switching_from_the_project_menu_reaps_running_children(cx: &mut TestAppContext) {
+    use crate::run_tests::{Fixture, IGNORE_TERM, wait};
+    let fixture = Fixture::new(cx, true);
+    fixture.manager(IGNORE_TERM);
+    fixture.start("build", cx).unwrap();
+    let process = fixture.wait_for_job("build", 0, cx);
+    cx.update(|cx| {
+        cx.global_mut::<ProjectSwitch>()
+            .recent
+            .record(&fixture.next)
+            .unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.dispatch_action(actions::ProjectMenu);
+    visual.run_until_parked();
+    let position = visual.debug_bounds("menu-row-0-0").unwrap().center();
+    visual.simulate_mouse_down(
+        position,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_mouse_up(
+        position,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    wait(cx, |cx| {
+        fixture.view(cx).read_with(cx, |view, _| {
+            view.project_root.as_ref() == Some(&fixture.next)
+        })
+    });
+    process.assert_stopped();
+}
+
+fn assert_welcome(window: WindowHandle<Root>, cx: &mut TestAppContext) {
+    let root = window.root(cx).unwrap();
+    let view = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<Foundation>().unwrap()
+    });
+    view.read_with(cx, |view, app| {
+        assert!(view.welcome_visible());
+        assert!(view.project.is_none());
+        assert!(view.dock_persistence.is_none());
+        assert_eq!(app.windows().len(), 1);
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    assert_eq!(visual.window_title().as_deref(), Some("Tempest"));
+    assert!(visual.debug_bounds("welcome").is_some());
+}
+
+#[gpui::test]
+fn closing_a_project_shuts_down_its_language_server(cx: &mut TestAppContext) {
+    with_server(cx, false, |workbench, fixture, cx| {
+        let pid = fixture.pids()[0];
+        cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+        cx.run_until_parked();
+        assert_welcome(workbench.window, cx);
+        wait_for(cx, || !process_group_alive(pid));
+        assert!(
+            fixture
+                .messages()
+                .iter()
+                .any(|message| message["method"] == "exit")
+        );
+    });
+}
+
+struct ChildProcess(libc::pid_t);
+
+impl ChildProcess {
+    fn wait_for_marker(path: &Path, cx: &TestAppContext) -> Self {
+        wait_for(cx, || path.is_file());
+        let pid = fs::read_to_string(path).unwrap().trim().parse().unwrap();
+        assert!(pid > 1);
+        let process = Self(pid);
+        assert!(process.alive());
+        process
+    }
+
+    fn alive(&self) -> bool {
+        unsafe { libc::kill(self.0, 0) == 0 }
+    }
+}
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        if self.alive() {
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+}
+
+fn executable(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[gpui::test]
+fn closing_a_project_waits_for_run_terminal_debug_and_test_children(cx: &mut TestAppContext) {
+    use crate::run_tests::{IGNORE_TERM, wait};
+
+    let fixture = crate::debug_tests::node_fixture(cx, true);
+    fixture.manager(IGNORE_TERM);
+    fixture.start("build", cx).unwrap();
+    let run = fixture.wait_for_job("build", 0, cx);
+    let owner = fixture.view(cx);
+
+    owner.update(cx, |view, _| {
+        view.terminal_environment.shell = "/bin/sh".into();
+        view.terminal_environment.args = vec![
+            "-c".into(),
+            "printf '%s\\n' \"$$\" > terminal.tmp; /bin/mv terminal.tmp terminal.pid; exec /bin/sleep 60".into(),
+        ];
+    });
+    cx.dispatch_action(fixture.window.into(), actions::Terminal);
+    let terminal = ChildProcess::wait_for_marker(&fixture.project.join("terminal.pid"), cx);
+
+    let test_bin = fixture.project.join("node_modules/.bin");
+    fs::create_dir_all(&test_bin).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", test_bin.join("node")).unwrap();
+    executable(
+        &test_bin.join("jest"),
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > test.tmp\n/bin/mv test.tmp test.pid\nexec /bin/sleep 60\n",
+    );
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"jest":"30.5.2"}}"#,
+    )
+    .unwrap();
+    let test_file = fixture.project.join("example.test.js");
+    fs::write(&test_file, "test('example', () => {});").unwrap();
+    owner.update(cx, |view, cx| view.open_document(test_file.clone(), cx));
+    cx.run_until_parked();
+    owner.update(cx, |view, cx| {
+        view.run_environment = Some(test_bin.into());
+        view.tests.spawn_worker = true;
+        view.run_tests(tempest_test::Scope::File(test_file), cx)
+            .unwrap();
+    });
+    let test = ChildProcess::wait_for_marker(&fixture.project.join("test.pid"), cx);
+
+    let adapter = fixture.project.join("debug-adapter");
+    fs::create_dir_all(adapter.join("src")).unwrap();
+    fs::write(adapter.join("src/dapDebugServer.js"), "").unwrap();
+    executable(
+        &adapter.join("node"),
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > debug.tmp\n/bin/mv debug.tmp debug.pid\nexec /bin/sleep 60\n",
+    );
+    owner.update(cx, |view, _| {
+        view.debug.spawn_worker = true;
+        view.debug.adapter_env = Some(adapter.clone().into());
+        view.run_environment = Some(adapter.into());
+    });
+    crate::debug_tests::launch(&fixture, cx);
+    let debug = ChildProcess::wait_for_marker(&fixture.project.join("debug.pid"), cx);
+
+    cx.dispatch_action(fixture.window.into(), actions::CloseProject);
+    assert!(owner.read_with(cx, |view, _| view.project_switch_waiting));
+    wait(cx, |cx| {
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.welcome_visible())
+    });
+    assert_welcome(fixture.window, cx);
+    assert!(run.stopped());
+    assert!(!terminal.alive(), "terminal survived the project close");
+    assert!(!test.alive(), "test runner survived the project close");
+    assert!(!debug.alive(), "debug adapter survived the project close");
+}
+
+#[test]
+fn closing_a_project_gives_up_on_a_stuck_child_after_the_exit_limit() {
+    let started = Instant::now();
+    let exit = bounded_exit(futures::future::pending().boxed());
+    futures::executor::block_on(exit);
+    assert!(started.elapsed() >= EXIT_LIMIT);
+}
+
+#[gpui::test]
+fn close_project_prompts_for_dirty_tabs_and_cancel_keeps_the_project(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let path = workbench.edit("dirty.txt", cx);
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    let view = workbench.foundation(cx);
+    view.update(cx, |view, cx| {
+        assert!(view.quit_dialog_visible());
+        assert_eq!(view.pending_project, Some(SwitchTarget::Welcome));
+        view.respond_dialog(Choice::Cancel, cx);
+    });
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.old, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.pending_project.is_none());
+        assert!(view.documents.active().unwrap().dirty);
+    });
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    view.update(cx, |view, cx| view.respond_dialog(Choice::DontSave, cx));
+    cx.run_until_parked();
+    assert_welcome(workbench.window, cx);
+    assert_eq!(fs::read_to_string(path).unwrap(), "before");
+}
+
+#[gpui::test]
+fn close_project_is_disabled_on_the_welcome_screen(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    cx.run_until_parked();
+    let view = workbench.foundation(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(!view.can_switch_project(ActionId::CloseProject.spec(), cx));
+        assert!(
+            !ActionId::CloseProject
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+    });
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    assert_eq!(workbench.foundation(cx), view);
+}
+
+#[gpui::test]
+fn closing_a_project_flushes_its_layout(cx: &mut TestAppContext) {
+    use crate::state::dock_layout::LayoutWriter;
+
+    let workbench = Workbench::new(cx);
+    let view = workbench.foundation(cx);
+    let defaults = view.read_with(cx, |view, _| view.dock_layout());
+    cx.dispatch_action(workbench.window.into(), actions::Run);
+    let expected = view.read_with(cx, |view, _| view.dock_layout());
+    assert_ne!(expected, defaults);
+    let load = || LayoutWriter::load(&workbench.directory, &workbench.old, defaults.clone()).1;
+    assert_eq!(load(), None);
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    cx.run_until_parked();
+    assert_welcome(workbench.window, cx);
+    assert_eq!(load(), Some(expected));
+}
+
+#[gpui::test]
+fn close_window_on_the_welcome_screen_quits(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    cx.run_until_parked();
+    let view = workbench.foundation(cx);
+    assert_welcome(workbench.window, cx);
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    visual.simulate_close();
+    assert!(view.read_with(cx, |view, _| view.quit_started));
+}
+
+#[gpui::test]
+fn the_project_menu_closes_the_project(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    visual.dispatch_action(actions::ProjectMenu);
+    visual.run_until_parked();
+    let position = visual.debug_bounds("menu-row-0-4").unwrap().center();
+    crate::git_gutter_tests::click(&mut visual, position);
+    visual.run_until_parked();
+    assert_welcome(workbench.window, cx);
+}
+
+#[gpui::test]
+fn the_palette_closes_the_project(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    visual.dispatch_action(actions::CommandPalette);
+    visual.run_until_parked();
+    visual.simulate_input("Close Project");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.update(|window, app| window.simulate_next_frame(app));
+    visual.run_until_parked();
+    assert_welcome(workbench.window, cx);
+}
+
+#[gpui::test]
+fn first_visit_persists_the_inherited_layout_without_an_edit(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.simulate_keystrokes(workbench.window.into(), "cmd-4");
+    let inherited = workbench
+        .foundation(cx)
+        .read_with(cx, |view, _| view.dock_layout());
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    workbench
+        .foundation(cx)
+        .read_with(cx, |view, _| assert_eq!(view.dock_layout(), inherited));
+    cx.quit();
+
+    let path = workbench.directory.join("layout/v1").join(format!(
+        "{}.json",
+        tempest_project::path_key(&workbench.new)
+    ));
+    let layout: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(layout["docks"]["bottom"]["active"], "run");
+    assert_eq!(layout["docks"]["bottom"]["visible"], true);
 }

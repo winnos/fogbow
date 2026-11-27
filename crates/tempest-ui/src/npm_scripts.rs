@@ -1,7 +1,7 @@
 use std::{fs, io, path::PathBuf};
 
 use gpui::{prelude::*, *};
-use tempest_run::discover_scripts;
+use tempest_run::{detect, discover_scripts};
 
 use crate::{
     dock_panels::{empty_panel, header_control},
@@ -29,9 +29,7 @@ pub(crate) struct Panel {
 
 impl Foundation {
     pub(crate) fn ensure_npm_scripts(&mut self, cx: &mut Context<Self>) {
-        if self.dock.visible
-            && self.dock.active == ToolWindowId::NpmScripts
-            && self.npm_scripts.root != self.project_root
+        if self.dock.showing(ToolWindowId::NpmScripts) && self.npm_scripts.root != self.project_root
         {
             self.refresh_npm_scripts(cx);
         }
@@ -63,6 +61,13 @@ impl Foundation {
                     _ => return Err("Could not read package.json"),
                 }
             }
+            let packages = packages
+                .into_iter()
+                .map(|package| {
+                    let manager = detect(&package.dir, &root);
+                    (package, manager)
+                })
+                .collect::<Vec<_>>();
             Ok((root, packages))
         });
         self.npm_scripts.loading = Some(cx.spawn(async move |view, cx| {
@@ -73,7 +78,8 @@ impl Foundation {
                 match result {
                     Ok((root, packages)) => {
                         panel.model.replace(&root, packages.clone());
-                        view.run_config_packages = packages;
+                        view.run_config_packages =
+                            packages.into_iter().map(|(package, _)| package).collect();
                         view.recheck_run_selection();
                     }
                     Err(error) => {
@@ -93,8 +99,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.dock_focused()
-            || self.dock.active != ToolWindowId::NpmScripts
+        if !self.tool_window_focused(ToolWindowId::NpmScripts)
             || event.keystroke.modifiers != Modifiers::default()
         {
             return false;
@@ -160,7 +165,11 @@ impl Foundation {
                 .px(length(s.space.step_2))
                 .gap(length(s.space.step_1_5));
             match row {
-                Row::Package { name, relative } => row_box
+                Row::Package {
+                    name,
+                    relative,
+                    manager,
+                } => row_box
                     .text_color(color(c.text_secondary))
                     .child(
                         svg()
@@ -180,6 +189,14 @@ impl Foundation {
                             .text_color(color(c.text_muted))
                             .text_size(length(s.typography.ui_xs.size))
                             .child(relative.clone()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("npm-manager-{index}"))
+                            .flex_shrink_0()
+                            .text_color(color(c.text_muted))
+                            .text_size(length(s.typography.ui_xs.size))
+                            .child(*manager),
                     ),
                 Row::Script { label, .. } => {
                     let target = format!("npm-run-{index}");

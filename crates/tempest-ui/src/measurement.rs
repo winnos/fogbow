@@ -990,7 +990,7 @@ impl crate::foundation::Foundation {
         for index in 0..DEBUG_VARS_OBJECTS {
             tree.toggle(&vec![debug_vars_object(index)]);
         }
-        if !self.dock.visible || self.dock.active != ToolWindowId::Debug {
+        if !self.dock.showing(ToolWindowId::Debug) {
             self.toggle_tool_window(ToolWindowId::Debug, window, cx);
         } else {
             cx.notify();
@@ -1121,7 +1121,7 @@ impl crate::foundation::Foundation {
             readings.file_count = file_count;
             readings.test_count = test_count;
         });
-        if !self.dock.visible || self.dock.active != ToolWindowId::Tests {
+        if !self.dock.showing(ToolWindowId::Tests) {
             self.toggle_tool_window(ToolWindowId::Tests, window, cx);
         } else {
             cx.notify();

@@ -297,7 +297,7 @@ impl Foundation {
                 })
         };
         self.commit_composition();
-        if !self.panel.visible {
+        if !self.dock.showing(crate::state::dock::ToolWindowId::Project) {
             self.toggle_project(window, cx);
         }
         self.focus_region(FocusRegion::Tree, window, cx);

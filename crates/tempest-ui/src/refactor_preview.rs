@@ -7,7 +7,6 @@ use crate::{
     state::{
         dock::ToolWindowId,
         documents::Documents,
-        focus::FocusRegion,
         refactor::{Application, EditPlan, FsOp, Preview, Row, Sources, Target},
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -197,15 +196,15 @@ impl Foundation {
         if let Some(panel) = &mut self.refactor.preview {
             panel.notice_open_changes(&self.documents);
             if std::mem::take(&mut panel.focus_on_open) {
-                if !self.dock.visible || self.dock.active != ToolWindowId::RefactorPreview {
+                if !self.dock.showing(ToolWindowId::RefactorPreview) {
                     self.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
                 } else {
-                    self.focus_region(FocusRegion::Dock, window, cx);
-                    window.notify_text_input_changed(&self.focus_handle);
+                    self.focus_tool_window(ToolWindowId::RefactorPreview, window, cx);
                 }
             }
-        } else if self.dock.active == ToolWindowId::RefactorPreview {
-            self.hide_tool_window(window, cx);
+        } else if self.dock.showing(ToolWindowId::RefactorPreview) {
+            let side = self.dock.side_of(ToolWindowId::RefactorPreview);
+            self.hide_dock_side(side, window, cx);
         }
     }
 
@@ -215,7 +214,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.dock_focused() || self.dock.active != ToolWindowId::RefactorPreview {
+        if !self.tool_window_focused(ToolWindowId::RefactorPreview) {
             return false;
         }
         let Some(panel) = &mut self.refactor.preview else {

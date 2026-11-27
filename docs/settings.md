@@ -392,6 +392,14 @@ expanded when recent projects are available.
 | `RerunTests` | Rerun Tests | Unbound | Built |
 | `RerunFailedTests` | Rerun Failed Tests | Unbound | Built |
 | `GoToTestOrSubject` | Go to Test or Subject | `shift-cmd-t` | Built |
+| `MaximizeToolWindow` | Maximize Tool Window | `cmd-"` | Built |
+| `HideAllToolWindows` | Hide All Tool Windows | Unbound | Built |
+| `JumpToLastToolWindow` | Jump to Last Tool Window | Unbound | Built |
+| `ResizeToolWindowLeft` | Resize Tool Window Left | Unbound | Built |
+| `ResizeToolWindowRight` | Resize Tool Window Right | Unbound | Built |
+| `ResizeToolWindowUp` | Resize Tool Window Up | Unbound | Built |
+| `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
+| `CloseProject` | Close Project | Unbound | Built |
 | `RefactorPreview` | Refactor Preview | `Unbound` | Built |
 | `ShowContextActions` | Show Context Actions | `alt-enter` | Built |
 | `RenameSymbol` | Rename Symbol… | `shift-f6` | Built |
@@ -459,6 +467,14 @@ to send, so they cannot trigger matching native menu shortcuts. Esc goes to
 the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
 and return focus to the editor.
 
+⇧Esc hides the focused dock. From the editor or Find bar it targets the bottom dock.
+⇧⌘' maximizes or restores the bottom dock. macOS reports it as `cmd-"` in the keymap.
+⌃⌥← and ⌃⌥→ move the divider of the focused side dock, including when the Project tree
+has focus. ⌃⌥↑ and ⌃⌥↓ move the divider of the focused bottom dock. Terminal sends
+these arrows to the shell. Hide All Tool Windows remembers the open docks so a second
+invocation can restore them. Use the command palette or bind it and Jump to Last Tool
+Window in `keymap.json`.
+
 In Refactor Preview, ↑ and ↓ select a row, Space toggles its checkbox and
 ← and → collapse or expand the selected file. Use ⌘Enter to apply the
 selected edits, or ⌘. to cancel. Esc returns focus to the editor while the
@@ -497,6 +513,24 @@ runner for the active test file.
 
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
+
+## Welcome screen and project layout
+
+Start Tempest without a folder argument to see the welcome screen. Search up
+to 50 recent projects, choose Open Folder or Clone Repository, or open Settings
+and Keymap in an editor tab. File › Close Project returns to welcome in the
+same window. Older Tempest versions can trim the shared recent-projects list
+to 10 when they record a project.
+
+Tempest saves tool window positions, visibility, and sizes for each opened
+folder in `layout/v1/<key>.json` under the application support directory. The
+key identifies the canonical folder so a symlink to the same folder uses the
+same layout. The file stays outside the repository. A corrupt file or an
+unsupported version restores the default layout.
+
+Hide All Tool Windows and Jump to Last Tool Window are unbound by default so
+Tempest can retain the existing editor and tool window shortcuts. Run either
+action from the command palette or assign a binding in `keymap.json`.
 
 ## Find and context action bindings
 

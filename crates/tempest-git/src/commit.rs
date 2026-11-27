@@ -2,17 +2,27 @@ use std::{ffi::OsString, fs, io, time::Duration};
 
 use tempest_process::ProcessError;
 
-use crate::{GitError, Repository, invoke::Mode};
+use crate::{Cancel, GitError, Repository, invoke::Mode};
 
 impl Repository {
     /// Commit the staged changes with the supplied message.
     pub fn commit(&self, message: &str) -> Result<(), GitError> {
-        self.commit_with_timeout(message, false, None)
+        self.commit_with_timeout(message, false, None, None)
     }
 
     /// Amend HEAD with the staged changes and the supplied message.
     pub fn commit_amend(&self, message: &str) -> Result<(), GitError> {
-        self.commit_with_timeout(message, true, None)
+        self.commit_with_timeout(message, true, None, None)
+    }
+
+    /// Commit or amend with cancellation that waits for the Git child to be reaped.
+    pub fn commit_cancellable(
+        &self,
+        message: &str,
+        amend: bool,
+        cancel: &Cancel,
+    ) -> Result<(), GitError> {
+        self.commit_with_timeout(message, amend, None, Some(cancel))
     }
 
     fn commit_with_timeout(
@@ -20,6 +30,7 @@ impl Repository {
         message: &str,
         amend: bool,
         timeout: Option<Duration>,
+        cancel: Option<&Cancel>,
     ) -> Result<(), GitError> {
         let mut args = vec!["commit".into(), "--quiet".into()];
         if amend {
@@ -27,7 +38,7 @@ impl Repository {
         }
         args.extend(["--cleanup=verbatim", "-F", "-"].map(OsString::from));
         self.git
-            .invoke(&args, message.as_bytes(), Mode::Write, timeout)?;
+            .invoke_write(&args, message.as_bytes(), timeout, cancel)?;
         Ok(())
     }
 
@@ -145,7 +156,8 @@ mod tests {
             "/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > .git/hook-child.pid\nwait",
         );
 
-        let result = repo.commit_with_timeout("slow hook", false, Some(Duration::from_secs(1)));
+        let result =
+            repo.commit_with_timeout("slow hook", false, Some(Duration::from_secs(1)), None);
         let pid: libc::pid_t = fs::read_to_string(fixture.root.join(".git/hook-child.pid"))
             .unwrap()
             .trim()

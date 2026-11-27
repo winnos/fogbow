@@ -84,35 +84,30 @@ impl Foundation {
 
     pub(crate) fn vcs_widget_width(
         &self,
+        label: &str,
         measure: &impl Fn(&str, bool) -> f32,
         s: &Scales,
-        remaining: f32,
     ) -> f32 {
-        let width = self.vcs_label().map_or(0., |label| {
-            (measure(&label, false).ceil()
-                + s.metric.icon_sm
-                + s.metric.menu_chevron_size
-                + s.space.step_1_5 * 2.
-                + s.space.step_2 * 2.)
-                .min(s.metric.toolbar_widget_max_width)
-                + s.space.step_0_5
-        });
-        if width > 0. && width <= remaining {
-            width
-        } else {
-            self.vcs.bounds.set(Rect::default());
-            0.
-        }
+        (measure(label, false).ceil()
+            + s.metric.icon_sm
+            + s.metric.menu_chevron_size
+            + s.space.step_1_5 * 2.
+            + s.space.step_2 * 2.)
+            .min(s.metric.toolbar_widget_max_width)
+    }
+
+    pub(crate) fn vcs_widget_clickable(&self) -> bool {
+        matches!(
+            self.git.state.repo,
+            Repo::Ready(_) | Repo::Off(Off::Untrusted | Off::UntrustedWorktree(_))
+        )
     }
 
     pub(crate) fn vcs_widget(&self, a: &ThemeAdapter, _: &Window) -> impl IntoElement {
         let s = &a.scales;
         let c = &a.theme.color;
         let bounds = self.vcs.bounds.clone();
-        let clickable = matches!(
-            self.git.state.repo,
-            Repo::Ready(_) | Repo::Off(Off::Untrusted | Off::UntrustedWorktree(_))
-        );
+        let clickable = self.vcs_widget_clickable();
         let busy = self.vcs_sync_operation().is_some();
         let icon = svg()
             .path(if busy {
@@ -159,7 +154,7 @@ impl Foundation {
             .child(
                 div()
                     .min_w(length(s.space.step_0))
-                    .text_ellipsis()
+                    .truncate()
                     .child(self.vcs_label().unwrap_or_default()),
             )
             .when(clickable, |el| {

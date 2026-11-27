@@ -5,7 +5,7 @@ use crate::{
     refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
     state::{
         actions::ActionId,
-        dock::ToolWindowId,
+        dock::{Side, ToolWindowId},
         focus::FocusRegion,
         refactor::{Application, Conflict, EditPlan, Row, Sources, resolve_bytes},
         refactor_scenes::RefactorScene,
@@ -34,7 +34,7 @@ fn open_preview(work: &mut Workbench, plan: EditPlan, title: &str) {
         view.start_refactor(plan, origin, cx);
     });
     work.until("preview was not drawn", |work| {
-        work.read(|view, _| view.dock.visible && view.dock.active == ToolWindowId::RefactorPreview)
+        work.read(|view, _| view.dock.showing(ToolWindowId::RefactorPreview))
     });
 }
 
@@ -177,7 +177,7 @@ fn annotations_open_preview_with_their_entries_checked(cx: &mut TestAppContext) 
     }));
     work.apply(plan, "Review generated code");
     work.until("confirmation did not open the preview", |work| {
-        work.read(|view, _| view.dock.active == ToolWindowId::RefactorPreview && view.dock.visible)
+        work.read(|view, _| view.dock.showing(ToolWindowId::RefactorPreview))
     });
     work.read(|view, _| {
         assert_eq!(panel(view).selected_row(), Some(Row::Conflict(0)));
@@ -272,7 +272,10 @@ fn dock_hide_cancels_held_apply_and_escape_only_returns_focus(cx: &mut TestAppCo
             work.read(|view, _| view.refactor.preview.is_some())
         });
         work.keys("escape");
-        assert!(work.read(|view, _| view.focus.owns(FocusRegion::Editor) && view.dock.visible));
+        assert!(
+            work.read(|view, _| view.focus.owns(FocusRegion::Editor)
+                && view.dock.visible_on(Side::Bottom))
+        );
         assert!(
             !fixture
                 .messages()

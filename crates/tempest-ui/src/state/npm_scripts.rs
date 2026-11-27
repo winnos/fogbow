@@ -1,13 +1,20 @@
 //! Discovery rows retain the raw script identity and present a safe label.
 use std::path::Path;
 
-use tempest_run::{Package, Target};
+use tempest_run::{Detected, Package, Target};
 
 use super::{label::single_line, runs::Identity};
 
 pub(crate) enum Row {
-    Package { name: String, relative: String },
-    Script { label: String, target: Target },
+    Package {
+        name: String,
+        relative: String,
+        manager: &'static str,
+    },
+    Script {
+        label: String,
+        target: Target,
+    },
 }
 
 #[derive(Default)]
@@ -17,12 +24,16 @@ pub(crate) struct Scripts {
 }
 
 impl Scripts {
-    pub(crate) fn replace(&mut self, root: &Path, packages: Vec<Package>) {
+    pub(crate) fn replace(
+        &mut self,
+        root: &Path,
+        packages: impl IntoIterator<Item = (Package, Detected)>,
+    ) {
         let previous = self.selected.and_then(|index| self.identity_for(index));
         self.rows.clear();
-        for package in packages
+        for (package, detected) in packages
             .into_iter()
-            .filter(|package| !package.scripts.is_empty())
+            .filter(|(package, _)| !package.scripts.is_empty())
         {
             let relative = package.dir.strip_prefix(root).unwrap_or(&package.dir);
             let name = package
@@ -38,6 +49,7 @@ impl Scripts {
                 });
             self.rows.push(Row::Package {
                 name: single_line(&name),
+                manager: detected.label(),
                 relative: if relative.as_os_str().is_empty() {
                     ".".into()
                 } else {
@@ -94,7 +106,7 @@ impl Scripts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempest_run::Script;
+    use tempest_run::{PackageManager, Script, YarnFlavor};
 
     fn fixture() -> Scripts {
         let root = Path::new("/project");
@@ -102,36 +114,56 @@ mod tests {
         scripts.replace(
             root,
             [
-                (root.to_owned(), "root", vec!["dev", "build"]),
-                (root.join("packages/site"), "@app/site", vec!["dev"]),
+                (
+                    root.to_owned(),
+                    "root",
+                    vec!["dev", "build"],
+                    Detected {
+                        manager: PackageManager::Pnpm,
+                        yarn: None,
+                    },
+                ),
+                (
+                    root.join("packages/site"),
+                    "@app/site",
+                    vec!["dev"],
+                    Detected {
+                        manager: PackageManager::Yarn,
+                        yarn: Some(YarnFlavor::Berry),
+                    },
+                ),
             ]
             .into_iter()
-            .map(|(dir, name, scripts)| Package {
-                dir,
-                name: Some(name.into()),
-                scripts: scripts
-                    .into_iter()
-                    .map(|name| Script {
-                        name: name.into(),
-                        command: "exit 0".into(),
-                    })
-                    .collect(),
-            })
-            .collect(),
+            .map(|(dir, name, scripts, manager)| {
+                (
+                    Package {
+                        dir,
+                        name: Some(name.into()),
+                        scripts: scripts
+                            .into_iter()
+                            .map(|name| Script {
+                                name: name.into(),
+                                command: "exit 0".into(),
+                            })
+                            .collect(),
+                    },
+                    manager,
+                )
+            }),
         );
         scripts
     }
 
     #[test]
-    fn rows_group_scripts_under_their_package() {
+    fn package_rows_carry_the_manager_label() {
         let scripts = fixture();
         assert!(matches!(
             scripts.rows.as_slice(),
             [
-                Row::Package { name: root, relative: dot },
+                Row::Package { name: root, relative: dot, manager: "pnpm" },
                 Row::Script { label: first, .. },
                 Row::Script { label: second, .. },
-                Row::Package { name: site, relative },
+                Row::Package { name: site, relative, manager: "Yarn Berry" },
                 Row::Script { label: last, .. },
             ] if root == "root" && dot == "." && first == "dev" && second == "build"
                 && site == "@app/site" && relative == "packages/site" && last == "dev"

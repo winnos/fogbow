@@ -49,8 +49,9 @@ fn open(f: &Fixture, cx: &mut TestAppContext) {
     redraw(f.window.into(), cx);
     cx.dispatch_action(f.window.into(), actions::NpmScripts);
     redraw(f.window.into(), cx);
+    assert!(visible(f, "dock-right", cx));
     f.view(cx).read_with(cx, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::NpmScripts);
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
         assert!(view.dock_focused());
     });
 }
@@ -65,7 +66,7 @@ fn wait_for_rows(f: &Fixture, count: usize, cx: &mut TestAppContext) {
 fn wait_for_exit(f: &Fixture, label: &str, cx: &mut TestAppContext) {
     wait(cx, |cx| {
         f.view(cx).read_with(cx, |view, _| {
-            view.dock.active == ToolWindowId::Run
+            view.dock.showing(ToolWindowId::Run)
                 && view.runs.model.current().is_some_and(|run| {
                     run.label == label && run.state == State::Exited(ExitStatus::Code(0))
                 })
@@ -100,7 +101,7 @@ fn scripts_are_listed_without_spawning_anything(cx: &mut TestAppContext) {
     wait_for_rows(&f, 4, cx);
     assert!(visible(&f, "npm-scripts-list", cx));
     f.view(cx).read_with(cx, |view, _| {
-        assert_eq!(view.dock.active, ToolWindowId::NpmScripts);
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
         assert!(view.runs.model.entries().is_empty());
     });
     for dir in [&f.project, &f.project.join("site")] {
@@ -129,6 +130,9 @@ fn double_click_runs_a_script_into_the_run_tab(cx: &mut TestAppContext) {
     click(&f, "npm-row-1", 2, cx);
     wait_for_exit(&f, "build", cx);
     assert_eq!(f.leaders("build").len(), 1);
+    assert!(visible(&f, "dock", cx));
+    assert!(visible(&f, "dock-right", cx));
+    assert!(visible(&f, "npm-scripts-list", cx));
 }
 
 #[gpui::test]
@@ -271,4 +275,66 @@ fn npm_scenes_arrange_and_draw_in_both_themes(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+fn package_headers_show_the_detected_manager(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    fs::write(f.project.join("package.json"), r#"{"name":"root","packageManager":"pnpm@10.0.0","workspaces":["site","app"],"scripts":{"build":"exit 0"}}"#).unwrap();
+    for (name, declaration) in [
+        (
+            "site",
+            r#"{"name":"site","packageManager":"yarn@4.1.0","scripts":{"build":"exit 0"}}"#,
+        ),
+        ("app", r#"{"name":"app","scripts":{"build":"exit 0"}}"#),
+    ] {
+        let member = f.project.join(name);
+        fs::create_dir(&member).unwrap();
+        fs::write(member.join("package.json"), declaration).unwrap();
+    }
+    fs::write(f.project.join("app/package-lock.json"), "{}").unwrap();
+    open(&f, cx);
+    wait_for_rows(&f, 6, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        let labels = view
+            .npm_scripts
+            .model
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Package { name, manager, .. } => Some((name.as_str(), *manager)),
+                _ => None,
+            });
+        assert!(labels.eq([("root", "pnpm"), ("site", "Yarn Berry"), ("app", "npm")]));
+    });
+    for selector in ["npm-manager-0", "npm-manager-2", "npm-manager-4"] {
+        assert!(visible(&f, selector, cx));
+    }
+}
+
+#[gpui::test]
+fn package_paths_stay_project_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let alias = f.project.with_file_name("alias");
+    let member = f.project.join("packages/app");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        member.join("package.json"),
+        r#"{"scripts":{"build":"exit 0"}}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&f.project, &alias).unwrap();
+    f.view(cx)
+        .update(cx, |view, cx| view.open_project(alias, cx));
+    open(&f, cx);
+    wait_for_rows(&f, 2, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        assert!(matches!(&view.npm_scripts.model.rows[0], Row::Package { relative, .. } if relative == "packages/app"));
+    });
+    assert!(visible(&f, "npm-manager-0", cx));
 }

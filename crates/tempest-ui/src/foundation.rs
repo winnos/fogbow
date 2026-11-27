@@ -4,10 +4,8 @@ use crate::{
     actions, specimen,
     state::{
         actions::{ActionContext, ActionId},
-        dock::{Dock, TOOL_WINDOWS, ToolWindowId},
+        dock::{Docks, ToolWindowId},
         focus::{FocusRegion, FocusState},
-        stripe::{BUTTONS, Button, Group, ProjectPanel},
-        tooltip::Content,
         typescript::Source as TypeScriptSource,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -64,6 +62,7 @@ pub struct Foundation {
         crate::state::occurrences::Session,
     )>,
     pub(crate) config_directory: Option<PathBuf>,
+    pub(crate) dock_persistence: Option<crate::dock::Persistence>,
     pub(crate) config_comment_paths: Option<tempest_syntax::CommentConfigPaths>,
     config_watcher: Option<tempest_project::watch::ConfigWatcher>,
     _config_watch_task: Option<Task<()>>,
@@ -109,7 +108,7 @@ pub struct Foundation {
     pub(crate) run_config_load: Option<Task<()>>,
     pub(crate) run_config_file: Option<tempest_run::ConfigurationFile>,
     pub(crate) run_dialog: Option<crate::run_dialog::Form>,
-    pub(crate) pending_project: Option<PathBuf>,
+    pub(crate) pending_project: Option<crate::project_switch::SwitchTarget>,
     pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) hover_documentation: crate::state::hover::Hover,
@@ -190,8 +189,7 @@ pub struct Foundation {
     pub(crate) run_menu_target: bool,
     pub(crate) run_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
-    pub(crate) panel: ProjectPanel,
-    pub(crate) dock: Dock,
+    pub(crate) dock: Docks,
     pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
     pub(crate) terminal_environment: crate::terminal::Environment,
     pub(crate) runs: crate::run::RunPanel,
@@ -217,6 +215,7 @@ pub struct Foundation {
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
+    pub(crate) welcome: Option<crate::welcome::Welcome>,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
     pub(crate) refactor: crate::refactor::RefactorState,
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
@@ -248,6 +247,7 @@ impl Foundation {
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
+            this.flush_dock_layout();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
             if let Some(session) = this.take_language_server_for_shutdown() {
@@ -266,6 +266,7 @@ impl Foundation {
             problems: Default::default(),
             occurrences: None,
             config_directory: None,
+            dock_persistence: None,
             config_comment_paths: None,
             config_watcher: None,
             _config_watch_task: None,
@@ -373,8 +374,8 @@ impl Foundation {
             run_menu_target: false,
             run_widget_bounds: Default::default(),
             project_widget_bounds: Default::default(),
-            panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
-            dock: Dock::new(
+            dock: Docks::new(
+                cx.global::<ThemeAdapter>().scales.metric.tree_width_default,
                 cx.global::<ThemeAdapter>()
                     .scales
                     .metric
@@ -404,6 +405,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
+            welcome: None,
             workspace_history: Default::default(),
             refactor: Default::default(),
             intentions: None,
@@ -747,6 +749,7 @@ impl Foundation {
         self.close_intentions(cx);
         self.cancel_symbol_rename(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.load_dock_layout(cx);
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
@@ -768,6 +771,7 @@ impl Foundation {
         )
         .detach();
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
+            this.restore_editor_from_dock(cx);
             this.open_document(request.0.clone(), cx);
         })
         .detach();
@@ -835,7 +839,9 @@ impl Foundation {
         use crate::state::scenes::Step;
         let root = self.project_root.clone().expect("workbench scene project");
         match step {
-            Step::RevealFile if self.panel.visible => self.toggle_project(window, cx),
+            Step::RevealFile if self.dock.showing(ToolWindowId::Project) => {
+                self.toggle_project(window, cx)
+            }
             Step::StatusFileReadOnly => {
                 let directory = self
                     .config_directory
@@ -899,7 +905,7 @@ impl Foundation {
                 if self.active_reveal.is_none() {
                     self.reveal_active_file(window, cx);
                 }
-                self.panel.visible
+                self.dock.showing(ToolWindowId::Project)
                     && self.project.as_ref().is_some_and(|tree| {
                         tree.read(cx)
                             .workbench_reveal_ready(&root.join("src/session/store.ts"))
@@ -945,7 +951,7 @@ impl Foundation {
                                 .is_some_and(|row| rows[row.index].current)
                     })
             }
-            Step::OpenRecentMenu => self.arrange_workbench_recent_menu(cx),
+            Step::OpenRecentMenu => self.arrange_project_menu_recents(cx),
             step if crate::run_scenes::owns(step) => self.arrange_run_scene(step, window, cx),
             _ => false,
         }
@@ -1084,23 +1090,6 @@ impl Foundation {
         refresh_menus(cx);
     }
 
-    fn arrange_workbench_recent_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.project_widget_bounds.get().width <= 0. {
-            return false;
-        }
-        self.expand_open_recent_menu(cx);
-        self.menu
-            .as_ref()
-            .and_then(|menu| menu.state.levels.get(1))
-            .is_some_and(|submenu| {
-                submenu
-                    .rows
-                    .iter()
-                    .filter_map(|row| row.project_path.as_ref()?.file_name())
-                    .eq(["jest-sample", "cypress-sample", "karma-sample"])
-            })
-    }
-
     pub fn arrange_picker(
         &mut self,
         step: crate::state::scenes::Step,
@@ -1234,6 +1223,7 @@ impl Foundation {
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_editor_from_dock(cx);
         self.focus_region(FocusRegion::Editor, window, cx);
         self.reset_caret(cx);
     }
@@ -1278,6 +1268,9 @@ impl Foundation {
         if self.clone_dialog.is_some() {
             return self.clone_text();
         }
+        if self.welcome_search_focused() {
+            return self.welcome.as_ref().map(|welcome| &welcome.state.query);
+        }
         if self.intentions_input_focused() {
             return self.intentions.as_ref().map(|popup| &popup.input);
         }
@@ -1309,6 +1302,7 @@ impl Foundation {
         if self.find_window_text().is_some() {
             return self.find_window_text_mut();
         }
+        let welcome_search_focused = self.welcome_search_focused();
         if self.intentions_input_focused() {
             return self.intentions.as_mut().map(|popup| &mut popup.input);
         }
@@ -1316,6 +1310,12 @@ impl Foundation {
             return (self.dialog.is_none() && !self.project_prompt_open)
                 .then(|| form.model.focused_mut())
                 .flatten();
+        }
+        if welcome_search_focused {
+            return self
+                .welcome
+                .as_mut()
+                .map(|welcome| &mut welcome.state.query);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
@@ -1471,18 +1471,7 @@ impl Foundation {
     }
 
     pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel.toggle(&mut self.focus);
-        if !self.panel.visible {
-            self.cancel_tree_edit(cx);
-        }
-        if let Some(project) = &self.project {
-            project.update(cx, |tree, cx| {
-                tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
-            });
-        }
-        window.focus(&self.focus_handle, cx);
-        self.tooltips.hide_on_input();
-        cx.notify();
+        self.toggle_tool_window(ToolWindowId::Project, window, cx)
     }
 
     fn sync_reveal(&mut self, cx: &mut Context<Self>) {
@@ -1520,7 +1509,7 @@ impl Foundation {
         let Some((id, path)) = self.reveal_candidate.clone() else {
             return;
         };
-        if !self.panel.visible {
+        if !self.dock.showing(ToolWindowId::Project) {
             self.toggle_project(window, cx);
         }
         if let Some(project) = &self.project {
@@ -1529,82 +1518,6 @@ impl Foundation {
                 Some(project.update(cx, |tree, cx| tree.reveal(path, owner, id, cx)));
             self.focus_region(FocusRegion::Tree, window, cx);
         }
-    }
-
-    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
-        let action = button.action;
-        let live = action.spec().is_built();
-        let open = (action == ActionId::Project && self.panel.visible)
-            || (self.dock.visible
-                && TOOL_WINDOWS
-                    .iter()
-                    .any(|spec| spec.action == action && spec.id == self.dock.active));
-        let mut element = div()
-            .id(button.target)
-            .debug_selector({
-                let target = button.target;
-                move || target.to_string()
-            })
-            .size(length(a.scales.metric.stripe_button_size))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(length(a.scales.radius.sm))
-            .when(open, |el| el.bg(color(a.theme.color.fill_active)))
-            .child(
-                svg()
-                    .path(button.icon)
-                    .size(length(a.scales.metric.icon_md))
-                    .text_color(color(if open {
-                        a.theme.color.text_primary
-                    } else if live {
-                        a.theme.color.text_secondary
-                    } else {
-                        a.theme.color.text_disabled
-                    })),
-            );
-        if live {
-            element = element
-                .cursor_pointer()
-                .when(!open, |el| {
-                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
-                })
-                .active(|style| style.bg(color(a.theme.color.fill_active)))
-                .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
-        }
-        self.tooltips
-            .anchor(button.target, Content::Action(button.action), element, a)
-            .into_any_element()
-    }
-
-    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
-        let group = |this: &mut Self, group| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(length(a.scales.space.step_1))
-                .children(
-                    BUTTONS
-                        .iter()
-                        .filter(|b| b.group == group)
-                        .map(|b| this.stripe_button(b, a))
-                        .collect::<Vec<_>>(),
-                )
-        };
-        div()
-            .id("stripe")
-            .flex_shrink_0()
-            .w(length(a.scales.metric.stripe_width))
-            .border_r(length(a.scales.border.hairline))
-            .border_color(color(a.theme.color.border_subtle))
-            .py(length(a.scales.space.step_1_5))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .child(group(self, Group::Top))
-            .child(group(self, Group::Bottom))
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
@@ -1694,7 +1607,7 @@ impl Foundation {
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             can_reveal: self.can_reveal,
-            dock_visible: self.dock.visible,
+            dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
             ..Default::default()
         };
@@ -1746,6 +1659,9 @@ impl Foundation {
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
+        context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
+        self.dock_action_context(&mut context);
+        context.can_close_project = self.project_root.is_some() && self.project_switch_idle();
         self.refactor_action_context(&mut context);
         self.refactor_menu_context(&mut context);
         context.can_rename_symbol = self.rename_target().is_some();
@@ -1880,10 +1796,7 @@ impl Render for Foundation {
         self.sync_intentions(cx);
         self.sync_intention_bulb(cx);
         if let Some(id) = self.popup_action.take() {
-            if id == ActionId::StageSelection
-                && self.dock.visible
-                && self.dock.active == ToolWindowId::Commit
-            {
+            if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
             }
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
@@ -1892,7 +1805,7 @@ impl Render for Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         let _span = crate::measurement::WorkSpan::new("shell.build");
-        if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
+        if self.dock.showing(ToolWindowId::Terminal) {
             self.terminal_panel(cx);
         }
         self.sync_run_header_timer(cx);
@@ -1956,6 +1869,7 @@ impl Render for Foundation {
         } else {
             "Tempest"
         };
+        let key_context = self.dock_key_context(key_context);
         let key_context = if self.debug.controller.live() {
             std::borrow::Cow::Owned(format!("{key_context} Debugging"))
         } else {
@@ -2298,7 +2212,7 @@ impl Render for Foundation {
             .when(ActionId::Terminal.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Terminal, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
-                    if this.dock.visible {
+                    if this.dock.showing(ToolWindowId::Terminal) {
                         this.ensure_shell_session(window, cx);
                     }
                 }))
@@ -2429,6 +2343,15 @@ impl Render for Foundation {
                             this.go_to_test_or_subject(window, cx);
                         }),
                     )
+                },
+            )
+            .map(|el| self.register_dock_actions(el, &context, cx))
+            .when(
+                self.can_switch_project(ActionId::CloseProject.spec(), cx),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::CloseProject, window, cx| {
+                        this.request_close_project(window, cx)
+                    }))
                 },
             )
             .when(
@@ -2634,6 +2557,10 @@ impl Render for Foundation {
                     }
                     return;
                 }
+                if this.welcome_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.evaluate_focused() {
                     if this.evaluate_panel_key(event, window, cx) {
                         cx.stop_propagation();
@@ -2765,78 +2692,7 @@ impl Render for Foundation {
                     .capture_key_up(|event, _, _| crate::ime::key_up(event))
             })
             .child(self.toolbar(a, window))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(length(a.scales.space.step_0))
-                    .child(self.stripe(a))
-                    .when(self.panel.visible, |el| {
-                        el.child(
-                            div()
-                                .id("project-region")
-                                .debug_selector(|| "project-region".into())
-                                .flex_shrink_0()
-                                .w(length(self.panel.width))
-                                .min_w(length(a.scales.metric.tree_width_min))
-                                .border_r(length(a.scales.border.hairline))
-                                .border_color(color(a.theme.color.border_subtle))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.focus_region(FocusRegion::Tree, window, cx)
-                                    }),
-                                )
-                                .children(self.project.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("editor-column")
-                            .debug_selector(|| "editor-column".into())
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(length(a.scales.space.step_0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_region(FocusRegion::Editor, window, cx)
-                                }),
-                            )
-                            .child(self.tabstrip(a, cx))
-                            .children(self.find_bar(a, cx))
-                            .child(
-                                div()
-                                    .id("editor-region")
-                                    .debug_selector(|| "editor-region".into())
-                                    .relative()
-                                    .flex_1()
-                                    .min_h(length(a.scales.space.step_0))
-                                    .overflow_hidden()
-                                    .bg(color(a.theme.color.surface_editor))
-                                    .map(|el| {
-                                        let focused = self.focus.owns(FocusRegion::Editor)
-                                            && !self.active_document_is_trashing()
-                                            && self.dialog.is_none()
-                                            && self.menu.is_none()
-                                            && self.intentions.is_none()
-                                            && !self.rename.dialog_open()
-                                            && self.line_input.is_none();
-                                        if let Some(merge) = self.merge_view(focused, a, window, cx)
-                                        {
-                                            el.child(merge)
-                                        } else {
-                                            el.children(self.editor(focused, cx))
-                                                .children(self.git_view(a, cx))
-                                        }
-                                    })
-                                    .children(self.render_intention_bulb(a, window, cx))
-                                    .children(self.problem_widget(a, cx)),
-                            ),
-                    ),
-            )
-            .children(self.dock_view(a, window, cx))
+            .child(self.dock_body(a, window, cx))
             .child(
                 div()
                     .id("statusbar")
@@ -3000,7 +2856,11 @@ mod stripe_tests {
         visual.simulate_keystrokes("cmd-1");
         visual.run_until_parked();
         shell.read_with(&visual, |shell, _| {
-            assert!(!shell.panel.visible);
+            assert!(
+                !shell
+                    .dock
+                    .showing(crate::state::dock::ToolWindowId::Project)
+            );
             assert!(shell.focus.owns(FocusRegion::Editor));
             assert_eq!(shell.project.as_ref(), Some(&tree));
         });
@@ -3020,7 +2880,11 @@ mod stripe_tests {
         visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
         visual.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
         visual.run_until_parked();
-        assert!(!shell.read_with(&visual, |shell, _| shell.panel.visible));
+        assert!(!shell.read_with(&visual, |shell, _| {
+            shell
+                .dock
+                .showing(crate::state::dock::ToolWindowId::Project)
+        }));
     }
 
     #[gpui::test]
@@ -3039,8 +2903,12 @@ mod stripe_tests {
         visual.simulate_mouse_up(problems.center(), MouseButton::Left, Modifiers::default());
         visual.simulate_keystrokes("cmd-6");
         visual.run_until_parked();
-        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible
-            && !shell.dock.visible));
+        assert!(shell.read_with(&visual, |shell, _| {
+            shell
+                .dock
+                .showing(crate::state::dock::ToolWindowId::Project)
+                && !shell.dock.visible_on(crate::state::dock::Side::Bottom)
+        }));
         visual.update(|window, app| {
             for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));

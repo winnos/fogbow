@@ -168,6 +168,11 @@ impl Foundation {
                 Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
             )
     }
+
+    pub(crate) fn hold_scene_caret(&mut self, cx: &App) {
+        self.input.timer = None;
+        self.input.blink.reset(self.caret_now(cx));
+    }
     pub(crate) fn edit(
         &mut self,
         command: EditCommand<'_>,

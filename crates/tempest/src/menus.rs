@@ -9,7 +9,7 @@ use tempest_ui::{
         actions::{ActionContext, ActionId, ActionSpec},
         keymap::Keymap,
         menus::{Heading, MENUS, Row, SystemItem},
-        recent_projects::label,
+        recent_projects::{label, menu_paths},
     },
 };
 
@@ -86,7 +86,7 @@ fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
                 ..
             } => MenuItem::submenu(
                 Menu::new(ActionId::OpenRecent.spec().title)
-                    .items(recent.iter().map(|path| {
+                    .items(menu_paths(recent).iter().map(|path| {
                         MenuItem::action(label(path), OpenRecentProject { path: path.clone() })
                     }))
                     .disabled(recent.is_empty()),
@@ -291,6 +291,30 @@ mod tests {
                 path
             );
         }
+    }
+
+    #[test]
+    fn open_recent_lists_at_most_ten_projects() {
+        let recent: Vec<_> = (0..15)
+            .rev()
+            .map(|i| PathBuf::from(format!("/opt/code/project-{i}")))
+            .collect();
+        let file = rows(MENUS[1].rows, &Keymap::default(), &recent);
+        let MenuItem::Submenu(menu) = &file[2] else {
+            panic!("expected Open Recent submenu");
+        };
+        let paths = menu.items.iter().map(|row| {
+            let MenuItem::Action { action, .. } = row else {
+                panic!("expected recent project action");
+            };
+            &action
+                .as_any()
+                .downcast_ref::<OpenRecentProject>()
+                .unwrap()
+                .path
+        });
+        assert_eq!(menu.items.len(), 10);
+        assert!(paths.eq(&recent[..10]));
     }
 
     #[test]

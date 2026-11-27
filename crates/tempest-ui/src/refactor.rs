@@ -90,9 +90,11 @@ impl ExtractRename {
         {
             return;
         }
+        let preview = crate::state::dock::ToolWindowId::RefactorPreview;
         if from_preview
-            && view.dock.active == crate::state::dock::ToolWindowId::RefactorPreview
             && view.focus.owns(FocusRegion::Dock)
+            && view.dock.focused_side(&view.focus) == Some(view.dock.side_of(preview))
+            && view.dock.showing(preview)
         {
             view.focus.set(FocusRegion::Editor);
         }

@@ -156,3 +156,18 @@ fn every_setting_row_belongs_to_the_single_markdown_table() {
         assert_eq!(cells(row).len(), 3, "{row}");
     }
 }
+
+#[test]
+fn every_action_row_belongs_to_the_single_markdown_table() {
+    let section = GUIDE
+        .split_once("<!-- actions -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /actions -->")
+        .unwrap()
+        .0
+        .trim();
+    for line in section.lines() {
+        assert!(line.starts_with('|'), "the actions table ends at {line:?}");
+    }
+}
