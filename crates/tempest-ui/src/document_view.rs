@@ -15,7 +15,7 @@ enum SaveKind {
     Hunk(crate::hunk_popup::WriteRequest),
     Refactor(
         crate::state::refactor::SaveRequest,
-        tokio::sync::oneshot::Sender<Result<(), String>>,
+        tokio::sync::oneshot::Sender<crate::state::refactor::SaveCompletion>,
     ),
 }
 
@@ -361,7 +361,7 @@ impl Foundation {
         &mut self,
         request: crate::state::refactor::SaveRequest,
         cx: &mut Context<Self>,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> tokio::sync::oneshot::Receiver<crate::state::refactor::SaveCompletion> {
         let (reply, saved) = tokio::sync::oneshot::channel();
         self.save_document_snapshot(
             request.id,
@@ -433,17 +433,18 @@ impl Foundation {
         }
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
+                let write_request = request.clone();
                 let task = cx
                     .background_executor()
-                    .spawn(async move { request.write(disk, &buffer) });
+                    .spawn(async move { write_request.write_tracked(disk, &buffer) });
                 cx.spawn(async move |this, cx| {
-                    let result = task.await;
+                    let write = task.await;
                     let _ = this.update(cx, |this, cx| {
-                        let result = this.documents.complete_save(id, version, result);
-                        if result.is_ok() {
+                        let completion = request.complete(&mut this.documents, write);
+                        if completion.1.is_ok() {
                             this.language_server_saved(id, cx);
                         }
-                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                        let _ = reply.send(completion);
                         cx.notify();
                     });
                 })

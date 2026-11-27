@@ -118,6 +118,13 @@ struct Checked {
     steps: Vec<Step>,
     conflicts: Vec<Conflict>,
 }
+
+pub(super) enum ReplayMode {
+    All,
+    Others,
+    Rollback,
+}
+
 impl Entry {
     pub(super) fn new(label: String, root: PathBuf) -> Self {
         Self {
@@ -256,11 +263,13 @@ impl Entry {
         &mut self,
         documents: &mut Documents,
         direction: Direction,
-        others: bool,
+        mode: ReplayMode,
         now: Duration,
     ) -> Result<ReplayReport, ApplyError> {
-        let checked = self.checked(documents, direction);
-        if !checked.conflicts.is_empty() && (!others || checked.steps.is_empty()) {
+        let mut checked = self.checked(documents, direction);
+        if !checked.conflicts.is_empty()
+            && (matches!(mode, ReplayMode::All) || checked.steps.is_empty())
+        {
             return Err(ApplyError {
                 conflicts: checked.conflicts,
             });
@@ -278,6 +287,12 @@ impl Entry {
             } else if let Err((mut error, changed)) = result {
                 if changed {
                     completed.push(step);
+                }
+                if matches!(mode, ReplayMode::Rollback) {
+                    // A failed apply has no committed state to return to.
+                    // Finish restoring the remaining independent members.
+                    checked.conflicts.extend(error.conflicts);
+                    continue;
                 }
                 for mut done in completed.into_iter().rev() {
                     if let Err((rollback, _)) =
@@ -625,16 +640,17 @@ fn replay_open(
             history_version: version,
             path: file.path.clone(),
             expected: file.disk.clone().unwrap(),
+            before: match direction {
+                Direction::Undo => file.after.clone(),
+                Direction::Redo => file.before.clone(),
+            },
         };
-        match request.run(documents) {
-            Ok(stamp) => file.disk = Some(stamp),
-            Err(error) => {
-                // The text replay completed but the save did not. Roll the
-                // text back without writing over a newer disk state.
-                *save = false;
-                return Err((error, true));
-            }
+        let (published, result) = request.run(documents);
+        *save = published.is_some();
+        if let Some(published) = published {
+            file.disk = Some(published.0);
         }
+        result.map_err(|error| (ApplyError::at(&file.path, error), true))?;
     }
     Ok(())
 }
@@ -737,7 +753,12 @@ impl WorkspaceHistory {
         let Some(entry) = from.last_mut() else {
             return Ok(Vec::new());
         };
-        let report = entry.replay(documents, direction, others, now)?;
+        let mode = if others {
+            ReplayMode::Others
+        } else {
+            ReplayMode::All
+        };
+        let report = entry.replay(documents, direction, mode, now)?;
         for change in &report.baselines {
             for entry in from.iter_mut().chain(to.iter_mut()) {
                 for file in entry

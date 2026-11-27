@@ -456,7 +456,7 @@ fn refute_endings(bytes: &[u8]) {
     assert!(
         plan.conflicts[0]
             .reason
-            .contains("Open the file to refactor it")
+            .contains("Save with consistent line endings")
     );
     assert!(Application::apply(plan, &mut Documents::default(), NOW).is_err());
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -468,6 +468,25 @@ fn mixed_line_endings_are_refused_without_writing() {
 #[test]
 fn lone_cr_line_endings_are_refused_without_writing() {
     refute_endings(b"a\rb\rc");
+}
+
+#[test]
+fn clean_open_mixed_line_endings_are_refused_without_writing() {
+    let project = Project::new();
+    let original = b"a\r\nb\nc\r\n";
+    let path = project.write("endings.ts", original);
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 1, "x")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    assert!(Application::apply(plan, &mut documents, NOW).is_err());
+    assert_eq!(open_text(&documents, id), "a\nb\nc\n");
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]
@@ -557,6 +576,82 @@ fn write_failure_partway_rolls_back_open_and_exact_earlier_disk_bytes() {
     assert_eq!(fs::read(first).unwrap(), b"a\r\nb\r\n");
     assert_eq!(fs::read(second).unwrap(), b"b");
     assert_eq!(open_text(&docs, id), "before");
+}
+
+#[cfg(unix)]
+fn with_parent_sync_denied(path: &Path, test: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = path.parent().unwrap();
+    let original = fs::metadata(parent).unwrap().permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Privileged test runners cannot trigger the permission error.
+        if fs::File::open(parent).is_err() {
+            let probe = parent.join("sync-probe");
+            assert!(tempest_project::atomic::write(&probe, b"published").is_err());
+            assert_eq!(fs::read(&probe).unwrap(), b"published");
+            fs::remove_file(probe).unwrap();
+            test();
+        }
+    }));
+    fs::set_permissions(parent, original).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn autosave_parent_sync_failure_restores_the_published_open_file() {
+    let project = Project::new();
+    let path = project.write("apply.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 3, "new")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    with_parent_sync_denied(&path, || {
+        assert!(Application::apply(plan, &mut documents, NOW).is_err());
+        assert_eq!(open_text(&documents, id), "old");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(!documents.get(id).unwrap().dirty);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_and_redo_parent_sync_failure_restore_the_published_open_file() {
+    let project = Project::new();
+    let path = project.write("replay.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 3, "new")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    let mut history = record(plan, &mut documents);
+    for (direction, text) in [(Direction::Undo, "new"), (Direction::Redo, "old")] {
+        with_parent_sync_denied(&path, || {
+            assert!(
+                history
+                    .replay(&mut documents, direction, false, NOW)
+                    .is_err()
+            );
+            assert_eq!(open_text(&documents, id), text);
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+            assert!(!documents.get(id).unwrap().dirty);
+        });
+        history
+            .replay(&mut documents, direction, false, NOW)
+            .unwrap();
+    }
 }
 
 #[test]

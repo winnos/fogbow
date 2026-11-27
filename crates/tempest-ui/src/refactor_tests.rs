@@ -414,7 +414,15 @@ fn blocking_conflict_reports_reason_without_applying_other_files(cx: &mut TestAp
         "Rename",
     );
     buttons(&work, &["OK"]);
-    work.read(|view, _| assert!(view.dialog.as_ref().unwrap().body.contains("Open the file")));
+    work.read(|view, _| {
+        assert!(
+            view.dialog
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("consistent line endings")
+        )
+    });
     assert_eq!(work.text(id), "old");
     assert_disk(&[(&open, b"old"), (&mixed, b"old\r\nline\n")]);
 }

@@ -426,20 +426,14 @@ impl Foundation {
                         this.save_refactor_document(request.clone(), cx)
                     });
                     let Ok(saved) = saved else { return };
-                    result = saved
-                        .await
-                        .unwrap_or_else(|_| Err("The document changed before saving".into()))
-                        .map_err(|error| format!("{}: {error}", request.path().display()));
-                    if result.is_ok() {
-                        (application, result) = executor
-                            .spawn(async move {
-                                let result = application
-                                    .note_saved(&request)
-                                    .map_err(|error| error.to_string());
-                                (application, result)
-                            })
-                            .await;
+                    let (published, saved) = saved.await.unwrap_or_else(|_| {
+                        (None, Err("The document changed before saving".into()))
+                    });
+                    if let Some(published) = published {
+                        application.record_saved(&request, published);
                     }
+                    result =
+                        saved.map_err(|error| format!("{}: {error}", request.path().display()));
                     if result.is_err() {
                         break;
                     }

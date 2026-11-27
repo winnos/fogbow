@@ -5,7 +5,7 @@ mod plan;
 mod preview;
 
 pub use apply::{Application, ApplyError, SaveRequest};
-pub(crate) use apply::{CompletedRename, RenameBaseline};
+pub(crate) use apply::{CompletedRename, RenameBaseline, SaveCompletion};
 pub use history::{Direction, Entry, WorkspaceHistory};
 pub use plan::{
     Conflict, EditPlan, FileKey, FilePlan, FsOp, PlanError, Sources, Target,

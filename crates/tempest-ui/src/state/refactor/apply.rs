@@ -1,5 +1,5 @@
 use super::{
-    history::{Direction, Entry, FileRecord, OpenRecord, ResourceRecord},
+    history::{Direction, Entry, FileRecord, OpenRecord, ReplayMode, ResourceRecord},
     plan::{
         Conflict, EditPlan, FilePlan, FsOp, Target, TreeCopy, apply_to_buffer, checked_path,
         line_endings_round_trip, vacant,
@@ -251,6 +251,15 @@ impl fmt::Display for ApplyError {
 }
 impl std::error::Error for ApplyError {}
 
+pub(crate) struct PublishedSave(pub(super) Stamp);
+pub(crate) type SaveCompletion = (Option<PublishedSave>, Result<(), String>);
+
+pub(crate) struct SaveWrite {
+    result: Result<FileState, (FileState, SaveError)>,
+    published: Option<PublishedSave>,
+    durability_error: Option<SaveError>,
+}
+
 /// One cleanup-skipping, conflict-checked save. The UI can move the write to
 /// its background executor and pass the result to Documents::complete_save.
 #[derive(Clone, Debug)]
@@ -259,6 +268,7 @@ pub struct SaveRequest {
     pub history_version: u64,
     pub(super) path: PathBuf,
     pub(super) expected: Stamp,
+    pub(super) before: Arc<[u8]>,
 }
 impl SaveRequest {
     pub fn path(&self) -> &Path {
@@ -271,7 +281,9 @@ impl SaveRequest {
         buffer: &Buffer,
     ) -> Result<FileState, (FileState, SaveError)> {
         let mut disk = disk;
-        if disk.key().path() != self.path || existing_at(&self.path, &self.expected).is_err() {
+        if disk.key().path() != self.path
+            || matches_bytes(&self.path, &self.before).ok().as_ref() != Some(&self.expected)
+        {
             return Err((disk, SaveError::Conflict));
         }
         match disk.save(buffer, false) {
@@ -280,30 +292,64 @@ impl SaveRequest {
         }
     }
 
-    pub(super) fn run(&self, documents: &mut Documents) -> Result<Stamp, ApplyError> {
-        let error = |reason| ApplyError::at(&self.path, reason);
-        let doc = documents
-            .get_mut(self.id)
-            .ok_or_else(|| error("Document closed".into()))?;
-        if doc.history.version() != self.history_version
-            || doc.key().is_none_or(|key| key.path() != self.path)
-        {
-            return Err(error("Document changed before saving".into()));
+    pub(crate) fn write_tracked(&self, disk: FileState, buffer: &Buffer) -> SaveWrite {
+        let written = buffer.serialize();
+        let mut result = self.write(disk, buffer);
+        let mut published = None;
+        let mut durability_error = None;
+        if let Ok(stamp) = matches_bytes(&self.path, written.as_bytes()) {
+            if result.is_ok() {
+                published = Some(PublishedSave(stamp));
+            } else if stamp != self.expected
+                && written.as_bytes() != self.before.as_ref()
+                && let Err((_, SaveError::Io(_))) = &result
+            {
+                // The file was atomically replaced even though syncing it
+                // failed. Adopt the published baseline so rollback can save.
+                let baseline = open_file_with_limit(&self.path, stamp.len())
+                    .ok()
+                    .filter(|opened| opened.buffer.serialize() == written)
+                    .filter(|_| existing_at(&self.path, &stamp).is_ok());
+                if let Some(opened) = baseline {
+                    durability_error = result.err().map(|(_, error)| error);
+                    result = Ok(opened.disk);
+                    published = Some(PublishedSave(stamp));
+                }
+            }
         }
-        let buffer = doc
-            .buffer
-            .as_ref()
-            .ok_or_else(|| error("Document is loading".into()))?
-            .snapshot();
-        let disk = doc
-            .file
-            .take()
-            .ok_or_else(|| error("File baseline is unavailable".into()))?;
-        let result = self.write(disk, &buffer);
-        documents
-            .complete_save(self.id, self.history_version, result)
-            .map_err(|err| error(err.to_string()))?;
-        Stamp::writable(&self.path).map_err(|err| error(err.to_string()))
+        SaveWrite {
+            result,
+            published,
+            durability_error,
+        }
+    }
+
+    pub(crate) fn complete(&self, documents: &mut Documents, write: SaveWrite) -> SaveCompletion {
+        let saved = documents.complete_save(self.id, self.history_version, write.result);
+        let result = match (write.durability_error, saved) {
+            (Some(error), _) | (None, Err(error)) => Err(error.to_string()),
+            (None, Ok(true)) if write.published.is_some() => Ok(()),
+            _ => Err("The document or its disk baseline changed before saving".into()),
+        };
+        (write.published, result)
+    }
+
+    pub(super) fn run(&self, documents: &mut Documents) -> SaveCompletion {
+        let loaded = (|| {
+            let doc = documents.get_mut(self.id).ok_or("Document closed")?;
+            if doc.history.version() != self.history_version
+                || doc.key().is_none_or(|key| key.path() != self.path)
+            {
+                return Err("Document changed before saving");
+            }
+            let buffer = doc.buffer.as_ref().ok_or("Document is loading")?.snapshot();
+            let disk = doc.file.take().ok_or("File baseline is unavailable")?;
+            Ok((disk, buffer))
+        })();
+        match loaded {
+            Ok((disk, buffer)) => self.complete(documents, self.write_tracked(disk, &buffer)),
+            Err(error) => (None, Err(error.into())),
+        }
     }
 }
 
@@ -401,10 +447,10 @@ impl Application {
         Ok(())
     }
 
-    /// Check exact unopened bytes before starting a previewed transaction.
+    /// Check exact disk baselines before starting a previewed transaction.
     pub(crate) fn validate_disk(plan: &EditPlan) -> Result<(), ApplyError> {
         for file in &plan.files {
-            if let Target::Disk { .. } = file.target {
+            if file.stamp.is_some() {
                 let path = file.key.path();
                 matches_bytes(path, file.before.serialize().as_bytes())
                     .map_err(|error| ApplyError::at(path, error))?;
@@ -506,6 +552,7 @@ impl Application {
                     history_version: open.after,
                     path: file.path.clone(),
                     expected: file.prior.clone().unwrap(),
+                    before: file.before.clone(),
                 })
             })
             .collect()
@@ -521,11 +568,11 @@ impl Application {
             .ok_or_else(|| ApplyError::at(&request.path, "Save is not part of this refactoring"))?;
         let stamp = matches_bytes(&request.path, &file.after)
             .map_err(|reason| ApplyError::at(&request.path, reason))?;
-        self.record_saved(request, stamp);
+        self.record_saved(request, PublishedSave(stamp));
         Ok(())
     }
 
-    fn record_saved(&mut self, request: &SaveRequest, stamp: Stamp) {
+    pub(crate) fn record_saved(&mut self, request: &SaveRequest, published: PublishedSave) {
         if let Some(file) = self
             .entry
             .files
@@ -536,7 +583,7 @@ impl Application {
             && open.after == request.history_version
         {
             open.saved = true;
-            file.disk = Some(stamp);
+            file.disk = Some(published.0);
         }
     }
 
@@ -630,7 +677,7 @@ impl Application {
 
     pub fn rollback(mut self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
         self.entry
-            .replay(documents, Direction::Undo, true, now)
+            .replay(documents, Direction::Undo, ReplayMode::Rollback, now)
             .map_or_else(|error| error.conflicts, |report| report.conflicts)
     }
 
@@ -655,8 +702,11 @@ impl Application {
         let result = (|| {
             application.write_disk()?;
             for request in application.pending_saves() {
-                let stamp = request.run(documents)?;
-                application.record_saved(&request, stamp);
+                let (published, saved) = request.run(documents);
+                if let Some(published) = published {
+                    application.record_saved(&request, published);
+                }
+                saved.map_err(|error| ApplyError::at(request.path(), error))?;
             }
             application.apply_ops()?;
             application.retarget_documents(documents)

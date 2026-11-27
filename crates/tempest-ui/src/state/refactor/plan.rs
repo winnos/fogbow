@@ -1,4 +1,4 @@
-use super::apply::{Stamp, check_destination};
+use super::apply::{Stamp, check_destination, existing_at, read_bytes};
 use crate::state::{
     completion::grapheme_boundary,
     documents::{DocumentId, Documents},
@@ -728,19 +728,29 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         if let Some(reason) = &open.read_only {
             return Err(io::Error::other(reason.clone()));
         }
-        if open.clean {
-            let disk = Stamp::at_canonical(path)?.require_writable()?;
-            if Some(disk.modified()) != open.mtime {
-                return Err(io::Error::other("Open file changed on disk"));
-            }
-            open_mtime = open.mtime;
-            stamp = Some(disk);
-        }
         let buffer = open
             .buffer
             .as_ref()
             .ok_or_else(|| io::Error::other("File is still loading"))?
             .snapshot();
+        if open.clean {
+            let disk = Stamp::at_canonical(path)?.require_writable()?;
+            if Some(disk.modified()) != open.mtime {
+                return Err(io::Error::other("Open file changed on disk"));
+            }
+            if disk.len() > remaining as u64 {
+                return Err(io::Error::other("Workspace edit exceeds the byte limit"));
+            }
+            let bytes = read_bytes(path, disk.len())?;
+            existing_at(path, &disk)?;
+            if !line_endings_round_trip(&buffer, &bytes) {
+                return Err(io::Error::other(
+                    "The open buffer cannot reproduce the exact bytes on disk",
+                ));
+            }
+            open_mtime = open.mtime;
+            stamp = Some(disk);
+        }
         (
             FileKey::Existing(open.key.clone()),
             Target::Open {
@@ -773,7 +783,7 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         // byte count in one direction. Lone CRs survive and need their own check.
         if serialized.len() as u64 != opened.size_bytes || has_lone_cr(serialized.as_bytes()) {
             return Err(io::Error::other(
-                "Mixed or lone-CR line endings. Open the file to refactor it",
+                "Mixed or lone-CR line endings. Save with consistent line endings before refactoring",
             ));
         }
         stamp = Some(before_load);
