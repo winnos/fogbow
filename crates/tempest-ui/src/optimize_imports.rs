@@ -52,11 +52,13 @@ struct Target {
     server: ServerId,
     generation: u64,
     encoding: Encoding,
+    permitted: Box<dyn Fn(&Foundation) -> bool>,
 }
 
 impl Target {
     fn check(&self, view: &Foundation, version: EditVersion) -> Result<(), StepFailure> {
-        if view.lsp_epoch != self.epoch
+        if !(self.permitted)(view)
+            || view.lsp_epoch != self.epoch
             || view.lsp_status.server != Some(self.server)
             || !view
                 .lsp_status
@@ -257,6 +259,16 @@ impl Foundation {
         &mut self,
         document: DocumentId,
         cx: &mut Context<Self>,
+        applied: impl FnMut(&mut Self, UndoGroupToken) + 'static,
+    ) -> Task<Result<(), StepFailure>> {
+        self.organize_imports_while(document, cx, |_| true, applied)
+    }
+
+    pub(crate) fn organize_imports_while(
+        &mut self,
+        document: DocumentId,
+        cx: &mut Context<Self>,
+        permitted: impl Fn(&Self) -> bool + 'static,
         mut applied: impl FnMut(&mut Self, UndoGroupToken) + 'static,
     ) -> Task<Result<(), StepFailure>> {
         self.sync_language_server(cx);
@@ -289,6 +301,7 @@ impl Foundation {
             server,
             generation: connection.generation,
             encoding: connection.encoding,
+            permitted: Box::new(permitted),
         };
         let remove_unused = connection
             .capabilities

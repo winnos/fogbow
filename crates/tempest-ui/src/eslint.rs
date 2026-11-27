@@ -32,7 +32,7 @@ use session::{Exit, Ready, Session, Worker};
 
 pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
 const LINT_LIMIT: Duration = Duration::from_secs(75);
-const FIX_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const FIX_LIMIT: Duration = Duration::from_secs(10);
 const UNTRUSTED: &str = "This folder is not trusted. Reopen it and choose Trust to run ESLint.";
 
 #[derive(Clone, PartialEq, Eq)]

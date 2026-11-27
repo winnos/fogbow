@@ -227,6 +227,10 @@ pub struct Foundation {
     pub(crate) test_before_tree_rename: Option<fn(&std::path::Path)>,
     pub(crate) problems_window: crate::problems_window::ProblemsWindow,
     pub(crate) code_quality: crate::code_quality::CodeQuality,
+    pub(crate) save_actions: std::collections::HashMap<
+        crate::state::documents::DocumentId,
+        crate::state::save_actions::State<crate::save_actions::Run>,
+    >,
 }
 
 impl Foundation {
@@ -418,6 +422,7 @@ impl Foundation {
             test_before_tree_rename: None,
             problems_window: Default::default(),
             code_quality: Default::default(),
+            save_actions: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1803,6 +1808,7 @@ impl Render for Foundation {
         self.sync_project_errors(cx);
         self.sync_eslint(cx);
         self.sync_problems_window();
+        self.sync_save_actions();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);

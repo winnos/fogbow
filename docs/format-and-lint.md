@@ -115,3 +115,7 @@ Prettier requires a trusted project, Node.js on PATH and an installed
 project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
 the buffer unchanged and shows the reason in the status bar. Set
 `prettier.enabled` to false to use the TypeScript formatter instead.
+
+The editor's [actions on save](settings.md#actions-on-save) share the editor's
+Optimize Imports, ESLint worker and formatter entry points. The
+`tempest-format::run_on_save` helper described above is a separate library API.

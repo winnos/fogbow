@@ -17,6 +17,10 @@ enum SaveKind {
         crate::state::refactor::SaveRequest,
         tokio::sync::oneshot::Sender<Result<(), String>>,
     ),
+    Pipeline {
+        buffer: tempest_text::Buffer,
+        version: u64,
+    },
 }
 
 fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> {
@@ -294,11 +298,22 @@ impl Foundation {
         cx.notify();
     }
     pub fn save_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() {
+        if self.dialog.is_some() || self.save_batch.is_some() || self.saving_with_actions(id) {
             return;
         }
         self.break_edit_run();
-        self.start_save(id, false, false, cx);
+        if !self.start_save_actions(id, cx) {
+            self.start_save(id, false, false, cx);
+        }
+    }
+    pub(crate) fn write_save_actions(
+        &mut self,
+        id: DocumentId,
+        buffer: tempest_text::Buffer,
+        version: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_document_snapshot(id, false, false, SaveKind::Pipeline { buffer, version }, cx);
     }
     pub(crate) fn start_save(
         &mut self,
@@ -351,6 +366,9 @@ impl Foundation {
         if self.refuse_merge_save(id, cx) {
             return true;
         }
+        if !matches!(kind, SaveKind::Pipeline { .. }) {
+            self.abandon_save_actions(id);
+        }
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
@@ -387,14 +405,21 @@ impl Foundation {
         } else {
             Vec::new()
         };
-        let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
-            return false;
+        let (buffer, version) = match &kind {
+            SaveKind::Pipeline { buffer, version } => (buffer.snapshot(), *version),
+            _ => {
+                let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
+                    return false;
+                };
+                (buffer, doc.history.version())
+            }
         };
         let Some(mut disk) = doc.file.take() else {
             return false;
         };
-        let version = doc.history.version();
-        doc.history.break_group();
+        if !matches!(kind, SaveKind::Pipeline { .. }) {
+            doc.history.break_group();
+        }
         if !records.is_empty() {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
@@ -419,7 +444,7 @@ impl Foundation {
                 return true;
             }
             SaveKind::Hunk(request) => Some(request),
-            SaveKind::Manual => None,
+            SaveKind::Manual | SaveKind::Pipeline { .. } => None,
         };
         let batch_save = self.save_batch.is_some();
         let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {

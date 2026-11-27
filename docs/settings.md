@@ -57,6 +57,9 @@ use their defaults. For example:
 | `problems.projectErrors` | `true` | Run the TypeScript project check in trusted folders. |
 | `eslint.enabled` | `true` | Run the project's ESLint in trusted JavaScript and TypeScript workspaces. |
 | `prettier.enabled` | `true` | Use the project's Prettier for Reformat Code when the project declares it. |
+| `actionsOnSave.optimizeImports` | `false` | Organize imports when saving with ⌘S. |
+| `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
+| `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -582,3 +585,17 @@ the setting is off.
 
 Press ⌃⌥O or choose **Edit → Optimize Imports** to organize imports in the
 active JavaScript or TypeScript editor.
+
+## Actions on save
+
+The three `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
+enabled actions in order and then applies EditorConfig cleanup before writing
+the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
+undoes the changes made by the run. Save All, save-on-close and quit saves use
+the ordinary save flow.
+
+If you edit the file or start a composition during a run, Tempest discards the
+pending result and saves the snapshot from the last applied step. Your later
+edits stay in the editor for the next save. An unavailable or failed step is
+recorded and the run continues. TypeScript requests use the language server's
+request timeout. ESLint Fix and Prettier each have a 10-second limit.

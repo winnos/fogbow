@@ -97,6 +97,24 @@ impl Foundation {
         selection: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) -> (FormatTask, Option<Arc<AtomicBool>>) {
+        self.compute_format_edit(id, selection, true, cx)
+    }
+
+    pub(crate) fn format_save_edit(
+        &mut self,
+        id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> (FormatTask, Option<Arc<AtomicBool>>) {
+        self.compute_format_edit(id, None, false, cx)
+    }
+
+    fn compute_format_edit(
+        &mut self,
+        id: DocumentId,
+        selection: Option<Range<usize>>,
+        include_cleanup: bool,
+        cx: &mut Context<Self>,
+    ) -> (FormatTask, Option<Arc<AtomicBool>>) {
         let Some(doc) = self.documents.get(id).filter(|doc| formattable(doc)) else {
             return (
                 Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into()))),
@@ -108,7 +126,10 @@ impl Foundation {
             self.canonical_file_operation_root.as_deref(),
             &self.settings,
         ) {
-            Formatter::Tsserver => (self.tsserver_format_edit(id, selection, cx), None),
+            Formatter::Tsserver => (
+                self.tsserver_format_edit(id, selection, include_cleanup, cx),
+                None,
+            ),
             Formatter::Prettier => self.prettier_format_edit(id, selection, cx),
         }
     }
@@ -199,6 +220,7 @@ impl Foundation {
         &mut self,
         id: DocumentId,
         selection: Option<Range<usize>>,
+        include_cleanup: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         self.sync_language_server(cx);
@@ -231,7 +253,13 @@ impl Foundation {
         let Some(snapshot) = doc.server_snapshot() else {
             return unavailable();
         };
-        let config = doc.editorconfig.clone();
+        let config = include_cleanup.then(|| doc.editorconfig.clone()).flatten();
+        let mut options = options(doc, &self.settings);
+        if !include_cleanup {
+            options.trim_trailing_whitespace = Some(false);
+            options.insert_final_newline = Some(false);
+            options.trim_final_newlines = Some(false);
+        }
         let (reply, incoming) = tokio::sync::oneshot::channel();
         session.send(Command::Request {
             key: Some(key.clone()),
@@ -239,7 +267,7 @@ impl Foundation {
             generation: connection.generation,
             query: Query::Formatting {
                 range: selection.clone(),
-                options: options(doc, &self.settings),
+                options,
             },
             reply,
         });
