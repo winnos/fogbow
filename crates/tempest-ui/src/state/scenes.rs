@@ -178,6 +178,11 @@ pub enum TestScene {
 pub enum ChromeScene {
     NpmScriptsManagers,
     RunConfigManager,
+    HeaderWidgets,
+    HeaderNarrow,
+    HeaderOverflowMenu,
+    HeaderProjectMenu,
+    HeaderRunning,
 }
 
 #[derive(Debug)]
@@ -1521,6 +1526,36 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::Chrome(ChromeScene::RunConfigManager)],
     },
+    Scene {
+        name: "header-widgets",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderWidgets)],
+    },
+    Scene {
+        name: "header-narrow",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderNarrow)],
+    },
+    Scene {
+        name: "header-overflow-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderOverflowMenu)],
+    },
+    Scene {
+        name: "header-project-menu",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderProjectMenu)],
+    },
+    Scene {
+        name: "header-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::Chrome(ChromeScene::HeaderRunning)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1799,6 +1834,11 @@ mod tests {
         for (name, kind) in [
             ("npm-scripts-managers", ChromeScene::NpmScriptsManagers),
             ("run-config-manager", ChromeScene::RunConfigManager),
+            ("header-widgets", ChromeScene::HeaderWidgets),
+            ("header-narrow", ChromeScene::HeaderNarrow),
+            ("header-overflow-menu", ChromeScene::HeaderOverflowMenu),
+            ("header-project-menu", ChromeScene::HeaderProjectMenu),
+            ("header-running", ChromeScene::HeaderRunning),
         ] {
             assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
         }

@@ -15,19 +15,25 @@ ROOT = Path(__file__).resolve().parent.parent
 READY = re.compile(r'^tempest-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
 
 
-def check_size(path, scale, bounds):
+def scene_capture_size(scene):
+    if scene in ('header-narrow', 'header-overflow-menu'):
+        return (640, 900)
+    return (1440, 900)
+
+
+def check_size(path, scale, bounds, expected):
     if not math.isfinite(scale) or scale <= 0:
         raise RuntimeError(f'invalid display scale: {scale}')
     values = [bounds.get(key) for key in ['X', 'Y', 'Width', 'Height']]
     if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values) or values[2] <= 0 or values[3] <= 0:
         raise RuntimeError(f'invalid owned-window bounds: {bounds}')
-    if values[2:] != [1440, 900]:
-        raise RuntimeError(f'{path}: owned-window size {values[2]}x{values[3]}, expected 1440x900 points')
+    if tuple(values[2:]) != expected:
+        raise RuntimeError(f'{path}: owned-window size {values[2]}x{values[3]}, expected {expected[0]}x{expected[1]} points')
     output = subprocess.check_output(['/usr/bin/sips', '-g', 'pixelWidth', '-g', 'pixelHeight', str(path)], text=True)
     dimensions = tuple(int(re.search(key + r':\s*(\d+)', output)[1]) for key in ['pixelWidth', 'pixelHeight'])
-    expected = (round(values[2] * scale), round(values[3] * scale))
-    if dimensions != expected:
-        raise RuntimeError(f'{path}: size {dimensions[0]}x{dimensions[1]}, expected {expected[0]}x{expected[1]} (scale {scale})')
+    expected_pixels = (round(expected[0] * scale), round(expected[1] * scale))
+    if dimensions != expected_pixels:
+        raise RuntimeError(f'{path}: size {dimensions[0]}x{dimensions[1]}, expected {expected_pixels[0]}x{expected_pixels[1]} (scale {scale})')
     print(f'{path}: {dimensions[0]}x{dimensions[1]} scale={scale} bounds={json.dumps(bounds, sort_keys=True)}', flush=True)
     return dimensions
 
@@ -78,7 +84,7 @@ def capture(destination, scene, appearance, identity, inherited):
                 result = subprocess.run(['/usr/sbin/screencapture', '-x', '-o', '-l', window, str(shot_path)], capture_output=True, text=True)
                 if result.returncode or not shot_path.is_file():
                     raise RuntimeError('Screen Recording capture refused; grant permission to this terminal or run scripts/shots.sh yourself.\n' + result.stderr)
-                metadata['pixels'] = check_size(shot_path, scale, owned['bounds'])
+                metadata['pixels'] = check_size(shot_path, scale, owned['bounds'], scene_capture_size(scene))
                 bounds_path.write_text(json.dumps(metadata, indent=2) + '\n')
                 if process.poll() is not None:
                     raise RuntimeError(f'app exited during capture: {log_path}')

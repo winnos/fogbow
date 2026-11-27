@@ -5,6 +5,15 @@ use std::{
 
 use tempest_ui::{git_fixture_commands::git, state::scenes::GitScene};
 
+pub fn build_header(root: &Path, branch: &str) -> io::Result<()> {
+    fs::create_dir_all(root)?;
+    fs::write(root.join("README.md"), "# Atlas Web\n")?;
+    git(root, &["init", "-b", branch])?;
+    git(root, &["add", "--", "README.md"])?;
+    git(root, &["commit", "-m", "Add project README"])?;
+    Ok(())
+}
+
 pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
     match kind {
         GitScene::WorktreeTrust | GitScene::WidgetOff => {

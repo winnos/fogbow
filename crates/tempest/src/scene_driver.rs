@@ -894,6 +894,11 @@ pub fn chrome_fixture(kind: ChromeScene) -> io::Result<Option<(tempfile::TempDir
         ChromeScene::NpmScriptsManagers | ChromeScene::RunConfigManager => {
             package_manager_fixture()?
         }
+        ChromeScene::HeaderWidgets
+        | ChromeScene::HeaderNarrow
+        | ChromeScene::HeaderOverflowMenu
+        | ChromeScene::HeaderProjectMenu
+        | ChromeScene::HeaderRunning => header_fixture(kind)?,
     };
     Ok(Some((temporary, root)))
 }
@@ -929,6 +934,34 @@ fn package_manager_fixture() -> io::Result<(tempfile::TempDir, PathBuf)> {
     Ok((temporary, root))
 }
 
+fn header_fixture(kind: ChromeScene) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-header-scene-")
+        .tempdir()?;
+    let narrow = matches!(
+        kind,
+        ChromeScene::HeaderNarrow | ChromeScene::HeaderOverflowMenu
+    );
+    let (folder, branch, configuration) = if narrow {
+        (
+            "international-frontend-workspace-with-a-long-project-name",
+            "feature/internationalize-the-frontend-workspace-header",
+            "Start the international frontend development server",
+        )
+    } else {
+        ("atlas-web", "feature/header", "Development server")
+    };
+    let root = temporary.path().canonicalize()?.join(folder);
+    crate::git_fixture::build_header(&root, branch)?;
+    fs::create_dir(root.join(".tempest"))?;
+    fs::write(
+        root.join(".tempest/run.json"),
+        format!(
+            r#"{{"configurations":[{{"name":"{configuration}","type":"command","command":"exec /bin/sleep 120","cwd":"."}}]}}"#
+        ),
+    )?;
+    Ok((temporary, root))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1521,5 +1554,55 @@ mod tests {
         cx.update(|app| keep_chrome_fixture(temporary, app));
         cx.run_until_parked();
         assert!(root.join(".tempest/run.json").is_file());
+    }
+
+    #[gpui::test]
+    fn header_scenes_wait_for_the_branch_and_the_selected_configuration(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::chrome_scenes::{scene_capture_size, seed_chrome_recents};
+
+        for (name, selector) in [
+            ("header-widgets", "toolbar-vcs"),
+            ("header-narrow", "toolbar-overflow"),
+            ("header-overflow-menu", "menu-row-0-0"),
+            ("header-project-menu", "menu-annotation-0-0"),
+        ] {
+            let kind = chrome_kind(tempest_ui::state::scenes::find(name).unwrap()).unwrap();
+            let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+            let support = tempfile::tempdir().unwrap();
+            if kind == ChromeScene::HeaderProjectMenu {
+                seed_chrome_recents(support.path()).unwrap();
+            }
+            cx.update(|app| keep_chrome_fixture(temporary, app));
+            let window =
+                open_chrome_test_window(cx, Some(&root), support.path(), scene_capture_size(name));
+            let mut visual = wait_for_chrome_scene(kind, window, cx);
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{name}: missing {selector}"
+            );
+            assert!(
+                root.join(".git/HEAD").is_file(),
+                "{name}: fixture at readiness"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_header_running_scene_does_not_show_the_run_tab(cx: &mut gpui::TestAppContext) {
+        let kind = ChromeScene::HeaderRunning;
+        let (temporary, root) = chrome_fixture(kind).unwrap().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        cx.update(|app| keep_chrome_fixture(temporary, app));
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let mut visual = wait_for_chrome_scene(kind, window, cx);
+        assert!(visual.debug_bounds("toolbar-stop").is_some());
+        assert!(visual.debug_bounds("dock-tab-run").is_none());
     }
 }

@@ -71,6 +71,13 @@ fn main() {
             )
             .join("Library/Application Support/Tempest")
         });
+    use tempest_ui::state::scenes::ChromeScene;
+    if chrome == Some(ChromeScene::HeaderProjectMenu) {
+        tempest_ui::chrome_scenes::seed_chrome_recents(&trust_directory).unwrap_or_else(|error| {
+            eprintln!("tempest-scene-failed: chrome recents: {error}");
+            std::process::exit(1);
+        });
+    }
     let settings = tempest_ui::foundation::read_settings(&trust_directory);
     let keymap = tempest_ui::foundation::read_keymap(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
@@ -148,7 +155,9 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(initial_window_bounds(
-                    theme_adapter::capture_size(),
+                    scene.map_or_else(theme_adapter::capture_size, |scene| {
+                        tempest_ui::chrome_scenes::scene_capture_size(scene.name)
+                    }),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {

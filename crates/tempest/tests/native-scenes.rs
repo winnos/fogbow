@@ -293,3 +293,24 @@ fn signal_quit_reaps_native_scene_process_groups() {
         fs::remove_dir_all(&scene.runtime).unwrap();
     }
 }
+
+#[test]
+fn header_running_scene_reaps_its_child_on_sigterm() {
+    let Some(mut scene) = Scene::start("header-running") else {
+        return;
+    };
+    scene.wait_ready();
+    scene.record_groups();
+    assert!(
+        !scene.groups.is_empty(),
+        "header run child missing at ready"
+    );
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success());
+    for &group in &scene.groups {
+        assert!(!group_exists(group), "run group {group} survived quit");
+    }
+}
