@@ -23,6 +23,15 @@ tooltips show the effective bindings.
 | `NextProblem` | F8 | Visit the next problem of the highest severity present |
 | `PreviousProblem` | ⇧F8 | Visit the previous problem of the highest severity present |
 | `RestartLanguageServer` | Unbound | Restart from the Command Palette (⇧⌘P) |
+| `ShowContextActions` | ⌥Enter (Alt+Enter) | Show quick fixes and intentions at the caret |
+| `RefactorThis` | ⌃T (Ctrl+T) | List available refactorings at the caret |
+| `RenameSymbol` | ⇧F6 | Rename the symbol at the caret across the project |
+| `ExtractVariable` | ⌥⌘V | Extract into the innermost available scope |
+| `ExtractConstant` | ⌥⌘C | Extract into the outermost available scope |
+| `ExtractFunction` | ⌥⌘M | Extract a function and choose a scope when several are available |
+| `InlineSymbol` | ⌥⌘N | Inline a variable when TypeScript offers the edit |
+| `MoveFile` | F6 in Project Tree | Move the selected file or folder |
+| `CopyFile` | F5 in Project Tree | Copy the selected file or folder |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -152,6 +161,53 @@ Without a ready server or completion capability, completion sends no request.
 A stopped server clears its list; a restart must become ready again.
 Read-only and large-file buffers disable both automatic and manual completion.
 Editing remains available when the server is absent or slow.
+
+## Refactoring and intentions
+
+Press ⌥Enter in the editor or click the lightbulb next to the caret line to
+open **Show Context Actions**. Quick fixes appear first, followed by intentions.
+Type to filter, use ↑ and ↓ to see the selected change, and press Enter to
+apply it or open its multi-file preview. The lightbulb appears next to the
+line's text when actions are available. Inside the Find field, ⌥Enter still
+selects all matches and ⌥⌘C toggles Match Case.
+
+Press ⌃T to open **Refactor This**. Type to filter or press a number from 1
+through 9 once the results settle. The **Refactor** menu enables its commands
+according to the current selection. TypeScript can offer extract variable,
+constant, function, type alias or interface, inline variable, default and
+named export conversion, parameters to a destructured object, and rewrites
+such as converting an arrow function to a function expression and back.
+Inline function is unavailable. Type alias and interface extraction work
+from a type literal.
+
+In a trusted project with project-local ESLint, the action popup can show
+fixes and suggestions for the caret line after the TypeScript rows.
+**ESLint: Fix all auto-fixable problems** previews fixes across the active file.
+
+Press ⇧F6 on a symbol to select its name and edit matching occurrences in
+the active file together. Enter requests the rename across the project and
+Escape restores the original name. Press ⇧F6 again to open a dialog with
+**Rename** and **Preview** buttons.
+
+In the **Project Tree**, use **Rename**, **Move** (F6) or **Copy** (F5) on the
+selected file or folder. Move and Copy take an existing destination folder
+inside the project, and Copy also takes a name. With a ready TypeScript
+server, Rename and Move update affected imports and Copy updates relative
+imports inside the copy. Tempest reports when it cannot update imports.
+Drag-and-drop move is unavailable.
+
+**Refactor Preview** groups edits by file and shows the selected diff. Clear
+a file or edit checkbox to exclude it, then choose **Do Refactor**. A
+confirmation conflict offers **Refactor Anyway** and **Cancel**. Blocking
+conflicts prevent application. If a file changes while the preview is open,
+use **Refresh** to recheck it. Escape returns focus to the editor and keeps
+the preview open. Choose **Cancel** or press ⌘. to close it.
+
+Use ⌘Z to undo the applied changes across all affected files in one step.
+If a file changed after the refactoring, **Undo Others** can restore the
+members that still match. Unopened files are written to disk. Previously
+clean open files save automatically, skipping save-time whitespace cleanup
+until the next manual save. Already-dirty tabs stay unsaved.
 
 ## Settings
 

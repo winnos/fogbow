@@ -1214,3 +1214,9 @@ Capture these scenes in Squall Dark and Squall Light.
 | --- | --- |
 | `intentions-popup-eslint` | The ESLint section follows the TypeScript rows and shows a fix, a suggestion and Fix all. The selected fix's diff appears beside the list. |
 | `intentions-popup-eslint-loading` | The TypeScript action and its preview remain visible while the ESLint… row shows that linting is in progress. |
+
+### Refactoring performance scene
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `perf-refactor` | Check the populated action list and Refactor Preview with `TEMPEST_SCENE=perf-refactor`, `TEMPEST_MEASURE=1` and `TEMPEST_APPEARANCE` set to `dark` and `light` in turn. Use the [measurement guide](performance-measurement.md#refactoring-and-intentions) to record the five readings. | pending-manager |

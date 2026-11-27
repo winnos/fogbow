@@ -1348,3 +1348,423 @@ fn assert_converted_refactor(
         );
     }
 }
+
+mod engine {
+    use super::{
+        ALIAS, Action, CASES, CONSTANT, CONSUMER, Case, Delivered, EditSource, FUNCTION,
+        FileRename, OPERATIONS, Operation, Probe, Purpose, Source, WorkspaceEdit, action, actions,
+        arguments, code_action, copy_fixture, file_ops, path_to_uri, rename, run,
+    };
+    use std::{path::Path, time::Duration};
+    use tempest_lsp::{lifecycle::Encoding, rename::Prepared, rpc::Direction};
+    use tempest_project::open_file;
+    use tempest_ui::state::{
+        documents::Documents,
+        refactor::{Application, Sources, resolve},
+    };
+
+    const LOCAL_CONSTANT: &str = "Extract to constant in enclosing scope";
+    const MODULE_CONSTANT: &str = "Extract to constant in module scope";
+    const SCOPE_INDEPENDENT_EXPRESSION: &str = "\"tiếng 😀\".length";
+    const LOCAL_FUNCTION: &str = "Extract to inner function in function 'score'";
+    const MODULE_FUNCTION: &str = "Extract to function in module scope";
+
+    async fn checked_action(probe: &Probe, source: &Source, case: &Case, title: &str) -> Action {
+        let row = action(probe.connection(), source, case).await;
+        assert_eq!(row.title, title);
+        assert!(row.is_supported(), "{}", row.raw);
+        row
+    }
+
+    async fn deliver(probe: &Probe, source: &Source, row: &Action) -> WorkspaceEdit {
+        let delivery = code_action::deliver(probe.connection(), &source.uri, row, Purpose::Apply)
+            .await
+            .unwrap();
+        let Delivered::Edit {
+            edit,
+            source: edit_source,
+            ..
+        } = delivery
+        else {
+            panic!("{} did not deliver an edit: {delivery:?}", row.title);
+        };
+        assert_eq!(edit_source, EditSource::TsserverRequest, "{}", row.title);
+        edit
+    }
+
+    fn apply(root: &Path, source: &Source, edit: &WorkspaceEdit, result_path: &Path) {
+        let mut documents = Documents::default();
+        let id = documents
+            .request_open(source.path.clone(), None)
+            .unwrap()
+            .id;
+        documents.complete_open(id, Ok(open_file(&source.path).unwrap()));
+        let sources = Sources::capture(&documents, |_| None);
+        let plan = resolve(edit, Encoding::Utf16, &sources, root).unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+
+        let open = documents.get(id).unwrap();
+        assert_eq!(open.path, result_path);
+        assert!(!open.dirty);
+        assert_eq!(
+            open.buffer.as_ref().unwrap().serialize(),
+            std::fs::read_to_string(result_path).unwrap()
+        );
+    }
+
+    // TLS omits publishDiagnostics.version. Reopen the applied text in a new
+    // connection so a queued pre-edit diagnostic cannot satisfy the check.
+    async fn clean_after_apply(root: &Path, operations: &str) {
+        let mut probe = Probe::start(root).await;
+        for file in [operations, CONSUMER] {
+            probe.open(&Source::read(root, file)).await;
+        }
+        assert!(
+            probe.wire.lock().unwrap().iter().any(|(direction, msg)| {
+                *direction == Direction::Received
+                    && msg["method"] == "$/typescriptVersion"
+                    && msg["params"]["version"] == "5.9.3"
+                    && msg["params"]["source"] == "workspace"
+            }),
+            "expected the pinned workspace TypeScript"
+        );
+        probe.stop().await;
+    }
+
+    fn check_text(root: &Path, expected: &[(&str, &str)]) {
+        for &(file, fragment) in expected {
+            let text = Source::read(root, file).text;
+            assert!(
+                text.contains(fragment),
+                "{file}: missing {fragment:?} in {text}"
+            );
+        }
+    }
+
+    fn refactor(
+        case: &Case,
+        title: &str,
+        alternative_scope: Option<(&'static str, &str)>,
+        expected: &[(&str, &str)],
+    ) {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, case.file);
+            let mut probe = Probe::start(&root).await;
+            probe.baseline(&root).await;
+            if let Some((name, alternative_title)) = alternative_scope {
+                let alternative = Case {
+                    action: name,
+                    ..*case
+                };
+                checked_action(&probe, &source, &alternative, alternative_title).await;
+            }
+            let row = checked_action(&probe, &source, case, title).await;
+            let edit = deliver(&probe, &source, &row).await;
+            probe.stop().await;
+
+            apply(&root, &source, &edit, &source.path);
+            check_text(&root, expected);
+            clean_after_apply(&root, OPERATIONS).await;
+        });
+    }
+
+    fn fixture_case(kind: &str, title: &str) -> &'static Case {
+        CASES
+            .iter()
+            .find(|case| case.kind == kind && case.action == title)
+            .unwrap()
+    }
+
+    #[test]
+    fn extract_variable_uses_the_innermost_scope() {
+        // Cmd+Alt+V uses constant_scope_0, even when module scope is available.
+        refactor(
+            &Case {
+                needle: SCOPE_INDEPENDENT_EXPRESSION,
+                ..CONSTANT
+            },
+            LOCAL_CONSTANT,
+            Some(("constant_scope_1", MODULE_CONSTANT)),
+            &[
+                (
+                    OPERATIONS,
+                    "function score(base: number) {\n    const newLocal = \"tiếng 😀\".length;",
+                ),
+                (OPERATIONS, "return newLocal + (base * 2 + 1);"),
+            ],
+        );
+    }
+
+    #[test]
+    fn extract_constant_uses_the_outermost_scope() {
+        refactor(
+            &Case {
+                needle: SCOPE_INDEPENDENT_EXPRESSION,
+                action: "constant_scope_1",
+                ..CONSTANT
+            },
+            MODULE_CONSTANT,
+            Some(("constant_scope_0", LOCAL_CONSTANT)),
+            &[
+                (
+                    OPERATIONS,
+                    "const newLocal = \"tiếng 😀\".length;\nexport function score",
+                ),
+                (OPERATIONS, "return newLocal + (base * 2 + 1);"),
+            ],
+        );
+    }
+
+    #[test]
+    fn extract_function_applies_the_chosen_scope() {
+        refactor(
+            &Case {
+                action: "function_scope_1",
+                ..FUNCTION
+            },
+            MODULE_FUNCTION,
+            Some(("function_scope_0", LOCAL_FUNCTION)),
+            &[
+                (
+                    OPERATIONS,
+                    "return \"tiếng 😀\".length + (newFunction(base));",
+                ),
+                (
+                    OPERATIONS,
+                    "\nfunction newFunction(base: number) {\n    return base * 2 + 1;",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn extract_type_alias_replaces_the_literal() {
+        refactor(
+            &ALIAS,
+            "Extract to type alias",
+            None,
+            &[
+                (OPERATIONS, "type NewType = {"),
+                (OPERATIONS, "profile(value: NewType)"),
+            ],
+        );
+    }
+
+    #[test]
+    fn extract_interface_replaces_the_literal() {
+        let title = "Extract to interface";
+        refactor(
+            fixture_case("refactor.extract.interface", title),
+            title,
+            None,
+            &[
+                (OPERATIONS, "interface NewType {"),
+                (OPERATIONS, "profile(value: NewType)"),
+            ],
+        );
+    }
+
+    #[test]
+    fn inline_variable_removes_the_binding() {
+        let title = "Inline variable";
+        refactor(
+            fixture_case("refactor.inline.variable", title),
+            title,
+            None,
+            &[(
+                OPERATIONS,
+                "function movement(distance: number) {\n  return distance * 2 + 1;\n}",
+            )],
+        );
+    }
+
+    #[test]
+    fn a_function_has_no_inline_action() {
+        run(async {
+            let root = super::sample();
+            let source = Source::read(&root, OPERATIONS);
+            let mut probe = Probe::start(&root).await;
+            probe.baseline(&root).await;
+            let title = "Convert to arrow function";
+            let case = fixture_case("refactor.rewrite.function.arrow", title);
+            let rows = actions(probe.connection(), &source, case).await;
+            assert!(rows.iter().any(|row| {
+                row.kind.as_deref() == Some(case.kind)
+                    && row.title == title
+                    && row.is_supported()
+                    && arguments(row)["action"] == case.action
+            }));
+            assert!(
+                rows.iter().all(|row| {
+                    !row.kind
+                        .as_deref()
+                        .is_some_and(|kind| kind.starts_with("refactor.inline.function"))
+                        && !row.title.to_ascii_lowercase().contains("inline function")
+                }),
+                "{rows:#?}"
+            );
+            probe.stop().await;
+        });
+    }
+
+    #[test]
+    fn default_export_becomes_named_and_updates_the_import() {
+        let title = "Convert default export to named export";
+        refactor(
+            fixture_case("refactor.rewrite.export.named", title),
+            title,
+            None,
+            &[
+                (OPERATIONS, "export function defaultExample()"),
+                (
+                    CONSUMER,
+                    r#"import { repeatLabel, score, defaultExample } from "./library/operations.js";"#,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn named_export_becomes_default() {
+        let title = "Convert named export to default export";
+        refactor(
+            fixture_case("refactor.rewrite.export.default", title),
+            title,
+            None,
+            &[(CONSUMER, "export default function namedExample()")],
+        );
+    }
+
+    #[test]
+    fn parameters_and_call_become_a_destructured_object() {
+        let title = "Convert parameters to destructured object";
+        refactor(
+            fixture_case("refactor.rewrite.parameters.toDestructured", title),
+            title,
+            None,
+            &[
+                (
+                    OPERATIONS,
+                    "repeatLabel({ label, count }: { label: string; count: number; })",
+                ),
+                (CONSUMER, r#"repeatLabel({ label: "go", count: 2 })"#),
+            ],
+        );
+    }
+
+    #[test]
+    fn function_expression_becomes_an_arrow() {
+        let title = "Convert to arrow function";
+        refactor(
+            fixture_case("refactor.rewrite.function.arrow", title),
+            title,
+            None,
+            &[(
+                OPERATIONS,
+                "functionExample = (value: number) => value - 1;",
+            )],
+        );
+    }
+
+    #[test]
+    fn arrow_becomes_a_function_expression() {
+        let title = "Convert to anonymous function";
+        refactor(
+            fixture_case("refactor.rewrite.function.anonymous", title),
+            title,
+            None,
+            &[(
+                OPERATIONS,
+                "arrowExample = function(value: number) {\n    return value + 1;",
+            )],
+        );
+    }
+
+    #[test]
+    fn symbol_rename_applies_to_the_definition_and_importer() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, OPERATIONS);
+            let mut probe = Probe::start(&root).await;
+            probe.baseline(&root).await;
+            let range = source.range("score", true);
+            assert_eq!(
+                rename::prepare(probe.connection(), &source.uri, range.start)
+                    .await
+                    .unwrap(),
+                Some(Prepared::Range(range))
+            );
+            let edit = rename::request(probe.connection(), &source.uri, range.start, "rating")
+                .await
+                .unwrap()
+                .expect("tsserver did not return a symbol rename");
+            probe.stop().await;
+
+            assert_eq!(edit.operations.len(), 2);
+            apply(&root, &source, &edit, &source.path);
+            check_text(
+                &root,
+                &[
+                    (OPERATIONS, "export function rating(base: number)"),
+                    (
+                        CONSUMER,
+                        r#"import defaultExample, { repeatLabel, rating } from "./library/operations.js";"#,
+                    ),
+                    (CONSUMER, "rating(3)"),
+                ],
+            );
+            clean_after_apply(&root, OPERATIONS).await;
+        });
+    }
+
+    #[test]
+    fn will_rename_files_applies_the_file_rename_and_import_edit() {
+        run(async {
+            const MOVED: &str = "src/refactor/library/moved.ts";
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, OPERATIONS);
+            let destination = root.join(MOVED);
+            let mut probe = Probe::start(&root).await;
+            probe.baseline(&root).await;
+            let new_uri = format!(
+                "{}/moved.ts",
+                path_to_uri(destination.parent().unwrap()).unwrap()
+            );
+            let mut edit = file_ops::will_rename_files(
+                probe.connection(),
+                &[FileRename {
+                    old_uri: source.uri.clone(),
+                    new_uri: new_uri.clone(),
+                }],
+            )
+            .await
+            .unwrap()
+            .expect("tsserver did not return an import update");
+            probe.stop().await;
+
+            assert_eq!(edit.operations.len(), 1);
+            edit.operations.push(Operation::Rename {
+                old_uri: source.uri.clone(),
+                new_uri,
+                overwrite: false,
+                ignore_if_exists: false,
+            });
+            apply(&root, &source, &edit, &destination);
+            assert!(!source.path.exists());
+            assert_eq!(Source::read(&root, MOVED).text, source.text);
+            check_text(
+                &root,
+                &[(
+                    CONSUMER,
+                    r#"import defaultExample, { repeatLabel, score } from "./library/moved.js";"#,
+                )],
+            );
+            clean_after_apply(&root, MOVED).await;
+        });
+    }
+}
