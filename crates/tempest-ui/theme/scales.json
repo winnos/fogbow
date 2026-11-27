@@ -71,6 +71,11 @@
       "size": 13,
       "line": 18,
       "weight": 500
+    },
+    "ui.welcome-title": {
+      "size": 28,
+      "line": 36,
+      "weight": 600
     }
   },
   "space": {

@@ -164,6 +164,7 @@ tokens!(TypeScale {
     ui_xs_strong: TypeStyle => "ui.xs.strong",
     ui_sm_strong: TypeStyle => "ui.sm.strong",
     ui_md_medium: TypeStyle => "ui.md.medium",
+    ui_welcome_title: TypeStyle => "ui.welcome-title",
 });
 
 #[derive(Debug, Deserialize)]

@@ -476,3 +476,31 @@ fn visual_finding_c1_welcome_status_has_no_project_status(cx: &mut TestAppContex
         );
     }
 }
+
+#[gpui::test]
+fn visual_finding_c2_welcome_identity_and_empty_action(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, &[]);
+    let message = work.visual.debug_bounds("welcome-empty").unwrap();
+    let primary = work.visual.debug_bounds("welcome-open-folder").unwrap();
+    assert!(
+        message.bottom() <= primary.top() && message.center().x == primary.center().x,
+        "the empty-state message must be centered above Open Folder"
+    );
+    let name = work
+        .visual
+        .debug_bounds("welcome-app-name")
+        .expect("welcome must show the app name");
+    let version = work
+        .visual
+        .debug_bounds("welcome-version")
+        .expect("welcome must show the crate version");
+    assert!(name.bottom() <= version.top());
+    assert!(version.bottom() <= message.top());
+    for secondary in ["welcome-clone", "welcome-settings", "welcome-keymap"] {
+        assert!(work.visual.debug_bounds(secondary).is_some());
+    }
+    work.click("welcome-open-folder");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    work.visual.run_until_parked();
+}

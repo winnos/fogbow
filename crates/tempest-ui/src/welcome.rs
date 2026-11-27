@@ -266,6 +266,57 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let context = self.action_context();
+        let link = |index: usize| {
+            let item = LINKS[index];
+            let action = item.1;
+            let handler =
+                action != ActionId::OpenFolder || self.can_switch_project(action.spec(), cx);
+            welcome_link(
+                item,
+                action.spec().enabled(&context, handler),
+                welcome.state.focused_link == Some(index),
+                a,
+                cx,
+            )
+        };
+        let actions = div().flex().flex_wrap().gap(length(s.space.step_2));
+        let actions = if recent_projects(cx).is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(length(s.space.step_0))
+                .items_center()
+                .justify_center()
+                .gap(length(s.space.step_3))
+                .child(
+                    div()
+                        .debug_selector(|| "welcome-empty".into())
+                        .text_color(color(c.text_secondary))
+                        .text_center()
+                        .child(welcome.state.empty_message(false)),
+                )
+                .child(link(0))
+                .child(
+                    actions
+                        .justify_center()
+                        .children((1..LINKS.len()).map(link)),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(length(s.space.step_3))
+                .child(actions.children((0..LINKS.len()).map(link)))
+                .when(count == 0, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "welcome-empty".into())
+                            .text_color(color(c.text_muted))
+                            .child(welcome.state.empty_message(true)),
+                    )
+                })
+        };
         div()
             .debug_selector(|| "welcome".into())
             .flex()
@@ -284,41 +335,27 @@ impl Foundation {
                     .gap(length(s.space.step_3))
                     .child(
                         div()
-                            .text_size(length(s.typography.ui_lg.size))
-                            .line_height(length(s.typography.ui_lg.line))
-                            .font_weight(weight(&s.typography.ui_md_strong))
-                            .child("Recent projects"),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .debug_selector(|| "welcome-app-name".into())
+                                    .text_size(length(s.typography.ui_welcome_title.size))
+                                    .line_height(length(s.typography.ui_welcome_title.line))
+                                    .font_weight(weight(&s.typography.ui_welcome_title))
+                                    .child("Tempest"),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "welcome-version".into())
+                                    .text_size(length(s.typography.ui_sm.size))
+                                    .line_height(length(s.typography.ui_sm.line))
+                                    .text_color(color(c.text_muted))
+                                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                            ),
                     )
                     .child(self.welcome_search_field(a, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(length(s.space.step_2))
-                            .children(LINKS.into_iter().enumerate().map(
-                                |(index, (id, action, label))| {
-                                    let handler = action != ActionId::OpenFolder
-                                        || self.can_switch_project(action.spec(), cx);
-                                    welcome_link(
-                                        (id, action, label),
-                                        action.spec().enabled(&context, handler),
-                                        welcome.state.focused_link == Some(index),
-                                        a,
-                                        cx,
-                                    )
-                                },
-                            )),
-                    )
-                    .when(count == 0, |el| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "welcome-empty".into())
-                                .text_color(color(c.text_muted))
-                                .child(
-                                    welcome.state.empty_message(!recent_projects(cx).is_empty()),
-                                ),
-                        )
-                    })
+                    .child(actions)
                     .when(count > 0, |el| {
                         el.child(
                             div()
@@ -365,29 +402,54 @@ fn welcome_link(
 ) -> Stateful<Div> {
     let s = &a.scales;
     let c = &a.theme.color;
+    let primary = action == ActionId::OpenFolder && enabled;
     div()
         .id(id)
         .debug_selector(move || id.into())
-        .h(length(s.metric.toolbar_widget_height))
-        .px(length(s.space.step_2))
-        .rounded(length(s.radius.sm))
+        .h(length(s.metric.button_height))
+        .px(length(s.space.step_3))
+        .rounded(length(s.radius.md))
         .flex()
         .items_center()
-        .bg(color(c.surface_raised))
-        .border(length(s.border.hairline))
-        .border_color(color(if focused {
-            c.focus_ring
+        .bg(color(if primary {
+            c.accent_base
         } else {
             c.surface_raised
         }))
-        .text_color(color(if enabled {
+        .border(length(s.border.hairline))
+        .border_color(color(if focused {
+            c.focus_ring
+        } else if primary {
+            c.accent_base
+        } else {
+            c.border_strong
+        }))
+        .text_color(color(if primary {
+            c.text_on_accent
+        } else if enabled {
             c.text_primary
         } else {
             c.text_disabled
         }))
         .when(enabled, |el| {
-            el.hover(|style| style.bg(color(c.fill_hover)))
-                .active(|style| style.bg(color(c.fill_active)))
+            el.cursor_pointer()
+                .when(primary, |el| {
+                    el.font_weight(weight(&s.typography.ui_md_strong))
+                })
+                .hover(|style| {
+                    style.bg(color(if primary {
+                        c.accent_hover
+                    } else {
+                        c.fill_hover
+                    }))
+                })
+                .active(|style| {
+                    style.bg(color(if primary {
+                        c.accent_pressed
+                    } else {
+                        c.fill_active
+                    }))
+                })
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.activate_welcome_link(action, window, cx)
                 }))
