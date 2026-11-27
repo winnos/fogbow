@@ -784,6 +784,7 @@ SEARCH_INFORMATIONAL_ROWS = {
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
+PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'problems_tree_update_ms': None}
 
 def fold_readings(record):
     if record is None:
@@ -1313,7 +1314,8 @@ def compare(limits, values, snippet=None):
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
                             *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
-                            *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items()]:
+                            *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
+                            *PROBLEMS_TREE_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1325,7 +1327,7 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
-              or name in TEST_TREE_INFORMATIONAL_ROWS) and name in values:
+              or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1382,7 +1384,7 @@ def arguments():
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
-                                      'perf-debug-vars', 'perf-test-tree'}:
+                                      'perf-debug-vars', 'perf-test-tree', 'perf-problems-tree'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1521,7 +1523,7 @@ def run_set(destination, scenarios, identity, window, options):
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
-    debug_vars = test_tree = None
+    debug_vars = test_tree = problems_tree = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1567,6 +1569,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-search-everywhere': everywhere = result
                 elif scenario == 'perf-debug-vars': debug_vars = result
                 elif scenario == 'perf-test-tree': test_tree = result
+                elif scenario == 'perf-problems-tree': problems_tree = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1582,6 +1585,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(search_everywhere_readings(everywhere))
     values.update(debug_vars_readings(debug_vars))
     values.update(test_tree_readings(test_tree))
+    values.update(problems_tree_readings(problems_tree))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
@@ -1594,6 +1598,27 @@ def table_header(display, hz, identity):
     return (f'{display} main {hz:g} Hz; warm second run; '
             f'binary={identity["binary"]}; sha256={identity["sha256"]}\n'
             'name | limit | measured | verdict\n')
+
+
+def problems_tree_readings(record):
+    if record is None:
+        return dict.fromkeys(PROBLEMS_TREE_INFORMATIONAL_ROWS)
+    tree = record.get('problems_tree') if isinstance(record, dict) else None
+    if not isinstance(tree, dict) or tree.get('complete') is not True:
+        raise RuntimeError('perf-problems-tree requires a completed workload record')
+    for field, count in [('file_count', 200), ('problem_count', 10_000)]:
+        actual = tree.get(field)
+        if type(actual) is not int or actual != count:
+            raise RuntimeError(f'perf-problems-tree requires {field} to be {count}')
+    scroll = tree.get('scroll_ms')
+    if not isinstance(scroll, list) or len(scroll) < 300:
+        raise RuntimeError('perf-problems-tree requires at least 300 submitted pages')
+    update = tree.get('update_ms')
+    if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+               and math.isfinite(value) for value in [*scroll, update]):
+        raise RuntimeError('perf-problems-tree has invalid timings')
+    return {'problems_tree_scroll_frame_p95': sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1],
+            'problems_tree_update_ms': update}
 
 
 if __name__ == '__main__':

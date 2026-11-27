@@ -3473,6 +3473,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
     match scene {
         "perf-debug-vars" => Some(run_debug_vars),
         "perf-test-tree" => Some(run_test_tree),
+        "perf-problems-tree" => Some(run_problems_tree),
         _ => None,
     }
 }
@@ -3680,4 +3681,102 @@ fn the_in_memory_driver_routes_perf_test_tree_to_its_workload() {
     let run = in_memory_workload(scene.name).expect("in-memory Tests driver");
     assert!(std::ptr::fn_addr_eq(run, run_test_tree as InMemoryWorkload));
     assert!(in_memory_workload("perf-tree").is_none());
+}
+
+fn run_problems_tree<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_problems_tree(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Problems fixture"));
+        })
+        .expect("Problems perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| {
+                measurement::record(|m| m.problems_tree.as_ref().unwrap().full_tree_submitted())
+                    .unwrap_or(false)
+            },
+            "a submitted Problems tree with 10,000 diagnostics in 200 expanded files",
+        )
+        .await;
+        cx.update(|window, _| page_problems_tree(window, view.clone()))
+            .expect("Problems paging window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| problems_paging_complete(),
+            "300 submitted Problems paging frames",
+        )
+        .await;
+        let owner = view.clone();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.scroll_perf_problems_tree(false, cx));
+            window.on_next_frame(move |window, _| {
+                require_foreground(window);
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner
+                        .update(cx, |view, cx| view.update_perf_problems_tree(cx))
+                        .unwrap_or_else(|| fail("the Problems replacement batch"));
+                });
+            });
+            window.refresh();
+        })
+        .expect("Problems update frame");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| m.problems_tree.as_ref().unwrap().update_ms.is_some())
+                    .unwrap_or(false)
+            },
+            "the submitted Problems replacement batch",
+        )
+        .await;
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_problems_tree()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Problems perf shutdown");
+    })
+}
+
+fn problems_paging_complete() -> bool {
+    use tempest_ui::state::measurement::ProblemsTreeReadings;
+
+    measurement::record(|m| {
+        m.problems_tree.as_ref().unwrap().scroll_ms.len() >= ProblemsTreeReadings::SCROLL_SAMPLES
+    })
+    .unwrap_or(false)
+}
+
+fn page_problems_tree(window: &mut Window, view: Entity<Foundation>) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if !problems_paging_complete() {
+            view.update(cx, |view, cx| view.scroll_perf_problems_tree(true, cx));
+            page_problems_tree(window, view);
+            window.refresh();
+        }
+    });
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_problems_tree_to_its_workload() {
+    let run = in_memory_workload("perf-problems-tree").expect("in-memory Problems driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_problems_tree as InMemoryWorkload
+    ));
 }

@@ -1539,6 +1539,12 @@ pub const SCENES: &[Scene] = &[
             Step::Quality(super::quality_scenes::QualityScene::Empty),
         ],
     },
+    Scene {
+        name: "perf-problems-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1810,5 +1816,12 @@ mod tests {
             find("debug-test-paused").unwrap().steps,
             &[Step::ShowShell, Step::Debug(DebugScene::TestPaused)],
         );
+    }
+
+    #[test]
+    fn perf_problems_tree_is_registered() {
+        let scene = find("perf-problems-tree").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
     }
 }

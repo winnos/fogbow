@@ -1747,6 +1747,47 @@ class ForegroundTraceTests(unittest.TestCase):
         check_foreground_trace([stale, active, departed], 42, 11)
 
 
+class ProblemsTreeTests(unittest.TestCase):
+    def record(self):
+        return {'problems_tree': {'complete': True, 'file_count': 200, 'problem_count': 10_000,
+                                  'scroll_ms': list(range(1, 301)), 'update_ms': 42}}
+
+    def test_perf_problems_tree_requires_a_completed_workload_record(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.problems_tree_readings({})
+        for field, value, message in [
+                ('complete', False, 'completed workload record'),
+                ('file_count', 199, 'file_count to be 200'),
+                ('problem_count', 9999, 'problem_count to be 10000'),
+                ('scroll_ms', [1] * 299, 'at least 300 submitted pages'),
+                ('scroll_ms', [1] * 299 + [float('inf')], 'invalid timings'),
+                ('update_ms', None, 'invalid timings'),
+                ('update_ms', True, 'invalid timings')]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['problems_tree'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.problems_tree_readings(record)
+
+    def test_perf_problems_tree_is_informational(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'problems', 'perf-problems-tree']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-problems-tree'])
+        self.assertNotIn('perf-problems-tree', perf.SCENARIOS)
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        values = perf.problems_tree_readings(self.record())
+        self.assertTrue(limits.keys().isdisjoint(values))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed, rows)
+        self.assertEqual([row for row in rows if row.startswith('problems_tree_')], [
+            'problems_tree_scroll_frame_p95 | informational | 285.000 ms | informational',
+            'problems_tree_update_ms | informational | 42.000 ms | informational',
+        ])
+
+
 if __name__ == '__main__':
     import sys
 

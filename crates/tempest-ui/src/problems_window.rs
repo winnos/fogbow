@@ -20,7 +20,7 @@ use tempest_lsp::lifecycle::{ServerId, State};
 #[derive(Default)]
 pub(crate) struct ProblemsWindow {
     pub(crate) model: Model,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
 }
 
 pub(crate) fn register(
@@ -277,6 +277,9 @@ impl Foundation {
                     .w_full()
                     .track_scroll(&self.problems_window.scroll),
                 )
+            })
+            .when(self.measuring_problems_tree(), |el| {
+                el.relative().child(self.perf_problems_tree_paint())
             })
             .into_any_element()
     }

@@ -1929,3 +1929,208 @@ mod language_probe_tests {
         });
     }
 }
+
+use crate::state::measurement::ProblemsTreeReadings;
+
+const PERF_PROBLEMS_PER_FILE: usize = 50;
+
+fn publish_perf_problems(doc: &mut crate::state::documents::Document, message: &str) -> f64 {
+    use tempest_lsp::{
+        diagnostics::{Batch, Diagnostic},
+        lifecycle::{Encoding, ServerId},
+        sync::{Position, Range},
+    };
+
+    let batch = Batch {
+        server: ServerId(1),
+        uri: format!(
+            "file:///{}",
+            doc.path.file_name().unwrap().to_string_lossy()
+        ),
+        version: None,
+        diagnostics: (0..PERF_PROBLEMS_PER_FILE)
+            .map(|line| Diagnostic {
+                range: Range {
+                    start: Position {
+                        line,
+                        character: 20,
+                    },
+                    end: Position {
+                        line,
+                        character: 23,
+                    },
+                },
+                severity: Some(1),
+                code: Some(2322.into()),
+                source: Some("typescript".into()),
+                message: message.into(),
+                tags: Vec::new(),
+            })
+            .collect(),
+    };
+    let answered = now();
+    doc.diagnostics.receive(
+        batch,
+        doc.version,
+        doc.version,
+        doc.buffer.as_ref().expect("Problems fixture buffer"),
+        Encoding::Utf8,
+    );
+    answered
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_problems_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{dock::ToolWindowId, problems_window::Tab};
+
+        let root = self.project_root.clone()?;
+        record(|m| m.problems_tree = Some(ProblemsTreeReadings::default()))?;
+        let buffer =
+            tempest_text::Buffer::new(&"let value: number = 'x';\n".repeat(PERF_PROBLEMS_PER_FILE));
+        for index in 0..ProblemsTreeReadings::FILE_COUNT {
+            let path = root.join(format!("perf-problem-{index:03}.ts"));
+            let open = self.documents.request_open(path, None)?;
+            let doc = self.documents.get_mut(open.id)?;
+            doc.buffer = Some(buffer.snapshot());
+            publish_perf_problems(doc, "Type 'string' is not assignable to type 'number'.");
+        }
+        self.problems_window.model.tab = Tab::Project;
+        if !self.problems_window_showing() {
+            self.toggle_tool_window(ToolWindowId::Problems, window, cx);
+        } else {
+            cx.notify();
+        }
+        Some(())
+    }
+
+    pub fn scroll_perf_problems_tree(&self, page_down: bool, cx: &mut gpui::Context<Self>) {
+        let scroll = &self.problems_window.scroll.0.borrow().base_handle;
+        let mut offset = scroll.offset();
+        let bottom = -scroll.max_offset().y;
+        offset.y = if page_down && offset.y > bottom {
+            (offset.y - scroll.bounds().size.height).max(bottom)
+        } else {
+            Default::default()
+        };
+        scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    pub fn update_perf_problems_tree(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        let path = self.project_root.as_ref()?.join("perf-problem-000.ts");
+        let doc = self
+            .documents
+            .tabs
+            .iter_mut()
+            .find(|doc| doc.path == path)?;
+        let revision = self.problems_window.model.tree().rebuilds() + 1;
+        let answered =
+            publish_perf_problems(doc, "Type 'boolean' is not assignable to type 'number'.");
+        record(|m| m.problems_tree.as_mut().unwrap().updating = Some((revision, answered)))?;
+        cx.notify();
+        Some(())
+    }
+
+    pub fn finish_perf_problems_tree(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let readings = m
+                .problems_tree
+                .as_mut()
+                .ok_or("missing Problems measurements")?;
+            if !readings.full_tree_submitted()
+                || readings.scroll_ms.len() < ProblemsTreeReadings::SCROLL_SAMPLES
+                || readings.update_ms.is_none()
+            {
+                return Err("insufficient Problems rows, submitted pages or live updates");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub(crate) fn measuring_problems_tree(&self) -> bool {
+        record(|m| m.problems_tree.is_some()).unwrap_or(false)
+    }
+
+    pub(crate) fn perf_problems_tree_paint(&self) -> impl IntoElement + use<> {
+        use crate::state::problems_window::Filter;
+        use gpui::Styled;
+
+        let model = &self.problems_window.model;
+        let tree = model.tree();
+        let problem_count = model.counts.get(Filter::Errors);
+        let file_count = tree.len().saturating_sub(problem_count);
+        let revision = tree.rebuilds();
+        let scroll = self.problems_window.scroll.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                let at = now();
+                record(|m| {
+                    if let Some(readings) = &mut m.problems_tree {
+                        readings.painted(y, file_count, problem_count, revision, at);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+#[cfg(test)]
+mod problems_tree_tests {
+    use super::{now, record, tests::SessionGuard};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn perf_problems_tree_pages_and_publishes_into_the_submitted_list(cx: &mut TestAppContext) {
+        use crate::state::problems_window::ProblemNode;
+
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let mut frame = |update: &mut dyn FnMut(
+            &mut crate::foundation::Foundation,
+            &mut gpui::Window,
+            &mut gpui::Context<crate::foundation::Foundation>,
+        )| {
+            let started = now();
+            visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+            visual.run_until_parked();
+            record(|m| m.submitted(started, now(), None, None));
+        };
+        frame(&mut |view, window, cx| view.begin_perf_problems_tree(window, cx).unwrap());
+        assert_eq!(
+            record(|m| m.problems_tree.as_ref().unwrap().full_tree_submitted()),
+            Some(true)
+        );
+        frame(&mut |view, _, cx| view.scroll_perf_problems_tree(true, cx));
+        assert_eq!(
+            record(|m| m.problems_tree.as_ref().unwrap().scroll_ms.len()),
+            Some(1)
+        );
+        frame(&mut |view, _, cx| view.update_perf_problems_tree(cx).unwrap());
+        owner.read_with(&visual, |view, _| {
+            let tree = view.problems_window.model.tree();
+            for row in &tree.rows()[1..=super::PERF_PROBLEMS_PER_FILE] {
+                let Some(ProblemNode::Problem(problem)) = tree.get(&row.key) else {
+                    panic!("expected a replacement diagnostic");
+                };
+                assert!(problem.diagnostic.message.contains("'boolean'"));
+            }
+            assert!(view.finish_perf_problems_tree().is_err());
+        });
+        assert_eq!(
+            record(|m| m.problems_tree.as_ref().unwrap().update_ms.is_some()),
+            Some(true)
+        );
+    }
+}
