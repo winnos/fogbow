@@ -7,7 +7,7 @@ use crate::{
     dock_panels::empty_panel,
     foundation::Foundation,
     state::{
-        debug::ConsoleInputState, debug_console::RowView, dock::ToolWindowId,
+        debug::ConsoleInputState, debug_console::RowView, dock::ToolWindowId, evaluate::History,
         line_input::LineInput, virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -19,6 +19,7 @@ pub(crate) struct ConsoleInput {
     focused: bool,
     pub(crate) scroll: Point<Pixels>,
     bounds: Option<Bounds<Pixels>>,
+    history: History,
 }
 
 impl ConsoleInput {
@@ -29,7 +30,25 @@ impl ConsoleInput {
             focused: false,
             scroll: Point::default(),
             bounds: None,
+            history: History::default(),
         }
+    }
+
+    fn walk_history(&mut self, key: &str) -> bool {
+        let input = &self.input;
+        let line = input
+            .buffer
+            .byte_to_line(input.selections.selections[0].head);
+        let expression = match key {
+            "up" if line == 0 => self.history.older(input.text()),
+            "down" if line + 1 == input.buffer.line_count() => self.history.newer(),
+            _ => return false,
+        };
+        if let Some(expression) = expression {
+            self.input = LineInput::multiline(expression);
+            self.scroll = Point::default();
+        }
+        true
     }
 }
 
@@ -314,11 +333,13 @@ impl Foundation {
         let key = &event.keystroke;
         let marked = self.debug.console_input.input.composition().is_some();
         match key.key.as_str() {
-            "up" | "down" => return true,
+            "up" | "down" if marked => return true,
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
             "escape" => return false,
             _ if key.modifiers.platform => return false,
+            arrow @ ("up" | "down")
+                if !key.modifiers.modified() && self.debug.console_input.walk_history(arrow) => {}
             "enter" if key.modifiers.shift => self.edit(EditCommand::Newline, EditKind::Typing, cx),
             "enter" => {
                 let text = self.debug.console_input.input.text();
@@ -328,8 +349,10 @@ impl Foundation {
                 }
                 let commands = self.debug.controller.console_submit(expression);
                 if !commands.is_empty() {
-                    self.debug.console_input.input = LineInput::multiline("");
-                    self.debug.console_input.scroll = Point::default();
+                    let console = &mut self.debug.console_input;
+                    console.history.push(expression.to_owned());
+                    console.input = LineInput::multiline("");
+                    console.scroll = Point::default();
                     self.send_debug_commands(commands, cx);
                 }
             }

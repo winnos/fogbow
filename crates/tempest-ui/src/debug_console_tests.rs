@@ -1,15 +1,18 @@
 use gpui::{Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
 use tempest_dap::{
-    MAX_OUTPUT_ENTRIES, OutputCategory, SessionEvent, SessionId, protocol::Variable,
+    EndReason, MAX_OUTPUT_ENTRIES, OutputCategory, SessionEvent, SessionId,
+    protocol::{StackFrame, Variable},
 };
+use tempest_text::SelectionSet;
 
 use crate::{
-    debug_tests::{launch, node_fixture},
+    debug_tests::{launch, node_fixture, stopped},
     foundation::Foundation,
     run_tests::Fixture,
     state::{
         debug::{DebugCommand, DebugReply, EvaluatePurpose},
         debug_console::RowView,
+        run_configs::Selection,
         theme::Appearance,
     },
     theme_adapter::{ThemeAdapter, length},
@@ -743,4 +746,256 @@ fn console_input_ime_bounds_follow_the_painted_field(cx: &mut TestAppContext) {
             );
         });
     });
+}
+
+fn submit_expression(visual: &mut VisualTestContext, expression: &str) {
+    visual.simulate_input(expression);
+    visual.simulate_keystrokes("enter");
+}
+
+fn assert_console_text(view: &Entity<Foundation>, visual: &VisualTestContext, expected: &str) {
+    view.read_with(visual, |view, _| {
+        assert!(view.debug_console_focused());
+        assert_eq!(view.debug.console_input.input.text(), expected);
+    });
+}
+
+#[gpui::test]
+fn up_and_down_walk_the_history_and_restore_the_draft(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    submit_expression(&mut visual, "2");
+    visual.simulate_input("  draft  ");
+    for (key, expected) in [
+        ("down", "  draft  "),
+        ("up", "2"),
+        ("up", "1"),
+        ("up", "1"),
+        ("down", "2"),
+        ("down", "  draft  "),
+        ("down", "  draft  "),
+    ] {
+        visual.simulate_keystrokes(key);
+        assert_console_text(&view, &visual, expected);
+    }
+}
+
+#[gpui::test]
+fn up_inside_a_multiline_input_moves_the_caret_before_reaching_history(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    visual.simulate_input("first");
+    visual.simulate_keystrokes("shift-enter");
+    visual.simulate_input("second");
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "first\nsecond");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.debug.console_input.input.selections,
+            SelectionSet::caret("first".len())
+        );
+    });
+    visual.simulate_keystrokes("down");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.debug.console_input.input.selections,
+            SelectionSet::caret("first\nsecond".len())
+        );
+    });
+    visual.simulate_keystrokes("up up");
+    assert_console_text(&view, &visual, "1");
+    visual.simulate_keystrokes("down");
+    assert_console_text(&view, &visual, "first\nsecond");
+}
+
+#[gpui::test]
+fn a_recalled_entry_puts_the_caret_at_its_end(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("1 +");
+    visual.simulate_keystrokes("shift-enter");
+    submit_expression(&mut visual, "2");
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "1 +\n2");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.debug.console_input.input.selections,
+            SelectionSet::caret("1 +\n2".len())
+        );
+    });
+    visual.simulate_keystrokes("up down");
+    assert_console_text(&view, &visual, "1 +\n2");
+    visual.simulate_keystrokes("down");
+    assert_console_text(&view, &visual, "");
+}
+
+#[gpui::test]
+fn a_resubmitted_expression_moves_to_the_front_once(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    submit_expression(&mut visual, "2");
+    visual.simulate_keystrokes("up up enter");
+    evaluation_reply(&view, &mut visual, "1", Ok("1"));
+    for expected in ["1", "2", "2"] {
+        visual.simulate_keystrokes("up");
+        assert_console_text(&view, &visual, expected);
+    }
+}
+
+#[gpui::test]
+fn console_history_keeps_only_the_latest_fifty_submissions(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    for n in 0..=50 {
+        submit_expression(&mut visual, &n.to_string());
+    }
+    for n in (1..=50).rev() {
+        visual.simulate_keystrokes("up");
+        assert_console_text(&view, &visual, &n.to_string());
+    }
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "1");
+}
+
+#[gpui::test]
+fn console_history_is_separate_from_the_evaluate_dialog(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    view.update(&mut visual, |view, cx| {
+        stopped(view, cx);
+        let controller = &view.debug.controller;
+        let ticket = controller.ticket(controller.selected_session().unwrap());
+        view.debug_reply(
+            DebugReply::Frames {
+                ticket,
+                thread: 7,
+                result: Ok(vec![StackFrame {
+                    id: 1,
+                    name: "add".into(),
+                    line: 1,
+                    column: 1,
+                    source: None,
+                }]),
+            },
+            cx,
+        );
+    });
+    visual.simulate_keystrokes("escape alt-f8 up");
+    view.read_with(&visual, |view, _| {
+        assert!(view.evaluate_focused());
+        assert!(view.text_target().unwrap().text().is_empty());
+    });
+    submit_expression(&mut visual, "2");
+    visual.simulate_keystrokes("up");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.text_target().unwrap().text(), "2");
+    });
+    visual.simulate_keystrokes("escape");
+    paint(&mut visual);
+    click(&mut visual, "debug-console-input");
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "1");
+}
+
+#[gpui::test]
+fn console_history_survives_a_session_end_and_a_new_launch(cx: &mut TestAppContext) {
+    let (fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        },
+    );
+    let mut visual = relaunch_console(&fixture, &view, cx);
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "1");
+}
+
+fn relaunch_console(
+    fixture: &Fixture,
+    view: &Entity<Foundation>,
+    cx: &mut TestAppContext,
+) -> VisualTestContext {
+    launch(fixture, cx);
+    view.update(cx, |view, cx| view.debug_reply(DebugReply::Started, cx));
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    emit(
+        view,
+        &mut visual,
+        SessionEvent::Thread {
+            session: SessionId::ROOT,
+            thread_id: 7,
+            started: true,
+        },
+    );
+    paint(&mut visual);
+    click(&mut visual, "debug-tab-console");
+    click(&mut visual, "debug-console-input");
+    visual
+}
+
+#[gpui::test]
+fn switching_projects_discards_console_history(cx: &mut TestAppContext) {
+    let (fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    let run_configs = view.read_with(&visual, |view, _| view.run_configs.saved.clone());
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "1");
+    drop(view);
+
+    // Reopening the original project also proves the history was never persisted.
+    for path in [&fixture.next, &fixture.project] {
+        cx.update(|app| {
+            app.dispatch_action(&crate::project_switch::OpenRecentProject { path: path.clone() });
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        paint(&mut visual);
+        cx.run_until_parked();
+        fixture.view(cx).update(cx, |view, cx| {
+            assert_eq!(view.project_root.as_ref(), Some(path));
+            if path == &fixture.next {
+                assert!(view.trust_dialog_visible());
+                view.answer_folder_trust(false, cx);
+            }
+        });
+        paint(&mut visual);
+    }
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.run_configs.saved = run_configs;
+        view.run_configs.selected = Some(Selection::Saved(0));
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    let mut visual = relaunch_console(&fixture, &view, cx);
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "");
+}
+
+#[gpui::test]
+fn up_and_down_while_composing_keep_the_mark_the_caret_and_the_history_position(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    submit_expression(&mut visual, "1");
+    submit_expression(&mut visual, "2");
+    visual.simulate_input("draft");
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "2");
+    mark_console(&view, &mut visual);
+    let selection = view.read_with(&visual, |view, _| {
+        view.text_target().unwrap().visible_snapshot().1
+    });
+    for key in ["up", "down"] {
+        visual.simulate_keystrokes(key);
+        view.read_with(&visual, |view, _| {
+            let input = view.text_target().unwrap();
+            assert_eq!(input.composition().unwrap().text, "tiếng");
+            assert_eq!(input.visible_snapshot().1, selection);
+            assert_eq!(input.buffer.serialize(), "2");
+        });
+    }
+    visual.simulate_keystrokes("escape down");
+    assert_console_text(&view, &visual, "draft");
 }

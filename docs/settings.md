@@ -562,6 +562,12 @@ line. During text composition, those keys and Tab commit the marked text,
 and Escape cancels it. Escape in the input returns focus to the editor
 when there is no marked text.
 
+Press ↑ on the first line to recall an older expression, or ↓ on the last
+line to recall a newer one or return to your draft. On other lines the arrows
+move the caret. During text composition, ↑ and ↓ leave the input in place.
+The console remembers the last 50 distinct expressions across debug sessions
+until you switch projects or quit. The Evaluate dialog has its own history.
+
 ## Welcome screen and project layout
 
 Start Tempest without a folder argument to see the welcome screen. Search up
