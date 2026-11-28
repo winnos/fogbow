@@ -1,4 +1,5 @@
-use std::{ffi::OsStr, ops::Range, sync::atomic::AtomicBool, time::Duration};
+use std::{ffi::OsStr, ops::Range,
+    path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use crate::{Document, Formatted, Tool, ToolError, process, trimmed_edit};
 
@@ -17,6 +18,14 @@ pub fn prettier_format_cancellable(
 ) -> Result<Formatted, ToolError> {
     let (tool, path) = document.resolve(Tool::Prettier)?;
     let mut args = vec![OsStr::new("--stdin-filepath"), path.as_os_str()];
+    let root = document
+        .project_root
+        .canonicalize()
+        .map_err(|_| crate::Unavailable::OutsideProject)?;
+    let ignore_paths = ancestor_ignores(&root, &path, &tool.cwd);
+    for ignore in &ignore_paths {
+        args.extend([OsStr::new("--ignore-path"), ignore.as_os_str()]);
+    }
     let (start, end);
     if let Some(range) = range {
         let selected = document
@@ -47,4 +56,20 @@ pub fn prettier_format_cancellable(
     let formatted =
         String::from_utf8(output.stdout).map_err(|error| ToolError::Output(error.to_string()))?;
     Ok(trimmed_edit(document.text, &formatted))
+}
+
+fn ancestor_ignores(root: &Path, file: &Path, cwd: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths: Vec<_> = file
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .filter(|dir| *dir != cwd)
+        .map(|dir| dir.join(".prettierignore"))
+        .filter(|path| path.is_file())
+        .collect();
+    if !paths.is_empty() {
+        // Passing --ignore-path replaces Prettier's defaults.
+        paths.extend([cwd.join(".gitignore"), cwd.join(".prettierignore")]);
+    }
+    paths
 }

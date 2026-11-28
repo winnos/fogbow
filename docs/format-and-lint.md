@@ -12,7 +12,7 @@ Discovery reports `Unavailable` for an untrusted root, a file outside the projec
 
 Supply the document's on-disk line-ending form in `Document.text`. Call `prettier_format`, `eslint_lint`, and `eslint_fix` from a background executor. Each runs the tool with the given timeout and an absolute filename. The runner fails the command if stdout exceeds 64 MiB or stderr exceeds 1 MiB. The fixture pins and verifies Prettier **3.9.10** and flat-config ESLint **10.14.0**. [Fixture manifest](../fixtures/ts-sample/package.json)
 
-Prettier runs with `--stdin-filepath` and reads the source on stdin. It looks for `.prettierignore` from the owning package's working directory. An ignored file comes back unchanged. Exit 0 supplies formatted text. A nonzero exit produces a `ToolError` with the exit status and leading stderr lines.
+Prettier runs with `--stdin-filepath` and reads the source on stdin. It honors `.prettierignore` in the file's directory and its ancestors through the project root. An ignored file comes back unchanged. Exit 0 supplies formatted text. A nonzero exit produces a `ToolError` with the exit status and leading stderr lines.
 
 ESLint runs with `--stdin --stdin-filename <path> --format json --no-warn-ignored`. ESLint 10 resolves flat configuration starting at the linted file's directory. Exits 0 and 1 supply a `LintReport`. An empty JSON array signals an ignored file. Exit 2 with `Invalid option` maps to an unsupported version. Other nonzero exits of 2 or higher report tool failures. Invalid JSON reports an output error.
 
