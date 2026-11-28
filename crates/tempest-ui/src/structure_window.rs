@@ -813,7 +813,7 @@ impl Foundation {
         true
     }
 
-    fn structure_presentation_ready(&self) -> bool {
+    pub(crate) fn structure_presentation_ready(&self) -> bool {
         self.structure.adopted.is_some()
             && self.structure.adopted == self.structure_stamp()
             && self.structure.presented == self.structure.presentation()

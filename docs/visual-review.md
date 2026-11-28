@@ -1428,3 +1428,11 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | Surface | Pass bar | State |
 |---|---|---|
 | Structure tree | Compare with the Project tree. Disclosure chevrons and indentation show the hierarchy, and selection and hover span the full row. Empty messages remain centred and legible in both themes. | pending-manager |
+
+### Structure filter and sort scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `structure-filter` | pending-manager | pending-manager | The filter shows `ret`. Matching letters are highlighted and parent rows remain visible. |
+| `structure-filter-telex` | pending-manager | pending-manager | The focused filter shows an underlined `tiế` composition. The tree reflects the provisional query. |
+| `structure-sorted` | pending-manager | pending-manager | Sort A–Z is on, Fields is off, siblings are alphabetized and properties are hidden. |

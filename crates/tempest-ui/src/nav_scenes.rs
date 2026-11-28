@@ -1,19 +1,29 @@
 use std::path::Path;
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 
 use crate::{
     foundation::Foundation,
-    state::{dock::ToolWindowId, outline::Status, scenes::NavScene},
+    state::{dock::ToolWindowId, outline::Status, scenes::NavScene, structure::Options},
 };
 
 pub const OUTLINE_FILE: &str = "src/navigation/outline.ts";
 pub const CALLERS_FILE: &str = "src/navigation/callers.ts";
 const METHOD: &str = "currentBalance";
+const FILTER_QUERY: &str = "ret";
+const FILTER_MARK: &str = "tiế";
+const SORTED_OPTIONS: Options = Options {
+    sort_alphabetically: true,
+    show_fields: false,
+};
 
 pub fn fixture(kind: NavScene) -> &'static str {
     match kind {
-        NavScene::Structure | NavScene::StructureNoServer => OUTLINE_FILE,
+        NavScene::Structure
+        | NavScene::StructureNoServer
+        | NavScene::StructureFilter
+        | NavScene::StructureFilterTelex
+        | NavScene::StructureSorted => OUTLINE_FILE,
         NavScene::StructureEmpty => "README.md",
     }
 }
@@ -46,6 +56,19 @@ impl Foundation {
         {
             self.select_at(method.selection.start, false, false, cx);
         }
+        match kind {
+            NavScene::StructureFilter => {
+                self.arrange_structure_filter(FILTER_QUERY, false, window, cx);
+            }
+            NavScene::StructureFilterTelex => {
+                self.arrange_structure_filter(FILTER_MARK, true, window, cx);
+            }
+            NavScene::StructureSorted if self.structure.model.options != SORTED_OPTIONS => {
+                self.structure.model.options = SORTED_OPTIONS;
+                cx.notify();
+            }
+            _ => {}
+        }
         self.hold_scene_caret(cx);
     }
 
@@ -57,13 +80,16 @@ impl Foundation {
             return false;
         }
         let (status, outline) = self.active_outline();
+        let structure_ready = || {
+            self.language_server_settled()
+                && status == Status::Ready
+                && outline.is_some_and(|outline| outline.version == doc.version)
+                && self.structure_presentation_ready()
+        };
+        let tree = self.structure.model.visible();
         match kind {
             NavScene::Structure => {
-                let tree = self.structure.model.visible();
-                self.language_server_settled()
-                    && status == Status::Ready
-                    && outline.is_some_and(|outline| outline.version == doc.version)
-                    && self.structure.adopted == self.structure_stamp()
+                structure_ready()
                     && tree
                         .selected()
                         .and_then(|key| tree.get(key))
@@ -75,6 +101,158 @@ impl Foundation {
             NavScene::StructureNoServer => {
                 self.language_server_not_found() && status == Status::NotRunning
             }
+            NavScene::StructureFilter => {
+                structure_ready()
+                    && self.structure_filter_focused()
+                    && self.structure.filter.text() == FILTER_QUERY
+                    && tree.rows().iter().any(|row| {
+                        tree.get(&row.key)
+                            .is_some_and(|symbol| !symbol.positions.is_empty())
+                    })
+            }
+            NavScene::StructureFilterTelex => {
+                structure_ready()
+                    && self.structure_filter_focused()
+                    && self
+                        .structure
+                        .filter
+                        .composition()
+                        .is_some_and(|mark| mark.text == FILTER_MARK)
+            }
+            NavScene::StructureSorted => {
+                structure_ready()
+                    && self.structure.model.options == SORTED_OPTIONS
+                    && !tree.is_empty()
+            }
+        }
+    }
+
+    fn arrange_structure_filter(
+        &mut self,
+        query: &str,
+        marked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.structure_filter_focused() {
+            self.focus_structure_filter(window, cx);
+        }
+        let filter = &self.structure.filter;
+        let text = filter.text();
+        if text == query && filter.composition().is_some() == marked {
+            return;
+        }
+        let range = Some(0..text.encode_utf16().count());
+        if marked {
+            self.replace_and_mark_text_in_range(range, query, None, window, cx);
+        } else {
+            self.replace_text_in_range(range, query, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        outline_tests::{Harness, symbol},
+        state::lsp::Event,
+    };
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use tempest_lsp::progress::{Progress, Token};
+
+    #[gpui::test]
+    fn the_structure_filter_scenes_wait_for_the_requested_presentation(cx: &mut TestAppContext) {
+        for kind in [
+            NavScene::StructureFilter,
+            NavScene::StructureFilterTelex,
+            NavScene::StructureSorted,
+        ] {
+            let mut h = Harness::new(cx);
+            let root = std::fs::canonicalize(&h.fixture.root).unwrap();
+            let path = root.join(OUTLINE_FILE);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                include_str!("../../../fixtures/ts-sample/src/navigation/outline.ts"),
+            )
+            .unwrap();
+            h.answer(
+                ".answer",
+                json!([
+                    symbol(
+                        "NavigationLedger",
+                        5,
+                        0,
+                        9,
+                        vec![
+                            symbol("ledgerBalance", 7, 1, 1, vec![]),
+                            symbol("currentBalance", 6, 7, 8, vec![]),
+                        ]
+                    ),
+                    symbol("NavigationReceipt", 11, 11, 13, vec![]),
+                ]),
+            );
+            h.visual.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    assert!(!view.nav_scene_ready(kind));
+                    view.arrange_nav_scene(kind, &root, window, cx);
+                });
+            });
+            h.until(|view| {
+                view.documents
+                    .active()
+                    .is_some_and(|doc| doc.path == path && doc.buffer.is_some())
+            });
+            h.visual.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    view.arrange_nav_scene(kind, &root, window, cx);
+                    assert!(!view.nav_scene_ready(kind));
+                });
+            });
+            h.until(|view| view.structure_presentation_ready() && view.lsp_status.has_progress());
+            h.owner.update(&mut h.visual, |view, cx| {
+                assert!(!view.nav_scene_ready(kind));
+                // The fixture starts a progress token and leaves it open.
+                view.receive_language_event(
+                    view.lsp_epoch,
+                    Event::Progress(Progress {
+                        server: view.lsp_status.server.unwrap(),
+                        token: Token::String("load".into()),
+                        title: "Loading project".into(),
+                        message: None,
+                        percentage: None,
+                        done: true,
+                    }),
+                    cx,
+                );
+            });
+            h.owner.read_with(&h.visual, |view, _| {
+                let tree = view.structure.model.visible();
+                match kind {
+                    NavScene::StructureFilter => {
+                        assert_eq!(view.structure.filter.text(), "ret");
+                        let class = tree.get(&tree.rows()[0].key).unwrap();
+                        let method = tree.get(&tree.rows()[1].key).unwrap();
+                        assert_eq!(class.name, "NavigationLedger");
+                        assert!(class.positions.is_empty());
+                        assert_eq!(method.name, "currentBalance");
+                        assert!(!method.positions.is_empty());
+                    }
+                    NavScene::StructureFilterTelex => {
+                        assert_eq!(view.structure.filter.composition().unwrap().text, "tiế");
+                        assert!(view.structure_filter_focused());
+                    }
+                    NavScene::StructureSorted => {
+                        assert!(view.structure.model.options.sort_alphabetically);
+                        assert!(!view.structure.model.options.show_fields);
+                        assert_eq!(tree.len(), 3);
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            h.close();
         }
     }
 }

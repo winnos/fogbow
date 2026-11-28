@@ -237,6 +237,9 @@ pub enum NavScene {
     Structure,
     StructureEmpty,
     StructureNoServer,
+    StructureFilter,
+    StructureFilterTelex,
+    StructureSorted,
 }
 
 #[derive(Debug)]
@@ -2229,6 +2232,42 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::Nav(NavScene::StructureNoServer),
+        ],
+    },
+    Scene {
+        name: "structure-filter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::StructureFilter),
+        ],
+    },
+    Scene {
+        name: "structure-filter-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::StructureFilterTelex),
+        ],
+    },
+    Scene {
+        name: "structure-sorted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::StructureSorted),
         ],
     },
 ];
