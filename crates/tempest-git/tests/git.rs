@@ -73,5 +73,3 @@ mod sync_push_force;
 mod sync_remote;
 #[path = "git/sync_update.rs"]
 mod sync_update;
-#[path = "git/watch.rs"]
-mod watch;

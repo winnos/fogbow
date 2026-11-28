@@ -9,6 +9,7 @@ use tempest_project::{ChangeKind, ProjectEvent, ProjectWatcher};
 const NATIVE_DEADLINE: Duration = Duration::from_secs(30);
 
 #[test]
+#[ignore = "waits for real FSEvents delivery, which has no latency bound on a loaded host; run scripts/test-native-watch.sh"]
 fn native_watcher_reports_a_file_created_after_registration() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

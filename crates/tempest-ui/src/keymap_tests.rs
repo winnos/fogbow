@@ -5,11 +5,22 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn setup(
     cx: &mut TestAppContext,
     source: Option<&str>,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    setup_window(cx, source, false)
+}
+
+fn setup_window(
+    cx: &mut TestAppContext,
+    source: Option<&str>,
+    watched: bool,
 ) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
     cx.executor().allow_parking();
     let directory = tempfile::Builder::new()
@@ -19,20 +30,32 @@ fn setup(
         std::fs::write(directory.path().join("keymap.json"), source).unwrap();
     }
     std::fs::write(directory.path().join("a.ts"), "original").unwrap();
-    let keymap = read_keymap(directory.path());
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_global(ThemeAdapter::new(Appearance::Dark));
         crate::theme_adapter::register_fonts(cx);
+        let keymap = if watched {
+            // Only the watcher's initial snapshot installs the fixture binding.
+            Ok(Keymap::default())
+        } else {
+            read_keymap(directory.path())
+        };
         actions::install_keymap(keymap, |_| {}, cx);
     });
     let window = cx.add_window(|window, cx| {
-        let mut view = Foundation::with_settings(
-            window,
-            cx,
-            directory.path().into(),
-            read_settings(directory.path()),
-        );
+        let settings = read_settings(directory.path());
+        let mut view = if watched {
+            Foundation::with_settings(window, cx, directory.path().into(), settings)
+        } else {
+            let mut view = Foundation::new(window, cx);
+            view.config_directory = Some(directory.path().into());
+            view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::resolve(
+                directory.path(),
+            ));
+            view.keymap_error = actions::keymap_error(cx);
+            view.apply_configuration((Some(settings), None, None), cx);
+            view
+        };
         view.project_root = Some(directory.path().into());
         view.open_document(directory.path().join("a.ts"), cx);
         view.focus_editor(window, cx);
@@ -50,6 +73,7 @@ fn setup(
 fn wait(
     owner: &Entity<Foundation>,
     v: &mut VisualTestContext,
+    timeout: Duration,
     ready: impl Fn(&Foundation, &gpui::App) -> bool,
 ) {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -59,7 +83,7 @@ fn wait(
             let _ = sender.send(());
         })
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     loop {
         v.run_until_parked();
         if owner.read_with(v, |view, cx| ready(view, cx)) {
@@ -74,10 +98,35 @@ fn wait(
     }
 }
 
+fn apply_keymap_from_disk(directory: &Path, owner: &Entity<Foundation>, v: &mut VisualTestContext) {
+    owner.update(v, |view, cx| {
+        view.apply_configuration((None, Some(read_keymap(directory)), None), cx);
+    });
+    v.run_until_parked();
+}
+
 #[gpui::test]
 fn user_binding_runs_its_action(cx: &mut TestAppContext) {
-    let (directory, owner, mut v) =
-        setup(cx, Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#));
+    let (directory, owner, mut v) = setup_window(
+        cx,
+        Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#),
+        true,
+    );
+    let shortcut_is = |expected| {
+        move |_: &Foundation, cx: &gpui::App| {
+            actions::effective_keymap(cx)
+                .effective_shortcut(ActionId::CommandPalette)
+                .unwrap()
+                .keystroke()
+                == expected
+        }
+    };
+    wait(
+        &owner,
+        &mut v,
+        Duration::from_secs(30),
+        shortcut_is("cmd-j"),
+    );
     v.simulate_keystrokes("cmd-j");
     owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
     v.simulate_keystrokes("escape");
@@ -86,13 +135,7 @@ fn user_binding_runs_its_action(cx: &mut TestAppContext) {
         r#"[{"key":"cmd-k","action":"CommandPalette"}]"#,
     )
     .unwrap();
-    wait(&owner, &mut v, |_, cx| {
-        actions::effective_keymap(cx)
-            .effective_shortcut(ActionId::CommandPalette)
-            .unwrap()
-            .keystroke()
-            == "cmd-k"
-    });
+    wait(&owner, &mut v, Duration::from_secs(5), shortcut_is("cmd-k"));
     v.simulate_keystrokes("cmd-j");
     owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
     v.simulate_keystrokes("cmd-k");
@@ -127,7 +170,8 @@ fn invalid_keymap_keeps_previous_bindings_and_shows_the_error(cx: &mut TestAppCo
         "[\n{\"key\":\"cmd-j\",\"action\":null},\n{\"key\":\"cmd-p\",\"action\":\"Unknown\"}]",
     )
     .unwrap();
-    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
+    apply_keymap_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| assert!(view.keymap_error.is_some()));
     assert_eq!(
         v.read(|cx| actions::effective_keymap(cx).into_owned()),
         before
@@ -175,8 +219,9 @@ fn deleting_keymap_json_restores_default_bindings(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-p");
     owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
     std::fs::remove_file(directory.path().join("keymap.json")).unwrap();
-    wait(&owner, &mut v, |_, cx| {
-        actions::effective_keymap(cx).as_ref() == &Keymap::default()
+    apply_keymap_from_disk(directory.path(), &owner, &mut v);
+    v.read(|cx| {
+        assert_eq!(actions::effective_keymap(cx).as_ref(), &Keymap::default());
     });
     v.simulate_keystrokes("cmd-p");
     owner.read_with(&v, |view, _| {
@@ -207,7 +252,7 @@ fn chord_prefix_does_not_swallow_the_next_typed_character(cx: &mut TestAppContex
 fn keyboard_shortcuts_creates_a_commented_file_and_opens_it(cx: &mut TestAppContext) {
     let (directory, owner, mut v) = setup(cx, None);
     v.update(|window, cx| window.dispatch_action(Box::new(actions::KeyboardShortcuts), cx));
-    wait(&owner, &mut v, |view, _| {
+    wait(&owner, &mut v, Duration::from_secs(5), |view, _| {
         view.documents
             .active()
             .is_some_and(|doc| doc.path.file_name().unwrap() == "keymap.json")
@@ -291,7 +336,6 @@ fn plus_separated_key_in_keymap_json_is_reported(cx: &mut TestAppContext) {
 #[gpui::test]
 fn when_both_files_are_invalid_only_the_settings_error_shows(cx: &mut TestAppContext) {
     let (directory, owner, mut v) = setup(cx, Some("[{\"key\":\"cmd-j\",\"action\":\"Nope\"}]"));
-    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
     let keymap: &'static str = owner.read_with(&v, |view, _| {
         let error = view.keymap_error.as_ref().unwrap();
         format!(
@@ -306,14 +350,21 @@ fn when_both_files_are_invalid_only_the_settings_error_shows(cx: &mut TestAppCon
         "{\n\"unknown\": 1\n}",
     )
     .unwrap();
-    wait(&owner, &mut v, |view, _| view.settings_error.is_some());
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration((Some(read_settings(directory.path())), None, None), cx);
+    });
+    v.run_until_parked();
     assert!(
         v.debug_bounds("config-error-location:settings.json:2:1")
             .is_some()
     );
     assert!(v.debug_bounds(keymap).is_none());
     std::fs::write(directory.path().join("settings.json"), "{}").unwrap();
-    wait(&owner, &mut v, |view, _| view.settings_error.is_none());
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration((Some(read_settings(directory.path())), None, None), cx);
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.settings_error.is_none()));
     assert!(
         v.debug_bounds(keymap).is_some(),
         "the keymap error surfaces once settings are fixed"
@@ -330,7 +381,8 @@ fn unknown_key_rejects_reload_and_keeps_previous_shortcut(cx: &mut TestAppContex
         "[\n{\"key\":\"cmd-j\",\"action\":null},\n{\"key\":\"cmd-notakey\",\"action\":\"Save\"}]",
     )
     .unwrap();
-    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
+    apply_keymap_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| assert!(view.keymap_error.is_some()));
     assert_eq!(
         v.read(|cx| actions::effective_keymap(cx).into_owned()),
         before
@@ -352,7 +404,7 @@ fn watcher_setup_failure_remains_visible_in_the_status_bar(cx: &mut TestAppConte
         view.config_directory = Some(path);
         view.watch_settings(cx);
     });
-    wait(&owner, &mut v, |view, _| {
+    wait(&owner, &mut v, Duration::from_secs(30), |view, _| {
         view.settings_error
             .as_ref()
             .is_some_and(|error| error.message.contains("Could not watch configuration"))

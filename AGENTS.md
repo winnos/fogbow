@@ -4,6 +4,7 @@
 fixtures/ts-sample/prepare.sh
 cargo build --workspace
 cargo test --workspace
+scripts/test-native-watch.sh   # FSEvents delivery tests; slow on a loaded host
 cargo fmt --all -- --check
 cargo deny check licenses
 scripts/check-layering.sh
