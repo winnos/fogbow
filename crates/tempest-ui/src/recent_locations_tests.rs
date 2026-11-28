@@ -585,3 +585,77 @@ fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut 
     }
     harness.close();
 }
+
+fn with_changed_fixture(cx: &mut TestAppContext) -> Work {
+    let mut work = Work::new(cx, "active");
+    let visited = work.file("visited.ts", "visited", 0);
+    work.seed(&[visited]);
+    work.visual.simulate_input("changed ");
+    work.open();
+    work
+}
+
+#[gpui::test]
+fn the_header_toggle_hides_visits_and_changes_the_title(cx: &mut TestAppContext) {
+    let mut work = with_changed_fixture(cx);
+    assert!(work.visual.debug_bounds("Recent Locations").is_some());
+    let toggle = work
+        .visual
+        .debug_bounds("recent-locations-changed-only")
+        .unwrap();
+    work.visual
+        .simulate_click(toggle.center(), Default::default());
+    work.visual.run_until_parked();
+    work.session(|session| {
+        assert!(session.changed_only);
+        assert_eq!(session.shown.len(), 1);
+        assert!(session.entries[session.shown[0]].recent.changed);
+    });
+    assert!(
+        work.visual
+            .debug_bounds("Recently Changed Locations")
+            .is_some()
+    );
+    assert!(work.visual.debug_bounds("recent-locations-row-1").is_none());
+    work.owner.read_with(&work.visual, |view, _| {
+        assert!(view.focus.owns(FocusRegion::Query));
+    });
+}
+
+#[gpui::test]
+fn the_second_shortcut_shows_changes_and_the_third_shows_all_places(cx: &mut TestAppContext) {
+    let mut work = with_changed_fixture(cx);
+    work.session(|session| assert!(session.shown.len() > 1));
+    work.press("cmd-shift-e");
+    work.session(|session| {
+        assert!(session.changed_only);
+        assert_eq!(session.shown.len(), 1);
+    });
+    work.press("cmd-shift-e");
+    work.session(|session| {
+        assert!(!session.changed_only);
+        assert!(session.shown.len() > 1);
+    });
+}
+
+#[gpui::test]
+fn the_query_survives_switching_to_changed_only_and_back(cx: &mut TestAppContext) {
+    let mut work = with_changed_fixture(cx);
+    work.visual.simulate_input("visited");
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("cmd-shift-e");
+    work.session(|session| assert!(session.shown.is_empty()));
+    assert!(work.visual.debug_bounds("No matching locations").is_some());
+    work.press("cmd-shift-e");
+    work.session(|session| {
+        assert_eq!(session.shown.len(), 1);
+        assert!(
+            session.entries[session.shown[0]]
+                .path
+                .ends_with("visited.ts")
+        );
+    });
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "visited");
+    });
+}

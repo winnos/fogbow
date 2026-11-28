@@ -148,7 +148,14 @@ impl Foundation {
     }
 
     pub(crate) fn open_recent_locations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.menu.is_some() || self.recent_locations().is_some() {
+        if self.dialog.is_some() || self.menu.is_some() {
+            return;
+        }
+        if self.recent_locations().is_some() {
+            let session = self.recent_locations.as_mut().unwrap();
+            session.changed_only = !session.changed_only;
+            self.sync_recent_locations(cx);
+            cx.notify();
             return;
         }
         self.flush_pending_command(cx);
@@ -332,6 +339,15 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The workbench action is gated while the popup owns the query.
+        if window.bindings_for_action(&actions::RecentLocations).iter().any(|binding| {
+            matches!(binding.keystrokes(), [stroke] if event.keystroke.should_match(stroke))
+        }) {
+            if !event.is_held {
+                self.open_recent_locations(window, cx);
+            }
+            return true;
+        }
         let key = event.keystroke.key.as_str();
         if !matches!(
             key,
@@ -570,6 +586,57 @@ impl Foundation {
             )
     }
 
+    fn recent_locations_header(
+        &self,
+        changed_only: bool,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Div {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let title = if changed_only {
+            "Recently Changed Locations"
+        } else {
+            "Recent Locations"
+        };
+        div()
+            .h(length(s.metric.picker_input_height))
+            .px(length(s.metric.menu_row_padding_x))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(length(s.space.step_2))
+            .border_b(length(s.border.hairline))
+            .border_color(color(c.border_default))
+            .child(
+                div()
+                    .debug_selector(move || title.into())
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("recent-locations-changed-only")
+                    .debug_selector(|| "recent-locations-changed-only".into())
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h(length(s.metric.toolbar_button_height))
+                    .px(length(s.space.step_2))
+                    .rounded(length(s.radius.sm))
+                    .cursor_pointer()
+                    .when(changed_only, |el| el.bg(color(c.fill_active)))
+                    .when(!changed_only, |el| {
+                        el.text_color(color(c.text_muted))
+                            .hover(|el| el.bg(color(c.fill_hover)))
+                    })
+                    .child("Show changed only")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_recent_locations(window, cx);
+                    })),
+            )
+    }
+
     pub(crate) fn render_recent_locations(
         &self,
         popup: &crate::popup::Session,
@@ -587,7 +654,7 @@ impl Foundation {
         let margin = length(s.space.step_2);
         let width = length(s.metric.recent_locations_width).min(size.width - margin * 2.);
         let top = length((f32::from(size.height) * s.metric.picker_top_fraction).round());
-        let fit = ((size.height - top - length(s.metric.picker_input_height) - inset * 2.)
+        let fit = ((size.height - top - length(s.metric.picker_input_height) * 2. - inset * 2.)
             / row_height) as usize;
         let count = session.shown.len();
         let message = if session.entries.is_empty() {
@@ -613,6 +680,7 @@ impl Foundation {
             .border_color(color(a.theme.shadow.popover.ring.color))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(self.recent_locations_header(session.changed_only, a, cx))
             .child(self.recent_location_query(a, cx))
             .child(
                 div()
