@@ -31,11 +31,12 @@ Hit count and Log message. Turn off Suspend to enter a log message with
 file to add a logpoint and focus Log message. Shift-click on an existing
 breakpoint opens it for editing. Option-click still toggles Enabled.
 
-Tab and Shift-Tab move between controls. Enter, Escape and clicking outside
-apply the draft and close the popover. A logpoint with an empty message becomes
-a suspending breakpoint and keeps its condition and hit count. Remove deletes
-the breakpoint. While composing marked text, Enter and Tab commit the mark and
-Escape cancels the mark. The popover stays open.
+Tab and Shift-Tab move between controls. Enter activates the focused checkbox
+or button, and pressing Enter on Remove deletes the breakpoint. Enter in a
+text field, Escape and clicking outside apply the draft and close the popover.
+With Suspend off and an empty Log message, the logpoint uses
+`Breakpoint reached: <path>:<line>`. While composing marked text, Enter and Tab
+commit the mark and Escape cancels the mark. The popover stays open.
 
 ## Locating js-debug
 
