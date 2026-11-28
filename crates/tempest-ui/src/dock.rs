@@ -318,7 +318,7 @@ impl Foundation {
             && self.dock.showing(id)
             && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(id))
         {
-            self.hide_dock_side(self.dock.side_of(id), window, cx);
+            self.close_refactor_preview(window, cx);
             return;
         }
         if self.is_projectless_workbench() {
@@ -382,16 +382,13 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dock.active_on(side) == Some(ToolWindowId::RefactorPreview) {
+            self.close_refactor_preview(window, cx);
+            return;
+        }
         let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
         let was_visible = self.dock.visible_on(side);
         self.deactivate_dock_side(side, window, cx);
-        // A switched-away preview still has a tab. Hiding it while active
-        // closes it and drops the held reply.
-        if self.dock.active_on(side) == Some(ToolWindowId::RefactorPreview)
-            && self.refactor.preview.is_some()
-        {
-            self.refactor.cancel_pending_preview();
-        }
         if self.dock.active_on(side) == Some(ToolWindowId::Project) {
             self.cancel_tree_edit(cx);
         }
@@ -402,6 +399,25 @@ impl Foundation {
         self.tooltips.hide_on_input();
         if owned_focus {
             self.focus_editor(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_refactor_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.dock.side_of(ToolWindowId::RefactorPreview);
+        let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
+        if self.refactor.preview.is_some() {
+            self.refactor.cancel_pending_preview();
+        }
+        let available = self.tool_window_available();
+        self.dock.close_preview(&mut self.focus, available);
+        self.mark_dock_layout_dirty(cx);
+        self.tooltips.hide_on_input();
+        if owned_focus {
+            // Preserve Bottom's maximize state while returning focus to the editor.
+            self.focus_region(FocusRegion::Editor, window, cx);
+            self.reset_caret(cx);
         } else {
             cx.notify();
         }

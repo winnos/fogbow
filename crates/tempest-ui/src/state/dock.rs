@@ -237,6 +237,8 @@ pub struct Docks {
     focused: Side,
     maximized: bool,
     hidden_sides: Option<[bool; 3]>,
+    preview_opened: Option<Side>,
+    previous: [Option<ToolWindowId>; 3],
     last_window: Option<ToolWindowId>,
     last_run_window: Option<ToolWindowId>,
 }
@@ -253,6 +255,8 @@ impl Docks {
             focused: Side::Bottom,
             maximized: false,
             hidden_sides: None,
+            preview_opened: None,
+            previous: [None; 3],
             last_window: None,
             last_run_window: None,
         }
@@ -294,6 +298,7 @@ impl Docks {
     }
 
     pub fn set_maximized(&mut self, maximized: bool) {
+        self.preview_opened = None;
         self.maximized = maximized && self.visible_on(Side::Bottom);
     }
 
@@ -373,6 +378,13 @@ impl Docks {
         if side != Side::Bottom {
             self.maximized = false;
         }
+        if id != ToolWindowId::RefactorPreview && self.preview_opened == Some(side) {
+            self.preview_opened = None;
+        }
+        let active = self.active_on(side);
+        if active != Some(id) {
+            self.previous[side.index()] = active;
+        }
         let replaced_unknown_active =
             std::mem::take(&mut self.preserve_unknown_active[side.index()]);
         let dock = &mut self.sides[side.index()];
@@ -418,6 +430,35 @@ impl Docks {
         }
     }
 
+    pub fn record_preview_open(&mut self) {
+        let side = self.side_of(ToolWindowId::RefactorPreview);
+        self.preview_opened = (!self.visible_on(side)).then_some(side);
+    }
+
+    pub fn close_preview(
+        &mut self,
+        focus: &mut FocusState,
+        available: impl Fn(ToolWindowId) -> bool,
+    ) {
+        let preview = ToolWindowId::RefactorPreview;
+        let side = self.side_of(preview);
+        let opened_side = self.preview_opened.take() == Some(side);
+        if self.active_on(side) != Some(preview) {
+            return;
+        }
+        let available = |id| id != preview && available(id);
+        let next = self.previous[side.index()]
+            .take()
+            .filter(|&id| self.side_of(id) == side && available(id))
+            .or_else(|| self.side_layout(side, &available).active);
+        if opened_side || next.is_none() {
+            self.hide(side, focus);
+        } else if self.focused_side(focus) == Some(side) {
+            focus.set(FocusRegion::Editor);
+        }
+        self.sides[side.index()].active = next.unwrap_or(ToolWindowId::Terminal);
+    }
+
     pub fn can_toggle_all(&self) -> bool {
         self.any_visible() || self.hidden_sides.is_some()
     }
@@ -460,6 +501,9 @@ impl Docks {
         let source = self.side_of(id);
         if source == side || !available(id) {
             return;
+        }
+        if id == ToolWindowId::RefactorPreview {
+            self.preview_opened = None;
         }
         let was_active = self.active_on(source) == Some(id);
         self.placements.retain(|&(window, _)| window != id);
@@ -517,6 +561,7 @@ impl Docks {
 
     pub fn restore(&mut self, layout: DocksLayout, available: impl Fn(ToolWindowId) -> bool) {
         self.placements = layout.placements;
+        self.previous = [None; 3];
         for side in Side::ALL {
             self.restore_side(side, layout.sides[side.index()]);
             let layout = self.side_layout(side, &available);
@@ -661,6 +706,24 @@ mod tests {
         assert!(docks.showing(ToolWindowId::Run));
         docks.toggle(ToolWindowId::Run, &mut focus, |_| true);
         assert!(!docks.showing(ToolWindowId::Run));
+        assert!(focus.owns(FocusRegion::Editor));
+    }
+
+    #[test]
+    fn closing_a_transient_window_restores_the_previous_tab() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        docks.show(ToolWindowId::Problems, &mut focus, |_| true);
+        docks.show(ToolWindowId::RefactorPreview, &mut focus, |_| true);
+        docks.close_preview(&mut focus, |_| true);
+        assert_eq!(
+            (
+                docks.visible_on(Side::Bottom),
+                docks.active_on(Side::Bottom)
+            ),
+            (true, Some(ToolWindowId::Problems)),
+        );
+        assert!(docks.showing(ToolWindowId::Problems));
         assert!(focus.owns(FocusRegion::Editor));
     }
 

@@ -23,6 +23,7 @@ pub(crate) struct RefactorPreview {
     list_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
     focus_on_open: bool,
+    pub(crate) record_dock_open: bool,
     working: bool,
     stale: Option<String>,
     refresh_blocked: bool,
@@ -31,7 +32,7 @@ pub(crate) struct RefactorPreview {
 }
 
 impl RefactorPreview {
-    pub(crate) fn new(plan: EditPlan, origin: Origin) -> Self {
+    pub(crate) fn new(plan: EditPlan, origin: Origin, record_dock_open: bool) -> Self {
         let mut panel = Self {
             collapsed: vec![false; plan.files.len()],
             model: Rc::new(RefCell::new(Preview::new(plan))),
@@ -41,6 +42,7 @@ impl RefactorPreview {
             list_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             focus_on_open: true,
+            record_dock_open,
             working: false,
             stale: None,
             refresh_blocked: false,
@@ -186,18 +188,21 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.invalidate_held_preview();
+        let preview = ToolWindowId::RefactorPreview;
         if let Some(panel) = &mut self.refactor.preview {
             panel.notice_open_changes(&self.documents);
             if std::mem::take(&mut panel.focus_on_open) {
-                if !self.dock.showing(ToolWindowId::RefactorPreview) {
-                    self.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                if std::mem::take(&mut panel.record_dock_open) {
+                    self.dock.record_preview_open();
+                }
+                if !self.dock.showing(preview) {
+                    self.toggle_tool_window(preview, window, cx);
                 } else {
-                    self.focus_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                    self.focus_tool_window(preview, window, cx);
                 }
             }
-        } else if self.dock.showing(ToolWindowId::RefactorPreview) {
-            let side = self.dock.side_of(ToolWindowId::RefactorPreview);
-            self.hide_dock_side(side, window, cx);
+        } else if self.dock.active_on(self.dock.side_of(preview)) == Some(preview) {
+            self.close_refactor_preview(window, cx);
         }
     }
 
@@ -222,7 +227,7 @@ impl Foundation {
         {
             match key.key.as_str() {
                 "enter" => self.confirm_refactor_preview(cx),
-                "." => self.hide_tool_window(window, cx),
+                "." => self.close_refactor_preview(window, cx),
                 _ => return false,
             }
         } else if key.modifiers == Modifiers::default() {
@@ -383,8 +388,9 @@ impl Foundation {
             .bg(color(c.surface_chrome))
             .child(div().flex_1().min_w(Pixels::ZERO).truncate().child(label))
             .child(
-                button("refactor-preview-cancel", "Cancel", true, false, a)
-                    .on_click(cx.listener(|this, _, window, cx| this.hide_tool_window(window, cx))),
+                button("refactor-preview-cancel", "Cancel", true, false, a).on_click(
+                    cx.listener(|this, _, window, cx| this.close_refactor_preview(window, cx)),
+                ),
             )
             .child(
                 button(

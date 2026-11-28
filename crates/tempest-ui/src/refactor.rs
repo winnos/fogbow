@@ -360,6 +360,11 @@ impl Foundation {
         gate_held: bool,
         cx: &mut Context<Self>,
     ) {
+        let record_dock_open = self
+            .refactor
+            .preview
+            .as_ref()
+            .is_none_or(|panel| panel.record_dock_open);
         if origin.is_held() {
             self.refactor.clear_preview();
         } else {
@@ -375,7 +380,7 @@ impl Foundation {
             if gate_held {
                 self.finish_refactor_gate();
             }
-            self.refactor.preview = Some(RefactorPreview::new(plan, origin));
+            self.refactor.preview = Some(RefactorPreview::new(plan, origin, record_dock_open));
             cx.notify();
             return;
         }

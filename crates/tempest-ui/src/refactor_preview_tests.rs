@@ -337,6 +337,57 @@ fn a_second_refactoring_replaces_the_preview_and_cancels_the_held_reply(cx: &mut
 }
 
 #[gpui::test]
+fn closing_the_preview_keeps_its_side_and_activates_another_tab(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("source.ts", "old");
+    work.open(&path);
+    let mut failures = Vec::new();
+    for close in [
+        "Cancel",
+        "cmd-.",
+        "focused toggle",
+        "dock Hide",
+        "cmd-enter",
+    ] {
+        work.update(|view, window, cx| {
+            view.show_tool_window(ToolWindowId::Problems, window, cx);
+            view.focus_editor(window, cx);
+        });
+        let plan = plan(&work, vec![edit_file(&path, 3, "new", None)]);
+        open_preview(&mut work, plan, "Rename");
+        assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+        match close {
+            "Cancel" => work.click("refactor-preview-cancel"),
+            "cmd-." => work.keys("cmd-."),
+            "focused toggle" => work.update(|view, window, cx| {
+                view.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
+            }),
+            "dock Hide" => work.click("dock-hide"),
+            "cmd-enter" => {
+                work.keys("cmd-enter");
+                applied(&mut work);
+            }
+            _ => unreachable!(),
+        }
+        work.settle();
+        let (bottom_visible, problems_showing, preview_closed) = work.read(|view, _| {
+            (
+                view.dock.visible_on(Side::Bottom),
+                view.dock.showing(ToolWindowId::Problems),
+                view.refactor.preview.is_none(),
+            )
+        });
+        let preview_tab_gone = work.bounds("dock-tab-refactor-preview").is_none();
+        if !(bottom_visible && problems_showing && preview_closed && preview_tab_gone) {
+            failures.push(format!(
+                "{close}: bottom_visible={bottom_visible} problems_showing={problems_showing} preview_closed={preview_closed} preview_tab_gone={preview_tab_gone}",
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
 fn command_period_cancels_the_preview(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     let path = work.write("source.ts", "old");
@@ -345,6 +396,101 @@ fn command_period_cancels_the_preview(cx: &mut TestAppContext) {
     work.keys("cmd-.");
     assert!(work.read(|view, _| view.refactor.preview.is_none() && view.focus.owns(FocusRegion::Editor)));
     assert_eq!(fs::read(path).unwrap(), b"old");
+}
+
+fn open_rename_preview(work: &mut Workbench) {
+    let path = work.write("source.ts", "old");
+    let plan = plan(work, vec![edit_file(&path, 3, "new", None)]);
+    open_preview(work, plan, "Rename");
+}
+
+#[gpui::test]
+fn cancel_hides_the_bottom_side_opened_by_the_preview(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    assert!(!work.read(|view, _| view.dock.visible_on(Side::Bottom)));
+    open_rename_preview(&mut work);
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(!view.dock.visible_on(Side::Bottom));
+        assert!(!view.dock.showing(ToolWindowId::RefactorPreview));
+        assert_ne!(
+            view.dock.active_on(Side::Bottom),
+            Some(ToolWindowId::RefactorPreview)
+        );
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
+}
+
+#[gpui::test]
+fn switching_to_problems_and_back_keeps_the_bottom_side_open(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    open_rename_preview(&mut work);
+    work.click("dock-tab-problems");
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::Problems)));
+    work.click("dock-tab-refactor-preview");
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::Problems));
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
+}
+
+#[gpui::test]
+fn cancelling_a_preview_moved_to_the_right_shows_its_first_tab(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    assert!(!work.read(|view, _| view.dock.visible_on(Side::Right)));
+    open_rename_preview(&mut work);
+    work.update(|view, window, cx| {
+        view.move_tool_window(ToolWindowId::RefactorPreview, Side::Right, window, cx);
+    });
+    work.settle();
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::NpmScripts));
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
+}
+
+#[gpui::test]
+fn cancelling_the_preview_keeps_an_already_maximized_bottom_side(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.update(|view, window, cx| {
+        view.show_tool_window(ToolWindowId::Problems, window, cx);
+    });
+    work.settle();
+    work.click("dock-maximize");
+    assert!(work.read(|view, _| view.dock.maximized()));
+    open_rename_preview(&mut work);
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(view.dock.maximized());
+        assert!(view.dock.showing(ToolWindowId::Problems));
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
+}
+
+#[gpui::test]
+fn cancelling_the_only_tab_hides_its_side(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.update(|view, window, cx| {
+        view.move_tool_window(ToolWindowId::NpmScripts, Side::Left, window, cx);
+    });
+    open_rename_preview(&mut work);
+    work.update(|view, window, cx| {
+        view.move_tool_window(ToolWindowId::RefactorPreview, Side::Right, window, cx);
+    });
+    work.settle();
+    assert!(work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview)));
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(!view.dock.visible_on(Side::Right));
+        assert_eq!(view.dock.active_on(Side::Right), None);
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
 }
 
 #[gpui::test]
