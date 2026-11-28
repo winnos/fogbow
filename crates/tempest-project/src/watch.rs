@@ -105,16 +105,36 @@ impl ConfigWatcher {
 fn run(
     directory: &Path,
     alias: &Path,
-    mut published: [Target; 2],
+    published: [Target; 2],
     receiver: Receiver<Message>,
+    reload: impl FnMut(notify::Result<Vec<ConfigFile>>),
+    refresh_identity: impl FnMut(&Path),
+) {
+    run_with_clock(
+        directory,
+        alias,
+        published,
+        reload,
+        refresh_identity,
+        Instant::now,
+        |timeout| receiver.recv_timeout(timeout),
+    );
+}
+
+fn run_with_clock(
+    directory: &Path,
+    alias: &Path,
+    mut published: [Target; 2],
     mut reload: impl FnMut(notify::Result<Vec<ConfigFile>>),
     mut refresh_identity: impl FnMut(&Path),
+    clock: impl Fn() -> Instant,
+    mut receive: impl FnMut(Duration) -> Result<Message, RecvTimeoutError>,
 ) {
     publish(&published, &mut reload);
     let mut pending = None;
-    let mut next_poll = Instant::now() + POLL;
+    let mut next_poll = clock() + POLL;
     loop {
-        let now = Instant::now();
+        let now = clock();
         if now >= next_poll {
             if snapshots(directory) != published {
                 pending.get_or_insert(now + DEBOUNCE);
@@ -131,8 +151,8 @@ fn run(
             pending = None;
         }
         let deadline = pending.map_or(next_poll, |deadline| deadline.min(next_poll));
-        match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Message::Changed) => pending = Some(Instant::now() + DEBOUNCE),
+        match receive(deadline.saturating_duration_since(clock())) {
+            Ok(Message::Changed) => pending = Some(clock() + DEBOUNCE),
             Ok(Message::Error(error)) => reload(Err(error)),
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => (),
@@ -392,39 +412,37 @@ mod tests {
         let initial_targets = snapshots(root);
         fs::write(&settings, "{ }").unwrap();
 
+        let start = Instant::now();
+        let now = std::cell::Cell::new(start);
         let (sender, receiver) = mpsc::channel();
         sender.send(Message::Changed).unwrap();
-        // This callback can run while the change is pending. Queue both messages
-        // before starting the loop so the check needs no sleep or native delivery.
-        sender
-            .send(Message::Error(notify::Error::generic("debounce barrier")))
-            .unwrap();
-
-        let mut initial = true;
-        let mut handled_barrier = false;
-        run(
+        let mut publications = 0;
+        run_with_clock(
             root,
             root,
             initial_targets,
-            receiver,
-            |result| match result {
-                Ok(files) => {
-                    assert_eq!(files, FILES);
-                    if initial {
-                        initial = false;
-                        return;
-                    }
-                    assert!(handled_barrier, "published before the debounce barrier");
+            |result| {
+                assert_eq!(result.unwrap(), FILES);
+                publications += 1;
+                if publications == 2 {
+                    assert!(now.get() > start, "published without debouncing");
                     assert_eq!(fs::read_to_string(&settings).unwrap(), "{ }");
                     sender.send(Message::Stop).unwrap();
                 }
-                Err(error) => {
-                    assert!(error.to_string().contains("debounce barrier"));
-                    handled_barrier = true;
-                }
             },
             |_| panic!("polled before publishing the native change"),
+            || now.get(),
+            |timeout| match receiver.try_recv() {
+                Ok(message) => Ok(message),
+                Err(mpsc::TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                Err(mpsc::TryRecvError::Empty) => {
+                    // Advance virtual time only when the receiver would block.
+                    now.set(now.get() + timeout);
+                    Err(RecvTimeoutError::Timeout)
+                }
+            },
         );
+        assert_eq!(publications, 2);
     }
 
     #[test]
