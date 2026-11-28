@@ -38,6 +38,8 @@ errors appear under **Project**. An open file's TypeScript diagnostics take
 precedence as soon as the language server publishes for it, even if the batch
 is empty.
 
+The **File** tab shows those merged results for the active file.
+
 A completed save schedules a check after one second. Saves during a check
 queue one follow-up. When a check exceeds two minutes, automatic checks pause
 until you reopen the project or turn `problems.projectErrors` off and back on.

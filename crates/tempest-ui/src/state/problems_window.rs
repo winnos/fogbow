@@ -154,7 +154,7 @@ struct Stamp {
     active: Option<DocumentId>,
     root: Option<PathBuf>,
     documents: Vec<(DocumentId, Option<PathBuf>, u64, bool)>,
-    project_revision: Option<u64>,
+    project_revision: u64,
 }
 
 pub(crate) type ServerGeneration = (u64, Option<ServerId>, Option<u64>);
@@ -226,7 +226,7 @@ impl Model {
         } else {
             None
         };
-        let project_revision = (self.tab == Tab::Project).then_some(inputs.project.revision);
+        let project_revision = inputs.project.revision;
         if self.stamp.as_ref().is_some_and(|stamp| {
             stamp.tab == self.tab
                 && stamp.filters == self.filters
@@ -294,11 +294,6 @@ impl Model {
                 file_counts.add(diagnostic.severity);
             }
             let mut children = problem_rows(doc, self.filters);
-            if self.tab == Tab::File {
-                roots = children;
-                continue;
-            }
-
             let mut worst = doc
                 .entries
                 .iter()
@@ -314,6 +309,10 @@ impl Model {
                     file_counts.add_errors(rows.len());
                     children.extend(compiler_rows(rows, self.filters));
                 }
+            }
+            if self.tab == Tab::File {
+                roots = children;
+                continue;
             }
             if !children.is_empty() {
                 let label = relative_label(root, doc.canonical_path.unwrap_or(doc.path));

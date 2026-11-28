@@ -290,8 +290,8 @@ fn unopened_files_keep_their_tsc_rows() {
     assert_eq!(compiler_count(&model), 2);
     model.tab = Tab::File;
     model.rebuild(&input);
-    assert!(model.tree().is_empty());
-    assert_eq!(model.counts.get(Filter::Errors), 0);
+    assert_eq!(compiler_count(&model), 1);
+    assert_eq!(model.counts.get(Filter::Errors), 1);
 }
 
 #[test]
@@ -627,4 +627,54 @@ fn switching_editor_tabs_does_not_rebuild_project_errors() {
     assert_eq!(model.tree().len(), 4);
     assert_eq!(model.tree().rebuilds(), rebuilds);
     assert!(!rebuilt);
+}
+
+#[test]
+fn file_tab_merges_compiler_rows_until_typescript_publishes() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_at(Path::new("/project/a.ts"), 1),
+        compiler_at(Path::new("/project/b.ts"), 1),
+        compiler_row(None),
+    ]);
+    let live = [diagnostic(4, Severity::Warning)];
+    let mut documents = [
+        document(1, "/project/a.ts", &live),
+        document(2, "/project/b.ts", &[]),
+    ];
+    let mut model = Model::default();
+    let rebuild = |model: &mut Model, documents| {
+        model.rebuild(&Inputs {
+            project: &project,
+            ..inputs(documents)
+        })
+    };
+    rebuild(&mut model, &documents);
+    assert_eq!(
+        (compiler_count(&model), positions(&model)),
+        (1, vec![(1, 4)])
+    );
+    assert_eq!(model.counts.get(Filter::Errors), 1);
+
+    project.replace(vec![compiler_at(Path::new("/project/a.ts"), 2)]);
+    assert!(model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&documents)
+    }));
+    let row = &model.tree().rows()[1];
+    let Some(ProblemNode::Compiler(compiler)) = model.tree().get(&row.key) else {
+        panic!("expected the refreshed compiler row");
+    };
+    assert_eq!(compiler.location.as_ref().unwrap().line, 2);
+
+    documents[0].typescript_published = true;
+    assert!(model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&documents)
+    }));
+    assert_eq!(
+        (compiler_count(&model), positions(&model)),
+        (0, vec![(1, 4)])
+    );
+    assert_eq!(model.counts.get(Filter::Errors), 0);
 }
