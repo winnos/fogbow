@@ -10,7 +10,7 @@ use tempest_text::SelectionSet;
 use crate::{
     foundation::Foundation,
     git::GitSession,
-    git_test_support::{Fixture, WAIT},
+    git_test_support::{Fixture, WATCH_SETUP_TIMEOUT},
     input::tests::state,
     state::{
         diagnostics::{Diagnostic, Severity},
@@ -101,7 +101,7 @@ pub(crate) fn setup(
         app.bind_keys(crate::actions::key_bindings(app));
     });
     let git_dir = discover(&fixture.root).unwrap().git_dir;
-    let started = GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap();
+    let started = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
     let window = cx.add_window(|window, cx| {
         let mut view = Foundation::new(window, cx);
         view.install_git_session(started, cx);
@@ -112,7 +112,10 @@ pub(crate) fn setup(
     let owner = window.root(cx).unwrap();
     owner.read_with(cx, |view, _| {
         let session = view.git.session.as_ref().unwrap();
-        session.watch_ready.recv_timeout(WAIT).unwrap();
+        session
+            .watch_ready
+            .recv_timeout(WATCH_SETUP_TIMEOUT)
+            .unwrap();
         session.drain();
     });
     cx.run_until_parked();

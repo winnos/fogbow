@@ -127,13 +127,6 @@ impl Sse {
         sse
     }
 
-    pub fn set_read_timeout(&self, timeout: Duration) {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(timeout))
-            .unwrap();
-    }
-
     pub fn read_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut size = String::new();
         if self.reader.read_line(&mut size)? == 0 {
@@ -158,6 +151,28 @@ impl Sse {
             .and_then(|message| message.strip_suffix(b"\n\n"))
             .expect("SSE data");
         serde_json::from_slice(json).unwrap()
+    }
+
+    pub fn wait_for_path(&mut self, expected: &str, excluded: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "no reload for {expected}");
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(remaining))
+                .unwrap();
+            let paths = self.paths();
+            for path in &paths {
+                assert!(
+                    !excluded.contains(&path.as_str()),
+                    "reload included ignored path {path}"
+                );
+            }
+            if paths.iter().any(|path| path == expected) {
+                return;
+            }
+        }
     }
 }
 

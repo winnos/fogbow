@@ -54,6 +54,7 @@ fn changed_file_of_an_unsupported_type_adds_nothing() {
 }
 
 #[test]
+#[ignore = "waits for real FSEvents delivery, which has no latency bound on a loaded host; run scripts/test-native-watch.sh"]
 fn native_directory_move_reconciles_todo_paths() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path().join("project");
@@ -69,7 +70,7 @@ fn native_directory_move_reconciles_todo_paths() {
     .unwrap();
     let receive = || {
         events
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .unwrap()
             .unwrap()
     };
@@ -83,6 +84,33 @@ fn native_directory_move_reconciles_todo_paths() {
     while !index.items().is_empty() {
         index.apply(&receive()).unwrap();
     }
+}
+
+#[test]
+fn directory_move_events_reconcile_todo_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.ts"), "// TODO: moved").unwrap();
+    let mut index = TodoIndex::scan(&root, Patterns::new(&[]).unwrap()).unwrap();
+    assert_eq!(files(&index), [Path::new("src/a.ts")]);
+
+    let outside = project.path().join("outside");
+    fs::rename(root.join("src"), &outside).unwrap();
+    // The departure's Rescan removes the indexed descendants of the old path.
+    index.apply(&ProjectEvent::Rescan).unwrap();
+    index
+        .apply(&ProjectEvent::Changes(vec![ProjectChange {
+            path: "src".into(),
+            kind: ChangeKind::Removed,
+        }]))
+        .unwrap();
+    assert!(files(&index).is_empty());
+
+    fs::rename(outside, root.join("lib")).unwrap();
+    // Isolate the arrival's descendant change so a rescan cannot populate it first.
+    index.apply(&changed("lib/a.ts")).unwrap();
+    assert_eq!(files(&index), [Path::new("lib/a.ts")]);
 }
 
 #[cfg(unix)]

@@ -40,7 +40,7 @@ impl GitWatcher {
     /// Watch Git metadata without launching Git. Callbacks run on a worker thread.
     pub fn new(
         git_dir: &Path,
-        mut on_change: impl FnMut(GitChange) + Send + 'static,
+        on_change: impl FnMut(GitChange) + Send + 'static,
     ) -> Result<Self, GitError> {
         let git_dir = git_dir.canonicalize().map_err(watch_error)?;
         let common_dir = common_directory(&git_dir).map_err(watch_error)?;
@@ -67,11 +67,14 @@ impl GitWatcher {
             .name("git-watch".into())
             .spawn(move || {
                 let _watcher = watcher;
-                receive(receiver, &git_dir, &common_dir, head, |change| {
-                    if !worker_stopped.load(Ordering::Acquire) {
-                        on_change(change);
-                    }
-                });
+                receive(
+                    receiver,
+                    &git_dir,
+                    &common_dir,
+                    head,
+                    &worker_stopped,
+                    on_change,
+                );
             })
             .map_err(watch_error)?;
         Ok(Self { sender, stopped })
@@ -142,6 +145,7 @@ fn receive(
     git_dir: &Path,
     common_dir: &Path,
     mut head: Option<Vec<u8>>,
+    stopped: &AtomicBool,
     mut publish: impl FnMut(GitChange),
 ) {
     let mut change = GitChange::default();
@@ -170,7 +174,10 @@ fn receive(
                     change.head |= head != next_head;
                     head = next_head;
                 }
-                publish(std::mem::take(&mut change));
+                let change_to_publish = std::mem::take(&mut change);
+                if !stopped.load(Ordering::Acquire) {
+                    publish(change_to_publish);
+                }
                 started = None;
                 deadline = None;
             }
@@ -222,4 +229,205 @@ fn ref_path(path: &Path) -> bool {
     path == Path::new("packed-refs")
         || (path.starts_with("refs")
             && path.extension().is_none_or(|extension| extension != "lock"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{discover, test_support::Fixture};
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn repo() -> Fixture {
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("file.txt"), "base\n").unwrap();
+        fixture.commit_at("initial", 1_700_000_000);
+        fixture
+    }
+
+    fn event(path: PathBuf) -> notify::Result<Event> {
+        Ok(Event::new(EventKind::Any).add_path(path))
+    }
+
+    fn change_on(git_dir: &Path, edit: impl FnOnce() -> Vec<PathBuf>) -> GitChange {
+        let common_dir = common_directory(git_dir).unwrap();
+        let head = read_head(git_dir, &common_dir);
+        let (send, receiver) = mpsc::channel();
+        for path in edit() {
+            send.send(Message::Event(event(path))).unwrap();
+        }
+        let (publish, events) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                receive(
+                    receiver,
+                    git_dir,
+                    &common_dir,
+                    head,
+                    &AtomicBool::new(false),
+                    |change| {
+                        publish.send(change).unwrap();
+                    },
+                );
+            });
+            // Drop the input before leaving the scope, even if the receive times out.
+            let first = events.recv_timeout(TIMEOUT);
+            let extra = events.recv_timeout(DEBOUNCE * 2);
+            drop(send);
+            assert_eq!(extra, Err(RecvTimeoutError::Timeout));
+            first.unwrap()
+        })
+    }
+
+    #[test]
+    fn a_commit_reports_head_index_and_refs() {
+        let fixture = repo();
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let change = change_on(&git_dir, || {
+            fs::write(fixture.root.join("file.txt"), "next\n").unwrap();
+            fixture.commit_at("next", 1_700_000_001);
+            // Symbolic HEAD stays unchanged on disk. The ref update changes its OID.
+            vec![git_dir.join("index"), git_dir.join("refs/heads/main")]
+        });
+        assert_eq!(
+            change,
+            GitChange {
+                head: true,
+                index: true,
+                refs: true,
+                sequence: false
+            }
+        );
+    }
+
+    #[test]
+    fn staging_reports_the_index_only() {
+        let fixture = repo();
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        fs::write(fixture.root.join("file.txt"), "staged\n").unwrap();
+        fixture.git(&["add", "--", "file.txt"]);
+        let mut change = GitChange::default();
+        assert!(change.add(event(git_dir.join("index")), &git_dir, &git_dir));
+        assert_eq!(
+            change,
+            GitChange {
+                index: true,
+                ..GitChange::default()
+            }
+        );
+    }
+
+    #[test]
+    fn creating_a_branch_reports_refs() {
+        let fixture = repo();
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let change = change_on(&git_dir, || {
+            fixture.git(&["branch", "topic/nested"]);
+            vec![git_dir.join("refs/heads/topic/nested")]
+        });
+        assert_eq!(
+            change,
+            GitChange {
+                refs: true,
+                ..GitChange::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_stopped_merge_reports_a_sequence() {
+        let fixture = repo();
+        fixture.git(&["switch", "-c", "topic"]);
+        fs::write(fixture.root.join("file.txt"), "topic\n").unwrap();
+        fixture.commit_at("topic", 1_700_000_001);
+        fixture.git(&["switch", "main"]);
+        fs::write(fixture.root.join("file.txt"), "main\n").unwrap();
+        fixture.commit_at("main", 1_700_000_002);
+        assert!(!fixture.git_output(&["merge", "topic"]).status.success());
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let marker = git_dir.join("MERGE_HEAD");
+        assert!(marker.is_file());
+        let mut change = GitChange::default();
+        assert!(change.add(event(marker), &git_dir, &git_dir));
+        assert!(change.sequence);
+    }
+
+    #[test]
+    fn a_burst_of_writes_is_coalesced_into_one_event() {
+        let fixture = repo();
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let change = change_on(&git_dir, || {
+            let oid = fixture.git(&["rev-parse", "HEAD"]);
+            (0..20)
+                .map(|i| {
+                    let path = git_dir.join("refs/tags").join(format!("tag-{i}"));
+                    fs::write(&path, &oid).unwrap();
+                    path
+                })
+                .collect()
+        });
+        assert_eq!(
+            change,
+            GitChange {
+                refs: true,
+                ..GitChange::default()
+            }
+        );
+    }
+
+    #[test]
+    fn dropping_the_watcher_stops_callbacks() {
+        let fixture = repo();
+        let git_dir = discover(&fixture.root).unwrap().git_dir;
+        let head = read_head(&git_dir, &git_dir);
+        let (sender, receiver) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let watcher = GitWatcher {
+            sender,
+            stopped: Arc::clone(&stopped),
+        };
+        let (publish, events) = mpsc::channel();
+        let input = watcher.sender.clone();
+        thread::scope(|scope| {
+            let root = &git_dir;
+            scope.spawn(move || {
+                receive(receiver, root, root, head, &stopped, |change| {
+                    publish.send(change).unwrap();
+                });
+            });
+            fixture.git(&["branch", "before"]);
+            input
+                .send(Message::Event(event(git_dir.join("refs/heads/before"))))
+                .unwrap();
+            let first = events.recv_timeout(TIMEOUT);
+            drop(watcher);
+            assert!(first.unwrap().refs);
+            fixture.git(&["branch", "after"]);
+            let _ = input.send(Message::Event(event(git_dir.join("refs/heads/after"))));
+            let after = events.recv_timeout(TIMEOUT);
+            drop(input); // A failed stop must still let the scoped worker exit.
+            assert_eq!(after, Err(RecvTimeoutError::Disconnected));
+        });
+    }
+
+    #[test]
+    fn a_linked_worktree_sees_a_ref_updated_in_the_main_worktree() {
+        let fixture = repo();
+        let linked = fixture.root.with_file_name("linked");
+        fixture.git(&["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+        let git_dir = discover(&linked).unwrap().git_dir;
+        let common_dir = discover(&fixture.root).unwrap().git_dir;
+        assert_ne!(git_dir, common_dir);
+        let change = change_on(&git_dir, || {
+            fixture.git(&["branch", "topic"]);
+            vec![common_dir.join("refs/heads/topic")]
+        });
+        assert_eq!(
+            change,
+            GitChange {
+                refs: true,
+                ..GitChange::default()
+            }
+        );
+    }
 }

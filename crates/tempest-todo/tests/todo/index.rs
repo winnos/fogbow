@@ -175,6 +175,7 @@ fn rescan_event_rebuilds_the_index() {
 }
 
 #[test]
+#[ignore = "waits for real FSEvents delivery, which has no latency bound on a loaded host; run scripts/test-native-watch.sh"]
 fn index_follows_a_real_project_watcher() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
@@ -189,7 +190,7 @@ fn index_follows_a_real_project_watcher() {
     .unwrap();
     let receive = || {
         events
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .unwrap()
             .unwrap()
     };

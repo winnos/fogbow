@@ -1072,9 +1072,11 @@ pub(crate) fn checkbox(
     enabled: bool,
     a: &ThemeAdapter,
 ) -> Stateful<Div> {
-    let c = &a.theme.color;
     let s = &a.scales;
-    let checked = !matches!(state, Check::Off);
+    let colors = a
+        .theme
+        .color
+        .checkbox_colors(!matches!(state, Check::Off), enabled);
     div()
         .id(id)
         .size(length(s.metric.commit_checkbox_size))
@@ -1085,19 +1087,9 @@ pub(crate) fn checkbox(
         .text_size(length(s.typography.ui_sm.size))
         .border(length(s.border.hairline))
         .rounded(length(s.radius.xs))
-        .border_color(color(if !enabled {
-            c.border_subtle
-        } else if checked {
-            c.focus_ring
-        } else {
-            c.border_default
-        }))
-        .when(checked, |el| el.bg(color(c.fill_selected)))
-        .text_color(color(if enabled {
-            c.text_primary
-        } else {
-            c.text_disabled
-        }))
+        .border_color(color(colors.border))
+        .when_some(colors.fill, |el, fill| el.bg(color(fill)))
+        .text_color(color(colors.glyph))
         .child(match state {
             Check::Off => "",
             Check::On => "✓",

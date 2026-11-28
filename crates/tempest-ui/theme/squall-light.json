@@ -109,7 +109,11 @@
     "intention.bulb": "#995400",
     "intention.bulb-error": "#C8303F",
     "status.schema-unavailable": "#A85A00",
-    "border.disabled": "#E7EBF1"
+    "border.disabled": "#E7EBF1",
+    "checkbox.border": "#65748D",
+    "checkbox.border-disabled": "#6E7E98",
+    "checkbox.fill-checked": "#506991",
+    "checkbox.glyph-checked": "#FAFBFD"
   },
   "syntax": {
     "keyword": {

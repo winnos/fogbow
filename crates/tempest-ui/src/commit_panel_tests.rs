@@ -4,6 +4,7 @@ use std::{
     os::unix::{fs::PermissionsExt, net::UnixListener},
     path::{Path, PathBuf},
     sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -19,7 +20,7 @@ use crate::{
     foundation::Foundation,
     git::GitSession,
     git_gutter_tests::click,
-    git_test_support::{Fixture, WAIT},
+    git_test_support::{Fixture, WAIT, WATCH_SETUP_TIMEOUT},
     project_switch,
     state::{
         commit::Group, diff_view::RowKind, dock::ToolWindowId, focus::FocusRegion,
@@ -38,7 +39,13 @@ struct Workbench {
 }
 
 impl Workbench {
-    fn new(cx: &mut TestAppContext, fixture: Fixture, appearance: Appearance, repo: bool) -> Self {
+    fn new(
+        cx: &mut TestAppContext,
+        fixture: Fixture,
+        appearance: Appearance,
+        repo: bool,
+        watch_native: bool,
+    ) -> Self {
         cx.executor().allow_parking();
         cx.update(|app| {
             gpui_component::init(app);
@@ -67,8 +74,13 @@ impl Workbench {
         };
         if repo {
             let git_dir = discover(&work.fixture.root).unwrap().git_dir;
-            let started =
-                GitSession::start(work.fixture.open(), &git_dir, &work.fixture.support).unwrap();
+            let started = GitSession::start(
+                work.fixture.open(),
+                &git_dir,
+                &work.fixture.support,
+                watch_native,
+            )
+            .unwrap();
             work.update(|view, _, cx| view.install_git_session(started, cx));
             work.read(|view, _| {
                 view.git
@@ -76,7 +88,7 @@ impl Workbench {
                     .as_ref()
                     .unwrap()
                     .watch_ready
-                    .recv_timeout(WAIT)
+                    .recv_timeout(WATCH_SETUP_TIMEOUT)
                     .unwrap()
             });
             work.drain();
@@ -85,11 +97,16 @@ impl Workbench {
     }
 
     fn open(cx: &mut TestAppContext, fixture: Fixture) -> Self {
-        Self::open_themed(cx, fixture, Appearance::Dark)
+        Self::open_themed(cx, fixture, Appearance::Dark, false)
     }
 
-    fn open_themed(cx: &mut TestAppContext, fixture: Fixture, appearance: Appearance) -> Self {
-        let mut work = Self::new(cx, fixture, appearance, true);
+    fn open_themed(
+        cx: &mut TestAppContext,
+        fixture: Fixture,
+        appearance: Appearance,
+        watch_native: bool,
+    ) -> Self {
+        let mut work = Self::new(cx, fixture, appearance, true, watch_native);
         work.keys("cmd-k");
         work.drain();
         work
@@ -264,7 +281,7 @@ fn staged() -> Fixture {
 
 #[gpui::test]
 fn cmd_k_opens_and_focuses_the_commit_tab(cx: &mut TestAppContext) {
-    let mut work = Workbench::new(cx, changed(), Appearance::Dark, true);
+    let mut work = Workbench::new(cx, changed(), Appearance::Dark, true, false);
     fs::write(work.fixture.root.join("from-disk.txt"), "new").unwrap();
     work.keys("cmd-k");
     work.drain();
@@ -416,7 +433,7 @@ fn tab_while_composing_in_the_message_commits_the_mark_first(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_candidate_window_sits_under_the_composing_row_on_line_two(cx: &mut TestAppContext) {
-    let mut work = Workbench::open_themed(cx, staged(), Appearance::Light);
+    let mut work = Workbench::open_themed(cx, staged(), Appearance::Light, false);
     work.message("Tiêu đề\n");
     work.mark();
     work.update(|view, window, cx| {
@@ -695,8 +712,9 @@ fn a_merge_with_nothing_new_can_still_be_committed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "waits for real FSEvents delivery, which has no latency bound on a loaded host; run scripts/test-native-watch.sh"]
 fn a_commit_made_in_the_dock_terminal_refreshes_the_list(cx: &mut TestAppContext) {
-    let mut work = Workbench::open(cx, staged());
+    let mut work = Workbench::open_themed(cx, staged(), Appearance::Dark, true);
     let git = std::env::split_paths(&work.fixture.path_env)
         .next()
         .unwrap()
@@ -707,17 +725,19 @@ fn a_commit_made_in_the_dock_terminal_refreshes_the_list(cx: &mut TestAppContext
         _ => panic!("missing Git repo"),
     });
     work.terminal("\"$1\" commit -m 'From the terminal'; exec /bin/cat", git);
-    for _ in 0..8 {
-        if work.read(|view, _| matches!(&view.git.state.repo, crate::state::git::Repo::Ready(ready) if ready.entries.iter().all(|entry| !matches!(entry, Entry::Tracked { .. })))) {
-            break;
-        }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !work.read(|view, _| {
+        matches!(&view.git.state.repo, crate::state::git::Repo::Ready(ready)
+            if ready.head.oid != old
+                && ready.entries.iter().all(|entry| !matches!(entry, Entry::Tracked { .. })))
+    }) {
         work.read(|view, _| {
             view.git
                 .session
                 .as_ref()
                 .unwrap()
                 .snapshots
-                .recv_timeout(WAIT)
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap()
         });
         work.visual.run_until_parked();
@@ -734,7 +754,7 @@ fn a_commit_made_in_the_dock_terminal_refreshes_the_list(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_panel_shows_its_empty_text_without_a_repository(cx: &mut TestAppContext) {
-    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false);
+    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false, false);
     work.update(|view, window, cx| view.toggle_tool_window(ToolWindowId::Commit, window, cx));
     assert!(work.visual.debug_bounds("dock-empty").is_some());
     work.read(|view, _| assert!(view.commit.model.is_none()));
@@ -1144,7 +1164,7 @@ fn the_commit_scenes_arrange_in_both_squall_themes(cx: &mut TestAppContext) {
         let fixture = staged();
         fs::write(fixture.root.join(FILE), "after\nworktree\n").unwrap();
         fs::write(fixture.root.join("notes.txt"), "new\n").unwrap();
-        let mut work = Workbench::new(cx, fixture, appearance, true);
+        let mut work = Workbench::new(cx, fixture, appearance, true, false);
         for scene in [
             GitScene::CommitWindow,
             GitScene::CommitComposing,

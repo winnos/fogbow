@@ -1,7 +1,10 @@
 //! Scripted scenarios use the same tree expansion and scroll entry points as input.
 use gpui::{App, Entity, MouseButton, MouseDownEvent, PlatformInput, Window};
 use std::time::{Duration, Instant};
-use tempest_ui::{foundation::Foundation, measurement};
+use tempest_ui::{
+    foundation::Foundation,
+    measurement::{self, RefactorSampleKind},
+};
 
 fn trust_folder_for_scene(scene: &str) -> bool {
     scene == "perf-completion"
@@ -3708,23 +3711,34 @@ async fn run_refactor(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowConte
             .unwrap_or_else(|| fail("the synthetic code actions and editor anchor"));
     })
     .expect("code action perf window");
-    wait_for_refactor_sample(view, cx, "the submitted 5,000-action picker").await;
+    wait_for_refactor_sample(
+        view,
+        cx,
+        RefactorSampleKind::OpenActions,
+        0,
+        "the submitted 5,000-action picker",
+    )
+    .await;
 
+    let kind = RefactorSampleKind::Filter;
     for sample in 0..RefactorReadings::FILTER_SAMPLES {
         let owner = view.clone();
-        cx.update(|window, _| {
-            window.on_next_frame(move |window, cx| {
-                require_foreground(window);
-                owner
-                    .read(cx)
-                    .begin_perf_refactor_filter()
-                    .unwrap_or_else(|| fail("the code action filter"));
-                let stroke = if sample % 2 == 0 { "p" } else { "backspace" };
-                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
-            });
-        })
-        .expect("code action filter frame");
-        wait_for_refactor_sample(view, cx, "submitted filtered action rows").await;
+        let previous = cx
+            .update(|window, cx| {
+                let previous = owner.read(cx).perf_refactor_sample_count(kind);
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner
+                        .read(cx)
+                        .begin_perf_refactor_filter()
+                        .unwrap_or_else(|| fail("the code action filter"));
+                    let stroke = if sample % 2 == 0 { "p" } else { "backspace" };
+                    window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                });
+                previous
+            })
+            .expect("code action filter frame");
+        wait_for_refactor_sample(view, cx, kind, previous, "submitted filtered action rows").await;
     }
     scroll_refactor_list(view, cx, false, RefactorReadings::ACTIONS).await;
 
@@ -3734,7 +3748,14 @@ async fn run_refactor(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowConte
             .unwrap_or_else(|| fail("the synthetic refactor preview"));
     })
     .expect("refactor preview perf window");
-    wait_for_refactor_sample(view, cx, "the submitted 10,000-edit preview").await;
+    wait_for_refactor_sample(
+        view,
+        cx,
+        RefactorSampleKind::OpenPreview,
+        0,
+        "the submitted 10,000-edit preview",
+    )
+    .await;
     scroll_refactor_list(view, cx, true, RefactorReadings::PREVIEW_EDITS).await;
 
     cx.update(|_, cx| {
@@ -3757,33 +3778,50 @@ async fn scroll_refactor_list(
     use tempest_ui::state::measurement::RefactorReadings;
 
     let stride = rows / (RefactorReadings::SCROLL_SAMPLES + 1);
+    let kind = if preview {
+        RefactorSampleKind::ScrollPreview
+    } else {
+        RefactorSampleKind::ScrollActions
+    };
     for step in 1..=RefactorReadings::SCROLL_SAMPLES {
         let owner = view.clone();
-        cx.update(|window, _| {
-            window.on_next_frame(move |window, cx| {
-                require_foreground(window);
-                owner
-                    .update(cx, |view, cx| {
-                        view.scroll_perf_refactor(preview, step * stride, cx)
-                    })
-                    .unwrap_or_else(|| fail("the refactor scroll list"));
-            });
-        })
-        .expect("refactor scroll frame");
-        wait_for_refactor_sample(view, cx, "the next submitted refactor scroll position").await;
+        let previous = cx
+            .update(|window, cx| {
+                let previous = owner.read(cx).perf_refactor_sample_count(kind);
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner
+                        .update(cx, |view, cx| {
+                            view.scroll_perf_refactor(preview, step * stride, cx)
+                        })
+                        .unwrap_or_else(|| fail("the refactor scroll list"));
+                });
+                previous
+            })
+            .expect("refactor scroll frame");
+        wait_for_refactor_sample(
+            view,
+            cx,
+            kind,
+            previous,
+            "the next submitted refactor scroll position",
+        )
+        .await;
     }
 }
 
 async fn wait_for_refactor_sample(
     view: &Entity<Foundation>,
     cx: &mut gpui::AsyncWindowContext,
+    kind: RefactorSampleKind,
+    previous: usize,
     waiting: &str,
 ) {
     language_wait(
         view,
         cx,
         Instant::now() + Duration::from_secs(5),
-        Foundation::perf_refactor_sample_ready,
+        |view| view.perf_refactor_sample_completed(kind, previous),
         waiting,
     )
     .await;

@@ -14,3 +14,6 @@ ignore = "=0.4.34"
 jsonc-parser = "=0.34.0"
 notify = "=8.2.2"
 ec4rs = "=1.2.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

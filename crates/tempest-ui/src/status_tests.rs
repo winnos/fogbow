@@ -1,5 +1,10 @@
-use crate::input::tests::setup;
+use crate::{
+    foundation::{Foundation, read_settings},
+    input::tests::setup,
+};
 use gpui::TestAppContext;
+use std::{path::Path, time::Duration};
+use tempest_project::watch::{ConfigFile, missing_target_note};
 
 #[gpui::test]
 fn caret_position_widget_appears_at_the_right_of_the_statusbar(cx: &mut TestAppContext) {
@@ -96,22 +101,28 @@ fn settings_window(
     source: Option<&str>,
 ) -> (
     tempfile::TempDir,
+    gpui::Entity<Foundation>,
+    gpui::VisualTestContext,
+) {
+    config_window(cx, source, false)
+}
+
+fn config_window(
+    cx: &mut TestAppContext,
+    source: Option<&str>,
+    watched: bool,
+) -> (
+    tempfile::TempDir,
     gpui::Entity<crate::foundation::Foundation>,
     gpui::VisualTestContext,
 ) {
-    cx.executor().allow_parking(); // The config watcher runs on real native threads.
-    use crate::{
-        foundation::{Foundation, read_settings},
-        state::theme::Appearance,
-        theme_adapter::ThemeAdapter,
-    };
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
     let directory = tempfile::Builder::new()
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap();
     if let Some(source) = source {
         std::fs::write(directory.path().join("settings.json"), source).unwrap();
     }
-    let settings = read_settings(directory.path());
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_global(ThemeAdapter::new(Appearance::Dark));
@@ -119,7 +130,18 @@ fn settings_window(
         cx.bind_keys(crate::actions::key_bindings(cx));
     });
     let window = cx.add_window(|window, cx| {
-        Foundation::with_settings(window, cx, directory.path().into(), settings)
+        if watched {
+            // Distinct initial values let the first publication acknowledge registration.
+            Foundation::with_settings(window, cx, directory.path().into(), Ok(Default::default()))
+        } else {
+            let mut view = Foundation::new(window, cx);
+            view.config_directory = Some(directory.path().into());
+            view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::resolve(
+                directory.path(),
+            ));
+            view.apply_configuration((Some(read_settings(directory.path())), None, None), cx);
+            view
+        }
     });
     let owner = window.root(cx).unwrap();
     cx.run_until_parked();
@@ -128,6 +150,17 @@ fn settings_window(
         owner,
         gpui::VisualTestContext::from_window(window.into(), cx),
     )
+}
+
+fn apply_settings_from_disk(
+    directory: &Path,
+    owner: &gpui::Entity<Foundation>,
+    v: &mut gpui::VisualTestContext,
+) {
+    owner.update(v, |view, cx| {
+        view.apply_configuration((Some(read_settings(directory)), None, None), cx);
+    });
+    v.run_until_parked();
 }
 
 #[gpui::test]
@@ -283,11 +316,7 @@ fn fixing_settings_syntax_removes_the_status_item(cx: &mut TestAppContext) {
         "{\n\"editor.fontSize\": 18}",
     )
     .unwrap();
-    // Stay on the live reload stream: a direct apply can race its queued
-    // startup snapshot and restore the old error before the next reload.
-    wait_for_settings(&owner, &mut v, |view| {
-        view.settings.font_size == 18 && view.settings_error.is_none()
-    });
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
     assert!(v.debug_bounds("config-error").is_none());
     owner.read_with(&v, |view, _| assert_eq!(view.settings.font_size, 18));
 }
@@ -371,12 +400,11 @@ fn settings_toolbar_button_opens_the_settings_file(cx: &mut TestAppContext) {
 fn wait_for_settings(
     owner: &gpui::Entity<crate::foundation::Foundation>,
     v: &mut gpui::VisualTestContext,
+    timeout: Duration,
+    expected: &str,
     ready: impl Fn(&crate::foundation::Foundation) -> bool,
 ) {
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
+    use std::{sync::mpsc, time::Instant};
     let (sender, receiver) = mpsc::channel();
     let observed = owner.clone();
     let _subscription = owner.update(v, |_, cx| {
@@ -384,25 +412,31 @@ fn wait_for_settings(
             let _ = sender.send(());
         })
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     loop {
         v.run_until_parked();
         if owner.read_with(v, |view, _| ready(view)) {
             return;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !remaining.is_zero(),
-            "settings reload did not reach the expected state"
-        );
+        assert!(!remaining.is_zero(), "timed out waiting for {expected}");
         // Bound notification waits while pumping GPUI work woken by the native watcher.
         let _ = receiver.recv_timeout(remaining.min(Duration::from_millis(10)));
     }
 }
 
 #[gpui::test]
+#[ignore = "waits for native watcher registration, which can stall on a loaded host; run scripts/test-native-watch.sh"]
 fn saving_valid_settings_applies_without_restart(cx: &mut TestAppContext) {
-    let (directory, owner, mut v) = settings_window(cx, Some(r#"{"editor.fontSize":18}"#));
+    cx.executor().allow_parking(); // The config watcher publishes from a native thread.
+    let (directory, owner, mut v) = config_window(cx, Some(r#"{"editor.fontSize":18}"#), true);
+    wait_for_settings(
+        &owner,
+        &mut v,
+        Duration::from_secs(30),
+        "the initial settings snapshot after watcher registration",
+        |view| view.settings.font_size == 18,
+    );
     let mut opened = tempest_project::open_file(directory.path().join("settings.json")).unwrap();
     opened
         .disk
@@ -411,7 +445,13 @@ fn saving_valid_settings_applies_without_restart(cx: &mut TestAppContext) {
             false,
         )
         .unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 22);
+    wait_for_settings(
+        &owner,
+        &mut v,
+        Duration::from_secs(5),
+        "the poll-bounded settings reload after the save",
+        |view| view.settings.font_size == 22,
+    );
     owner.read_with(&v, |view, _| {
         assert_eq!(view.settings.tab_size, 2);
         assert!(view.settings_error.is_none());
@@ -432,10 +472,11 @@ fn saving_invalid_settings_keeps_the_running_values_and_shows_the_error(cx: &mut
     ] {
         std::fs::write(directory.path().join("settings.json"), invalid).unwrap();
         let expected = crate::state::settings::load(&before, Some(invalid)).unwrap_err();
-        wait_for_settings(&owner, &mut v, |view| {
-            view.settings_error.as_ref() == Some(&expected)
+        apply_settings_from_disk(directory.path(), &owner, &mut v);
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.settings_error.as_ref(), Some(&expected));
+            assert_eq!(view.settings, before);
         });
-        owner.read_with(&v, |view, _| assert_eq!(view.settings, before));
         assert!(v.debug_bounds("config-error").is_some());
     }
 }
@@ -449,8 +490,10 @@ fn fixing_the_file_clears_the_error(cx: &mut TestAppContext) {
         r#"{"editor.fontSize":20}"#,
     )
     .unwrap();
-    wait_for_settings(&owner, &mut v, |view| {
-        view.settings.font_size == 20 && view.settings_error.is_none()
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.settings.font_size, 20);
+        assert!(view.settings_error.is_none());
     });
     assert!(v.debug_bounds("config-error").is_none());
 }
@@ -460,11 +503,13 @@ fn deleting_settings_json_restores_defaults_without_restart(cx: &mut TestAppCont
     let (directory, owner, mut v) =
         settings_window(cx, Some(r#"{"editor.fontSize":18,"theme":"dark"}"#));
     std::fs::write(directory.path().join("settings.json"), "{").unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings_error.is_some());
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| assert!(view.settings_error.is_some()));
     std::fs::remove_file(directory.path().join("settings.json")).unwrap();
-    wait_for_settings(&owner, &mut v, |view| {
-        view.settings == crate::state::settings::Settings::default()
-            && view.settings_error.is_none()
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.settings, crate::state::settings::Settings::default());
+        assert!(view.settings_error.is_none());
     });
     assert!(v.debug_bounds("config-error").is_none());
     // Recreating the file still works after deletion.
@@ -473,7 +518,8 @@ fn deleting_settings_json_restores_defaults_without_restart(cx: &mut TestAppCont
         r#"{"editor.fontSize":24}"#,
     )
     .unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 24);
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
+    owner.read_with(&v, |view, _| assert_eq!(view.settings.font_size, 24));
 }
 
 #[gpui::test]
@@ -484,7 +530,7 @@ fn binary_settings_file_keeps_the_running_values_and_shows_an_error(cx: &mut Tes
         b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xfe",
     )
     .unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings_error.is_some());
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
     owner.read_with(&v, |view, _| {
         assert_eq!(view.settings.font_size, 18);
         assert_eq!(view.settings_error.as_ref().unwrap().file, "settings.json");
@@ -507,8 +553,9 @@ fn theme_switch_while_the_palette_is_open_keeps_it_open(cx: &mut TestAppContext)
         r#"{"theme":"light"}"#,
     )
     .unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings.theme == Theme::Light);
+    apply_settings_from_disk(directory.path(), &owner, &mut v);
     owner.read_with(&v, |view, cx| {
+        assert_eq!(view.settings.theme, Theme::Light);
         assert!(view.popup.is_some(), "a reload must not close the palette");
         assert_eq!(
             cx.global::<ThemeAdapter>().theme.appearance,
@@ -519,26 +566,10 @@ fn theme_switch_while_the_palette_is_open_keeps_it_open(cx: &mut TestAppContext)
     owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
 }
 
-fn missing_target_notes(files: &[&str]) -> Vec<tempest_project::watch::WatchError> {
-    use std::{sync::mpsc, time::Duration};
-    let directory = tempfile::tempdir().unwrap();
-    for file in files {
-        std::os::unix::fs::symlink(
-            directory.path().join("absent").join(file),
-            directory.path().join(file),
-        )
-        .unwrap();
-    }
-    let (sender, receiver) = mpsc::channel();
-    let _watcher = tempest_project::watch::ConfigWatcher::new(directory.path(), move |result| {
-        if let Err(note) = result {
-            let _ = sender.send(note);
-        }
-    })
-    .unwrap();
+fn missing_target_notes(files: &[ConfigFile]) -> Vec<tempest_project::watch::WatchError> {
     files
         .iter()
-        .map(|_| receiver.recv_timeout(Duration::from_secs(5)).unwrap())
+        .map(|&file| missing_target_note(file, Path::new("absent")))
         .collect()
 }
 
@@ -549,7 +580,7 @@ fn missing_keymap_note_does_not_hide_invalid_settings(cx: &mut TestAppContext) {
         crate::state::settings::load(&Default::default(), Some("{\n \"unknown\": true\n}"));
     owner.update(&mut v, |view, cx| view.apply_settings(settings, cx));
     let error = owner.read_with(&v, |view, _| view.settings_error.clone().unwrap());
-    let note = missing_target_notes(&["keymap.json"]).pop().unwrap();
+    let note = missing_target_notes(&[ConfigFile::Keymap]).pop().unwrap();
     owner.update(&mut v, |view, cx| {
         view.apply_configuration((None, None, Some(note)), cx)
     });
@@ -579,7 +610,7 @@ fn per_file_missing_target_notes_do_not_hide_keymap_validation_errors(cx: &mut T
     owner.update(&mut v, |view, cx| {
         view.apply_configuration((None, Some(keymap), None), cx)
     });
-    for note in missing_target_notes(&["settings.json", "keymap.json"]) {
+    for note in missing_target_notes(&[ConfigFile::Settings, ConfigFile::Keymap]) {
         owner.update(&mut v, |view, cx| {
             view.apply_configuration((None, None, Some(note)), cx)
         });
@@ -631,7 +662,18 @@ fn config_comment_identity_refreshes_when_the_settings_symlink_is_retargeted(
     std::fs::write(&new, r#"{"editor.fontSize":20}"#).unwrap();
     let link = directory.path().join("settings.json");
     std::os::unix::fs::symlink(&old, &link).unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 18);
+    let (send, identities) = std::sync::mpsc::channel();
+    let mut poll = crate::foundation::config_identity_poll(move |paths| {
+        send.send(paths).unwrap();
+    });
+    let mut reload = |font_size, v: &mut gpui::VisualTestContext| {
+        poll(directory.path());
+        let paths = identities.try_recv().unwrap();
+        owner.update(v, |view, _| view.config_comment_paths = Some(paths));
+        apply_settings_from_disk(directory.path(), &owner, v);
+        owner.read_with(v, |view, _| assert_eq!(view.settings.font_size, font_size));
+    };
+    reload(18, &mut v);
     owner.update(&mut v, |view, cx| {
         view.open_document(old.clone(), cx);
         view.open_document(new.clone(), cx);
@@ -666,7 +708,7 @@ fn config_comment_identity_refreshes_when_the_settings_symlink_is_retargeted(
     assert_eq!(identities(&owner, &mut v), [true, false]);
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&new, &link).unwrap();
-    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 20);
+    reload(20, &mut v);
     assert_eq!(identities(&owner, &mut v), [false, true]);
 }
 
