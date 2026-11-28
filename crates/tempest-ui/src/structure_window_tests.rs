@@ -170,7 +170,7 @@ fn a_pending_tree_never_paints_or_selects_a_row_from_the_previous_document(
     h.until(|view| names(view) == ["Outer", "run", "leaf"]);
     let second = h.open("b.ts");
     h.until(|view| names(view) == ["Second"]);
-    let bounds = h.visual.debug_bounds("structure-row-0").unwrap();
+    let bounds = h.visual.debug_bounds("structure-selected-row-0").unwrap();
     let (stamp, key) = h.owner.read_with(&h.visual, |view, _| {
         (
             view.structure.adopted.unwrap(),
@@ -181,6 +181,7 @@ fn a_pending_tree_never_paints_or_selects_a_row_from_the_previous_document(
     BUILD_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
     h.switch(first);
     assert!(h.visual.debug_bounds("structure-row-0").is_none());
+    assert!(h.visual.debug_bounds("structure-selected-row-0").is_none());
     assert!(h.visual.debug_bounds("structure-status").is_none());
     h.visual
         .simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
@@ -191,7 +192,7 @@ fn a_pending_tree_never_paints_or_selects_a_row_from_the_previous_document(
         owner.update(app, |view, cx| {
             assert_eq!(stamp.document, second);
             assert!(!view.select_structure_row(stamp, &key, window, cx));
-            assert!(view.structure.model.visible().selected().is_none());
+            assert_eq!(view.structure.model.visible().selected(), Some(&key));
         })
     });
     release.send(()).unwrap();
@@ -290,7 +291,8 @@ fn arrow_keys_move_selection_and_expand_or_collapse_branches(cx: &mut TestAppCon
     let mut h = Harness::new(cx);
     h.press("cmd-7");
     h.until(|view| names(view) == ["Outer", "run", "leaf"]);
-    h.press("down left");
+    assert!(h.visual.debug_bounds("structure-selected-row-0").is_some());
+    h.press("left");
     h.owner.read_with(&h.visual, |view, _| {
         assert_eq!(names(view), ["Outer", "leaf"])
     });
@@ -338,6 +340,11 @@ fn open_structure(cx: &mut TestAppContext) -> Harness {
 
 fn caret(view: &Foundation) -> usize {
     view.documents.active().unwrap().selections.selections[0].head
+}
+
+fn selected_name(view: &Foundation) -> Option<&str> {
+    let tree = view.structure.model.visible();
+    Some(tree.get(tree.selected()?)?.name.as_str())
 }
 
 fn method_start(view: &Foundation) -> usize {
@@ -439,6 +446,73 @@ fn escape_returns_focus_to_the_editor_without_navigating(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn caret_movement_reveals_the_method_inside_a_collapsed_class(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    click(&mut h, "structure-disclosure-0");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(names(view), ["Outer", "leaf"])
+    });
+    h.press("escape");
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.select_at(method_start(view), false, false, cx);
+    });
+    h.visual.run_until_parked();
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(names(view), ["Outer", "run", "leaf"]);
+        assert_eq!(selected_name(view), Some("run"));
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn turning_off_autoscroll_leaves_the_tree_selection_while_the_caret_moves(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    click(&mut h, "structure-autoscroll");
+    h.press("escape");
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.select_at(method_start(view), false, false, cx);
+    });
+    h.visual.run_until_parked();
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(!view.structure.model.autoscroll);
+        assert_eq!(selected_name(view), Some("Outer"));
+        assert_eq!(caret(view), method_start(view));
+    });
+    click(&mut h, "structure-autoscroll");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("run"))
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn clicking_a_parent_with_an_overlapping_child_keeps_the_parent_selected(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.answer(
+        ".answer",
+        json!([symbol(
+            "Outer",
+            5,
+            0,
+            2,
+            vec![symbol("run", 6, 0, 1, vec![]),]
+        )]),
+    );
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run"]);
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.select_at(30, false, false, cx);
+    });
+    h.visual.run_until_parked();
+    click(&mut h, "structure-row-0");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), 4);
+        assert_eq!(selected_name(view), Some("Outer"));
+    });
+    h.close();
+}
+
+#[gpui::test]
 fn navigating_to_a_stale_selection_clamps_it_to_the_edited_buffer(cx: &mut TestAppContext) {
     let mut h = open_structure(cx);
     h.write(".mode", b"timeout");
@@ -462,5 +536,23 @@ fn navigating_to_a_stale_selection_clamps_it_to_the_edited_buffer(cx: &mut TestA
             assert_eq!(caret(view), "é".len());
         });
     });
+    h.close();
+}
+
+#[gpui::test]
+fn autoscroll_keeps_the_method_selected_while_typing_past_its_old_end(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    h.write(".mode", b"timeout");
+    h.press("escape");
+    h.owner.update(&mut h.visual, |view, cx| {
+        let end = view.active_outline().1.unwrap().data.nodes[1].range.end;
+        view.select_at(end, false, false, cx);
+    });
+    for text in ["a", "b", "c"] {
+        h.edit(text);
+        h.owner.read_with(&h.visual, |view, _| {
+            assert_eq!(selected_name(view), Some("run"))
+        });
+    }
     h.close();
 }

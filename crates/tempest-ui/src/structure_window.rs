@@ -29,6 +29,7 @@ pub(crate) struct StructureWindow {
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) adopted: Option<Stamp>,
     building: Option<(Stamp, Task<()>)>,
+    followed_caret: Option<(Stamp, u64, usize)>,
 }
 
 pub(crate) fn register(
@@ -60,6 +61,7 @@ impl Foundation {
     pub(crate) fn sync_structure_window(&mut self, cx: &mut Context<Self>) {
         if !self.dock.showing(ToolWindowId::Structure) {
             self.structure.building = None;
+            self.structure.followed_caret = None;
             return;
         }
         let Some(stamp) = self.structure_stamp() else {
@@ -73,12 +75,15 @@ impl Foundation {
             }
             return;
         };
-        if self.structure.adopted == Some(stamp)
-            || self
-                .structure
-                .building
-                .as_ref()
-                .is_some_and(|(building, _)| *building == stamp)
+        if self.structure.adopted == Some(stamp) {
+            self.sync_structure_caret(stamp);
+            return;
+        }
+        if self
+            .structure
+            .building
+            .as_ref()
+            .is_some_and(|(building, _)| *building == stamp)
         {
             return;
         }
@@ -114,10 +119,42 @@ impl Foundation {
                 }
                 structure.model.adopt(built, false);
                 structure.adopted = Some(stamp);
+                structure.followed_caret = None;
                 cx.notify();
             });
         });
         self.structure.building = Some((stamp, task));
+    }
+
+    fn sync_structure_caret(&mut self, stamp: Stamp) {
+        if !self.structure.model.autoscroll {
+            return;
+        }
+        let doc = self.documents.active().unwrap();
+        let head = doc.selections.selections[0].head;
+        let caret = Some((stamp, doc.version, head));
+        if self.structure.followed_caret == caret {
+            return;
+        }
+        self.structure.followed_caret = caret;
+        let Some(outline) = self.active_outline().1 else {
+            return;
+        };
+        let Some(node) = outline.data.innermost_at(outline.snapshot_byte(head)) else {
+            return;
+        };
+        let tree = self.structure.model.visible();
+        if tree
+            .selected()
+            .and_then(|key| tree.get(key))
+            .and_then(|row| row.node)
+            != Some(node)
+            && let Some(index) = self.structure.model.reveal(node)
+        {
+            self.structure
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
     }
 
     fn structure_rows_match(&self, stamp: Stamp) -> bool {
@@ -220,6 +257,7 @@ impl Foundation {
             .flex_1()
             .min_h(length(a.scales.space.step_0))
             .overflow_hidden()
+            .child(self.structure_toolbar(a, cx))
             .children(message.map(|message| {
                 div()
                     .debug_selector(|| "structure-status".into())
@@ -256,6 +294,38 @@ impl Foundation {
                     }),
             )
             .into_any_element()
+    }
+
+    fn structure_toolbar(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        div().flex().px(length(s.metric.dock_tab_padding_x)).child(
+            div()
+                .id("structure-autoscroll")
+                .debug_selector(|| "structure-autoscroll".into())
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .h(length(s.metric.toolbar_button_height))
+                .px(length(s.space.step_2))
+                .rounded(length(s.radius.sm))
+                .cursor_pointer()
+                .when(self.structure.model.autoscroll, |el| {
+                    el.bg(color(c.fill_active))
+                        .text_color(color(c.text_primary))
+                })
+                .when(!self.structure.model.autoscroll, |el| {
+                    el.text_color(color(c.text_muted))
+                        .hover(|el| el.bg(color(c.fill_hover)))
+                })
+                .child("Autoscroll")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus_tool_window(ToolWindowId::Structure, window, cx);
+                    this.structure.model.autoscroll = !this.structure.model.autoscroll;
+                    this.structure.followed_caret = None;
+                    cx.notify();
+                })),
+        )
     }
 
     fn structure_row(&self, index: usize, stamp: Stamp, cx: &Context<Self>) -> Stateful<Div> {
@@ -396,9 +466,13 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.structure_stamp() != self.structure.adopted {
+        let Some(stamp) = self
+            .structure
+            .adopted
+            .filter(|&stamp| self.structure_stamp() == Some(stamp))
+        else {
             return;
-        }
+        };
         if let Some(node) = self
             .structure
             .model
@@ -409,6 +483,9 @@ impl Foundation {
             && let Some(symbol) = outline.data.nodes.get(node as usize)
         {
             self.navigate_outline_byte(symbol.selection.start, focus_editor, window, cx);
+            let doc = self.documents.active().unwrap();
+            self.structure.followed_caret =
+                Some((stamp, doc.version, doc.selections.selections[0].head));
         }
     }
 }
