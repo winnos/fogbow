@@ -740,6 +740,7 @@ mod tests {
         let mut docks = Docks::new(248., 304.);
         let mut focus = FocusState::default();
         docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
+        docks.move_to(ToolWindowId::Structure, Side::Right, &mut focus, |_| true);
         assert!(!docks.visible_on(Side::Left));
         assert_eq!(docks.active_on(Side::Left), None);
     }
