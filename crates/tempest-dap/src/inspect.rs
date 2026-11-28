@@ -144,7 +144,11 @@ pub fn parse_target(query: &str) -> Option<(String, u16)> {
     if port == 0 {
         return None;
     }
-    let host = if host.is_empty() { DEFAULT_HOST } else { host };
+    let host = if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        DEFAULT_HOST
+    } else {
+        host
+    };
     Some((normalise_host(host), port))
 }
 

@@ -705,6 +705,9 @@ impl Foundation {
             self.sync_usages_popup(cx);
             return;
         }
+        if self.attach_picker_live() {
+            return self.sync_attach_picker();
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -827,6 +830,11 @@ impl Foundation {
         {
             return self.usages_popup_key(event, window, cx);
         }
+        if self.attach_picker_live()
+            && let Some(handled) = self.attach_picker_key(event, window, cx)
+        {
+            return handled;
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -877,6 +885,9 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if self.attach_picker_live() {
+                    return self.accept_attach_picker_row(index, window, cx);
+                }
                 let popup = self.popup.as_ref().unwrap();
                 if popup.branches.is_some() {
                     self.accept_branch_row(index, window, cx);

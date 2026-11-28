@@ -231,6 +231,7 @@ macro_rules! action_table {
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
             DebugDetach, "DebugDetach", "Detach Debugger", None, None, 5, Some(debug_attached), true;
+            DebugAttach, "DebugAttach", "Attach to Node.js/Chrome…", None, None, 5, Some(|context| context.has_project && !context.debug_live), true;
         }
     };
 }

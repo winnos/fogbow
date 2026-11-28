@@ -441,6 +441,7 @@ expanded when recent projects are available.
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `DebugDetach` | Detach Debugger | Unbound | Built |
+| `DebugAttach` | Attach to Node.js/Chrome… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -575,6 +576,9 @@ and Escape closes the list. Ctrl+Space has no effect during text composition.
 
 Choose **Detach Debugger** from the command palette to end an attach session
 and leave the process running.
+
+Choose **Attach to Node.js/Chrome…** from the command palette to attach to a
+Node.js inspector. Type the address or press Enter for `127.0.0.1:9229`.
 
 ## Welcome screen and project layout
 

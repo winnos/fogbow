@@ -366,6 +366,11 @@ returns focus to the editor when the input has no mark or open suggestions.
 
 ### Attach and detach
 
+In a trusted project, choose **Attach to Node.js/Chrome…** from the command
+palette to connect to a Node.js inspector. Enter a port for IPv4 loopback or
+type a full address, such as `192.168.1.10:9229` or `[::1]:9229`. With an empty
+query, Enter connects to `127.0.0.1:9229`.
+
 Tempest never terminates a process it did not start. Stop detaches from an
 attached process and leaves it running. Restart detaches and reconnects to
 the same inspector address. Quitting Tempest or switching or closing the

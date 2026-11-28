@@ -184,6 +184,7 @@ fn parse_target_accepts_the_four_forms_and_normalises_wildcard_hosts() {
         ("[2001:db8::1]:9555", "2001:db8::1", 9555),
         ("0.0.0.0:9229", "127.0.0.1", 9229),
         ("[::]:65535", "::1", 65535),
+        ("localhost:9229", "127.0.0.1", 9229),
     ] {
         assert_eq!(parse_target(query), Some((host.into(), port)), "{query}");
     }

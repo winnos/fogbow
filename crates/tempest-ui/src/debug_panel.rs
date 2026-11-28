@@ -979,12 +979,17 @@ pub(crate) fn register(
         Stop,
         ActionId::DebugStop.spec().enabled(context, true)
     );
-    control!(
+    let el = control!(
         el,
         DebugDetach,
         Detach,
         ActionId::DebugDetach.spec().enabled(context, true)
-    )
+    );
+    el.when(ActionId::DebugAttach.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::DebugAttach, window, cx| {
+            this.open_attach_picker(window, cx);
+        }))
+    })
 }
 
 #[cfg(test)]

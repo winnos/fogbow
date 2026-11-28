@@ -90,6 +90,7 @@ pub(crate) struct Host {
     pub(crate) console_input: crate::debug_console::ConsoleInput,
     pub(crate) console_completion: Option<Completion>,
     console_completion_sequence: u64,
+    pub(crate) attach_picker: Option<crate::attach_picker::AttachPicker>,
 }
 
 enum Work {
@@ -773,6 +774,7 @@ impl Host {
             console_input: crate::debug_console::ConsoleInput::new(cx),
             console_completion: None,
             console_completion_sequence: 0,
+            attach_picker: None,
         }
     }
 

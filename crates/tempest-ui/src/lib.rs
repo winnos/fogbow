@@ -289,6 +289,10 @@ mod breakpoints_list;
 mod breakpoints_list_tests;
 #[cfg(all(test, unix))]
 mod debug_attach_tests;
+
+mod attach_picker;
+#[cfg(test)]
+mod attach_picker_tests;
 mod debug_console;
 #[cfg(test)]
 mod debug_console_tests;
