@@ -15,6 +15,29 @@ ROOT = Path(__file__).resolve().parent.parent
 READY = re.compile(r'^tempest-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
 
 
+def scene_project(scene, directory):
+    if scene in ('welcome', 'welcome-search', 'welcome-empty'):
+        return None
+    if scene == 'quality-prettier-live':
+        # Mirror sigterm_reaps_a_running_prettier_process_group in
+        # crates/tempest/tests/native-scenes.rs, which builds this fixture in Rust.
+        project = directory / 'prettier-project'
+        bin_dir = project / 'node_modules/.bin'
+        bin_dir.mkdir(parents=True)
+        (project / 'package.json').write_text('{"devDependencies":{"prettier":"3.9.10"}}')
+        (project / 'prettier.ts').write_text('let a=1;\n')
+        for name, script in (
+            ('node', '#!/bin/sh\nexit 0\n'),
+            ('prettier', '#!/bin/sh\n/bin/sleep 60 &\nprintf \'%s %s\\n\' "$$" "$!" > pids\nwait\n'),
+        ):
+            executable = bin_dir / name
+            executable.write_text(script)
+            executable.chmod(0o755)
+        return project
+    name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
+    return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
+
+
 def scene_capture_size(scene):
     if scene in ('header-narrow', 'header-overflow-menu'):
         return (640, 900)
@@ -49,9 +72,8 @@ def capture(destination, scene, appearance, identity, inherited):
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir=base) as directory, \
             tempfile.TemporaryDirectory(prefix='tempest-runtime-', dir=base) as runtime_directory:
         args = [identity['binary']]
-        if scene not in ('welcome', 'welcome-search', 'welcome-empty'):
-            fixture = Path(directory) / 'ts-sample'
-            shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        fixture = scene_project(scene, Path(directory))
+        if fixture is not None:
             args.append(str(fixture))
         settings = {'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
         if scene.startswith('completion-') or scene == 'snippet-session':
