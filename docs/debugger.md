@@ -102,6 +102,8 @@ and working directory must resolve inside the project. Both targets enable
 js-debug child auto-attach.
 `Session::attach` takes an `AttachConfig` with the project root, inspector host
 and port, PATH and initial breakpoints. `DEFAULT_ATTACH_PORT` is `9229`.
+`Session::attach_cancellable` polls a cancellation signal during adapter startup
+and the DAP handshake until it sends the attach request.
 
 Both calls take an already resolved adapter. They reload persisted project trust
 before looking up any project paths or Node, again before spawning the adapter,

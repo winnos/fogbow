@@ -105,6 +105,25 @@ impl Session {
         config: AttachConfig<'_>,
         trust: &TrustStore,
     ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::attach_with_cancellation(js_debug, config, trust, None)
+    }
+
+    /// Attach to a debuggee, polling the signal until the attach request is sent.
+    pub fn attach_cancellable(
+        js_debug: &JsDebug,
+        config: AttachConfig<'_>,
+        trust: &TrustStore,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        Self::attach_with_cancellation(js_debug, config, trust, Some(cancelled))
+    }
+
+    fn attach_with_cancellation(
+        js_debug: &JsDebug,
+        config: AttachConfig<'_>,
+        trust: &TrustStore,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
         let project_root = trusted_root(config.project_root, trust)?;
         let node = find_executable_in(OsStr::new("node"), config.path_env, &project_root)
             .ok_or(SessionError::NodeNotFound)?;
@@ -124,7 +143,7 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
-            None,
+            cancelled,
         )
     }
 }
@@ -339,6 +358,17 @@ mod tests {
             )
         }
 
+        fn attach_config(&self) -> AttachConfig<'_> {
+            AttachConfig {
+                project_root: self.project.path(),
+                host: "127.0.0.1",
+                port: DEFAULT_ATTACH_PORT,
+                path_env: self.bin.path().as_os_str(),
+                breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
+            }
+        }
+
         fn spawn(&self) -> Running {
             spawn(&Spec {
                 program: self.node.clone(),
@@ -479,6 +509,42 @@ mod tests {
         assert!(
             matches!(adapter.launch(), Err(SessionError::Adapter(message)) if message == "boom")
         );
+    }
+
+    #[test]
+    fn attach_cancellable_returns_cancelled_while_the_adapter_never_listens() {
+        let adapter = Adapter::new("exec /bin/sleep 30");
+        let root = adapter.project.path();
+        let mut trust = TrustStore::load(adapter.support.path());
+        trust.trust(root).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 2
+        };
+        let started = Instant::now();
+        assert!(matches!(
+            Session::attach_cancellable(
+                &adapter.debug,
+                adapter.attach_config(),
+                &trust,
+                &cancelled
+            ),
+            Err(SessionError::Cancelled)
+        ));
+        // The first check permits spawn. The next check cancels the wait for readiness.
+        assert!(checks.get() >= 2);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn attach_cancellable_requires_trust() {
+        let adapter = Adapter::new("exit 1");
+        let trust = TrustStore::load(adapter.support.path());
+        assert!(matches!(
+            Session::attach_cancellable(&adapter.debug, adapter.attach_config(), &trust, &|| true),
+            Err(SessionError::Untrusted)
+        ));
     }
 
     #[test]
