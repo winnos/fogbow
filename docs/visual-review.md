@@ -1416,3 +1416,15 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 - `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`
 - `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`
 - `debug-hover-value`, `debug-test-paused`
+
+### Structure scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `structure-window` | pending-manager | pending-manager | The left dock shows the TypeScript hierarchy with kind glyphs and Autoscroll on. The editor caret selects `currentBalance` in the tree. |
+| `structure-empty` | pending-manager | pending-manager | With `README.md` active, Structure displays **No structure for this file**. |
+| `structure-no-server` | pending-manager | pending-manager | With `outline.ts` active and Node.js absent from PATH, Structure displays **Language server is not running**. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Structure tree | Compare with the Project tree. Disclosure chevrons and indentation show the hierarchy, and selection and hover span the full row. Empty messages remain centred and legible in both themes. | pending-manager |

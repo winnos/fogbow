@@ -2135,4 +2135,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn navigation_scenes_use_the_main_fixture() {
+        use tempest_ui::{
+            nav_scenes,
+            state::scenes::{NavScene, SCENES},
+        };
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+        let mut navigation = Vec::new();
+        for scene in SCENES {
+            if let Some(kind) = nav_kind(scene) {
+                assert!(scene.tree_required, "{}", scene.name);
+                assert!(scene.steps.contains(&Step::MainTree), "{}", scene.name);
+                assert!(
+                    root.join(nav_scenes::fixture(kind)).is_file(),
+                    "{}",
+                    scene.name
+                );
+                navigation.push(kind);
+            }
+        }
+        for kind in [
+            NavScene::Structure,
+            NavScene::StructureEmpty,
+            NavScene::StructureNoServer,
+        ] {
+            assert!(navigation.contains(&kind), "{kind:?}");
+        }
+        assert!(root.join(nav_scenes::CALLERS_FILE).is_file());
+    }
 }
