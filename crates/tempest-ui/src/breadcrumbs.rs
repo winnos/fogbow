@@ -1,14 +1,18 @@
-use std::ops::RangeInclusive;
+use std::{cell::RefCell, ops::RangeInclusive, sync::Arc};
 
 use gpui::{prelude::*, *};
+use tempest_lsp::lifecycle::Encoding;
 
 use crate::{
     foundation::Foundation,
+    popup::Session,
     state::{
         documents::DocumentId,
         label::single_line,
-        outline::OutlineData,
-        symbols::{Ink, glyph},
+        lsp::DefinitionTarget,
+        outline::{Outline, OutlineData},
+        popup::{Item, Popup},
+        symbols::{Ink, Row, Status, SymbolList, SymbolSession, glyph},
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -31,9 +35,17 @@ struct Path {
     nodes: Vec<u32>,
 }
 
+struct PaintedCrumbs {
+    snapshot: Snapshot,
+    placement: Placement,
+    bounds: Vec<(u32, Bounds<Pixels>)>,
+}
+
 #[derive(Default)]
 pub(crate) struct Breadcrumbs {
     path: Option<Path>,
+    painted: RefCell<Option<PaintedCrumbs>>,
+    sibling_anchor: Option<Bounds<Pixels>>,
     #[cfg(test)]
     builds: usize,
 }
@@ -135,7 +147,7 @@ impl Foundation {
         })
     }
 
-    fn navigate_crumb(
+    fn open_crumb_siblings(
         &mut self,
         snapshot: Snapshot,
         node: u32,
@@ -145,28 +157,145 @@ impl Foundation {
         if !self.breadcrumbs_visible() || self.documents.active != Some(snapshot.document) {
             return;
         }
-        self.sync_navigation_history();
+        let Some(anchor) = self
+            .breadcrumbs
+            .painted
+            .borrow()
+            .as_ref()
+            .filter(|painted| {
+                painted.snapshot == snapshot
+                    && painted.placement == self.settings.breadcrumbs_placement
+            })
+            .and_then(|painted| {
+                painted
+                    .bounds
+                    .iter()
+                    .find_map(|&(index, bounds)| (index == node).then_some(bounds))
+            })
+        else {
+            return;
+        };
         let Some(outline) = self.active_outline().1.filter(|outline| {
             outline.version == snapshot.version && outline.generation == snapshot.generation
         }) else {
             return;
         };
-        let Some(symbol) = outline.data.nodes.get(node as usize) else {
+        let doc = self.documents.active().unwrap();
+        let (Some(key), Some(buffer)) = (doc.key(), doc.buffer.as_ref()) else {
             return;
         };
-        let byte = outline
-            .shifts
+        let siblings = outline.data.siblings(node);
+        let Some(selected) = siblings.iter().position(|&index| index == node) else {
+            return;
+        };
+        let encoding = Encoding::Utf8;
+        let rows: Vec<Row> = siblings
             .iter()
-            .fold(symbol.selection.start, |byte, (old, new)| {
-                if byte < old.start {
-                    byte
-                } else if byte >= old.end {
-                    new.end + (byte - old.end)
-                } else {
-                    new.start
+            .map(|&index| {
+                let symbol = &outline.data.nodes[index as usize];
+                let byte = crate::state::input::landing(
+                    buffer,
+                    live_byte(outline, symbol.selection.start),
+                );
+                Row {
+                    name: single_line(&symbol.name),
+                    secondary: symbol
+                        .detail
+                        .as_deref()
+                        .map(single_line)
+                        .unwrap_or_default(),
+                    kind: Some(symbol.kind),
+                    depth: 0,
+                    target: DefinitionTarget {
+                        key: key.clone(),
+                        position: encoding.position(buffer, byte),
+                        encoding,
+                    },
+                    byte: Some(byte),
                 }
-            });
+            })
+            .collect();
+        let byte = rows[selected].byte.unwrap();
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        let mut state = Popup::list_only(
+            rows.iter()
+                .map(|row| Item {
+                    text: row.name.clone(),
+                    enabled: true,
+                })
+                .collect(),
+            max,
+        );
+        state.select(selected);
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
         self.navigate_outline_byte(byte, true, window, cx);
+        self.begin_popup(false, window, cx);
+        let current = self.symbol_current(SymbolList::Siblings);
+        let origin = self
+            .navigation
+            .checkpoint(&self.documents, snapshot.generation);
+        let mut symbols = SymbolSession::new(SymbolList::Siblings, origin);
+        symbols.ticket = Some(symbols.slot.begin(&current));
+        symbols.status = Status::Ready;
+        symbols.rows = Arc::new(rows);
+        let popup = Session {
+            state,
+            symbols: Some(symbols),
+            ..Session::empty(max)
+        };
+        popup.scroll.scroll_to_item(selected, ScrollStrategy::Top);
+        self.breadcrumbs.sibling_anchor = Some(anchor);
+        self.popup = Some(popup);
+    }
+
+    pub(crate) fn sibling_symbols_current(&self, symbols: &SymbolSession) -> bool {
+        self.breadcrumbs_visible()
+            && symbols.status == Status::Ready
+            && symbols.ticket.as_ref().is_some_and(|ticket| {
+                symbols
+                    .slot
+                    .accepts(ticket, &self.symbol_current(SymbolList::Siblings))
+            })
+    }
+
+    pub(crate) fn sibling_anchor(&self) -> Option<Bounds<Pixels>> {
+        let symbols = self.popup.as_ref()?.symbols.as_ref()?;
+        self.breadcrumbs
+            .sibling_anchor
+            .filter(|_| symbols.kind == SymbolList::Siblings)
+    }
+
+    pub(crate) fn open_innermost_crumb_siblings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = &self.breadcrumbs.path
+            && let Some(&node) = path.nodes.last()
+        {
+            self.open_crumb_siblings(path.snapshot, node, window, cx);
+        }
+    }
+
+    pub(crate) fn accept_sibling(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(symbols) = self.popup.as_ref().and_then(|popup| popup.symbols.as_ref()) else {
+            return;
+        };
+        let byte = self
+            .sibling_symbols_current(symbols)
+            .then(|| symbols.rows.get(index).and_then(|row| row.byte))
+            .flatten();
+        self.close_popup(window, cx);
+        if let Some(byte) = byte {
+            self.navigate_outline_byte(byte, true, window, cx);
+        }
     }
 
     pub(crate) fn breadcrumbs(
@@ -201,7 +330,8 @@ impl Foundation {
                 .child(
                     canvas(
                         move |bounds, window, cx| {
-                            let mut row = breadcrumb_row(&owner, bounds.size.width, window, cx)?;
+                            let mut row =
+                                breadcrumb_row(&owner, bounds.size.width, placement, window, cx)?;
                             row.prepaint_as_root(
                                 bounds.origin,
                                 bounds.size.map(AvailableSpace::Definite),
@@ -220,6 +350,18 @@ impl Foundation {
                 ),
         )
     }
+}
+
+fn live_byte(outline: &Outline, byte: usize) -> usize {
+    outline.shifts.iter().fold(byte, |byte, (old, new)| {
+        if byte < old.start {
+            byte
+        } else if byte >= old.end {
+            new.end + (byte - old.end)
+        } else {
+            new.start
+        }
+    })
 }
 
 // Within one winning symbol a parent can still begin or end in a malformed or
@@ -248,10 +390,12 @@ fn ancestor_interval(
 fn breadcrumb_row(
     owner: &Entity<Foundation>,
     width: Pixels,
+    placement: Placement,
     window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
     let view = owner.read(cx);
+    view.breadcrumbs.painted.borrow_mut().take();
     let path = view.breadcrumbs.path.as_ref()?;
     if path.nodes.is_empty() {
         return None;
@@ -332,7 +476,8 @@ fn breadcrumb_row(
         .text_size(font_size)
         .line_height(length(s.typography.ui_sm.line))
         .text_color(color(c.text_secondary));
-    if collapsed && remaining >= overflow {
+    let show_overflow = collapsed && remaining >= overflow;
+    if show_overflow {
         row = row
             .child(
                 div()
@@ -342,7 +487,9 @@ fn breadcrumb_row(
             )
             .child(divider());
     }
+    let mut painted_nodes = Vec::with_capacity(visible.len());
     for (offset, (index, node, kind, name, chip)) in visible.into_iter().rev().enumerate() {
+        painted_nodes.push(node);
         if offset > 0 {
             row = row.child(divider());
         }
@@ -382,10 +529,36 @@ fn breadcrumb_row(
                 .child(div().min_w(length(s.space.step_0)).truncate().child(name))
                 .on_click(move |_, window, cx| {
                     owner.update(cx, |view, cx| {
-                        view.navigate_crumb(snapshot, node, window, cx)
+                        view.open_crumb_siblings(snapshot, node, window, cx)
                     });
                 }),
         );
     }
-    Some(row.into_any_element())
+    let owner = owner.clone();
+    let snapshot = path.snapshot;
+    Some(
+        row.on_children_prepainted(move |bounds, _, cx| {
+            // The optional ellipsis and the dividers are not clickable crumbs.
+            let bounds = painted_nodes
+                .iter()
+                .copied()
+                .zip(
+                    bounds
+                        .into_iter()
+                        .skip(if show_overflow { 2 } else { 0 })
+                        .step_by(2),
+                )
+                .collect();
+            owner
+                .read(cx)
+                .breadcrumbs
+                .painted
+                .replace(Some(PaintedCrumbs {
+                    snapshot,
+                    placement,
+                    bounds,
+                }));
+        })
+        .into_any_element(),
+    )
 }

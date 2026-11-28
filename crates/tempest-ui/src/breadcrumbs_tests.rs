@@ -367,3 +367,251 @@ fn typing_past_the_snapshot_method_end_keeps_its_crumb(cx: &mut TestAppContext) 
     assert!(has_crumb(&mut h, "breadcrumb-run"));
     h.close();
 }
+
+fn sibling_fixture(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::with_default_settings(cx);
+    h.answer(
+        ".answer",
+        json!([
+            symbol(
+                "Outer",
+                5,
+                0,
+                4,
+                vec![
+                    symbol("alpha", 6, 3, 3, vec![]),
+                    symbol("run", 6, 2, 2, vec![]),
+                    symbol("zulu", 6, 1, 1, vec![]),
+                ],
+            ),
+            symbol("leaf", 13, 5, 5, vec![]),
+        ]),
+    );
+    let path = h.fixture.root.join("siblings.ts");
+    std::fs::write(
+        &path,
+        "class Outer {\n    zulu() {}\n    run() {}\n    alpha() {}\n}\nconst leaf = 1;\n",
+    )
+    .unwrap();
+    h.owner
+        .update(&mut h.visual, |view, cx| view.open_document(path, cx));
+    h.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.name() == "siblings.ts")
+            && view.active_outline().0 == crate::state::outline::Status::Ready
+    });
+    let method = source_byte(&h, "run");
+    select(&mut h, method);
+    h
+}
+
+fn click_crumb(h: &mut Harness, selector: &'static str) -> Bounds<Pixels> {
+    let crumb = bounds(h, selector);
+    h.visual.simulate_click(crumb.center(), Default::default());
+    draw(h);
+    crumb
+}
+
+fn assert_siblings(h: &Harness, names: &[&str], selected: usize) {
+    h.owner.read_with(&h.visual, |view, _| {
+        let popup = view.popup.as_ref().expect("sibling picker is open");
+        assert_eq!(popup.state.mode, crate::state::popup::Mode::ListOnly);
+        assert!(view.line_input.is_none());
+        let symbols = popup.symbols.as_ref().unwrap();
+        assert_eq!(
+            symbols
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(popup.state.selected, Some(selected));
+    });
+}
+
+fn assert_closed_at(h: &Harness, byte: usize) {
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            byte
+        );
+    });
+}
+
+#[gpui::test]
+fn method_crumb_lists_members_in_source_order_and_selects_the_clicked_method(
+    cx: &mut TestAppContext,
+) {
+    let mut h = sibling_fixture(cx);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    h.close();
+}
+
+#[gpui::test]
+fn class_crumb_lists_top_level_symbols(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    click_crumb(&mut h, "breadcrumb-Outer");
+    assert_siblings(&h, &["Outer", "leaf"], 0);
+    h.close();
+}
+
+#[gpui::test]
+fn sibling_picker_anchors_below_the_top_crumb(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    set(&mut h, |settings| {
+        settings.breadcrumbs_placement = Placement::Top
+    });
+    let crumb = click_crumb(&mut h, "breadcrumb-run");
+    let picker = bounds(&mut h, "picker-panel");
+    let width = h.visual.update(|window, _| window.viewport_size().width);
+    assert_eq!(
+        picker.left(),
+        crumb.left().min(width - picker.size.width).max(length(0.))
+    );
+    assert_eq!(picker.top(), crumb.bottom());
+    h.close();
+}
+
+#[gpui::test]
+fn sibling_picker_flips_above_the_bottom_crumb_when_space_runs_out(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    let crumb = click_crumb(&mut h, "breadcrumb-run");
+    let picker = bounds(&mut h, "picker-panel");
+    assert_eq!(picker.bottom(), crumb.top());
+    h.close();
+}
+
+#[gpui::test]
+fn enter_on_a_sibling_navigates_and_records_one_back_entry(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    let method = source_byte(&h, "run");
+    let sibling = source_byte(&h, "alpha");
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    h.press("down enter");
+    assert_closed_at(&h, sibling);
+    h.owner.update(&mut h.visual, |view, _| {
+        assert_eq!(view.history.target(Direction::Back).unwrap().byte, method);
+        view.history.moved(Direction::Back, None);
+        assert!(view.history.target(Direction::Back).is_none());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn escape_and_outside_click_close_the_list_without_navigating(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    let method = source_byte(&h, "run");
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    h.press("down escape");
+    assert_closed_at(&h, method);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    let outside = bounds(&mut h, "editor-region").center();
+    h.visual.simulate_click(outside, Default::default());
+    draw(&mut h);
+    assert_closed_at(&h, method);
+    h.close();
+}
+
+#[gpui::test]
+fn editing_the_document_closes_the_siblings(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    let method = source_byte(&h, "run");
+    h.edit(" ");
+    draw(&mut h);
+    assert_closed_at(&h, method + 1);
+    h.close();
+}
+
+#[gpui::test]
+fn restarting_the_language_server_closes_the_siblings(cx: &mut TestAppContext) {
+    use crate::state::lsp::{Command, Query};
+
+    let mut h = sibling_fixture(cx);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    let method = source_byte(&h, "run");
+    // A live picker disables the palette restart action. Let the fake server
+    // exit on the next request so the session restarts while the picker is open.
+    h.fixture.exit_on("textDocument/documentSymbol", 1);
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    let generation = h.owner.read_with(&h.visual, |view, _| {
+        let generation = view.lsp_status.connection.as_ref().unwrap().generation;
+        let doc = view.documents.active().unwrap();
+        view.lsp_session.as_ref().unwrap().send(Command::Request {
+            key: doc.key().cloned(),
+            version: doc.version,
+            generation,
+            query: Query::DocumentSymbols,
+            reply,
+        });
+        generation
+    });
+    h.until(|view| {
+        view.lsp_status
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.generation > generation)
+    });
+    draw(&mut h);
+    assert_closed_at(&h, method);
+    h.close();
+}
+
+#[gpui::test]
+fn switching_tabs_closes_the_siblings(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    let source = h.document();
+    let other = h.open("b.ts");
+    h.switch(source);
+    h.ready();
+    draw(&mut h);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    h.switch(other);
+    draw(&mut h);
+    assert_eq!(h.document(), other);
+    assert_closed_at(&h, 0);
+    h.close();
+}
+
+#[gpui::test]
+fn opening_siblings_reuses_the_outline_without_a_document_symbol_request(cx: &mut TestAppContext) {
+    let mut h = sibling_fixture(cx);
+    let requests = |h: &Harness| {
+        h.fixture
+            .messages()
+            .iter()
+            .filter(|msg| msg["method"] == "textDocument/documentSymbol")
+            .count()
+    };
+    let before = requests(&h);
+    click_crumb(&mut h, "breadcrumb-run");
+    assert_siblings(&h, &["zulu", "run", "alpha"], 1);
+    h.visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(350));
+    draw(&mut h);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(
+            !view
+                .popup
+                .as_ref()
+                .unwrap()
+                .symbols
+                .as_ref()
+                .unwrap()
+                .request_running
+        );
+    });
+    assert_eq!(requests(&h), before);
+    h.close();
+}

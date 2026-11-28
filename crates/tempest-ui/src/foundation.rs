@@ -1381,6 +1381,7 @@ impl Foundation {
                             crate::state::symbols::SymbolList::Structure => "Filter symbols",
                             crate::state::symbols::SymbolList::Workspace => "Type a symbol name",
                             crate::state::symbols::SymbolList::Targets => "Filter targets",
+                            crate::state::symbols::SymbolList::Siblings => "",
                         }
                     } else if popup.files.as_ref().is_some_and(|files| files.recent) {
                         "Filter recent files"
