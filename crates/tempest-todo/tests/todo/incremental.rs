@@ -95,31 +95,22 @@ fn directory_move_events_reconcile_todo_paths() {
     let mut index = TodoIndex::scan(&root, Patterns::new(&[]).unwrap()).unwrap();
     assert_eq!(files(&index), [Path::new("src/a.ts")]);
 
-    fs::rename(root.join("src"), root.join("lib")).unwrap();
-    index.apply(&ProjectEvent::Rescan).unwrap();
-    index
-        .apply(&ProjectEvent::Changes(vec![
-            ProjectChange {
-                path: "src".into(),
-                kind: ChangeKind::Removed,
-            },
-            ProjectChange {
-                path: "lib/a.ts".into(),
-                kind: ChangeKind::Changed,
-            },
-        ]))
-        .unwrap();
-    assert_eq!(files(&index), [Path::new("lib/a.ts")]);
-
-    fs::rename(root.join("lib"), project.path().join("outside")).unwrap();
+    let outside = project.path().join("outside");
+    fs::rename(root.join("src"), &outside).unwrap();
+    // The departure's Rescan removes the indexed descendants of the old path.
     index.apply(&ProjectEvent::Rescan).unwrap();
     index
         .apply(&ProjectEvent::Changes(vec![ProjectChange {
-            path: "lib".into(),
+            path: "src".into(),
             kind: ChangeKind::Removed,
         }]))
         .unwrap();
     assert!(files(&index).is_empty());
+
+    fs::rename(outside, root.join("lib")).unwrap();
+    // Isolate the arrival's descendant change so a rescan cannot populate it first.
+    index.apply(&changed("lib/a.ts")).unwrap();
+    assert_eq!(files(&index), [Path::new("lib/a.ts")]);
 }
 
 #[cfg(unix)]

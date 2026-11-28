@@ -264,6 +264,52 @@ fn saving_a_file_runs_the_tool_on_the_updated_contents() {
 }
 
 #[test]
+#[ignore = "waits for real FSEvents delivery; run scripts/test-native-watch.sh"]
+fn native_project_event_starts_the_tool() {
+    let project = Project::new();
+    project.rule(r#""args":["$FilePath$"],"#);
+    project.tool("exit 0");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let root = project.root.clone();
+    let trust = TrustStore::load(project.trust.directory());
+    let path_env = project.path_env();
+    let (ready, setup) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = ready.send(Watchers::start(&root, &trust, path_env.as_os_str()));
+    });
+    let watchers = setup
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("native watcher registration")
+        .unwrap();
+
+    let file = project.file("native.ts", "export {};");
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "tool did not start for the native event"
+        );
+        match watchers
+            .events()
+            .recv_timeout(remaining)
+            .expect("tool did not start for the native event")
+        {
+            WatcherEvent::Started {
+                rule,
+                file: changed,
+            } => {
+                assert_eq!(rule, "check");
+                assert_eq!(changed, Some(file));
+                break;
+            }
+            WatcherEvent::RulesReloaded(Ok(1)) => {}
+            other => panic!("unexpected watcher event: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn save_in_an_ignore_rescan_batch_still_runs_the_tool() {
     let project = Project::new();
     project.rule(r#""args":["$FileName$"],"#);
