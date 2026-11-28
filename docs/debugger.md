@@ -222,7 +222,7 @@ Starting a debug session opens the Debug tool window in the bottom dock.
 Use the Debug stripe button or ⌘5 to toggle it. The Debugger tab shows the
 stopped thread's frames and has controls for Resume, Pause, Step Over, Step
 Into, Step Out, Restart and Stop. Restart relaunches the same configuration.
-The Console tab displays session output and accepts no program input.
+The Console tab displays session output and evaluates JavaScript expressions.
 
 With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and
 F9 to resume. These keys still reach a focused terminal. When the session
@@ -346,3 +346,15 @@ output when you are at the bottom and preserves the scroll position when you
 scroll up. Long lines scroll horizontally, and lines over 10,000 characters
 show how many characters were omitted. The console keeps up to 10,000 rows
 and clears when a new debug session starts.
+
+Click the input below the output and press Enter to evaluate a JavaScript
+expression. While paused, the expression uses the selected stack frame.
+While running, it uses global scope. The input becomes available when the
+program or the paused stack is ready. Use Shift+Enter to add a line and
+submit the entire expression with Enter. Output produced during evaluation
+is shown as it arrives, and the reply appears as a value or an error.
+Click a chevron to inspect an object result while its scope is available.
+
+During Vietnamese text composition, Enter, Shift+Enter and Tab commit the
+marked text. Escape cancels the mark and keeps the field focused. Otherwise,
+Escape returns focus to the editor.

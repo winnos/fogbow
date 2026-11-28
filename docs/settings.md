@@ -557,6 +557,11 @@ and focus its list. Use ↑ and ↓ to move between rows, ← and → to collaps
 or expand a file, Space to toggle a breakpoint, and Delete or Backspace to
 remove it. Press Enter or F4 to open its source.
 
+In the Debug Console input, press Enter to evaluate or Shift+Enter to add a
+line. During text composition, those keys and Tab commit the marked text,
+and Escape cancels it. Escape in the input returns focus to the editor
+when there is no marked text.
+
 ## Welcome screen and project layout
 
 Start Tempest without a folder argument to see the welcome screen. Search up

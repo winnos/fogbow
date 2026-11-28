@@ -726,6 +726,7 @@ impl Foundation {
     ) {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
+        self.blur_console_input();
         if region != FocusRegion::Editor {
             self.cancel_symbol_rename(cx);
         }
@@ -1273,6 +1274,9 @@ impl Foundation {
         if self.watch_editor_focused() {
             return self.debug.watch_editor.as_ref().map(|editor| &editor.input);
         }
+        if self.debug_console_focused() {
+            return Some(&self.debug.console_input.input);
+        }
         if self.tests_search_focused() {
             return Some(&self.tests_panel.search);
         }
@@ -1312,6 +1316,9 @@ impl Foundation {
                 .watch_editor
                 .as_mut()
                 .map(|editor| &mut editor.input);
+        }
+        if self.debug_console_focused() {
+            return Some(&mut self.debug.console_input.input);
         }
         if self.tests_search_focused() {
             return Some(&mut self.tests_panel.search);
@@ -1913,6 +1920,8 @@ impl Render for Foundation {
         } else if context.find_results_focus {
             "Tempest Dock FindResults"
         } else if self.watch_editor_focused() {
+            "Tempest Dock DockText"
+        } else if self.debug_console_focused() {
             "Tempest Dock DockText"
         } else if self.evaluate_focused() {
             "Tempest Evaluate"

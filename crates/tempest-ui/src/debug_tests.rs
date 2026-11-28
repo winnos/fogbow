@@ -1152,11 +1152,20 @@ fn the_frames_list_shows_the_stopped_threads_frames(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppContext) {
+fn typing_in_the_console_tab_never_edits_the_document(cx: &mut TestAppContext) {
     let fixture = node_fixture(cx, true);
     launch(&fixture, cx);
     let view = fixture.view(cx);
     view.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.debug_inject(
+            SessionEvent::Thread {
+                session: SessionId::ROOT,
+                thread_id: 7,
+                started: true,
+            },
+            cx,
+        );
         view.debug_inject(
             SessionEvent::Output {
                 session: SessionId::ROOT,
@@ -1174,7 +1183,9 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
     click(&mut visual, "debug-tab-console");
     assert!(visual.debug_bounds("debug-console").is_some());
     assert!(visual.debug_bounds("debug-toolbar").is_none());
-    visual.simulate_keystrokes("x enter");
+    click(&mut visual, "debug-console-input");
+    visual.simulate_input("x");
+    visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
         assert!(matches!(
@@ -1182,7 +1193,11 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
             Some(crate::state::debug_console::RowView::Text { text, .. })
                 if text == "Started server"
         ));
-        assert_eq!(view.debug_commands().len(), 1);
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::ConsoleEvaluate { expression, .. }) if expression == "x"
+        ));
+        assert_eq!(view.debug_commands().len(), 2);
         assert_eq!(
             view.documents
                 .active()

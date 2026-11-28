@@ -928,6 +928,10 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
 
 #[test]
 fn debug_console_tokens_match_the_approved_delta() {
+    assert_eq!(
+        Scales::load().unwrap().metric.debug_console_input_max_lines,
+        6.
+    );
     for (appearance, expected) in [
         (Appearance::Dark, ["#82BDF7", "#F4B970", "#FF9B9B"]),
         (Appearance::Light, ["#215A94", "#82510B", "#A52638"]),

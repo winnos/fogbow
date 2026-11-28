@@ -86,6 +86,7 @@ pub(crate) struct Host {
     pub(crate) console_selected: Option<(u64, crate::state::virtual_tree::Key)>,
     #[cfg(test)]
     pub(crate) console_rows_built: Cell<usize>,
+    pub(crate) console_input: crate::debug_console::ConsoleInput,
 }
 
 enum Work {
@@ -685,6 +686,7 @@ impl Host {
             console_selected: None,
             #[cfg(test)]
             console_rows_built: Cell::new(0),
+            console_input: crate::debug_console::ConsoleInput::new(cx),
         }
     }
 

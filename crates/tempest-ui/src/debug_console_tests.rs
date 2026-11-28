@@ -313,7 +313,7 @@ fn stderr_rows_carry_the_stderr_selector(cx: &mut TestAppContext) {
 fn the_console_shows_the_empty_panel_when_idle_with_no_output(cx: &mut TestAppContext) {
     let (_fixture, _view, mut visual) = setup(cx, false);
     assert!(visual.debug_bounds("dock-empty").is_some());
-    assert!(visual.debug_bounds("debug-console").is_none());
+    assert!(visual.debug_bounds("debug-console-input").is_some());
 }
 
 #[gpui::test]
@@ -405,5 +405,342 @@ fn a_chevron_click_after_eviction_toggles_the_painted_node(cx: &mut TestAppConte
                 purpose: EvaluatePurpose::Console(seq), reference: 20, ..
             }) if *seq == first
         ));
+    });
+}
+
+fn running_input(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let (fixture, view, mut visual) = setup(cx, true);
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Thread {
+            session: SessionId::ROOT,
+            thread_id: 7,
+            started: true,
+        },
+    );
+    click(&mut visual, "debug-console-input");
+    assert!(view.read_with(&visual, |view, _| view.debug_console_focused()));
+    (fixture, view, visual)
+}
+
+fn evaluation_reply(
+    view: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    expected: &str,
+    result: Result<&str, &str>,
+) -> DebugReply {
+    view.read_with(visual, |view, _| {
+        let Some(DebugCommand::ConsoleEvaluate {
+            ticket,
+            entry,
+            frame,
+            expression,
+        }) = view.debug_commands().last()
+        else {
+            panic!("expected console evaluation of {expected:?}");
+        };
+        assert_eq!(expression, expected);
+        DebugReply::ConsoleEvaluate {
+            ticket: *ticket,
+            entry: *entry,
+            frame: *frame,
+            result: result
+                .map(|value| tempest_dap::protocol::EvaluateResult {
+                    result: value.into(),
+                    type_name: None,
+                    variables_reference: 0,
+                })
+                .map_err(str::to_owned),
+        }
+    })
+}
+
+#[gpui::test]
+fn enter_evaluates_the_console_input_and_echoes_it_before_the_result(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input(" 1 + 2 ");
+    visual.simulate_keystrokes("enter");
+    let result = evaluation_reply(&view, &mut visual, "1 + 2", Ok("3"));
+    view.read_with(&visual, |view, _| {
+        assert!(view.text_target().unwrap().text().is_empty());
+        assert!(matches!(view.debug.controller.console_row(0),
+            Some(RowView::Input { text, pending: true, .. }) if text == "1 + 2"));
+    });
+    reply(&view, &mut visual, result);
+    view.read_with(&visual, |view, _| {
+        assert!(matches!(view.debug.controller.console_row(0),
+            Some(RowView::Input { text, pending: false, .. }) if text == "1 + 2"));
+        assert!(matches!(
+            view.debug.controller.console_row(1),
+            Some(RowView::Value { value: "3", .. })
+        ));
+    });
+}
+
+#[gpui::test]
+fn shift_enter_inserts_a_newline_and_the_expression_is_sent_whole(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("1 +");
+    visual.simulate_keystrokes("shift-enter");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.debug_commands().len()),
+        1
+    );
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.text_target().unwrap().text()),
+        "1 +\n"
+    );
+    visual.simulate_input("2");
+    visual.simulate_keystrokes("enter");
+    evaluation_reply(&view, &mut visual, "1 +\n2", Ok("3"));
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.debug_commands().len()),
+        2
+    );
+}
+
+#[gpui::test]
+fn an_empty_or_blank_input_submits_nothing(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_keystrokes("enter");
+    visual.simulate_input("  ");
+    visual.simulate_keystrokes("shift-enter enter");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug_commands().len(), 1);
+        assert!(view.debug.controller.console().is_empty());
+    });
+}
+
+#[gpui::test]
+fn the_input_grows_to_the_line_limit_then_scrolls(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    let field_height = |visual: &mut VisualTestContext| {
+        visual
+            .debug_bounds("debug-console-input")
+            .unwrap()
+            .size
+            .height
+    };
+    let single = field_height(&mut visual);
+    visual.simulate_input("one");
+    for line in ["two", "three", "four", "five", "six", "seven"] {
+        visual.simulate_keystrokes("shift-enter");
+        visual.simulate_input(line);
+        paint(&mut visual);
+        let (line_height, y_scroll) = view.read_with(&visual, |view, cx| {
+            (
+                length(cx.global::<ThemeAdapter>().scales.typography.ui_md.line),
+                view.debug.console_input.scroll.y,
+            )
+        });
+        if line == "two" {
+            assert_eq!(field_height(&mut visual), single + line_height);
+        }
+        if line == "six" {
+            assert_eq!(field_height(&mut visual), single + line_height * 5.);
+            assert_eq!(y_scroll, gpui::Pixels::ZERO);
+        }
+        if line == "seven" {
+            assert_eq!(field_height(&mut visual), single + line_height * 5.);
+            assert_eq!(y_scroll, line_height);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_input_is_disabled_when_idle_and_while_starting(cx: &mut TestAppContext) {
+    let (fixture, view, mut visual) = setup(cx, false);
+    for (start, expected) in [(false, "No debug session"), (true, "Starting…")] {
+        if start {
+            launch(&fixture, cx);
+            paint(&mut visual);
+            click(&mut visual, "debug-tab-console");
+        }
+        click(&mut visual, "debug-console-input");
+        assert!(!view.read_with(&visual, |view, _| view.debug_console_focused()));
+        assert_eq!(
+            view.read_with(&visual, |view, _| view.console_input_placeholder()),
+            expected
+        );
+        visual.simulate_keystrokes("x enter shift-enter");
+        view.read_with(&visual, |view, _| {
+            assert_eq!(view.debug_commands().len(), usize::from(start));
+            assert!(view.debug.console_input.input.text().is_empty());
+            assert!(view.debug.controller.console().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn the_running_placeholder_names_the_global_scope(cx: &mut TestAppContext) {
+    let (_fixture, view, visual) = running_input(cx);
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.console_input_placeholder()),
+        "Running — expressions evaluate in the global scope"
+    );
+}
+
+#[gpui::test]
+fn result_error_and_pending_rows_paint_in_both_themes(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    for (expression, outcome) in [("one", Ok("42")), ("two", Err("ReferenceError"))] {
+        visual.simulate_input(expression);
+        visual.simulate_keystrokes("enter");
+        let result = evaluation_reply(&view, &mut visual, expression, outcome);
+        reply(&view, &mut visual, result);
+    }
+    visual.simulate_input("three");
+    visual.simulate_keystrokes("enter");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        paint(&mut visual);
+        for row in [
+            "debug-console-row-1",
+            "debug-console-row-3",
+            "debug-console-row-4",
+        ] {
+            assert!(visual.debug_bounds(row).is_some());
+        }
+        view.read_with(&visual, |view, _| {
+            assert!(matches!(
+                view.debug.controller.console_row(1),
+                Some(RowView::Value { value: "42", .. })
+            ));
+            assert!(matches!(
+                view.debug.controller.console_row(3),
+                Some(RowView::Error("ReferenceError"))
+            ));
+            assert!(matches!(
+                view.debug.controller.console_row(4),
+                Some(RowView::Input { pending: true, .. })
+            ));
+        });
+    }
+}
+
+#[gpui::test]
+fn escape_without_a_mark_returns_focus_to_the_editor(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("draft");
+    visual.simulate_keystrokes("escape");
+    view.read_with(&visual, |view, _| {
+        assert!(view.editor_focused());
+        assert!(!view.debug_console_focused());
+        assert_eq!(view.debug.console_input.input.text(), "draft");
+    });
+}
+
+fn mark_console(view: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                view, None, "tiếng", None, window, cx,
+            );
+        });
+    });
+    paint(visual);
+}
+
+#[gpui::test]
+fn the_console_input_shows_telex_marked_text(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    mark_console(&view, &mut visual);
+    assert!(visual.debug_bounds("debug-console-input").is_some());
+    view.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert_eq!(input.composition().unwrap().text, "tiếng");
+        assert_eq!(input.text(), "tiếng");
+        assert!(input.buffer.is_empty());
+    });
+}
+
+fn assert_commits_mark_only(cx: &mut TestAppContext, key: &str) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    mark_console(&view, &mut visual);
+    visual.simulate_keystrokes(key);
+    view.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.serialize(), "tiếng");
+        assert_eq!(view.debug_commands().len(), 1);
+        assert!(view.debug.controller.console().is_empty());
+    });
+}
+
+#[gpui::test]
+fn enter_while_composing_in_the_console_input_commits_the_mark_and_does_not_submit(
+    cx: &mut TestAppContext,
+) {
+    assert_commits_mark_only(cx, "enter");
+}
+
+#[gpui::test]
+fn shift_enter_while_composing_commits_the_mark_and_inserts_no_newline(cx: &mut TestAppContext) {
+    assert_commits_mark_only(cx, "shift-enter");
+}
+
+#[gpui::test]
+fn tab_while_composing_in_the_console_input_commits_the_mark_only(cx: &mut TestAppContext) {
+    assert_commits_mark_only(cx, "tab");
+}
+
+#[gpui::test]
+fn escape_while_composing_in_the_console_input_clears_the_mark_and_keeps_focus(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("draft ");
+    mark_console(&view, &mut visual);
+    visual.simulate_keystrokes("escape");
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug_console_focused());
+        let input = view.text_target().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.text(), "draft ");
+        assert!(view.debug.controller.console().is_empty());
+    });
+}
+
+#[gpui::test]
+fn arrows_while_composing_leave_the_console_mark_and_caret_in_place(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("draft");
+    visual.simulate_keystrokes("shift-enter");
+    mark_console(&view, &mut visual);
+    let selection = view.read_with(&visual, |view, _| {
+        view.text_target().unwrap().visible_snapshot().1
+    });
+    for key in ["up", "down"] {
+        visual.simulate_keystrokes(key);
+        view.read_with(&visual, |view, _| {
+            let input = view.text_target().unwrap();
+            assert_eq!(input.composition().unwrap().text, "tiếng");
+            assert_eq!(input.visible_snapshot().1, selection);
+        });
+    }
+}
+
+#[gpui::test]
+fn console_input_ime_bounds_follow_the_painted_field(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_input("x");
+    visual.simulate_keystrokes("shift-enter");
+    mark_console(&view, &mut visual);
+    let field = visual.debug_bounds("debug-console-input").unwrap();
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            let bounds = view.input.line_bounds.unwrap();
+            let first = view.bounds_for_range(0..1, bounds, window, cx).unwrap();
+            let mark = view.bounds_for_range(2..7, bounds, window, cx).unwrap();
+            assert!(mark.top() > first.top());
+            assert!(field.contains(&mark.origin) && field.contains(&mark.bottom_right()));
+            assert_eq!(
+                view.character_index_for_point(point(mark.right(), mark.center().y), window, cx),
+                Some(7)
+            );
+        });
     });
 }
