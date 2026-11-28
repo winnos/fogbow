@@ -80,6 +80,7 @@ pub enum SessionEvent {
         text: String,
         source: Option<PathBuf>,
         line: Option<u32>,
+        variables_reference: i64,
     },
     Exited {
         session: SessionId,

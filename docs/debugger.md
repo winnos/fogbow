@@ -157,6 +157,8 @@ stored only for stopped sessions. Capture `SessionState::stop_generation`
 when issuing an inspection request and pass it to the corresponding setter
 with the response. Output and evaluation history are each capped at 10,000 entries per session,
 discarding the oldest entries as new ones arrive.
+Each output entry retains its DAP `variablesReference`, which can identify an
+object even when the output has no text.
 [State implementation](../crates/tempest-dap/src/state.rs)
 
 ## Tests

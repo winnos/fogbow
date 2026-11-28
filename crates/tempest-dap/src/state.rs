@@ -28,6 +28,7 @@ pub struct OutputEntry {
     pub text: String,
     pub source: Option<PathBuf>,
     pub line: Option<u32>,
+    pub variables_reference: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -268,6 +269,7 @@ impl DebugState {
                 text,
                 source,
                 line,
+                variables_reference,
                 ..
             } => {
                 state.output.push_back(OutputEntry {
@@ -275,6 +277,7 @@ impl DebugState {
                     text: text.clone(),
                     source: source.clone(),
                     line: *line,
+                    variables_reference: *variables_reference,
                 });
                 if state.output.len() > MAX_OUTPUT_ENTRIES {
                     state.output.pop_front();

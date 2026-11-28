@@ -1155,6 +1155,7 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
                 text: "Started server\n".into(),
                 source: None,
                 line: None,
+                variables_reference: 0,
             },
             cx,
         )

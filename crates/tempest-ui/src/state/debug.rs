@@ -491,6 +491,7 @@ impl DebugController {
             text,
             source,
             line,
+            variables_reference,
             ..
         } = event
         {
@@ -499,6 +500,7 @@ impl DebugController {
                 text: text.clone(),
                 source: source.clone(),
                 line: *line,
+                variables_reference: *variables_reference,
             });
             if self.console.len() > MAX_OUTPUT_ENTRIES {
                 self.console.pop_front();
@@ -1657,6 +1659,7 @@ mod tests {
                 text: text.into(),
                 source: None,
                 line: None,
+                variables_reference: 0,
             });
         }
         assert_eq!(

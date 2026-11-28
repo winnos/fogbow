@@ -200,6 +200,7 @@ impl Foundation {
                     .into(),
                     source: None,
                     line: None,
+                    variables_reference: 0,
                 }),
                 Payload::Event(SessionEvent::Stopped {
                     session: paused_session,

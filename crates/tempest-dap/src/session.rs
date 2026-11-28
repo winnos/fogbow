@@ -1075,12 +1075,18 @@ fn session_event(session: SessionId, event: &str, body: &Value) -> Option<Sessio
                 Some("stderr") => OutputCategory::Stderr,
                 Some(other) => OutputCategory::Other(other.to_owned()),
             };
+            let variables_reference = body["variablesReference"].as_i64().unwrap_or(0);
+            let text = body["output"].as_str();
+            if text.is_none() && variables_reference == 0 {
+                return None;
+            }
             SessionEvent::Output {
                 session,
                 category,
-                text: body["output"].as_str()?.to_owned(),
+                text: text.unwrap_or_default().to_owned(),
                 source: body["source"]["path"].as_str().map(PathBuf::from),
                 line: body["line"].as_u64().and_then(|line| line.try_into().ok()),
+                variables_reference,
             }
         }
         "thread" => SessionEvent::Thread {
@@ -1606,6 +1612,43 @@ mod tests {
     }
 
     #[test]
+    fn an_output_event_keeps_its_variables_reference() {
+        let (_project, fake, _session, events) = launch();
+        fake.connection(0)
+            .send_event("output", json!({"output": "", "variablesReference": 7}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output { text, variables_reference: 7, .. } if text.is_empty()
+        ));
+    }
+
+    #[test]
+    fn an_output_event_without_a_reference_reads_zero() {
+        let (_project, fake, _session, events) = launch();
+        fake.connection(0)
+            .send_event("output", json!({"output": "hello"}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output {
+                variables_reference: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_output_event_with_a_reference_and_no_text_is_kept() {
+        let (_project, fake, _session, events) = launch();
+        let root = fake.connection(0);
+        root.send_event("output", json!({}));
+        root.send_event("output", json!({"variablesReference": 7}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output { text, variables_reference: 7, .. } if text.is_empty()
+        ));
+    }
+
+    #[test]
     fn telemetry_output_is_dropped_and_stdout_output_is_kept() {
         let (_project, fake, _session, events) = launch();
         let root = fake.connection(0);
@@ -1625,7 +1668,8 @@ mod tests {
                 category: OutputCategory::Stdout,
                 text: "hello".into(),
                 source: Some(SOURCE.into()),
-                line: Some(4)
+                line: Some(4),
+                variables_reference: 0,
             }
         );
     }
