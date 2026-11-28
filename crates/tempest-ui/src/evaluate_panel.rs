@@ -478,6 +478,7 @@ impl Foundation {
         match evaluation.purpose {
             EvaluatePurpose::Panel(_) => self.debug.evaluate_panel.result.as_mut(),
             EvaluatePurpose::Quick(_) | EvaluatePurpose::Hover(_) => self.value_hover_mut(),
+            EvaluatePurpose::Console(_) => None,
             _ => None,
         }
         .filter(|value| value.evaluation == evaluation)

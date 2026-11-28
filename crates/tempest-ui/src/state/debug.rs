@@ -41,6 +41,10 @@ pub struct FrameSelection {
     revision: u64,
 }
 
+impl FrameSelection {
+    pub(crate) const NONE: Self = Self { id: 0, revision: 0 };
+}
+
 #[derive(Clone)]
 pub struct VariableRow {
     pub name: String,
@@ -109,6 +113,7 @@ pub enum EvaluatePurpose {
     Panel(u64),
     Quick(u64),
     Hover(u64),
+    Console(u64),
 }
 
 impl VariableRow {
@@ -1669,6 +1674,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["first", "second", "third"]
         );
+    }
+
+    #[test]
+    fn the_none_frame_is_never_accepted() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let (selected, frame) = controller.evaluation_frame().unwrap();
+        assert_eq!(selected, ticket);
+        assert!(controller.accepts_frame(ticket, frame));
+        assert!(!controller.accepts_frame(ticket, FrameSelection::NONE));
     }
 
     #[test]

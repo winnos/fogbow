@@ -136,4 +136,5 @@ pub(crate) mod quality_edit;
 
 pub(crate) mod reformat;
 
+pub(crate) mod debug_console;
 pub(crate) mod save_actions;
