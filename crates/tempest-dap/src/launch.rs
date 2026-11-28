@@ -225,6 +225,7 @@ fn start_adapter(
                 connect: Box::new(move || UnixStream::connect(&socket)),
                 process: Some(running),
                 socket_dir: Some(directory),
+                js_debug: true,
             },
             start,
             cancelled,
@@ -368,6 +369,7 @@ mod tests {
                 connect,
                 process: None,
                 socket_dir: None,
+                js_debug: false,
             },
             Start {
                 request: "launch",

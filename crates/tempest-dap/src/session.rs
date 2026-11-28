@@ -1,4 +1,5 @@
 use crate::connection::{Connection, Incoming};
+use crate::js_logpoint;
 use crate::protocol::{
     Breakpoint, Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint,
     StackFrame, Thread, Variable, unsupported_reason,
@@ -6,6 +7,7 @@ use crate::protocol::{
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -94,6 +96,7 @@ pub(crate) struct Transport {
     pub connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
     pub process: Option<Running>,
     pub socket_dir: Option<tempfile::TempDir>,
+    pub js_debug: bool,
 }
 
 pub(crate) struct Start {
@@ -146,6 +149,7 @@ struct Shared {
     trust_directory: PathBuf,
     emitter: Emitter,
     disconnecting: AtomicBool,
+    js_debug: bool,
 }
 
 impl Shared {
@@ -233,9 +237,14 @@ impl Shared {
         };
         let capabilities = self.capabilities(id);
         for (source, list) in &configuration.breakpoints {
-            match send_breakpoints(&connection, &capabilities, source, &list.rows, |pending| {
-                pending.wait(REQUEST_TIMEOUT)
-            }) {
+            match send_breakpoints(
+                &connection,
+                &capabilities,
+                self.js_debug,
+                source,
+                &list.rows,
+                |pending| pending.wait(REQUEST_TIMEOUT),
+            ) {
                 Ok(breakpoints) => {
                     emit_breakpoints(&self.emitter, id, source, list.revision, breakpoints);
                 }
@@ -366,6 +375,7 @@ impl Session {
                 sender: Mutex::new(Some(sender)),
             },
             disconnecting: AtomicBool::new(false),
+            js_debug: transport.js_debug,
         });
         let supervisor = Supervisor {
             shared: Arc::clone(&shared),
@@ -462,6 +472,7 @@ impl Session {
             let sent = send_breakpoints(
                 &connection,
                 &self.shared.capabilities(id),
+                self.shared.js_debug,
                 source,
                 &rows,
                 |pending| pending.wait(REQUEST_TIMEOUT),
@@ -886,10 +897,14 @@ fn handshake(
         if configured.as_ref() != Some(&capabilities) {
             for (source, list) in &configuration.breakpoints {
                 check()?;
-                let breakpoints =
-                    send_breakpoints(connection, &capabilities, source, &list.rows, |pending| {
-                        wait_for_startup(pending, cancelled)
-                    })?;
+                let breakpoints = send_breakpoints(
+                    connection,
+                    &capabilities,
+                    shared.js_debug,
+                    source,
+                    &list.rows,
+                    |pending| wait_for_startup(pending, cancelled),
+                )?;
                 emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
             }
             check()?;
@@ -965,6 +980,7 @@ fn exception_breakpoints_request(
 fn send_breakpoints<E>(
     connection: &Connection,
     capabilities: &Capabilities,
+    js_debug: bool,
     source: &Path,
     breakpoints: &[SourceBreakpoint],
     wait: impl FnOnce(Pending<Vec<Breakpoint>>) -> Result<Vec<Breakpoint>, E>,
@@ -975,7 +991,11 @@ fn send_breakpoints<E>(
         .map(|breakpoint| {
             let reason = unsupported_reason(breakpoint, capabilities);
             if reason.is_none() {
-                supported.push(breakpoint);
+                supported.push(if js_debug {
+                    js_logpoint::encode(breakpoint)
+                } else {
+                    Cow::Borrowed(breakpoint)
+                });
             }
             reason
         })
@@ -1147,6 +1167,7 @@ mod tests {
                     connect,
                     process,
                     socket_dir: None,
+                    js_debug: false,
                 },
                 Start {
                     request,
@@ -1791,6 +1812,7 @@ mod tests {
                     connect,
                     process: None,
                     socket_dir: None,
+                    js_debug: false,
                 },
                 Start {
                     request: "launch",
@@ -1827,6 +1849,7 @@ mod tests {
                         connect,
                         process: None,
                         socket_dir: None,
+                        js_debug: false,
                     },
                     Start {
                         request: "attach",

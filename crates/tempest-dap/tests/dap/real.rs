@@ -327,6 +327,57 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
 }
 
 #[test]
+fn conditional_logpoints_log_only_when_true_without_stopping() {
+    let Some((js_debug, path)) =
+        prerequisites("conditional_logpoints_log_only_when_true_without_stopping")
+    else {
+        return;
+    };
+    let project = Project::new();
+    let program = project.root.join("conditional-logpoints.js");
+    let rows = vec![
+        SourceBreakpoint {
+            condition: Some("false".into()),
+            log_message: Some("unexpected logpoint".into()),
+            ..SourceBreakpoint::line(2)
+        },
+        SourceBreakpoint {
+            condition: Some("true".into()),
+            log_message: Some(
+                r#"conditional total is {({value: total}).value} at 100% {"\u007B"}"#.into(),
+            ),
+            ..SourceBreakpoint::line(3)
+        },
+    ];
+    let (_session, mut trace) =
+        project.launch(&js_debug, &path, &program, vec![(program.clone(), rows)]);
+    let mut logged = false;
+    let mut ran = false;
+    let event = trace.wait_for(
+        EVENT_TIMEOUT,
+        "program termination",
+        |event, _| match event {
+            SessionEvent::Stopped { .. } | SessionEvent::Ended { .. } => true,
+            SessionEvent::Output { text, .. } => {
+                assert!(!text.contains("unexpected logpoint"), "{text}");
+                logged |= text.contains("conditional total is 3 at 100% {");
+                ran |= text.contains("program finished");
+                false
+            }
+            _ => false,
+        },
+    );
+    assert_eq!(
+        event,
+        SessionEvent::Ended {
+            reason: EndReason::Terminated
+        },
+        "conditional logpoint interrupted the program"
+    );
+    assert!(logged && ran, "events: {:#?}", trace.seen);
+}
+
+#[test]
 fn pause_stops_a_running_program_and_disconnect_ends_it() {
     let Some((js_debug, path)) =
         prerequisites("pause_stops_a_running_program_and_disconnect_ends_it")

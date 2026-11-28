@@ -6945,6 +6945,8 @@ dependencies = [
  "tempest-process",
  "tempest-project",
  "tempfile",
+ "tree-sitter",
+ "tree-sitter-javascript",
 ]
 
 [[package]]
