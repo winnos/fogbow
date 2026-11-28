@@ -294,3 +294,5 @@ mod outline_tests;
 mod structure_window;
 #[cfg(test)]
 mod structure_window_tests;
+
+pub mod nav_scenes;

@@ -48,7 +48,7 @@ pub(crate) fn register(
 }
 
 impl Foundation {
-    fn structure_stamp(&self) -> Option<Stamp> {
+    pub(crate) fn structure_stamp(&self) -> Option<Stamp> {
         let outline = self.active_outline().1?;
         Some(Stamp {
             document: self.documents.active?,

@@ -81,6 +81,7 @@ pub enum Step {
     PrettierLive,
     Breakpoints(BreakpointScene),
     Json(JsonScene),
+    Nav(NavScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -229,6 +230,13 @@ pub enum JsonScene {
     CompletionKeys,
     CompletionValues,
     Hover,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavScene {
+    Structure,
+    StructureEmpty,
+    StructureNoServer,
 }
 
 #[derive(Debug)]

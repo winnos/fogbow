@@ -197,6 +197,13 @@ pub fn start(
             None
         };
         let mut json_ready_frame = None;
+        let nav_scene = nav_kind(scene);
+        let nav_root = nav_scene.map(|_| {
+            PathBuf::from(std::env::args_os().nth(1).expect("navigation scene fixture root"))
+                .canonicalize()
+                .expect("existing navigation scene fixture root")
+        });
+        let mut nav_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -258,7 +265,7 @@ pub fn start(
                         return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
+                        view.answer_folder_trust(features_main(scene) || nav_scene.is_some() || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
@@ -589,6 +596,31 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && json_ready;
+            let nav_ready = nav_scene.zip(nav_root.as_ref()).is_none_or(|(kind, root)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.nav_scene_ready(kind) {
+                        view.arrange_nav_scene(kind, root, window, cx);
+                    }
+                    view.nav_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    nav_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *nav_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && nav_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -749,6 +781,7 @@ fn arrange(
             Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
             Step::Breakpoints(_) => {}
             Step::Json(_) => {}
+            Step::Nav(_) => {}
         }
     }
 }
@@ -1016,6 +1049,7 @@ fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
         && scene
             .steps
             .contains(&tempest_ui::state::scenes::Step::MainDocuments)
+        && nav_kind(scene).is_none()
 }
 fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
     use tempest_ui::state::scenes::Step;
@@ -1035,6 +1069,13 @@ fn breakpoint_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::Breakpoin
 fn json_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::JsonScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Json(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn nav_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Nav(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2093,4 +2134,5 @@ mod tests {
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
         }
     }
+
 }
