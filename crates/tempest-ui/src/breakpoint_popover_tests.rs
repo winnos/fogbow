@@ -27,6 +27,7 @@ const SUSPEND: &str = "breakpoint-popover-suspend";
 const CONDITION: &str = "breakpoint-popover-condition";
 const HIT: &str = "breakpoint-popover-hit-count";
 const LOG: &str = "breakpoint-popover-log-message";
+const DISABLED_LOG: &str = "breakpoint-popover-log-message-disabled";
 const REMOVE: &str = "breakpoint-popover-remove";
 const WARNING: &str = "breakpoint-popover-warning";
 
@@ -375,6 +376,41 @@ fn tab_moves_between_the_fields_in_order(cx: &mut TestAppContext) {
     v.simulate_keystrokes("shift-tab shift-tab space tab tab tab");
     draw(&mut v);
     assert_field(&owner, &mut v, LOG);
+}
+
+#[gpui::test]
+fn suspended_log_message_stays_visible_and_keeps_its_draft(cx: &mut TestAppContext) {
+    let (_tmp, owner, mut v) = edit(cx);
+    let panel = v.debug_bounds(PANEL).unwrap();
+    let log = v.debug_bounds(LOG).unwrap();
+    assert!(
+        v.debug_bounds(DISABLED_LOG).is_some(),
+        "disabled log message is missing"
+    );
+
+    v.simulate_keystrokes("tab tab");
+    assert!(owner.read_with(&v, |view, _| view.text_target().is_none()));
+    click(&mut v, LOG);
+    assert!(owner.read_with(&v, |view, _| view.text_target().is_none()));
+
+    click(&mut v, SUSPEND);
+    assert_eq!(v.debug_bounds(PANEL), Some(panel));
+    assert_eq!(v.debug_bounds(LOG), Some(log));
+    assert!(v.debug_bounds(DISABLED_LOG).is_none());
+    click(&mut v, LOG);
+    assert_field(&owner, &mut v, LOG);
+    v.simulate_input("Value: {one}");
+
+    click(&mut v, SUSPEND);
+    assert_eq!(v.debug_bounds(PANEL), Some(panel));
+    assert_eq!(v.debug_bounds(LOG), Some(log));
+    assert!(v.debug_bounds(DISABLED_LOG).is_some());
+    click(&mut v, LOG);
+    assert!(owner.read_with(&v, |view, _| view.text_target().is_none()));
+
+    click(&mut v, SUSPEND);
+    click(&mut v, LOG);
+    assert_eq!(field(&owner, &v), "Value: {one}");
 }
 
 #[gpui::test]

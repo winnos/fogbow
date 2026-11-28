@@ -559,7 +559,9 @@ impl Foundation {
             .h(length(s.metric.form_field_height))
             .flex_shrink_0()
             .border(length(s.border.hairline))
-            .border_color(color(if focused {
+            .border_color(color(if !enabled {
+                c.border_disabled
+            } else if focused {
                 c.focus_ring
             } else {
                 c.border_subtle
@@ -635,6 +637,23 @@ impl Foundation {
                             window.notify_text_input_changed(&this.focus_handle);
                             cx.stop_propagation();
                         }),
+                    )
+            })
+            .when(!enabled, |input| {
+                let text = popup.fields[field as usize]
+                    .value()
+                    .unwrap_or_else(|| placeholder.into());
+                input
+                    .flex()
+                    .items_center()
+                    .px(length(s.metric.picker_input_padding_x))
+                    .line_height(length(s.typography.ui_md.line))
+                    .text_color(color(c.text_disabled))
+                    .child(
+                        div()
+                            .debug_selector(|| "breakpoint-popover-log-message-disabled".into())
+                            .truncate()
+                            .child(text),
                     )
             });
         div()

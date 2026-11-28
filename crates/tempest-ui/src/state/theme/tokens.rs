@@ -119,6 +119,7 @@ tokens!(Colors {
     intention_bulb: Color => "intention.bulb",
     intention_bulb_error: Color => "intention.bulb-error",
     status_schema_unavailable: Color => "status.schema-unavailable",
+    border_disabled: Color => "border.disabled",
 });
 
 tokens!(Syntax {
@@ -462,7 +463,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 79] {
+    pub fn entries(&self) -> [(&'static str, Color); 80] {
         [
             (
                 "editor.snippet-placeholder",
@@ -573,6 +574,7 @@ impl Colors {
             ("intention.bulb", self.intention_bulb),
             ("intention.bulb-error", self.intention_bulb_error),
             ("status.schema-unavailable", self.status_schema_unavailable),
+            ("border.disabled", self.border_disabled),
         ]
     }
 }
@@ -588,7 +590,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                79,
+                80,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

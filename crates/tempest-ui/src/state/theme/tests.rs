@@ -915,5 +915,13 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
                 .map(|(_, color)| *color),
             Some(theme.color.diag_warning),
         );
+        let disabled_border = match appearance {
+            Appearance::Dark => "#333B49",
+            Appearance::Light => "#E7EBF1",
+        };
+        assert_eq!(
+            theme.color.border_disabled,
+            Color::parse(disabled_border).unwrap()
+        );
     }
 }
