@@ -73,7 +73,7 @@ def main_display(snapshot):
                 # upper refresh rate even when the current cadence is unknown.
                 rate = re.search(r'@\s*([0-9.]+)Hz', display.get('spdisplays_resolution', ''))
                 hz = float(rate[1]) if rate else None
-                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 0),
+                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 16),
                         'hz': hz if hz and hz > 0 else None}
     raise RuntimeError('main display is unavailable')
 

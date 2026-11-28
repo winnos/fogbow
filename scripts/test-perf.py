@@ -191,6 +191,10 @@ class ComparatorTests(unittest.TestCase):
             self.assertEqual(perf.main_display(snapshot), {'name': 'GIGABYTE G24F', 'id': 5, 'hz': hz})
         self.assertIn('pending user run',perf.compare({'keystroke_submitted_p95':(10,'ms')},{})[0][0])
 
+    def test_main_display_id_is_bare_hexadecimal(self):
+        snapshot = display_snapshot('DELL P2425H', '2a', '1920 x 1080 @ 100Hz')
+        self.assertEqual(perf.main_display(snapshot), {'name': 'DELL P2425H', 'id': 42, 'hz': 100})
+
     def test_missed_limit_and_exact_listing_count_fail(self):
         for value in [0, 2]:
             rows, missed = perf.compare({'folder_listings_before_interactive': (1, 'count')},
