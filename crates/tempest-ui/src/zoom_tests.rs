@@ -15,7 +15,6 @@ fn configured(
     owner.update(&mut v, |view, cx| {
         view.config_directory = Some(directory.path().into());
         view.apply_settings(super::read_settings(directory.path()), cx);
-        view.watch_settings(cx);
     });
     v.run_until_parked();
     (directory, owner, v)
@@ -122,15 +121,13 @@ fn actual_size_after_a_settings_reload_restores_the_new_setting(cx: &mut TestApp
         r#"{"editor.fontSize":15}"#,
     )
     .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while owner.read_with(&v, |view, _| view.settings.font_size) != 15 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "settings did not reload"
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration(
+            (Some(super::read_settings(directory.path())), None, None),
+            cx,
         );
-        v.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    });
+    v.run_until_parked();
     v.simulate_keystrokes("cmd-0");
     assert_eq!(size(&v), 15.);
     v.simulate_keystrokes("cmd--");

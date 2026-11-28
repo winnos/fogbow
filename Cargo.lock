@@ -7214,6 +7214,7 @@ dependencies = [
  "ec4rs",
  "ignore",
  "jsonc-parser",
+ "libc",
  "notify",
  "serde_json",
  "sha2 0.10.9",

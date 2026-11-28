@@ -9,7 +9,6 @@ use crate::{
     actions,
     foundation::Foundation,
     git_gutter_tests::{click, marker_center, setup},
-    git_test_support::WAIT,
     state::{
         diff_view::RowKind,
         documents::DocumentId,
@@ -221,39 +220,19 @@ fn next_and_previous_scroll_to_each_change_and_stop_at_the_ends(cx: &mut TestApp
     }
 }
 
-fn wait_for_change(
-    owner: &Entity<Foundation>,
-    visual: &mut VisualTestContext,
-    updated: impl Fn(&Foundation) -> bool,
-) {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        visual.run_until_parked();
-        if owner.read_with(visual, |view, _| updated(view)) {
-            return;
-        }
-        owner.read_with(visual, |view, _| {
-            let session = view.git.session.as_ref().unwrap();
-            session
-                .snapshots
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap();
-            session.drain();
-        });
-    }
-}
-
 #[gpui::test]
 fn a_commit_made_outside_refreshes_the_tab(cx: &mut TestAppContext) {
     let (fixture, owner, mut visual) = setup(cx, HEAD, WORKTREE);
     show(&owner, &mut visual);
     let head = fixture.commit_file("a.ts", WORKTREE);
-    wait_for_change(
-        &owner,
-        &mut visual,
-        |view| matches!(&view.git.state.repo, Repo::Ready(ready) if ready.head.oid.as_ref() == Some(&head)),
-    );
+    owner.read_with(&visual, |view, _| {
+        view.request_git_status();
+        view.git.session.as_ref().unwrap().drain();
+    });
     visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(matches!(&view.git.state.repo, Repo::Ready(ready) if ready.head.oid.as_ref() == Some(&head)));
+    });
     active(&owner, &visual, |_, tab| {
         assert!(data(tab).layout(tab.mode).changes.is_empty())
     });

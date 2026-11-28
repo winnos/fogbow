@@ -1932,6 +1932,7 @@ mod language_probe_tests {
 
 #[path = "refactor_perf.rs"]
 mod refactor_perf;
+pub use refactor_perf::RefactorSampleKind;
 pub(crate) use refactor_perf::{RefactorListPaint, refactor_measurement_active};
 
 use crate::state::measurement::ProblemsTreeReadings;

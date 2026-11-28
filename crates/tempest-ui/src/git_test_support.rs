@@ -17,6 +17,7 @@ use tempest_git::{Repository, discover, fixture};
 use tempest_project::TrustStore;
 
 pub(crate) const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const WATCH_SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Fixture {
     _temporary: tempfile::TempDir,

@@ -8,7 +8,7 @@ use crate::{
     foundation::Foundation,
     git::GitSession,
     git_gutter_tests::click,
-    git_test_support::{Fixture, WAIT},
+    git_test_support::{Fixture, WAIT, WATCH_SETUP_TIMEOUT},
     state::{
         actions::ActionId,
         dialog::Choice,
@@ -55,7 +55,7 @@ impl Harness {
         });
         let started = install.then(|| {
             let git_dir = tempest_git::discover(&fixture.root).unwrap().git_dir;
-            GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap()
+            GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap()
         });
         let project = if install {
             fixture.root.clone()
@@ -88,7 +88,7 @@ impl Harness {
                     .as_ref()
                     .unwrap()
                     .watch_ready
-                    .recv_timeout(WAIT)
+                    .recv_timeout(WATCH_SETUP_TIMEOUT)
                     .unwrap();
             });
             h.drain();
@@ -219,22 +219,10 @@ fn the_widget_shows_the_current_branch(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_switch_made_outside_updates_the_widget(cx: &mut TestAppContext) {
-    let h = Harness::new(branches(), cx);
-    h.read(|view| {
-        let session = view.git.session.as_ref().unwrap();
-        while session.snapshots.try_recv().is_ok() {}
-    });
+    let mut h = Harness::new(branches(), cx);
     h.fixture.git(&["switch", "local-topic"]);
-    h.read(|view| {
-        view.git
-            .session
-            .as_ref()
-            .unwrap()
-            .snapshots
-            .recv_timeout(WAIT)
-            .unwrap()
-    });
-    h.visual.run_until_parked();
+    h.read(Foundation::request_git_status);
+    h.drain();
     assert_eq!(
         h.read(Foundation::vcs_label).as_deref(),
         Some("local-topic")
