@@ -924,4 +924,7 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
             Color::parse(disabled_border).unwrap()
         );
     }
+    let metric = Scales::load().unwrap().metric;
+    assert_eq!(metric.breadcrumbs_height, 24.);
+    assert_eq!(metric.breadcrumbs_crumb_max_width, 180.);
 }

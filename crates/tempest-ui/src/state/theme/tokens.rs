@@ -382,6 +382,8 @@ tokens!(Metric {
     intentions_width: f32 => "intentions.width",
     intentions_preview_width: f32 => "intentions.preview.width",
     breakpoint_popover_width: f32 => "breakpoint-popover.width",
+    breadcrumbs_height: f32 => "breadcrumbs.height",
+    breadcrumbs_crumb_max_width: f32 => "breadcrumbs.crumb.max-width",
 
 });
 

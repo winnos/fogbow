@@ -32,7 +32,22 @@ pub(crate) fn symbol(name: &str, kind: u32, line: u32, end: u32, children: Vec<V
 
 impl Harness {
     pub(crate) fn new(cx: &mut TestAppContext) -> Self {
-        let mut harness = Self::start(cx, true, true, false);
+        Self::with_settings(cx, true)
+    }
+
+    pub(crate) fn with_default_settings(cx: &mut TestAppContext) -> Self {
+        Self::with_settings(cx, false)
+    }
+
+    fn with_settings(cx: &mut TestAppContext, structure_only: bool) -> Self {
+        let mut harness = Self::start_with_timeout(
+            cx,
+            true,
+            true,
+            false,
+            Duration::from_secs(5),
+            structure_only,
+        );
         harness.until(Foundation::language_server_ready);
         harness
     }
@@ -43,7 +58,7 @@ impl Harness {
         server: bool,
         silent: bool,
     ) -> Self {
-        Self::start_with_timeout(cx, provider, server, silent, Duration::from_secs(5))
+        Self::start_with_timeout(cx, provider, server, silent, Duration::from_secs(5), true)
     }
 
     fn start_with_timeout(
@@ -52,6 +67,7 @@ impl Harness {
         server: bool,
         silent: bool,
         timeout: Duration,
+        structure_only: bool,
     ) -> Self {
         cx.executor().allow_parking();
         let mut fixture = Fixture::new(silent);
@@ -101,6 +117,9 @@ impl Harness {
         });
         let window = cx.add_window(|window, cx| {
             let mut view = Foundation::new(window, cx);
+            if structure_only {
+                view.settings.breadcrumbs_enabled = false;
+            }
             view.lsp_environment = fixture.environment.clone();
             view.open_project(std::fs::canonicalize(&fixture.root).unwrap(), cx);
             view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
@@ -375,7 +394,7 @@ fn closing_a_tab_removes_the_cached_outline(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn unanswered_requests_leave_the_editor_responsive(cx: &mut TestAppContext) {
-    let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(1));
+    let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(1), true);
     h.until(Foundation::language_server_ready);
     let id = h.document();
     h.write(".mode", b"timeout");

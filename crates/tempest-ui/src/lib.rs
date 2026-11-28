@@ -296,3 +296,7 @@ mod structure_window;
 mod structure_window_tests;
 
 pub mod nav_scenes;
+
+mod breadcrumbs;
+#[cfg(test)]
+mod breadcrumbs_tests;

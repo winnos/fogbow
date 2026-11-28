@@ -66,7 +66,7 @@ impl Host {
 
 impl Foundation {
     pub(crate) fn outline_wanted(&self) -> bool {
-        self.dock.showing(ToolWindowId::Structure)
+        self.dock.showing(ToolWindowId::Structure) || self.breadcrumbs_visible()
     }
 
     fn outline_generation(&self) -> Option<Generation> {

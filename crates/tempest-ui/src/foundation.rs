@@ -235,6 +235,7 @@ pub struct Foundation {
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
     pub(crate) json: crate::json::Host,
     pub(crate) outline: crate::outline::Host,
+    pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     pub(crate) structure: crate::structure_window::StructureWindow,
 }
 
@@ -432,6 +433,7 @@ impl Foundation {
             breakpoint_popover: None,
             json: Default::default(),
             outline: Default::default(),
+            breadcrumbs: Default::default(),
             structure: crate::structure_window::StructureWindow::new(cx),
         };
         let weak = cx.weak_entity();
@@ -1864,6 +1866,7 @@ impl Render for Foundation {
         self.sync_save_actions();
         self.sync_outline(cx);
         self.sync_structure_window(cx);
+        self.sync_breadcrumbs();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
