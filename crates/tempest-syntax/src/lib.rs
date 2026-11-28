@@ -164,14 +164,14 @@ impl JsonDialect {
 // Match the first rule. A directory pattern refers to the immediate parent.
 const JSON_FILENAME_OVERRIDES: &[(&str, JsonDialect)] = &[
     (".tempest/run.json", JsonDialect::Jsonc),
-    (".tempest/*.json", JsonDialect::Json),
-    (".vscode/*.json", JsonDialect::Jsonc),
-    (".devcontainer/devcontainer.json", JsonDialect::Jsonc),
-    (".devcontainer.json", JsonDialect::Jsonc),
     ("tsconfig.json", JsonDialect::Jsonc),
     ("tsconfig.*.json", JsonDialect::Jsonc),
     ("jsconfig.json", JsonDialect::Jsonc),
     ("jsconfig.*.json", JsonDialect::Jsonc),
+    (".tempest/*.json", JsonDialect::Json),
+    (".vscode/*.json", JsonDialect::Jsonc),
+    (".devcontainer/devcontainer.json", JsonDialect::Jsonc),
+    (".devcontainer.json", JsonDialect::Jsonc),
     (".eslintrc.json", JsonDialect::Jsonc),
     (".eslintrc", JsonDialect::Jsonc),
     (".babelrc", JsonDialect::Json5),

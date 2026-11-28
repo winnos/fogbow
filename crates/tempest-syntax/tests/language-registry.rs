@@ -192,7 +192,8 @@ fn json_dialect_follows_the_table_and_the_resolved_user_config_paths() {
         (".tempest/run.json", Jsonc),
         (".tempest/http-env.json", Json),
         (".tempest/data-sources.json", Json),
-        (".tempest/tsconfig.json", Json),
+        (".tempest/.devcontainer.json", Json),
+        (".tempest/tsconfig.json", Jsonc),
         (".babelrc", Json5),
         (".prettierrc", Json),
         ("settings.json", Json),
@@ -254,4 +255,23 @@ fn extensionless_configs_need_a_probe_and_yaml_is_not_json() {
         "* comment *",
         "/\n{"
     ]));
+}
+
+#[test]
+fn tempest_compiler_configs_allow_comments_but_http_and_data_configs_are_strict() {
+    use tempest_syntax::{JsonDialect, json_dialect};
+
+    for name in [
+        "tsconfig.json",
+        "tsconfig.app.json",
+        "jsconfig.json",
+        "jsconfig.app.json",
+    ] {
+        let path = format!("workspace/.tempest/{name}");
+        assert_eq!(json_dialect(path, None), Some(JsonDialect::Jsonc), "{name}");
+    }
+    for name in ["http-env.json", "data-sources.json"] {
+        let path = format!("workspace/.tempest/{name}");
+        assert_eq!(json_dialect(path, None), Some(JsonDialect::Json), "{name}");
+    }
 }
