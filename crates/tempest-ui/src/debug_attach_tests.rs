@@ -689,6 +689,53 @@ fn closing_the_project_with_an_attach_session_detaches_and_the_target_survives(
 }
 
 #[gpui::test]
+fn cmd_q_with_an_attach_session_detaches_and_the_target_survives(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let view = fixture.view(cx);
+    let exit = view.read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    cx.simulate_keystrokes(fixture.window.into(), "cmd-q");
+    assert!(
+        view.read_with(cx, |view, _| view.quit_started),
+        "Cmd-Q did not start quitting"
+    );
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(exit.now_or_never().is_some(), "debug worker survived Cmd-Q");
+    assert!(started.elapsed() < EXIT_LIMIT);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn switching_to_another_project_with_an_attach_session_detaches_and_the_target_survives(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: fixture.next.clone(),
+        });
+    });
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "debug worker survived the project switch"
+    );
+    assert!(started.elapsed() < EXIT_LIMIT);
+    cx.run_until_parked();
+    assert_eq!(
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.project_root.clone()),
+        Some(fixture.next.clone())
+    );
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
 fn detach_reaches_the_adapter_while_a_request_is_held(cx: &mut TestAppContext) {
     let (fixture, mut target, adapter) = start_stub(cx, Some("hold-breakpoints"));
     fixture.view(cx).update(cx, |view, cx| {
