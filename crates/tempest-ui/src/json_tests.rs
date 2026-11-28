@@ -891,3 +891,102 @@ fn oversized_json_offers_neither_completion_nor_hover(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("completion-popup").is_none());
     assert!(visual.debug_bounds("hover-documentation").is_none());
 }
+
+#[gpui::test]
+fn the_schema_status_is_project_relative_through_a_tmp_symlink_root(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"");
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-json-link-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path().to_owned();
+    assert_ne!(
+        root.canonicalize().unwrap(),
+        root,
+        "/tmp should be a symlinked root"
+    );
+    owner.update(&mut visual, |view, cx| view.open_project(root.clone(), cx));
+    open_json(
+        &owner,
+        &mut visual,
+        &root,
+        ".vscode/launch.json",
+        r#"{"configurations":[]}"#,
+    );
+    settle(&mut visual);
+    assert_eq!(
+        active_status(&owner, &visual),
+        SchemaStatus::Resolved {
+            name: "vscode-launch".into(),
+            uri: "tempest://schemas/vscode-launch.json".into(),
+            source: tempest_json::SchemaSource::Catalogue,
+        }
+    );
+    assert!(visual.debug_bounds("status-schema").is_some());
+
+    std::fs::create_dir_all(root.join("schemas")).unwrap();
+    std::fs::write(
+        root.join("schemas/app.schema.json"),
+        r#"{"properties":{"port":{"type":"integer"}}}"#,
+    )
+    .unwrap();
+    open_json(
+        &owner,
+        &mut visual,
+        &root,
+        "config/app.json",
+        r#"{"$schema":"../schemas/app.schema.json","port":"x"}"#,
+    );
+    settle(&mut visual);
+    let status = active_status(&owner, &visual);
+    assert_eq!(status.label(), "app.schema");
+    assert_eq!(
+        status.tooltip().as_deref(),
+        Some("../schemas/app.schema.json\nfrom $schema")
+    );
+    let entries = diagnostics(&owner, &visual);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].code.as_deref(), Some("type"));
+}
+
+#[gpui::test]
+fn a_syntax_error_is_reported_in_every_dialect_chosen_by_file_name(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    for (name, source, broken) in [
+        // The dialect follows the file name, not only the extension.
+        (
+            "tsconfig.json",
+            "{\n// comment\n\"compilerOptions\": {},\n}",
+            false,
+        ),
+        (
+            ".vscode/settings.json",
+            "{\n/* block */\n\"a\": 1,\n}",
+            false,
+        ),
+        ("trailing.json", "{\n\"a\": 1,\n}", true),
+        ("missing-colon.json", "{\"a\" 1}", true),
+        ("missing-colon.jsonc", "{\n// comment\n\"a\" 1\n}", true),
+        (
+            "missing-comma.json5",
+            "{\n// comment\na: 0x12,\nb: 'text'\nc: 2\n}",
+            true,
+        ),
+    ] {
+        open_json(&owner, &mut visual, temp.path(), name, source);
+        settle(&mut visual);
+        let entries = diagnostics(&owner, &visual);
+        let errors = entries
+            .iter()
+            .filter(|entry| entry.severity == Severity::Error && entry.server == JSON_SERVER)
+            .count();
+        assert_eq!(errors > 0, broken, "{name}: {source:?} -> {entries:?}");
+        assert!(
+            broken
+                || entries
+                    .iter()
+                    .all(|entry| entry.severity != Severity::Error),
+            "{name}: {entries:?}"
+        );
+    }
+}

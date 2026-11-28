@@ -557,3 +557,45 @@ fn the_perf_workload_paints_the_fixture_scrolls_and_toggles_the_group(cx: &mut T
         );
     }
 }
+
+#[gpui::test]
+fn file_groups_are_project_relative_through_a_tmp_symlink_root(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-breakpoints-link-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path().to_owned();
+    let canonical = root.canonicalize().unwrap();
+    assert_ne!(canonical, root, "/tmp should be a symlinked root");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/server.js"),
+        "const a = 1;\nconsole.log(a);\n",
+    )
+    .unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.open_project(root.clone(), cx);
+        view.open_document(root.join("src/server.js"), cx);
+    });
+    draw(&mut visual);
+    view.update(&mut visual, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        parked(view, &canonical.join("lib/parked.js"), [0, 2]);
+        cx.notify();
+    });
+    reveal(&mut visual);
+    let files = view.read_with(&visual, |view, _| {
+        let tree = &view.debug.breakpoints.tree;
+        tree.rows()
+            .iter()
+            .filter_map(|row| match tree.get(&row.key) {
+                Some(Row::File { path, count }) => Some(format!("{} ({count})", path.display())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(files, ["lib/parked.js (2)", "src/server.js (1)"]);
+}

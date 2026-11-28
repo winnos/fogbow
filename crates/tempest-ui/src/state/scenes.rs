@@ -2178,4 +2178,46 @@ mod tests {
             ]
         );
     }
+
+    fn arranges_a_tree(scene: &Scene) -> bool {
+        scene
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::MainTree | Step::StressTree | Step::LongNameTree))
+    }
+
+    #[test]
+    fn every_capture_scene_that_waits_on_the_tree_arranges_it() {
+        // Perf scenes are driven by the perf driver, which owns their readiness.
+        for scene in SCENES
+            .iter()
+            .filter(|scene| scene.tree_required && !scene.name.starts_with("perf-"))
+        {
+            assert!(
+                arranges_a_tree(scene),
+                "{} waits on the Project tree without arranging it",
+                scene.name
+            );
+        }
+    }
+
+    #[test]
+    fn breakpoint_and_json_scenes_open_their_own_project_and_never_wait_on_the_main_tree() {
+        // These scenes switch to a fixture project, so the ts-sample tree arrangement
+        // would target a tree they replace; their readiness must not depend on it.
+        let lane: Vec<_> = SCENES
+            .iter()
+            .filter(|scene| {
+                scene
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Breakpoints(_) | Step::Json(_)))
+            })
+            .collect();
+        assert_eq!(lane.len(), 18);
+        for scene in lane {
+            assert!(!scene.tree_required, "{}", scene.name);
+            assert!(!arranges_a_tree(scene), "{}", scene.name);
+        }
+    }
 }
