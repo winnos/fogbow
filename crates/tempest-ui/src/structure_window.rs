@@ -86,7 +86,7 @@ impl StructureWindow {
 
     fn presentation(&self) -> Presentation {
         Presentation {
-            query: self.filter.buffer.serialize(),
+            query: self.filter.text(),
             options: self.model.options,
         }
     }
@@ -612,7 +612,11 @@ impl Foundation {
     }
 
     pub(crate) fn blur_structure_filter(&mut self) {
+        if self.structure_filter_focused() {
+            self.commit_composition();
+        }
         if std::mem::take(&mut self.structure.filter_focused) {
+            self.structure.filter.composition = None;
             self.input.line_bounds = None;
         }
     }
@@ -659,13 +663,13 @@ impl Foundation {
                             structure.filter_bounds.set(Some(text_bounds));
                             view.structure_filter_focused().then(|| {
                                 view.input.line_bounds = Some(text_bounds);
-                                structure.filter_focus.clone()
+                                (structure.filter_focus.clone(), text_bounds)
                             })
                         });
-                        if let Some(focus) = input {
+                        if let Some((focus, text_bounds)) = input {
                             window.handle_input(
                                 &focus,
-                                ElementInputHandler::new(bounds, owner.clone()),
+                                ElementInputHandler::new(text_bounds, owner.clone()),
                                 cx,
                             );
                         }
@@ -704,9 +708,18 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if event.keystroke.modifiers.platform || !self.line_input_key(event, cx) {
-            return false;
+        let marked = self.structure.filter.composition().is_some();
+        match event.keystroke.key.as_str() {
+            "enter" if marked => self.commit_composition(),
+            "escape" if marked => self.clear_composition(),
+            _ if event.keystroke.modifiers.platform => return false,
+            "enter" | "escape" => {
+                self.focus_tool_window(ToolWindowId::Structure, window, cx);
+            }
+            _ if !self.line_input_key(event, cx) => return false,
+            _ => {}
         }
+        self.reset_caret(cx);
         window.notify_text_input_changed(&self.structure.filter_focus);
         true
     }

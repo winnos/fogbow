@@ -563,14 +563,14 @@ fn open_filter_fixture(cx: &mut TestAppContext) -> Harness {
         ".answer",
         json!([
             symbol(
-                "Vault",
+                "Shelf",
                 5,
                 0,
                 2,
                 vec![
                     symbol("returnCode", 6, 1, 1, vec![]),
-                    symbol("ZValue", 7, 1, 1, vec![]),
-                    symbol("AField", 8, 1, 1, vec![]),
+                    symbol("ZLimit", 7, 1, 1, vec![]),
+                    symbol("BField", 8, 1, 1, vec![]),
                 ]
             ),
             symbol("retire", 12, 3, 3, vec![]),
@@ -587,7 +587,7 @@ fn typing_filters_matches_and_keeps_unhighlighted_ancestors(cx: &mut TestAppCont
     let mut h = open_filter_fixture(cx);
     click(&mut h, "structure-filter");
     h.visual.simulate_input("ret");
-    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
     h.owner.read_with(&h.visual, |view, _| {
         let tree = view.structure.model.visible();
         let positions: Vec<_> = tree
@@ -605,14 +605,14 @@ fn clearing_the_filter_restores_the_collapsed_branch_and_selection(cx: &mut Test
     let mut h = open_filter_fixture(cx);
     h.press("left down");
     h.owner.read_with(&h.visual, |view, _| {
-        assert_eq!(names(view), ["Vault", "retire", "ân"]);
+        assert_eq!(names(view), ["Shelf", "retire", "ân"]);
         assert_eq!(selected_name(view), Some("retire"));
     });
     click(&mut h, "structure-filter");
     h.visual.simulate_input("ret");
-    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
     h.press("cmd-a backspace");
-    h.until(|view| names(view) == ["Vault", "retire", "ân"]);
+    h.until(|view| names(view) == ["Shelf", "retire", "ân"]);
     h.owner.read_with(&h.visual, |view, _| {
         assert_eq!(selected_name(view), Some("retire"));
     });
@@ -633,7 +633,7 @@ fn a_new_query_cancels_the_previous_filter_job(cx: &mut TestAppContext) {
     });
     assert!(!cancelled.load(Ordering::Relaxed));
     h.visual.simulate_input("et");
-    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
     assert!(cancelled.load(Ordering::Relaxed));
     assert!(release.send(()).is_err());
     h.close();
@@ -657,6 +657,100 @@ fn clicking_the_filter_targets_its_line_input_and_editor_focus_blurs_it(cx: &mut
     h.owner.read_with(&h.visual, |view, _| {
         assert!(!view.structure_filter_focused());
         assert!(view.text_target().is_none());
+    });
+    h.close();
+}
+
+fn mark_filter(h: &mut Harness, text: &str) {
+    use gpui::EntityInputHandler;
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    });
+    h.visual.run_until_parked();
+}
+
+#[gpui::test]
+fn marked_text_is_underlined_and_filters_before_it_is_committed(cx: &mut TestAppContext) {
+    use crate::theme_adapter::{ThemeAdapter, color, length};
+    use gpui::{Bounds, EntityInputHandler, point, size};
+
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    mark_filter(&mut h, "â");
+    h.until(|view| names(view) == ["ân"]);
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            assert_eq!(view.structure.filter.text(), "â");
+            assert_eq!(view.structure.filter.buffer.serialize(), "");
+            let mark = view
+                .bounds_for_range(0..1, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            let adapter = cx.global::<ThemeAdapter>();
+            let hairline = length(adapter.scales.border.hairline);
+            let underline = Bounds::new(
+                point(mark.origin.x, mark.bottom() - hairline),
+                size(mark.size.width, hairline),
+            );
+            let snapped = Bounds::from_corners(
+                window.pixel_snap_point(underline.origin),
+                window.pixel_snap_point(underline.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|quad| {
+                quad.background == color(adapter.theme.color.text_primary).into()
+                    && quad.bounds == snapped
+            }));
+        });
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn enter_while_composing_only_commits_the_mark(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    click(&mut h, "structure-filter");
+    mark_filter(&mut h, "â");
+    h.until(|view| names(view) == ["ân"]);
+    h.press("enter");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.structure.filter.buffer.serialize(), "â");
+        assert!(view.structure.filter.composition().is_none());
+        assert!(view.structure_filter_focused());
+        assert_eq!(caret(view), origin);
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn escape_while_composing_preserves_the_existing_query(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    mark_filter(&mut h, "â");
+    h.until(|view| names(view).is_empty());
+    h.press("escape");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.structure.filter.text(), "ret");
+        assert!(view.structure.filter.composition().is_none());
+        assert!(view.structure_filter_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn tab_while_composing_leaves_the_mark_and_focus_in_the_filter(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    mark_filter(&mut h, "â");
+    h.press("tab");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.structure_filter_focused());
+        assert_eq!(view.structure.filter.composition().unwrap().text, "â");
     });
     h.close();
 }
