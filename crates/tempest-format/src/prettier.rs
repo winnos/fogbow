@@ -2,7 +2,7 @@ use std::{ffi::OsStr, ops::Range, path::Path, sync::atomic::AtomicBool, time::Du
 
 use crate::{
     Document, Formatted, Tool, ToolError, Unavailable,
-    discovery::{discover_in_project, project_file},
+    discovery::{discover_in_project, installed_major, project_file},
     process, trimmed_edit,
 };
 
@@ -37,7 +37,7 @@ pub fn prettier_format_if_declared(
         .canonicalize()
         .map_err(|_| Unavailable::OutsideProject)?;
     let path = project_file(&root, document.path)?;
-    let tool = discover_in_project(
+    let (tool, modules) = discover_in_project(
         Tool::Prettier,
         &root,
         &path,
@@ -45,7 +45,12 @@ pub fn prettier_format_if_declared(
         document.path_env,
     )?;
     let mut args = vec![OsStr::new("--stdin-filepath"), path.as_os_str()];
-    let ignore_paths = ancestor_ignores(&root, &path, &tool.cwd);
+    let ignore_paths = ancestor_ignores(
+        &root,
+        &path,
+        &tool.cwd,
+        installed_major(&modules, Tool::Prettier),
+    );
     for ignore in &ignore_paths {
         args.extend([OsStr::new("--ignore-path"), ignore.as_os_str()]);
     }
@@ -81,11 +86,30 @@ pub fn prettier_format_if_declared(
     Ok(trimmed_edit(document.text, &formatted))
 }
 
-fn ancestor_ignores(root: &Path, file: &Path, cwd: &Path) -> Vec<std::path::PathBuf> {
-    let mut paths: Vec<_> = file
+fn ancestor_ignores(
+    root: &Path,
+    file: &Path,
+    cwd: &Path,
+    major: Option<u32>,
+) -> Vec<std::path::PathBuf> {
+    let directories = file
         .ancestors()
         .skip(1)
-        .take_while(|dir| dir.starts_with(root))
+        .take_while(|dir| dir.starts_with(root));
+    if major == Some(2) {
+        let root_ignore = root.join(".prettierignore");
+        return root_ignore
+            .is_file()
+            .then_some(root_ignore)
+            .or_else(|| {
+                directories
+                    .map(|dir| dir.join(".prettierignore"))
+                    .find(|path| path.is_file())
+            })
+            .into_iter()
+            .collect();
+    }
+    let mut paths: Vec<_> = directories
         .filter(|dir| *dir != cwd)
         .map(|dir| dir.join(".prettierignore"))
         .filter(|path| path.is_file())

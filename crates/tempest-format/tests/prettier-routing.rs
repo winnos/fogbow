@@ -285,6 +285,48 @@ mod routing {
     }
 
     #[test]
+    fn prettier_two_uses_one_ignore_path_preferring_the_project_root() {
+        let mut project = Project::new();
+        project.manifest(r#"{"devDependencies":{"prettier":"^2.0.0"}}"#);
+        let install = project.root.join("node_modules/prettier");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("package.json"), r#"{"version":"2.8.8"}"#).unwrap();
+        stub_tool(
+            &project.root,
+            "prettier",
+            "printf '%s\n' \"$@\" > args\n/bin/cat",
+        );
+        let package = project.root.join("packages/app");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(package.join("package.json"), "{}").unwrap();
+        project.file = source.join("generated.js");
+        let root_ignore = project.root.join(".prettierignore");
+        let package_ignore = package.join(".prettierignore");
+        let nearest_ignore = source.join(".prettierignore");
+        for path in [&root_ignore, &package_ignore, &nearest_ignore] {
+            fs::write(path, "generated.js\n").unwrap();
+        }
+        let check = |ignore: &Path| {
+            let output = project.format(TEXT, None, &AtomicBool::new(false)).unwrap();
+            assert_eq!(output.text, TEXT);
+            let args = fs::read_to_string(package.join("args")).unwrap();
+            assert_eq!(
+                args.lines().collect::<Vec<_>>(),
+                [
+                    "--stdin-filepath",
+                    project.file.to_str().unwrap(),
+                    "--ignore-path",
+                    ignore.to_str().unwrap()
+                ]
+            );
+        };
+        check(&root_ignore);
+        fs::remove_file(&root_ignore).unwrap();
+        check(&nearest_ignore);
+    }
+
+    #[test]
     fn selection_reformat_passes_range_offsets_in_prettiers_unit() {
         let project = Project::new();
         project.manifest(DEV_DEPENDENCY);
