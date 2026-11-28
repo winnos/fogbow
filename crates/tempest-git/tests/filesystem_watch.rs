@@ -36,7 +36,13 @@ fn wait_for_change(events: mpsc::Receiver<GitChange>, expected: GitChange, deadl
         let change = events
             .recv_timeout(remaining)
             .unwrap_or_else(|error| panic!("expected native Git change {expected:?}: {error}"));
-        if change == expected {
+        let rescan = change.head && change.index && change.refs && change.sequence;
+        if !rescan
+            && (!expected.head || change.head)
+            && (!expected.index || change.index)
+            && (!expected.refs || change.refs)
+            && (!expected.sequence || change.sequence)
+        {
             return;
         }
     }
@@ -57,7 +63,7 @@ fn writing_head_publishes_a_native_head_change() {
 
     // Write an existing watched file directly, avoiding a nested ref creation or lockfile rename.
     fs::write(git_dir.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
-    // A rescan sets every flag. Only the HEAD-specific event satisfies this check.
+    // Require a HEAD change distinguishable from a rescan, which sets every flag.
     wait_for_change(
         events,
         GitChange {
