@@ -8,7 +8,7 @@ impl SessionId {
     pub const ROOT: SessionId = SessionId(0);
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum OutputCategory {
     Console,
     Stdout,

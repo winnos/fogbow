@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     ops::Range,
 };
 
@@ -438,6 +438,7 @@ enum Kind {
 }
 
 struct Text {
+    session: SessionId,
     category: OutputCategory,
     lines: VecDeque<DisplayLine>,
     first_line: usize,
@@ -656,6 +657,12 @@ impl Escape {
 }
 
 #[derive(Default)]
+struct OutputStream {
+    escape: Escape,
+    continuing_entry: Option<u64>,
+}
+
+#[derive(Default)]
 struct RowIndex {
     rows: VecDeque<(u64, usize)>,
     first: usize,
@@ -677,6 +684,26 @@ impl RowIndex {
         self.widths.push_back((position, width));
     }
 
+    fn grow_entry_last(&mut self, seq: u64, width: usize) {
+        if self.rows.back().is_some_and(|&(tail, _)| tail == seq) {
+            self.grow_last(width);
+            return;
+        }
+        let position = self.first + self.rows.partition_point(|&(entry, _)| entry <= seq) - 1;
+        let after = self.widths.partition_point(|&(index, _)| index <= position);
+        if self
+            .widths
+            .get(after)
+            .is_some_and(|&(_, later)| later >= width)
+        {
+            return;
+        }
+        // A continued line only grows, so it can now cover earlier, narrower rows.
+        let start = self.widths.partition_point(|&(_, old)| old > width);
+        self.widths.drain(start..after);
+        self.widths.insert(start, (position, width));
+    }
+
     fn drop_front(&mut self, count: usize) {
         self.rows.drain(..count);
         self.first += count;
@@ -695,7 +722,7 @@ pub(crate) struct Console {
     entries: VecDeque<Entry>,
     index: RowIndex,
     next_seq: u64,
-    escape: Escape,
+    streams: HashMap<(SessionId, OutputCategory), OutputStream>,
     index_rebuilds: usize,
 }
 
@@ -713,36 +740,37 @@ impl Console {
             return Some(seq);
         }
 
-        let mut escape = std::mem::take(&mut self.escape);
-        let mut chars = text.chars().filter(|&ch| escape.keep(ch)).peekable();
+        let session = match scope {
+            Scope::Session { session, .. } => session,
+            Scope::Stop { ticket, .. } => ticket.session,
+        };
+        let stream_key = (session, category);
+        let mut stream = self.streams.remove(&stream_key).unwrap_or_default();
+        let mut chars = text.chars().filter(|&ch| stream.escape.keep(ch)).peekable();
         if chars.peek().is_some() {
-            let mut category = Some(category);
             let mut line_break = None;
-            let mut extending = false;
-            if let Some(Entry {
-                kind: Kind::Text(tail),
-                ..
-            }) = self.entries.back_mut()
-                && Some(&tail.category) == category.as_ref()
-            {
-                if std::mem::take(&mut tail.after_cr) && chars.next_if_eq(&'\n').is_some() {
-                    // A CR at the end of the preceding chunk already broke the line.
-                }
-                extending = tail.open;
-            }
-            while chars.peek().is_some() {
-                let mut line = if extending {
-                    let Some(Entry {
-                        kind: Kind::Text(tail),
-                        ..
-                    }) = self.entries.back_mut()
-                    else {
-                        unreachable!()
-                    };
-                    std::mem::take(tail.lines.back_mut().unwrap())
-                } else {
-                    DisplayLine::default()
+            let mut appending = false;
+            let mut extending = stream.continuing_entry.take().and_then(|seq| {
+                let Entry {
+                    kind: Kind::Text(tail),
+                    ..
+                } = self.entry_mut(seq)?
+                else {
+                    return None;
                 };
+                debug_assert_eq!((tail.session, &tail.category), (session, &stream_key.1));
+                if std::mem::take(&mut tail.after_cr) {
+                    // A CR at the end of the preceding chunk already broke the line.
+                    chars.next_if_eq(&'\n');
+                }
+                tail.open
+                    .then(|| (seq, std::mem::take(tail.lines.back_mut().unwrap())))
+            });
+            while chars.peek().is_some() {
+                let (continuation, mut line) = extending.take().map_or_else(
+                    || (None, DisplayLine::default()),
+                    |(seq, line)| (Some(seq), line),
+                );
                 line.extend(chars.by_ref().take_while(|&ch| {
                     if matches!(ch, '\r' | '\n') {
                         line_break = Some(ch);
@@ -755,37 +783,46 @@ impl Console {
                 let after_cr = ended == Some('\r') && chars.next_if_eq(&'\n').is_none();
                 let open = ended.is_none();
                 let width = line.width();
-                if let Some(Entry {
+                let seq = if let Some(seq) = continuation {
+                    let Kind::Text(tail) = &mut self.entry_mut(seq).unwrap().kind else {
+                        unreachable!()
+                    };
+                    tail.open = open;
+                    tail.after_cr = after_cr;
+                    *tail.lines.back_mut().unwrap() = line;
+                    self.index.grow_entry_last(seq, width);
+                    seq
+                } else if let Some(Entry {
                     seq,
                     kind: Kind::Text(tail),
                 }) = self.entries.back_mut()
-                    && (extending || category.is_none())
+                    && appending
                 {
+                    let seq = *seq;
                     tail.open = open;
                     tail.after_cr = after_cr;
-                    if extending {
-                        *tail.lines.back_mut().unwrap() = line;
-                        self.index.grow_last(width);
-                    } else {
-                        self.index
-                            .push(*seq, tail.first_line + tail.lines.len(), width);
-                        tail.lines.push_back(line);
-                        self.evict();
-                    }
-                    category = None;
+                    self.index
+                        .push(seq, tail.first_line + tail.lines.len(), width);
+                    tail.lines.push_back(line);
+                    self.evict();
+                    seq
                 } else {
                     self.push_entry(Kind::Text(Text {
-                        category: category.take().unwrap(),
+                        session,
+                        category: stream_key.1.clone(),
                         lines: VecDeque::from([line]),
                         first_line: 0,
                         open,
                         after_cr,
-                    }));
-                }
-                extending = false;
+                    }))
+                };
+                appending = self.entries.back().is_some_and(|entry| entry.seq == seq);
+                stream.continuing_entry = (open || after_cr).then_some(seq);
             }
         }
-        self.escape = escape;
+        if stream.continuing_entry.is_some() || !matches!(stream.escape, Escape::Text) {
+            self.streams.insert(stream_key, stream);
+        }
         None
     }
 
@@ -964,7 +1001,7 @@ impl Console {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.index = RowIndex::default();
-        self.escape = Escape::default();
+        self.streams.clear();
         self.index_rebuilds = 0;
     }
 
@@ -982,6 +1019,13 @@ impl Console {
     }
 
     fn push_entry(&mut self, kind: Kind) -> u64 {
+        if !matches!(kind, Kind::Text(_)) {
+            // Structured entries separate text rows so subsequent output stays in arrival order.
+            self.streams.retain(|_, stream| {
+                stream.continuing_entry = None;
+                !matches!(stream.escape, Escape::Text)
+            });
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let entry = Entry { seq, kind };
@@ -1104,6 +1148,52 @@ mod tests {
         output(&mut console, ".com\x1b");
         output(&mut console, "\\link\x1b]8;;\x07\n");
         assert_eq!(text_rows(&console), ["red link"]);
+    }
+
+    #[test]
+    fn a_split_stdout_escape_preserves_interleaved_stderr() {
+        let mut console = Console::default();
+        output(&mut console, "begin\x1b]8;;x");
+        console.push_output(OutputCategory::Stderr, "important error\n", 0, scope());
+        output(&mut console, "\x07done\n");
+        assert_eq!(text_rows(&console), ["begindone", "important error"]);
+        assert!(matches!(
+            console.row(1),
+            Some(RowView::Text {
+                category: OutputCategory::Stderr,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn partial_stdout_lines_from_different_sessions_stay_separate() {
+        let mut console = Console::default();
+        let other = Scope::Session {
+            launch: 1,
+            session: SessionId(2),
+        };
+        output(&mut console, "one");
+        console.push_output(OutputCategory::Stdout, "two", 0, other);
+        output(&mut console, "\n");
+        console.push_output(OutputCategory::Stdout, "\n", 0, other);
+        assert_eq!(text_rows(&console), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_split_csi_stays_with_its_session_and_updates_the_widest_row() {
+        let mut console = Console::default();
+        let other = Scope::Session {
+            launch: 1,
+            session: SessionId(2),
+        };
+        output(&mut console, "one\x1b[3");
+        console.push_output(OutputCategory::Stdout, "two!\n", 0, other);
+        assert_eq!(console.widest(), Some(1));
+        output(&mut console, "1m continued\nnext\n");
+        assert_eq!(text_rows(&console), ["one continued", "two!", "next"]);
+        assert_eq!(console.widest(), Some(0));
+        assert_eq!(console.index_rebuilds(), 0);
     }
 
     #[test]
