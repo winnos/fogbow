@@ -378,6 +378,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -418,6 +419,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -1363,6 +1365,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ResizeToolWindowDown,
         CloseProject,
         EditBreakpoint,
+        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -1532,4 +1535,17 @@ fn edit_breakpoint_needs_a_breakpoint_at_the_caret() {
     assert!(id.spec().enabled(&context, true));
     context.dock_focused = true;
     assert!(!id.spec().enabled(&context, true));
+}
+
+#[test]
+fn show_breakpoints_is_always_enabled() {
+    let id = ActionId::from_identifier("ShowBreakpoints").expect("view breakpoints action");
+    assert!(id.spec().enabled(&ActionContext::default(), true));
+    assert!(id.spec().enabled(
+        &ActionContext {
+            dock_focused: true,
+            ..Default::default()
+        },
+        true
+    ));
 }

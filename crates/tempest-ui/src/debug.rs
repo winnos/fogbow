@@ -79,6 +79,7 @@ pub(crate) struct Host {
     pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
     evaluate_sequence: u64,
     pub(crate) value_hover: Option<crate::hover::ValueHover>,
+    pub(crate) breakpoints: crate::breakpoints_list::Host,
 }
 
 enum Work {
@@ -659,6 +660,7 @@ impl Host {
             evaluate_panel: Default::default(),
             evaluate_sequence: 0,
             value_hover: None,
+            breakpoints: crate::breakpoints_list::Host::new(cx),
         }
     }
 

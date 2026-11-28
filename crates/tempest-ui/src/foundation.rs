@@ -1700,6 +1700,7 @@ impl Render for Foundation {
         self.sync_test_debug_availability(cx);
         let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
         self.sync_json(cx);
+        self.sync_breakpoints_list();
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2216,6 +2217,16 @@ impl Render for Foundation {
                     el.on_action(
                         cx.listener(|this, _: &actions::EditBreakpoint, window, cx| {
                             this.edit_caret_breakpoint(window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::ShowBreakpoints.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::ShowBreakpoints, window, cx| {
+                            this.show_breakpoints(window, cx);
                         }),
                     )
                 },

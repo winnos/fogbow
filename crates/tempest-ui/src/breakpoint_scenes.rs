@@ -1,9 +1,12 @@
 use crate::{
     debug::{Payload, Update},
+    debug_panel::DebugTab,
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointKind, Options},
+        breakpoints::{BreakpointKind, Lines, Options},
+        breakpoints_list::Row,
         debug::{DebugReply, LaunchKind, LaunchRequest, Phase},
+        dock::ToolWindowId,
         scenes::BreakpointScene,
     },
 };
@@ -24,6 +27,8 @@ console.log(settings.retries);
 console.log(settings.timeout);
 ";
 
+pub const LIST_SECOND_FILE: &str = "worker.js";
+
 const KIND_ROWS: usize = 9;
 
 impl Foundation {
@@ -36,6 +41,9 @@ impl Foundation {
     ) {
         match kind {
             BreakpointScene::GutterKinds => self.arrange_gutter_kinds(root, window, cx),
+            BreakpointScene::List | BreakpointScene::ListEmpty => {
+                self.arrange_breakpoint_list_scene(kind, root, window, cx);
+            }
             kind => self.arrange_breakpoint_popover_scene(kind, root, window, cx),
         }
     }
@@ -111,6 +119,9 @@ impl Foundation {
     pub fn breakpoint_scene_ready(&self, kind: BreakpointScene) -> bool {
         match kind {
             BreakpointScene::GutterKinds => self.gutter_kinds_ready(),
+            BreakpointScene::List | BreakpointScene::ListEmpty => {
+                self.breakpoint_list_scene_ready(kind)
+            }
             kind => self.breakpoint_popover_scene_ready(kind),
         }
     }
@@ -234,5 +245,125 @@ impl Foundation {
             && (kind != BreakpointScene::PopoverTelex || self.input_composition().is_some())
             && (kind != BreakpointScene::PopoverUnsupported
                 || self.breakpoint_popover_warning().is_some())
+    }
+
+    fn arrange_breakpoint_list_scene(
+        &mut self,
+        kind: BreakpointScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_root.as_deref() != Some(root) {
+            self.open_project(root.to_owned(), cx);
+            window.set_window_title(&crate::project_switch::window_title(root));
+        }
+        let path = root.join(KINDS_FILE);
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        if doc.buffer.is_none() || !self.active_syntax_ready() {
+            return;
+        }
+        if kind == BreakpointScene::List && !self.debug.controller.live() {
+            let id = doc.id;
+            let lines = &mut self.documents.get_mut(id).unwrap().breakpoints;
+            for row in 0..4 {
+                lines.toggle(row);
+            }
+            lines.set_options(
+                1,
+                Options {
+                    condition: Some("retries > 1".into()),
+                    hit_condition: Some(">= 3".into()),
+                    ..Options::default()
+                },
+            );
+            lines.set_options(
+                2,
+                Options {
+                    log_message: Some("Server settings: {settings}".into()),
+                    ..Options::default()
+                },
+            );
+            lines.toggle_enabled(3);
+            let confirmed = lines
+                .requests()
+                .map(|bp| Breakpoint {
+                    id: Some(i64::from(bp.line)),
+                    verified: bp.line != 1,
+                    message: (bp.line == 1).then(|| "No executable code on this line".into()),
+                    source: None,
+                    line: Some(bp.line),
+                })
+                .collect();
+            let mut parked = Lines::default();
+            parked.toggle(1);
+            self.documents
+                .breakpoints
+                .park(root.join(LIST_SECOND_FILE), parked);
+
+            self.debug.controller.launch(LaunchRequest {
+                name: "Breakpoints".into(),
+                root: root.to_owned(),
+                target: LaunchKind::Program(path.clone()),
+                args: Vec::new(),
+                cwd: root.to_owned(),
+                breakpoints: self.breakpoint_requests(),
+            });
+            let launch = self.debug.controller.launch_id();
+            for payload in [
+                Payload::Reply(DebugReply::Started),
+                Payload::Event(SessionEvent::Breakpoints {
+                    session: SessionId::ROOT,
+                    source: path,
+                    breakpoints: confirmed,
+                }),
+            ] {
+                self.update_debug(Update { launch, payload }, cx);
+            }
+        }
+        self.show_breakpoints(window, cx);
+        self.sync_breakpoints_list();
+        self.hold_scene_caret(cx);
+        if kind == BreakpointScene::List {
+            let tree = &mut self.debug.breakpoints.tree;
+            if let Some(group) = tree.rows().iter().find(|row| {
+                row.expanded
+                    && matches!(
+                        tree.get(&row.key),
+                        Some(Row::File { path, .. }) if path == Path::new(LIST_SECOND_FILE)
+                    )
+            }) {
+                tree.toggle(&group.key.clone());
+            }
+            tree.select(tree.rows().get(1).map(|row| row.key.clone()));
+            cx.notify();
+        }
+    }
+
+    fn breakpoint_list_scene_ready(&self, kind: BreakpointScene) -> bool {
+        if self.debug.tab != DebugTab::Breakpoints
+            || !self.dock.showing(ToolWindowId::Debug)
+            || !self.active_syntax_ready()
+        {
+            return false;
+        }
+        let tree = &self.debug.breakpoints.tree;
+        if kind == BreakpointScene::ListEmpty {
+            return tree.is_empty() && !self.debug.controller.live();
+        }
+        let [first, selected, condition, logpoint, disabled, second] = tree.rows() else {
+            return false;
+        };
+        first.expanded
+            && second.expandable
+            && !second.expanded
+            && tree.selected() == Some(&selected.key)
+            && matches!(tree.get(&selected.key), Some(Row::Line(line)) if line.message.is_some())
+            && matches!(tree.get(&condition.key), Some(Row::Line(line)) if line.summary.starts_with("if "))
+            && matches!(tree.get(&logpoint.key), Some(Row::Line(line)) if line.summary.starts_with("log "))
+            && matches!(tree.get(&disabled.key), Some(Row::Line(line)) if !line.enabled)
     }
 }

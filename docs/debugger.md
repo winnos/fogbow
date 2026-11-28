@@ -278,3 +278,20 @@ Choose Debug from the gutter's test icon menu or select a result in the Tests
 window and click Debug. Tempest opens the Debug window and reveals the source
 line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
 workers. A long pause may still reach Vitest's worker communication timeout.
+
+### Breakpoints tab
+
+Open **Breakpoints** in the Debug tool window, press ⇧⌘F8, or choose **View
+Breakpoints** from the command palette. The list is available between debug
+sessions. Files are grouped by project-relative path, including files with
+closed editor tabs. Each row shows its line number, enabled state and any
+condition, hit count or log message. An unverified row shows the adapter's
+message when available.
+
+| Input | Result |
+|---|---|
+| ↑ / ↓ | Move the selection. |
+| ← / → or click a chevron | Collapse or expand a file group. |
+| Space or click the checkbox | Disable or re-enable the breakpoint. |
+| Delete / Backspace | Remove the selected breakpoint. |
+| Enter / F4 / double-click | Jump to the selected line and open its file if needed. |

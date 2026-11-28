@@ -415,6 +415,7 @@ expanded when recent projects are available.
 | `ResizeToolWindowDown` | Resize Tool Window Down | Unbound | Built |
 | `CloseProject` | Close Project | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
+| `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 <!-- /actions -->
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
@@ -501,6 +502,11 @@ Right-click or Control-click a breakpoint disc to edit it. Shift-click in the
 line-number gutter of a debuggable file to add a logpoint and focus Log message,
 or edit the breakpoint already there. You can also choose **Edit Breakpoint…**
 from the command palette with the caret on a breakpoint.
+
+Press ⇧⌘F8 or choose **View Breakpoints** to open the Breakpoints tab in Debug
+and focus its list. Use ↑ and ↓ to move between rows, ← and → to collapse
+or expand a file, Space to toggle a breakpoint, and Delete or Backspace to
+remove it. Press Enter or F4 to open its source.
 
 ## Welcome screen and project layout
 

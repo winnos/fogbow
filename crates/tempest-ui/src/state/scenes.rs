@@ -209,6 +209,8 @@ pub enum BreakpointScene {
     PopoverLogpoint,
     PopoverTelex,
     PopoverUnsupported,
+    List,
+    ListEmpty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1740,6 +1742,21 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Json(JsonScene::Hover)],
     },
+    Scene {
+        name: "debug-breakpoints-list",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Breakpoints(BreakpointScene::List)],
+    },
+    Scene {
+        name: "debug-breakpoints-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::ListEmpty),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2110,6 +2127,19 @@ mod tests {
             assert_eq!(
                 find(name).unwrap().steps,
                 &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_breakpoints_list_scenes_are_registered() {
+        for (name, kind) in [
+            ("debug-breakpoints-list", BreakpointScene::List),
+            ("debug-breakpoints-empty", BreakpointScene::ListEmpty),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Breakpoints(kind)]
             );
         }
     }

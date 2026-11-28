@@ -211,6 +211,7 @@ macro_rules! action_table {
             ResizeToolWindowDown, "ResizeToolWindowDown", "Resize Tool Window Down", None, None, 4, Some(bottom_dock_focused), true;
             CloseProject, "CloseProject", "Close Project", None, None, 4, Some(can_close_project), true;
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
+            ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(always), true;
         }
     };
 }

@@ -1,6 +1,6 @@
 use std::{fs, io, path::PathBuf};
 use tempest_ui::{
-    breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE},
+    breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE, LIST_SECOND_FILE},
     state::scenes::BreakpointScene,
 };
 
@@ -14,7 +14,15 @@ pub(crate) fn build(kind: BreakpointScene) -> io::Result<(tempfile::TempDir, Pat
         | BreakpointScene::Popover
         | BreakpointScene::PopoverLogpoint
         | BreakpointScene::PopoverTelex
-        | BreakpointScene::PopoverUnsupported => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
+        | BreakpointScene::PopoverUnsupported
+        | BreakpointScene::ListEmpty => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
+        BreakpointScene::List => {
+            fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?;
+            fs::write(
+                root.join(LIST_SECOND_FILE),
+                "export function work() {\n    return 1;\n}\n",
+            )?;
+        }
     }
     Ok((temporary, root))
 }
