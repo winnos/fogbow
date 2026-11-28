@@ -389,6 +389,7 @@ fn enabled_rule_table() {
         Debug,
         Tests,
         Problems,
+        CallHierarchyWindow,
         Structure,
     ]
     .into_iter()
@@ -431,6 +432,7 @@ fn enabled_rule_table() {
         Debug,
         Tests,
         Problems,
+        CallHierarchyWindow,
         Structure,
     ]
     .into_iter()
@@ -1484,6 +1486,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CancelActionsOnSave,
         EditBreakpoint,
         ShowBreakpoints,
+        CallHierarchyWindow,
     ]
     .into_iter()
     .collect();

@@ -302,3 +302,5 @@ mod breadcrumbs;
 mod breadcrumbs_tests;
 
 mod code_preview;
+
+mod call_hierarchy;

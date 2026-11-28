@@ -442,6 +442,7 @@ expanded when recent projects are available.
 | `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
+| `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
 
 <!-- /actions -->
 

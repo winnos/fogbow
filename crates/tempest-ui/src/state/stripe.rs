@@ -103,6 +103,12 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-problems",
         group: Group::Bottom,
     },
+    Button {
+        action: ActionId::CallHierarchyWindow,
+        icon: "icons/network.svg",
+        target: "stripe-call-hierarchy",
+        group: Group::Bottom,
+    },
 ];
 
 pub(crate) struct Entry<'a> {

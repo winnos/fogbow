@@ -1979,6 +1979,7 @@ impl Render for Foundation {
             .map(|el| self.register_run_actions(el, &context, cx))
             .map(|el| crate::save_actions_status::register(el, &context, cx))
             .map(|el| crate::structure_window::register(el, &context, cx))
+            .map(|el| crate::call_hierarchy::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

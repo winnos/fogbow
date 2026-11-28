@@ -76,3 +76,4 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/flask-conical.svg | https://unpkg.com/lucide-static@1.74.0/icons/flask-conical.svg | lucide-static 1.74.0 | 075f19688c547469326f5044dd55c006d10d0a92c806719cd57058e2d69c1ea5 | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/maximize-2.svg | https://unpkg.com/lucide-static@1.74.0/icons/maximize-2.svg | lucide-static 1.74.0 | 415c581f301af81c1c44b185815917bd75d741de6ab7284539d35ddb3c938b37 | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/minimize-2.svg | https://unpkg.com/lucide-static@1.74.0/icons/minimize-2.svg | lucide-static 1.74.0 | 74db2d848c9888db175ded9838b5062dd14d5ca2be7b382068fb4d0fffb1d7cc | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/network.svg | https://unpkg.com/lucide-static@1.74.0/icons/network.svg | lucide-static 1.74.0 | 7b8964c772ab3256a2cbd11932f1d3ce5e4953ff4ee2af6d5a5137af25c0d977 | ISC + MIT; stroke-width 2 → 1.5 only |
