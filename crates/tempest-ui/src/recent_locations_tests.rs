@@ -659,3 +659,149 @@ fn the_query_survives_switching_to_changed_only_and_back(cx: &mut TestAppContext
         assert_eq!(view.line_input.as_ref().unwrap().text(), "visited");
     });
 }
+
+#[gpui::test]
+fn backspace_with_an_empty_query_deletes_and_selects_the_next_place(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "active");
+    let oldest = work.file("oldest.ts", "oldest", 0);
+    let middle = work.file("middle.ts", "middle", 0);
+    let newest = work.file("newest.ts", "newest", 0);
+    work.seed(&[oldest.clone(), middle, newest.clone()]);
+    work.open();
+    work.press("down backspace");
+    work.session(|session| {
+        let places: Vec<_> = session
+            .shown
+            .iter()
+            .map(|&index| &session.entries[index].recent.location)
+            .collect();
+        assert_eq!(places, [&newest, &oldest]);
+    });
+    work.press("enter");
+    assert_eq!(work.active(), oldest);
+}
+
+#[gpui::test]
+fn backspace_with_a_nonempty_query_edits_the_query(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.visual.simulate_input("ledg");
+    work.press("backspace");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "led");
+        assert_eq!(view.recent_locations().unwrap().entries.len(), 2);
+        assert_eq!(view.history.recent().len(), 2);
+    });
+}
+
+#[gpui::test]
+fn backspace_edits_the_marked_query_without_deleting_a_place(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.mark("ledger");
+    work.press("backspace");
+    work.owner.read_with(&work.visual, |view, _| {
+        let input = view.line_input.as_ref().unwrap();
+        assert_eq!(input.buffer.serialize(), "");
+        assert_eq!(input.composition().unwrap().text, "ledge");
+        assert_eq!(view.recent_locations().unwrap().shown.len(), 1);
+        assert_eq!(view.history.recent().len(), 2);
+    });
+}
+
+#[gpui::test]
+fn forward_delete_deletes_the_selected_match_with_a_nonempty_query(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.visual.simulate_input("ledger");
+    work.press("delete");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "ledger");
+        assert!(view.recent_locations().unwrap().shown.is_empty());
+        assert_eq!(view.history.recent().len(), 1);
+    });
+    assert!(work.visual.debug_bounds("No matching locations").is_some());
+}
+
+#[gpui::test]
+fn forward_delete_while_composing_preserves_the_mark_and_the_place(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.mark("ledger");
+    work.press("delete");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(
+            view.line_input
+                .as_ref()
+                .unwrap()
+                .composition()
+                .unwrap()
+                .text,
+            "ledger"
+        );
+        assert_eq!(view.recent_locations().unwrap().shown.len(), 1);
+        assert_eq!(view.history.recent().len(), 2);
+    });
+}
+
+#[gpui::test]
+fn deleting_a_place_skips_its_line_in_back_forward_and_last_edit(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "current");
+    let current = work.active();
+    let older = work.file("older.ts", "older", 0);
+    let place = work.file("place.ts", "place\nsecond line", 0);
+    let later = Location {
+        byte: 2,
+        ..place.clone()
+    };
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.history.jumped(older.clone(), place.clone());
+        view.history.jumped(place, current.clone());
+        view.history
+            .record_edit(older.clone(), &tempest_text::Buffer::new("older"));
+        view.history
+            .record_edit(later, &tempest_text::Buffer::new("place\nsecond line"));
+        cx.notify();
+    });
+    work.visual.run_until_parked();
+    work.open();
+    work.visual.simulate_input("place.ts");
+    work.press("delete escape cmd-[");
+    assert_eq!(work.active(), older, "Back must skip the deleted line");
+    work.press("cmd-]");
+    assert_eq!(work.active(), current, "Forward must skip the deleted line");
+    work.press("cmd-shift-backspace");
+    assert_eq!(work.active(), older, "Last Edit must skip the deleted line");
+}
+
+#[gpui::test]
+fn deleting_the_last_place_replaces_the_row_with_the_empty_message(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "active");
+    let place = work.file("place.ts", "place", 0);
+    work.seed(&[place]);
+    work.open();
+    work.press("backspace");
+    assert!(work.visual.debug_bounds("No recent locations").is_some());
+    assert!(work.visual.debug_bounds("recent-locations-row-0").is_none());
+    work.owner.read_with(&work.visual, |view, _| {
+        assert!(view.history.recent().is_empty());
+    });
+}
+
+#[gpui::test]
+fn deleting_a_pending_place_keeps_snippets_with_their_own_rows(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "active");
+    let older = work.file("older.ts", "older", 0);
+    let newer = work.file("newer.ts", "newer", 0);
+    work.seed(&[older.clone(), newer]);
+    let (release, wait) = tokio::sync::oneshot::channel();
+    READ_GATE.with(|gate| *gate.borrow_mut() = Some(wait));
+    work.open();
+    work.press("delete");
+    release.send(()).unwrap();
+    work.visual.run_until_parked();
+    work.session(|session| {
+        assert_eq!(session.entries.len(), 1);
+        assert_eq!(session.entries[0].recent.location, older);
+        let Snippet::Lines { buffer, .. } = &session.entries[0].snippet else {
+            panic!("expected loaded snippet");
+        };
+        assert_eq!(buffer.serialize(), "older");
+    });
+}

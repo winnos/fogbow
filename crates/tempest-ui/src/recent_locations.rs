@@ -16,6 +16,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, ops::Range, path::Path};
 use tempest_text::Buffer;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn register(
     el: Stateful<Div>,
@@ -44,6 +45,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) struct Entry {
+    // Stable within the snapshot, including while a snippet read is pending.
     pub index: usize,
     pub recent: Recent,
     pub path: String,
@@ -137,6 +139,16 @@ impl Session {
     fn matches(&self, generation: u64) -> bool {
         self.generation == generation
     }
+
+    fn items(&self) -> Vec<Item> {
+        self.entries
+            .iter()
+            .map(|entry| Item {
+                text: entry.path.clone(),
+                enabled: true,
+            })
+            .collect()
+    }
 }
 
 impl Foundation {
@@ -207,24 +219,17 @@ impl Foundation {
         self.begin_popup(true, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let mut popup = crate::popup::Session::empty(max);
-        popup.state.set_items(
-            entries
-                .iter()
-                .map(|entry| Item {
-                    text: entry.path.clone(),
-                    enabled: true,
-                })
-                .collect(),
-        );
-        self.popup = Some(popup);
-        self.recent_locations = Some(Session {
+        let session = Session {
             shown: (0..entries.len()).collect(),
             entries,
             changed_only: false,
             applied_changed_only: Some(false),
             generation: self.popup_generation,
             load: None,
-        });
+        };
+        popup.state.set_items(session.items());
+        self.popup = Some(popup);
+        self.recent_locations = Some(session);
         self.load_recent_snippets(lines, cx);
         cx.notify();
     }
@@ -234,9 +239,8 @@ impl Foundation {
         let pending: Vec<_> = session
             .entries
             .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches!(entry.snippet, Snippet::Pending))
-            .map(|(index, entry)| (index, entry.recent.location.clone()))
+            .filter(|entry| matches!(entry.snippet, Snippet::Pending))
+            .map(|entry| (entry.index, entry.recent.location.clone()))
             .collect();
         if pending.is_empty() {
             return;
@@ -263,7 +267,13 @@ impl Foundation {
                 }
                 let session = this.recent_locations.as_mut().unwrap();
                 for (index, snippet) in snippets {
-                    session.entries[index].snippet = snippet;
+                    if let Some(entry) = session
+                        .entries
+                        .iter_mut()
+                        .find(|entry| entry.index == index)
+                    {
+                        entry.snippet = snippet;
+                    }
                 }
                 session.applied_changed_only = None;
                 this.sync_recent_locations(cx);
@@ -349,6 +359,19 @@ impl Foundation {
             return true;
         }
         let key = event.keystroke.key.as_str();
+        if matches!(key, "backspace" | "delete") && !event.keystroke.modifiers.modified() {
+            let input = self.line_input.as_ref().unwrap();
+            if input.composition().is_some() {
+                if key == "backspace" {
+                    self.backspace_recent_composition(window, cx);
+                }
+                return true;
+            }
+            if key == "delete" || input.buffer.is_empty() {
+                self.delete_recent_location(cx);
+                return true;
+            }
+        }
         if !matches!(
             key,
             "up" | "down" | "pageup" | "pagedown" | "enter" | "escape" | "tab"
@@ -387,6 +410,62 @@ impl Foundation {
         true
     }
 
+    fn backspace_recent_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mark = self.line_input.as_ref().unwrap().composition().unwrap();
+        let mut range = mark.selected.clone();
+        if range.is_empty() {
+            let Some((start, _)) = mark.text[..range.end].grapheme_indices(true).next_back() else {
+                return;
+            };
+            range.start = start;
+        }
+        let caret = mark.text[..range.start].encode_utf16().count();
+        let mut text = mark.text.clone();
+        text.replace_range(range, "");
+        if text.is_empty() {
+            self.clear_composition();
+            self.reset_caret(cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        } else {
+            self.replace_and_mark_text_in_range(None, &text, Some(caret..caret), window, cx);
+        }
+        self.sync_recent_locations(cx);
+    }
+
+    fn delete_recent_location(&mut self, cx: &mut Context<Self>) {
+        self.sync_recent_locations(cx);
+        let popup = self.popup.as_mut().unwrap();
+        let Some(row) = popup.state.selected else {
+            return;
+        };
+        let session = self.recent_locations.as_mut().unwrap();
+        let entry = session.entries.remove(session.shown[row]);
+        let target = &entry.recent.location;
+        if let Some(index) = self
+            .history
+            .recent()
+            .iter()
+            .position(|recent| &recent.location == target)
+        {
+            self.history.remove_recent(index, |location| {
+                location.key == target.key
+                    && (location.byte == target.byte
+                        || matches!(&entry.snippet, Snippet::Lines { buffer, caret_line, .. }
+                            if buffer.byte_to_line(location.byte) == *caret_line))
+            });
+        }
+        popup.state.set_items(session.items());
+        session.applied_changed_only = None;
+        self.sync_recent_locations(cx);
+
+        let popup = self.popup.as_mut().unwrap();
+        if let Some(last) = popup.state.filtered.len().checked_sub(1) {
+            let neighbour = row.min(last);
+            popup.state.select(neighbour);
+            popup.scroll.scroll_to_item(neighbour, ScrollStrategy::Top);
+        }
+    }
+
     fn accept_recent_location(
         &mut self,
         index: usize,
@@ -408,13 +487,14 @@ impl Foundation {
         let session = self.recent_locations().unwrap();
         let index = session.shown[row];
         let entry = &session.entries[index];
+        let entry_id = entry.index;
         let generation = session.generation;
         let popup = self.popup.as_ref().unwrap();
         let s = &a.scales;
         let c = &a.theme.color;
         let path_selector = format!("recent-locations-path-{}", entry.path);
         div()
-            .id(("recent-locations-row", entry.index))
+            .id(("recent-locations-row", entry_id))
             .debug_selector(move || format!("recent-locations-row-{row}"))
             .h(row_height(a))
             .w_full()
@@ -430,7 +510,14 @@ impl Foundation {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if this.popup_generation == generation {
+                    if this.popup_generation == generation
+                        && let Some(index) = this.recent_locations().and_then(|session| {
+                            session
+                                .entries
+                                .iter()
+                                .position(|entry| entry.index == entry_id)
+                        })
+                    {
                         this.accept_recent_location(index, window, cx);
                     }
                 }),
