@@ -3,7 +3,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread::JoinHandle,
-    time::Duration,
 };
 
 use futures::{
@@ -55,7 +54,18 @@ impl Worker {
 pub(super) struct Session {
     pub(super) ready: Ready,
     pub(super) exit: Exit,
-    _stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<Event>,
+}
+
+enum Event {
+    Stop,
+    Failed(String),
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.stop.send(Event::Stop);
+    }
 }
 
 impl Session {
@@ -65,6 +75,7 @@ impl Session {
         #[cfg(test)] command: Option<tempest_process::Spec>,
     ) -> std::io::Result<(Self, oneshot::Receiver<String>)> {
         let (stop, stopping) = mpsc::channel();
+        let stopped = stop.clone();
         let (started, ready) = oneshot::channel();
         let (failed, dead) = oneshot::channel();
         let (finished, exit) = oneshot::channel();
@@ -87,14 +98,12 @@ impl Session {
                             client,
                             requests: Mutex::new(Some(Vec::new())),
                         });
+                        worker.client.on_stop(move |reason| {
+                            let _ = stopped.send(Event::Failed(reason));
+                        });
                         let _ = started.send(Ok(worker.clone()));
-                        while stopping.recv_timeout(Duration::from_millis(250))
-                            == Err(mpsc::RecvTimeoutError::Timeout)
-                        {
-                            if let Some(reason) = worker.client.stopped_reason() {
-                                let _ = failed.send(reason);
-                                break;
-                            }
+                        if let Ok(Event::Failed(reason)) = stopping.recv() {
+                            let _ = failed.send(reason);
                         }
                         worker.shutdown();
                     }
@@ -111,13 +120,6 @@ impl Session {
             .boxed()
             .shared();
         let exit = exit.map(|_| ()).boxed().shared();
-        Ok((
-            Self {
-                ready,
-                exit,
-                _stop: stop,
-            },
-            dead,
-        ))
+        Ok((Self { ready, exit, stop }, dead))
     }
 }

@@ -38,6 +38,18 @@ fn assert_group_gone(pid: u32) {
 }
 
 #[test]
+fn the_idle_driver_blocks_until_a_socket_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let spec = command(&root, "while IFS= read -r request; do :; done");
+    let worker = EslintWorker::spawn_with_command(&root, true, spec).unwrap();
+    wait_for(|| worker.shared.lock().unwrap().idle_waits > 0);
+    thread::sleep(Duration::from_millis(400));
+    let waits = worker.shared.lock().unwrap().idle_waits;
+    assert_eq!(waits, 1);
+}
+
+#[test]
 fn a_newer_lint_for_the_same_file_replaces_the_queued_one() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

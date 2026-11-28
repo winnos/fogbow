@@ -25,7 +25,6 @@ mod transport;
 use transport::Transport;
 
 const SCRIPT: &str = include_str!("eslint_worker.js");
-const EXIT_CHECK: Duration = Duration::from_millis(100);
 const WATCHDOGS: Watchdogs = Watchdogs {
     cold: Duration::from_secs(60),
     warm: Duration::from_secs(30),
@@ -114,6 +113,9 @@ struct Mailbox {
     stopped: Option<String>,
     pid: Option<u32>,
     config_revision: u64,
+    on_stop: Option<Box<dyn FnOnce(String) + Send>>,
+    #[cfg(test)]
+    idle_waits: usize,
 }
 
 struct Job {
@@ -235,6 +237,17 @@ impl EslintWorker {
 
     pub fn stopped_reason(&self) -> Option<String> {
         self.shared.lock().unwrap().stopped.clone()
+    }
+
+    /// Subscribe to the terminal failure of this worker after restart attempts.
+    pub fn on_stop(&self, notify: impl FnOnce(String) + Send + 'static) {
+        let mut shared = self.shared.lock().unwrap();
+        if let Some(reason) = shared.stopped.clone() {
+            drop(shared);
+            notify(reason);
+        } else {
+            shared.on_stop = Some(Box::new(notify));
+        }
     }
 
     /// Invalidate cached config on the next request after an editor save.
@@ -431,12 +444,16 @@ impl Driver {
         };
         let mut shared = self.shared.lock().unwrap();
         shared.pid = None;
-        shared.stopped = stop_reason;
+        shared.stopped = stop_reason.clone();
         while let Some(job) = shared.queue.pop_front() {
             let error = shared.stopped.as_ref().map_or_else(shut_down, |reason| {
                 EslintWorkerError::Stopped(reason.clone())
             });
             let _ = job.result.send(Err(error));
+        }
+        if let (Some(reason), Some(notify)) = (stop_reason, shared.on_stop.take()) {
+            drop(shared);
+            notify(reason);
         }
     }
 
@@ -453,8 +470,14 @@ impl Driver {
                 if let Some(exit) = self.run(job, revision) {
                     return exit;
                 }
-            } else if let Err(reason) = self.poll(&mut &[][..], None, EXIT_CHECK) {
-                return Exit::Failed(reason, None);
+            } else {
+                #[cfg(test)]
+                {
+                    self.shared.lock().unwrap().idle_waits += 1;
+                }
+                if let Err(reason) = self.poll(&mut &[][..], None, None) {
+                    return Exit::Failed(reason, None);
+                }
             }
         }
     }
@@ -534,7 +557,7 @@ impl Driver {
                     Some(job),
                 ));
             }
-            match self.poll(&mut bytes, Some(id), remaining.min(EXIT_CHECK)) {
+            match self.poll(&mut bytes, Some(id), Some(remaining)) {
                 Ok(Some(reply)) => {
                     if reply.ready {
                         self.warmed.insert(key, (revision, config));
@@ -554,7 +577,7 @@ impl Driver {
         &mut self,
         send: &mut &[u8],
         id: Option<u64>,
-        wait: Duration,
+        wait: Option<Duration>,
     ) -> Result<Option<WireReply>, String> {
         let reply = self
             .child

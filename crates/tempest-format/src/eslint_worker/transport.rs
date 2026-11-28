@@ -56,7 +56,7 @@ impl Transport {
         wake: &mut UnixStream,
         send: &mut &[u8],
         expected: Option<u64>,
-        wait: Duration,
+        wait: Option<Duration>,
     ) -> io::Result<Option<WireReply>> {
         let fd = |pipe: Option<&File>, events| libc::pollfd {
             fd: pipe.map_or(-1, AsRawFd::as_raw_fd),
@@ -74,7 +74,9 @@ impl Transport {
                 revents: 0,
             },
         ];
-        let millis = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let millis = wait.map_or(-1, |wait| {
+            wait.as_millis().clamp(1, i32::MAX as u128) as i32
+        });
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
             return retryable(io::Error::last_os_error()).map(|_| None);
         }
@@ -162,7 +164,7 @@ impl Transport {
         if graceful {
             let started = Instant::now();
             while started.elapsed() < SHUTDOWN_GRACE && matches!(self.exited(), Ok(false)) {
-                let _ = self.poll(wake, &mut &[][..], None, Duration::from_millis(10));
+                let _ = self.poll(wake, &mut &[][..], None, Some(Duration::from_millis(10)));
             }
         }
         let status = self.kill_and_reap();
