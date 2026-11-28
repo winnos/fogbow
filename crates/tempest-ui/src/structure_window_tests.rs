@@ -556,3 +556,107 @@ fn autoscroll_keeps_the_method_selected_while_typing_past_its_old_end(cx: &mut T
     }
     h.close();
 }
+
+fn open_filter_fixture(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::new(cx);
+    h.answer(
+        ".answer",
+        json!([
+            symbol(
+                "Vault",
+                5,
+                0,
+                2,
+                vec![
+                    symbol("returnCode", 6, 1, 1, vec![]),
+                    symbol("ZValue", 7, 1, 1, vec![]),
+                    symbol("AField", 8, 1, 1, vec![]),
+                ]
+            ),
+            symbol("retire", 12, 3, 3, vec![]),
+            symbol("ân", 13, 3, 3, vec![]),
+        ]),
+    );
+    h.press("cmd-7");
+    h.until(|view| names(view).len() == 6);
+    h
+}
+
+#[gpui::test]
+fn typing_filters_matches_and_keeps_unhighlighted_ancestors(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        let tree = view.structure.model.visible();
+        let positions: Vec<_> = tree
+            .rows()
+            .iter()
+            .map(|row| tree.get(&row.key).unwrap().positions.as_slice())
+            .collect();
+        assert_eq!(positions, [&[][..], &[0, 1, 2], &[0, 1, 2]]);
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn clearing_the_filter_restores_the_collapsed_branch_and_selection(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    h.press("left down");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(names(view), ["Vault", "retire", "ân"]);
+        assert_eq!(selected_name(view), Some("retire"));
+    });
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    h.press("cmd-a backspace");
+    h.until(|view| names(view) == ["Vault", "retire", "ân"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("retire"));
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn a_new_query_cancels_the_previous_filter_job(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    let (release, gate) = tokio::sync::oneshot::channel();
+    BUILD_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    h.visual.simulate_input("r");
+    let cancelled = h.owner.read_with(&h.visual, |view, _| {
+        view.structure.build_cancellation().unwrap()
+    });
+    assert!(!cancelled.load(Ordering::Relaxed));
+    h.visual.simulate_input("et");
+    h.until(|view| names(view) == ["Vault", "returnCode", "retire"]);
+    assert!(cancelled.load(Ordering::Relaxed));
+    assert!(release.send(()).is_err());
+    h.close();
+}
+
+#[gpui::test]
+fn clicking_the_filter_targets_its_line_input_and_editor_focus_blurs_it(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    click(&mut h, "structure-filter");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.structure_filter_focused());
+        assert!(std::ptr::eq(
+            view.text_target().unwrap(),
+            &view.structure.filter
+        ));
+    });
+    h.visual.update(|window, app| {
+        h.owner
+            .update(app, |view, cx| view.focus_editor(window, cx));
+    });
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(!view.structure_filter_focused());
+        assert!(view.text_target().is_none());
+    });
+    h.close();
+}

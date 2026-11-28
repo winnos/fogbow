@@ -432,7 +432,7 @@ impl Foundation {
             breakpoint_popover: None,
             json: Default::default(),
             outline: Default::default(),
-            structure: Default::default(),
+            structure: crate::structure_window::StructureWindow::new(cx),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -734,6 +734,7 @@ impl Foundation {
             self.cancel_symbol_rename(cx);
         }
         self.blur_tests_search();
+        self.blur_structure_filter();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -1280,6 +1281,9 @@ impl Foundation {
         if self.tests_search_focused() {
             return Some(&self.tests_panel.search);
         }
+        if self.structure_filter_focused() {
+            return Some(&self.structure.filter);
+        }
         if self.commit_message_focused() {
             return self.commit.model.as_ref().map(|model| &model.message);
         }
@@ -1319,6 +1323,9 @@ impl Foundation {
         }
         if self.tests_search_focused() {
             return Some(&mut self.tests_panel.search);
+        }
+        if self.structure_filter_focused() {
+            return Some(&mut self.structure.filter);
         }
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
@@ -1911,6 +1918,8 @@ impl Render for Foundation {
         let key_context = if self.terminal_focused() {
             "Tempest Dock Terminal"
         } else if self.tests_search_focused() {
+            "Tempest Dock DockText"
+        } else if self.structure_filter_focused() {
             "Tempest Dock DockText"
         } else if self.commit_message_focused() {
             "Tempest Dock CommitMessage"

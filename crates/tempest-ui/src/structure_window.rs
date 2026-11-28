@@ -1,19 +1,30 @@
 use crate::{
     actions,
     foundation::Foundation,
+    popup::{QueryPaint, paint_query},
     state::{
         actions::{ActionContext, ActionId},
         dock::ToolWindowId,
         documents::DocumentId,
+        line_input::LineInput,
+        measurement::Target,
         outline::Status,
-        structure::Structure,
+        structure::{Options, Row, Structure},
         symbols::{Ink, glyph},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::ops::Range;
+use std::{
+    cell::Cell,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stamp {
@@ -23,13 +34,67 @@ pub(crate) struct Stamp {
     epoch: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Presentation {
+    query: String,
+    options: Options,
+}
+
+struct BuildJob {
+    stamp: Stamp,
+    presentation: Presentation,
+    cancelled: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for BuildJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(crate) struct StructureWindow {
     pub(crate) model: Structure,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) adopted: Option<Stamp>,
-    building: Option<(Stamp, Task<()>)>,
+    building: Option<BuildJob>,
     followed_caret: Option<(Stamp, u64, usize)>,
+    presented: Presentation,
+    pub(crate) filter: LineInput,
+    filter_focus: FocusHandle,
+    filter_focused: bool,
+    filter_bounds: Cell<Option<Bounds<Pixels>>>,
+    filter_scroll: Cell<f32>,
+}
+
+impl StructureWindow {
+    pub(crate) fn new(cx: &mut Context<Foundation>) -> Self {
+        Self {
+            model: Structure::default(),
+            scroll: UniformListScrollHandle::new(),
+            adopted: None,
+            building: None,
+            followed_caret: None,
+            presented: Presentation::default(),
+            filter: LineInput::default(),
+            filter_focus: cx.focus_handle(),
+            filter_focused: false,
+            filter_bounds: Cell::default(),
+            filter_scroll: Cell::default(),
+        }
+    }
+
+    fn presentation(&self) -> Presentation {
+        Presentation {
+            query: self.filter.buffer.serialize(),
+            options: self.model.options,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_cancellation(&self) -> Option<Arc<AtomicBool>> {
+        self.building.as_ref().map(|job| job.cancelled.clone())
+    }
 }
 
 pub(crate) fn register(
@@ -75,7 +140,9 @@ impl Foundation {
             }
             return;
         };
-        if self.structure.adopted == Some(stamp) {
+        let presentation = self.structure.presentation();
+        if self.structure.adopted == Some(stamp) && self.structure.presented == presentation {
+            self.structure.building = None;
             self.sync_structure_caret(stamp);
             return;
         }
@@ -83,7 +150,7 @@ impl Foundation {
             .structure
             .building
             .as_ref()
-            .is_some_and(|(building, _)| *building == stamp)
+            .is_some_and(|job| job.stamp == stamp && job.presentation == presentation)
         {
             return;
         }
@@ -91,24 +158,47 @@ impl Foundation {
             return;
         };
         let data = outline.data.clone();
-        let options = self.structure.model.options;
+        self.structure.building = None;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
+        let requested = presentation.clone();
         #[cfg(test)]
         let gate = BUILD_GATE.with(|gate| gate.borrow_mut().take());
         let task = cx.spawn(async move |this, cx| {
+            let query = requested.query.clone();
+            let options = requested.options;
+            let filtered = !query.is_empty();
             let built = cx
                 .background_executor()
-                .spawn(async move { Structure::build(&data, options, None) })
+                .spawn(async move {
+                    let cancelled = || cancel.load(Ordering::Relaxed);
+                    let matches = if filtered {
+                        Some(data.matching(&query, cancelled)?)
+                    } else {
+                        None
+                    };
+                    (!cancelled()).then(|| Structure::build(&data, options, matches.as_deref()))
+                })
                 .await;
             #[cfg(test)]
             if let Some(gate) = gate {
                 let _ = gate.await;
             }
             let _ = this.update(cx, |this, cx| {
-                if this.structure_stamp() != Some(stamp) {
+                let Some(built) = built else {
+                    return;
+                };
+                if !this.dock.showing(ToolWindowId::Structure)
+                    || this.structure_stamp() != Some(stamp)
+                    || this.structure.presentation() != requested
+                {
                     return;
                 }
                 let structure = &mut this.structure;
                 structure.building = None;
+                if structure.adopted != Some(stamp) {
+                    structure.followed_caret = None;
+                }
                 if structure.adopted.is_none_or(|old| {
                     old.document != stamp.document
                         || old.epoch != stamp.epoch
@@ -117,13 +207,18 @@ impl Foundation {
                     structure.model.clear();
                     structure.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
-                structure.model.adopt(built, false);
+                structure.model.adopt(built, filtered);
                 structure.adopted = Some(stamp);
-                structure.followed_caret = None;
+                structure.presented = requested;
                 cx.notify();
             });
         });
-        self.structure.building = Some((stamp, task));
+        self.structure.building = Some(BuildJob {
+            stamp,
+            presentation,
+            cancelled,
+            _task: task,
+        });
     }
 
     fn sync_structure_caret(&mut self, stamp: Stamp) {
@@ -137,6 +232,9 @@ impl Foundation {
             return;
         }
         self.structure.followed_caret = caret;
+        if !self.structure.presented.query.is_empty() {
+            return;
+        }
         let Some(outline) = self.active_outline().1 else {
             return;
         };
@@ -246,8 +344,13 @@ impl Foundation {
             .filter(|&stamp| self.structure_rows_match(stamp));
         let status = self.active_outline().0;
         let message = status.message().or_else(|| {
-            (status == Status::Ready && stamp.is_some() && rows == 0)
-                .then_some(Status::NoLanguage.message().unwrap())
+            (status == Status::Ready && stamp.is_some() && rows == 0).then(|| {
+                if self.structure.presented.query.is_empty() {
+                    Status::NoLanguage.message().unwrap()
+                } else {
+                    "No matching symbols"
+                }
+            })
         });
         div()
             .id("structure-window")
@@ -257,6 +360,7 @@ impl Foundation {
             .flex_1()
             .min_h(length(a.scales.space.step_0))
             .overflow_hidden()
+            .child(self.structure_filter_view(a, cx))
             .child(self.structure_toolbar(a, cx))
             .children(message.map(|message| {
                 div()
@@ -424,7 +528,7 @@ impl Foundation {
                     .min_w(length(s.space.step_0))
                     .truncate()
                     .when(symbol.deprecated, |el| el.text_color(color(c.text_muted)))
-                    .child(crate::state::label::single_line(&symbol.name)),
+                    .child(structure_name(symbol, a)),
             )
             .children(symbol.detail.as_ref().map(|detail| {
                 div()
@@ -488,6 +592,146 @@ impl Foundation {
                 Some((stamp, doc.version, doc.selections.selections[0].head));
         }
     }
+}
+
+impl Foundation {
+    pub(crate) fn structure_filter_focused(&self) -> bool {
+        self.structure.filter_focused
+            && self.tool_window_focused(ToolWindowId::Structure)
+            && self.clone_dialog.is_none()
+            && !self.project_prompt_open
+    }
+
+    pub(crate) fn focus_structure_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_tool_window(ToolWindowId::Structure, window, cx);
+        self.structure.filter_focused = true;
+        self.input.line_bounds = self.structure.filter_bounds.get();
+        window.focus(&self.structure.filter_focus, cx);
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.structure.filter_focus);
+    }
+
+    pub(crate) fn blur_structure_filter(&mut self) {
+        if std::mem::take(&mut self.structure.filter_focused) {
+            self.input.line_bounds = None;
+        }
+    }
+
+    fn structure_filter_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let owner = cx.entity();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        div()
+            .id("structure-filter")
+            .debug_selector(|| "structure-filter".into())
+            .track_focus(&self.structure.filter_focus)
+            .w_full()
+            .h(length(s.metric.tree_row_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(if self.structure_filter_focused() {
+                c.focus_ring
+            } else {
+                c.border_subtle
+            }))
+            .bg(color(c.surface_editor))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let input = owner.update(cx, |view, cx| {
+                            let structure = &view.structure;
+                            let text_bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &structure.filter,
+                                    placeholder: "Filter symbols",
+                                    scroll: &structure.filter_scroll,
+                                    target: Target::LineInput {
+                                        session: 0,
+                                        revision: structure.filter.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            structure.filter_bounds.set(Some(text_bounds));
+                            view.structure_filter_focused().then(|| {
+                                view.input.line_bounds = Some(text_bounds);
+                                structure.filter_focus.clone()
+                            })
+                        });
+                        if let Some(focus) = input {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, owner.clone()),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    if !view.structure_filter_focused() {
+                        view.focus_structure_filter(window, cx);
+                    }
+                    view.commit_composition();
+                    if let Some(index) = view.character_index_for_point(event.position, window, cx)
+                    {
+                        let input = &mut view.structure.filter;
+                        let byte = input.buffer.utf16_offset_to_byte(index);
+                        input.select_pointer(byte, event.modifiers.shift, event.click_count);
+                    }
+                    view.reset_caret(cx);
+                    window.notify_text_input_changed(&view.structure.filter_focus);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.structure_filter_focused() && view.structure_filter_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    fn structure_filter_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.platform || !self.line_input_key(event, cx) {
+            return false;
+        }
+        window.notify_text_input_changed(&self.structure.filter_focus);
+        true
+    }
+}
+
+fn structure_name(symbol: &Row, a: &ThemeAdapter) -> StyledText {
+    use crate::state::label::single_line;
+    let label = single_line(&symbol.name);
+    if symbol.positions.is_empty() {
+        return StyledText::new(label);
+    }
+    let positions = symbol
+        .name
+        .grapheme_indices(true)
+        .filter(|(start, _)| symbol.positions.contains(start))
+        .map(|(start, grapheme)| {
+            if label.len() == symbol.name.len() {
+                start..start + grapheme.len()
+            } else {
+                let start = single_line(&symbol.name[..start]).len();
+                start..start + single_line(grapheme).len()
+            }
+        })
+        .collect::<Vec<_>>();
+    crate::popup::highlight(&label, &positions, true, a)
 }
 
 #[cfg(test)]
