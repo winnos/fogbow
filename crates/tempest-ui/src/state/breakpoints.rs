@@ -76,6 +76,10 @@ impl Lines {
     }
 
     pub fn toggle(&mut self, row: usize) {
+        self.toggle_with_options(row, Options::default());
+    }
+
+    pub(crate) fn toggle_with_options(&mut self, row: usize, options: Options) {
         match self.index(row) {
             Ok(index) => {
                 self.rows.remove(index);
@@ -85,7 +89,7 @@ impl Lines {
                 LineBreakpoint {
                     row,
                     enabled: true,
-                    options: Options::default(),
+                    options,
                     id: BreakpointId(NEXT_BREAKPOINT_ID.fetch_add(1, Ordering::Relaxed)),
                 },
             ),

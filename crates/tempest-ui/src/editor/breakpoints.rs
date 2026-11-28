@@ -268,7 +268,7 @@ impl Foundation {
         }
     }
 
-    fn line_breakpoints_mut(&mut self, row: usize) -> Option<&mut Lines> {
+    pub(crate) fn line_breakpoints_mut(&mut self, row: usize) -> Option<&mut Lines> {
         let id = self.documents.active?;
         let doc = self
             .documents

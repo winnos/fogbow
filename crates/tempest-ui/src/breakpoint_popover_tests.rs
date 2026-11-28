@@ -158,9 +158,27 @@ fn right_click_on_a_row_without_a_breakpoint_keeps_the_editor_menu(cx: &mut Test
 fn shift_click_in_the_breakpoint_target_adds_a_logpoint_and_focuses_log_message(
     cx: &mut TestAppContext,
 ) {
-    let (_tmp, owner, mut v) = setup(cx, SOURCE);
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut v = VisualTestContext::from_window(fixture.window.into(), cx);
+    launch(&fixture, cx);
+    owner.update(&mut v, |view, cx| view.debug_reply(DebugReply::Started, cx));
+    draw(&mut v);
+    let before = owner.read_with(&v, |view, _| view.debug_commands().len());
     gutter_press(&owner, &mut v, 1, MouseButton::Left, Modifiers::shift());
     assert_eq!(lines(&owner, &v)[0].row, 1);
+    assert_eq!(
+        lines(&owner, &v)[0].options.log_message.as_deref(),
+        Some("Breakpoint reached: app.js:2")
+    );
+    owner.read_with(&v, |view, _| {
+        assert!(matches!(
+            &view.debug_commands()[before..],
+            [DebugCommand::SetBreakpoints { breakpoints, .. }]
+                if breakpoints.len() == 1
+                    && breakpoints[0].log_message.as_deref() == Some("Breakpoint reached: app.js:2")
+        ));
+    });
     assert_field(&owner, &mut v, LOG);
     v.simulate_input("Value: {two}");
     v.simulate_keystrokes("enter");
@@ -321,14 +339,25 @@ fn closing_an_unchanged_draft_sends_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn suspend_off_with_an_empty_message_becomes_a_line_breakpoint_on_close(cx: &mut TestAppContext) {
-    let (_tmp, owner, mut v) = setup(cx, SOURCE);
-    gutter_press(&owner, &mut v, 0, MouseButton::Left, Modifiers::shift());
-    assert_field(&owner, &mut v, LOG);
+fn suspend_off_with_an_empty_message_uses_the_default_log_message(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut v = VisualTestContext::from_window(fixture.window.into(), cx);
+    let path = fixture.project.join("src/{one}.js");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, SOURCE).unwrap();
+    owner.update(&mut v, |view, cx| view.open_document(path, cx));
+    draw(&mut v);
+    toggle(&owner, &mut v, 0);
+    open(&owner, &mut v, 0);
+    click(&mut v, SUSPEND);
     v.simulate_keystrokes("escape");
     draw(&mut v);
     assert!(v.debug_bounds(PANEL).is_none());
-    assert_eq!(lines(&owner, &v)[0].options, Options::default());
+    assert_eq!(
+        lines(&owner, &v)[0].options.log_message.as_deref(),
+        Some(r#"Breakpoint reached: src/{"\u007B"}one{"\u007D"}.js:1"#)
+    );
 }
 
 #[gpui::test]

@@ -1,7 +1,7 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, path::Path, rc::Rc};
 
 use gpui::{prelude::*, *};
-use tempest_text::{Buffer, SelectionSet};
+use tempest_text::{Buffer, Selection, SelectionSet};
 
 use crate::{
     anchored::AnchoredLayer,
@@ -19,6 +19,24 @@ use crate::{
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
+
+fn default_log_message(doc: &Document, root: Option<&Path>, row: usize) -> String {
+    let path = doc.key().map_or(doc.path.as_path(), |key| key.path());
+    let relative = root
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    let mut escaped = String::new();
+    for character in relative.to_string_lossy().chars() {
+        // js-debug evaluates braces as expressions, including doubled braces.
+        // Constant string expressions preserve the braces without evaluating path text.
+        match character {
+            '{' => escaped.push_str(r#"{"\u007B"}"#),
+            '}' => escaped.push_str(r#"{"\u007D"}"#),
+            character => escaped.push(character),
+        }
+    }
+    format!("Breakpoint reached: {escaped}:{}", row + 1)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -171,7 +189,21 @@ impl Foundation {
         let document = doc.id;
         let create = shift && doc.breakpoints.at(row).is_none();
         if create {
-            self.toggle_breakpoint_at(row, cx);
+            let root = self
+                .canonical_file_operation_root
+                .as_deref()
+                .or(self.project_root.as_deref());
+            let message = default_log_message(doc, root, row);
+            let Some(lines) = self.line_breakpoints_mut(row) else {
+                return;
+            };
+            lines.toggle_with_options(
+                row,
+                Options {
+                    log_message: Some(message),
+                    ..Options::default()
+                },
+            );
         }
         let Some(LineBreakpoint {
             id,
@@ -186,16 +218,23 @@ impl Foundation {
         else {
             return;
         };
+        let mut message = TextField::new(options.log_message.as_deref());
+        if create {
+            message.input.selections.selections[0] = Selection {
+                anchor: 0,
+                head: message.input.buffer.len_bytes(),
+            };
+        }
         self.focus_region(FocusRegion::Query, window, cx);
         self.breakpoint_popover = Some(BreakpointPopover {
             document,
             breakpoint: id,
             enabled,
-            suspend: !create && options.kind() != BreakpointKind::Logpoint,
+            suspend: options.kind() != BreakpointKind::Logpoint,
             fields: [
                 TextField::new(options.condition.as_deref()),
                 TextField::new(options.hit_condition.as_deref()),
-                TextField::new(options.log_message.as_deref()),
+                message,
             ],
             focus: Control::Text(if create {
                 Field::LogMessage
@@ -242,6 +281,10 @@ impl Foundation {
         let Some(popup) = self.breakpoint_popover.take() else {
             return;
         };
+        let root = self
+            .canonical_file_operation_root
+            .as_deref()
+            .or(self.project_root.as_deref());
         if let Some(doc) = self.documents.get_mut(popup.document)
             && let Some(row) = popup.row(doc)
         {
@@ -252,7 +295,11 @@ impl Foundation {
                 let options = Options {
                     condition: condition.value(),
                     hit_condition: hit_count.value(),
-                    log_message: if popup.suspend { None } else { message.value() },
+                    log_message: (!popup.suspend).then(|| {
+                        message
+                            .value()
+                            .unwrap_or_else(|| default_log_message(doc, root, row))
+                    }),
                 };
                 if doc
                     .breakpoints
