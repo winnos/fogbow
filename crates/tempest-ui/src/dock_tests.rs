@@ -863,8 +863,10 @@ fn the_first_frame_already_uses_the_saved_layout(cx: &mut TestAppContext) {
     )
     .unwrap();
     let window = cx.add_window(|window, cx| {
-        let mut view =
-            Foundation::with_settings(window, cx, support.path().into(), Ok(Settings::default()));
+        // The saved layout needs only the directory. A live config watcher would
+        // wake this test from its native thread.
+        let mut view = Foundation::new(window, cx);
+        view.config_directory = Some(support.path().into());
         view.open_project(project.path().to_owned(), cx);
         assert!(!view.dock.visible_on(Side::Left));
         view
