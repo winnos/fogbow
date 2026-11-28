@@ -378,7 +378,6 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
-        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -419,7 +418,6 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
-        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -789,7 +787,7 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([FindInFiles, ReplaceInFiles])
+                .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .collect(),
         ),
         (
@@ -1072,6 +1070,7 @@ fn enabled_rule_table() {
             ResizeToolWindowDown,
             CloseProject,
             EditBreakpoint,
+            ShowBreakpoints,
         ]))
         .copied()
         .collect()
@@ -1538,11 +1537,12 @@ fn edit_breakpoint_needs_a_breakpoint_at_the_caret() {
 }
 
 #[test]
-fn show_breakpoints_is_always_enabled() {
+fn show_breakpoints_requires_an_open_project() {
     let id = ActionId::from_identifier("ShowBreakpoints").expect("view breakpoints action");
-    assert!(id.spec().enabled(&ActionContext::default(), true));
+    assert!(!id.spec().enabled(&ActionContext::default(), true));
     assert!(id.spec().enabled(
         &ActionContext {
+            has_project: true,
             dock_focused: true,
             ..Default::default()
         },
