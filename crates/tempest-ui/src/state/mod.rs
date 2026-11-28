@@ -139,3 +139,4 @@ pub(crate) mod reformat;
 pub(crate) mod save_actions;
 
 pub mod outline;
+pub mod structure;
