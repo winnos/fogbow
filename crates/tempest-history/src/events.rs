@@ -244,10 +244,9 @@ impl ProjectHistory {
         let mut indexes = HashMap::new();
         for event in bytes
             .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Event>(line).ok())
-            .filter(Event::valid)
+            .filter_map(Event::parse_line)
         {
-            if let (Some(index), Some(object)) = (&event.index, &event.object) {
+            if let Some(index) = &event.index {
                 let entries = match indexes.entry(index.clone()) {
                     hash_map::Entry::Occupied(slot) => slot.into_mut(),
                     hash_map::Entry::Vacant(slot) => {
@@ -259,14 +258,7 @@ impl ProjectHistory {
                         slot.insert(entries)
                     }
                 };
-                let Some(entry) = entries
-                    .binary_search_by(|entry| event.id.cmp(&entry.revision.id))
-                    .ok()
-                    .map(|position| &entries[position])
-                else {
-                    continue;
-                };
-                if entry.object != *object || entry.revision.len != event.len {
+                if !event.references(entries) {
                     continue;
                 }
             }
@@ -405,6 +397,21 @@ impl ProjectHistory {
 }
 
 impl Event {
+    pub(crate) fn parse_line(line: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(line)
+            .ok()
+            .filter(Self::valid)
+    }
+
+    pub(crate) fn references(&self, entries: &[Entry]) -> bool {
+        entries
+            .binary_search_by(|entry| self.id.cmp(&entry.revision.id))
+            .is_ok_and(|position| {
+                let entry = &entries[position];
+                self.object.as_deref() == Some(&entry.object) && self.len == entry.revision.len
+            })
+    }
+
     fn new(group: u64, at_ms: u64, kind: EventKind, label: Option<&str>) -> Self {
         Self {
             id: 0,

@@ -330,11 +330,15 @@ fn event_readers_skip_references_to_a_revision_pruned_by_an_old_handle() {
     save(&history, "a.ts", b"first");
     save(&history, "a.ts", b"second");
     let expected = history.events().unwrap().pop().unwrap();
+    let log_path = log(&sandbox);
+    let old_log = fs::read(&log_path).unwrap();
     let core = sandbox.open(Retention {
         max_age_days: 0,
         max_total_bytes: 6,
     });
     core.prune().unwrap();
+    // Older stores pruned the index without rewriting the project log.
+    fs::write(log_path, old_log).unwrap();
     assert_eq!(
         fs::read_to_string(log(&sandbox)).unwrap().lines().count(),
         2
