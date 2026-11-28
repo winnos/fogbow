@@ -414,12 +414,12 @@ impl Foundation {
         self.dock.close_preview(&mut self.focus, available);
         self.mark_dock_layout_dirty(cx);
         self.tooltips.hide_on_input();
-        if owned_focus {
-            // Preserve Bottom's maximize state while returning focus to the editor.
-            self.focus_region(FocusRegion::Editor, window, cx);
-            self.reset_caret(cx);
-        } else {
+        if !owned_focus {
             cx.notify();
+        } else if self.dock.maximized() {
+            self.focus_dock(Side::Bottom, window, cx);
+        } else {
+            self.focus_editor(window, cx);
         }
     }
 

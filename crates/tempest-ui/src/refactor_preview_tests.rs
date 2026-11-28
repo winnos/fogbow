@@ -490,8 +490,63 @@ fn cancelling_the_preview_keeps_an_already_maximized_bottom_side(cx: &mut TestAp
     work.read(|view, _| {
         assert!(view.dock.maximized());
         assert!(view.dock.showing(ToolWindowId::Problems));
-        assert!(view.focus.owns(FocusRegion::Editor));
+        assert!(view.tool_window_focused(ToolWindowId::Problems));
     });
+}
+
+#[gpui::test]
+fn closing_a_maximized_preview_protects_the_hidden_document(cx: &mut TestAppContext) {
+    let mut edits = Vec::new();
+    for maximize_before_preview in [true, false] {
+        for apply in [false, true] {
+            let (_temp, mut work) = fixture(cx);
+            let source = work.write("source.ts", "old");
+            let id = work.open(&source);
+            let target = work.write("target.ts", "old");
+            let plan = plan(&work, vec![edit_file(&target, 3, "new", None)]);
+            let successor = if maximize_before_preview {
+                work.update(|view, window, cx| {
+                    view.show_tool_window(ToolWindowId::Problems, window, cx);
+                });
+                work.settle();
+                work.click("dock-maximize");
+                open_preview(&mut work, plan, "Rename");
+                ToolWindowId::Problems
+            } else {
+                assert!(!work.read(|view, _| view.dock.visible_on(Side::Bottom)));
+                open_preview(&mut work, plan, "Rename");
+                work.click("dock-maximize");
+                ToolWindowId::Terminal
+            };
+            if apply {
+                work.keys("cmd-enter");
+                applied(&mut work);
+                assert_eq!(fs::read(&target).unwrap(), b"new");
+            } else {
+                work.click("refactor-preview-cancel");
+                assert_eq!(fs::read(&target).unwrap(), b"old");
+            }
+            assert!(work.bounds("editor-column").is_none());
+            work.read(|view, _| {
+                assert!(view.refactor.preview.is_none());
+                assert!(view.dock.maximized());
+                assert!(view.dock.showing(successor));
+            });
+            assert_eq!(work.text(id), "old");
+            work.keys("delete");
+            let after_delete = work.text(id);
+            work.keys("cmd-a cmd-x");
+            let after_cut = work.text(id);
+            let successor_focused = work.read(|view, _| view.tool_window_focused(successor));
+            if after_delete != "old" || after_cut != "old" || !successor_focused {
+                edits.push((successor, apply, after_delete, after_cut, successor_focused));
+            }
+        }
+    }
+    assert!(
+        edits.is_empty(),
+        "(successor, apply, after delete, after cut, focused): {edits:?}"
+    );
 }
 
 #[gpui::test]
