@@ -250,31 +250,63 @@ wait
 }
 
 #[test]
-fn save_runs_the_tool_through_a_real_project_watcher() {
+fn saving_a_file_runs_the_tool_on_the_updated_contents() {
     let project = Project::new();
     project.rule(r#""args":["$FileName$"],"#);
-    project.tool(r#"printf '%s\n' "$1""#);
-    let file = project.file("saved.ts", "before");
-    let watchers = Watchers::start(
-        &project.root,
-        &project.trust,
-        project.path_env().as_os_str(),
-    )
-    .unwrap();
-    // Native setup can deliver a configuration change or rescan after registration.
-    let deadline = Instant::now() + DEADLINE;
+    project.tool(r#"printf '%s: ' "$1"; /bin/cat "$1""#);
+    let file = project.file("saved.ts", "before\n");
+    let (watchers, tx) = project.watch();
+
+    fs::write(&file, "after\n").unwrap();
+    changes(&tx, &["saved.ts"]);
+    assert_eq!(started(&watchers), Some(file));
+    assert_eq!(stdout(&watchers), "saved.ts: after\n");
+}
+
+#[test]
+#[ignore = "waits for real FSEvents delivery; run scripts/test-native-watch.sh"]
+fn native_project_event_starts_the_tool() {
+    let project = Project::new();
+    project.rule(r#""args":["$FilePath$"],"#);
+    project.tool("exit 0");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let root = project.root.clone();
+    let trust = TrustStore::load(project.trust.directory());
+    let path_env = project.path_env();
+    let (ready, setup) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = ready.send(Watchers::start(&root, &trust, path_env.as_os_str()));
+    });
+    let watchers = setup
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("native watcher registration")
+        .unwrap();
+
+    let file = project.file("native.ts", "export {};");
     loop {
-        assert!(Instant::now() < deadline, "startup events did not drain");
-        match watchers.events().recv_timeout(Duration::from_millis(600)) {
-            Ok(WatcherEvent::RulesReloaded(Ok(1))) => {}
-            Err(RecvTimeoutError::Timeout) => break,
-            event => panic!("unexpected event before saving: {event:?}"),
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "tool did not start for the native event"
+        );
+        match watchers
+            .events()
+            .recv_timeout(remaining)
+            .expect("tool did not start for the native event")
+        {
+            WatcherEvent::Started {
+                rule,
+                file: changed,
+            } => {
+                assert_eq!(rule, "check");
+                assert_eq!(changed, Some(file));
+                break;
+            }
+            WatcherEvent::RulesReloaded(Ok(1)) => {}
+            other => panic!("unexpected watcher event: {other:?}"),
         }
     }
-    fs::write(&file, "after").unwrap();
-    assert_eq!(started(&watchers), Some(file));
-    assert_eq!(stdout(&watchers), "saved.ts\n");
-    assert_quiet(&watchers);
 }
 
 #[test]
@@ -284,15 +316,12 @@ fn save_in_an_ignore_rescan_batch_still_runs_the_tool() {
     project.tool(r#"printf '%s\n' "$1""#);
     let file = project.file("src/a.ts", "before");
     let ignore = project.file(".gitignore", ".gitignore\n");
-    let watchers = Watchers::start(
-        &project.root,
-        &project.trust,
-        project.path_env().as_os_str(),
-    )
-    .unwrap();
+    let (watchers, tx) = project.watch();
 
     fs::write(ignore, ".gitignore\n*.tmp\n").unwrap();
     fs::write(&file, "after").unwrap();
+    tx.send(ProjectEvent::Rescan).unwrap();
+    changes(&tx, &["src/a.ts"]);
     assert!(matches!(
         receive(&watchers),
         WatcherEvent::RulesReloaded(Ok(1))
@@ -311,29 +340,20 @@ fn moving_a_directory_into_the_project_runs_the_tool_for_included_files() {
     fs::create_dir_all(outside.join("ignored")).unwrap();
     fs::write(outside.join("a.ts"), "").unwrap();
     fs::write(outside.join("ignored/b.ts"), "").unwrap();
-    let watchers = Watchers::start(
-        &project.root,
-        &project.trust,
-        project.path_env().as_os_str(),
-    )
-    .unwrap();
+    let (watchers, tx) = project.watch();
 
     let moved = project.root.join("lib");
     for _ in 0..2 {
         fs::rename(&outside, &moved).unwrap();
-        assert!(matches!(
-            receive(&watchers),
-            WatcherEvent::RulesReloaded(Ok(1))
-        ));
+        barrier(&watchers, &tx);
+        changes(&tx, &["lib/a.ts"]);
         assert_eq!(started(&watchers), Some(moved.join("a.ts")));
         assert_eq!(stdout(&watchers), "a.ts\n");
         assert_quiet(&watchers);
 
         fs::rename(&moved, &outside).unwrap();
-        assert!(matches!(
-            receive(&watchers),
-            WatcherEvent::RulesReloaded(Ok(1))
-        ));
+        barrier(&watchers, &tx);
+        send_changes(&tx, ChangeKind::Removed, &["lib"]);
     }
 }
 

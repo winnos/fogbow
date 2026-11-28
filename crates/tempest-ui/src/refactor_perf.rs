@@ -22,6 +22,15 @@ pub(crate) fn refactor_measurement_active() -> bool {
     record(|m| m.refactor.is_some()).unwrap_or(false)
 }
 
+#[derive(Clone, Copy)]
+pub enum RefactorSampleKind {
+    OpenActions,
+    Filter,
+    ScrollActions,
+    OpenPreview,
+    ScrollPreview,
+}
+
 pub(crate) struct RefactorListPaint {
     surface: RefactorSurface,
     non_edit_rows: usize,
@@ -160,8 +169,29 @@ impl Foundation {
         Some(())
     }
 
-    pub fn perf_refactor_sample_ready(&self) -> bool {
-        record(|m| m.refactor.as_ref().is_some_and(|r| !r.waiting())).unwrap_or(false)
+    pub fn perf_refactor_sample_count(&self, kind: RefactorSampleKind) -> usize {
+        record(|m| {
+            m.refactor.as_ref().map_or(0, |readings| match kind {
+                RefactorSampleKind::OpenActions => {
+                    usize::from(readings.code_action_open_ms.is_some())
+                }
+                RefactorSampleKind::Filter => readings.code_action_filter_ms.len(),
+                RefactorSampleKind::ScrollActions => readings.code_action_scroll_ms.len(),
+                RefactorSampleKind::OpenPreview => {
+                    usize::from(readings.refactor_preview_open_ms.is_some())
+                }
+                RefactorSampleKind::ScrollPreview => readings.refactor_preview_scroll_ms.len(),
+            })
+        })
+        .unwrap_or(0)
+    }
+
+    pub fn perf_refactor_sample_completed(
+        &self,
+        kind: RefactorSampleKind,
+        previous: usize,
+    ) -> bool {
+        self.perf_refactor_sample_count(kind) > previous
     }
 
     pub fn finish_perf_refactor(&self) -> Result<(), &'static str> {
@@ -209,6 +239,69 @@ mod tests {
             .expect("applying synthetic snapshots must be refused");
         assert_eq!(error.conflicts[0].reason, "Synthetic measurement snapshots");
         assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[gpui::test]
+    fn a_queued_filter_start_is_not_ready_before_it_runs(cx: &mut gpui::TestAppContext) {
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let mut visual = gpui::VisualTestContext::from_window(fixture.window.into(), cx);
+        let path = fixture.project.join("README.md");
+        std::fs::write(&path, "# Context actions\n").unwrap();
+        visual.update(|_, cx| owner.update(cx, |view, cx| view.open_document(path, cx)));
+        visual.run_until_parked();
+
+        let _session = super::super::tests::SessionGuard::new();
+        let opened = visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.begin_perf_refactor_actions(window, cx).unwrap()
+            });
+            now()
+        });
+        visual.run_until_parked();
+        record(|m| m.submitted(opened, now(), None, None));
+        let kind = RefactorSampleKind::Filter;
+
+        for stroke in ["p", "backspace"] {
+            let previous = visual.read(|cx| owner.read(cx).perf_refactor_sample_count(kind));
+            visual.update(|window, cx| {
+                let callback_owner = owner.clone();
+                window.on_next_frame(move |window, cx| {
+                    callback_owner
+                        .read(cx)
+                        .begin_perf_refactor_filter()
+                        .unwrap();
+                    window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                });
+                assert!(
+                    !owner
+                        .read(cx)
+                        .perf_refactor_sample_completed(kind, previous),
+                    "queued filter reported ready before its callback ran"
+                );
+            });
+
+            let started = visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                now()
+            });
+            visual.run_until_parked();
+            visual.read(|cx| {
+                assert!(
+                    !owner
+                        .read(cx)
+                        .perf_refactor_sample_completed(kind, previous)
+                );
+            });
+            record(|m| m.submitted(started, now(), None, None));
+            visual.read(|cx| {
+                assert!(
+                    owner
+                        .read(cx)
+                        .perf_refactor_sample_completed(kind, previous)
+                );
+            });
+        }
     }
 
     #[gpui::test]
