@@ -151,21 +151,8 @@ impl Foundation {
             eslint.stopped = None;
             eslint.fixing = false;
             eslint.retiring = exit.clone();
-            let generation = eslint.generation;
             self.clear_eslint_diagnostics();
-            if let Some(exit) = exit {
-                cx.spawn(async move |this, cx| {
-                    exit.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.code_quality.eslint.generation == generation {
-                            this.code_quality.eslint.retiring = None;
-                            this.sync_eslint(cx);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
+            self.await_eslint_retirement(exit, cx);
         }
         let Some(scope) = scope else {
             return;
@@ -211,6 +198,32 @@ impl Foundation {
         let snapshot = Snapshot::new(self.documents.get(id).unwrap()).unwrap();
         eslint.scheduler.start(id);
         self.start_eslint_lint(scope, snapshot, cx);
+    }
+
+    pub(crate) fn cancel_eslint_save_fix(&mut self, cx: &mut Context<Self>) {
+        let eslint = &mut self.code_quality.eslint;
+        let exit = eslint.stop();
+        eslint.retiring = exit.clone();
+        eslint.scheduler = Scheduler::default();
+        self.await_eslint_retirement(exit, cx);
+        self.sync_eslint(cx);
+    }
+
+    fn await_eslint_retirement(&self, exit: Option<Exit>, cx: &mut Context<Self>) {
+        if let Some(exit) = exit {
+            let generation = self.code_quality.eslint.generation;
+            cx.spawn(async move |this, cx| {
+                exit.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.code_quality.eslint.generation == generation {
+                        this.code_quality.eslint.retiring = None;
+                        this.sync_eslint(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn start_eslint_lint(&mut self, scope: Scope, snapshot: Snapshot, cx: &mut Context<Self>) {

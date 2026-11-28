@@ -194,6 +194,15 @@ impl Foundation {
     }
 
     pub(crate) fn cancel_save_actions(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if matches!(
+            self.save_actions.get(&id),
+            Some(State::Running {
+                step: Step::EslintFix,
+                ..
+            })
+        ) {
+            self.cancel_eslint_save_fix(cx);
+        }
         self.finish_save_actions(id, Some(StopReason::Cancelled), cx);
     }
 

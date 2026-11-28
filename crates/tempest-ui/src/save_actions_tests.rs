@@ -740,6 +740,34 @@ fn cancel_skips_the_remaining_steps_and_saves_what_is_applied(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_fix_after_cancelling_a_save_reaches_eslint_while_the_first_is_held(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::EslintFix]);
+    let gate = test.work.write("hold-fix-a.ts", "");
+    test.save();
+    test.wait_for_request("fix");
+    test.work
+        .update(|view, _, cx| view.cancel_save_actions(test.id, cx));
+    let path = test.work.write("b.ts", "const equal = a == b;\n");
+    let id = test.work.open(&path);
+    test.work.update(|view, _, cx| {
+        view.edit(EditCommand::Insert("// dirty\n"), EditKind::Isolated, cx);
+    });
+    test.save();
+    test.work
+        .until("the cancelled fix still occupies the worker", |work| {
+            fixes(&work.root)
+                .iter()
+                .any(|row| row["file"] == path.to_str().unwrap())
+        });
+    assert!(gate.is_file());
+    test.work
+        .until("the second fix did not save its result", |work| {
+            work.text(id).contains("a === b")
+                && fs::read_to_string(&path).unwrap().contains("a === b")
+        });
+}
+
+#[gpui::test]
 fn a_second_cmd_s_while_running_is_ignored(cx: &mut TestAppContext) {
     let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
     let hold = test.held("format");

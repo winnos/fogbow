@@ -13,7 +13,8 @@ for raw in sys.stdin:
     with (root / 'eslint-requests').open('a') as log:
         print(raw.rstrip(), file=log)
     operation = request['op']
-    while (root / f'hold-{operation}').exists():
+    hold = root / f"hold-{operation}-{Path(request['file']).name}"
+    while hold.exists() or (root / f'hold-{operation}').exists():
         time.sleep(0.01)
 
     diagnostics = []

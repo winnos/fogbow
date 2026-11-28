@@ -60,7 +60,8 @@ root. ESLint 8 prefers legacy config. ESLint 10 reports a migration diagnostic
 for a project with only legacy config.
 
 A caller deadline, such as the 10-second save step, ends the wait and leaves
-the worker running. The hang watchdog allows 60 seconds for a new ESLint
+the worker running. Cancelling a save during its ESLint fix restarts the
+worker so it can handle the next request. The hang watchdog allows 60 seconds for a new ESLint
 instance to load configuration and 30 seconds for later requests to that
 instance. A crash or hang kills and reaps the process group. The worker can
 restart once and logs the reason and its bounded stderr tail. Restarting the
