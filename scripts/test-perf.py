@@ -1990,6 +1990,8 @@ class StructureNavTests(unittest.TestCase):
             'baseline_ms': [8] * 100, 'typing_ms': [11] * 100, 'caret_ms': [7] * 100,
             'call_hierarchy_count': 5000, 'call_hierarchy_adopt_ms': 17,
             'call_hierarchy_scroll_ms': [8] * 285 + [11] * 15,
+            'recent_locations_count': 50, 'recent_locations_disk_count': 25,
+            'recent_locations_open_ms': 101,
         }}
 
     def test_structure_nav_is_an_explicit_scenario(self):
@@ -2011,6 +2013,7 @@ class StructureNavTests(unittest.TestCase):
             'call_hierarchy_scroll_frame_p95': 8,
             'call_hierarchy_adopt_ms': 17,
             'call_hierarchy_expand_ms': None,
+            'recent_locations_open_ms': 101,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
@@ -2018,12 +2021,13 @@ class StructureNavTests(unittest.TestCase):
         rows, _ = perf.compare({}, perf.structure_nav_readings(None))
         self.assertIn('breadcrumbs_caret_p95 | informational | n/a | NOT MEASURED', rows)
 
-    def test_call_hierarchy_rows_are_informational(self):
+    def test_call_hierarchy_and_recent_locations_rows_are_informational(self):
         values = perf.structure_nav_readings(self.record())
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
         self.assertIn('call_hierarchy_scroll_frame_p95 | informational | 8.000 ms | informational; report above 10 ms', rows)
         self.assertIn('call_hierarchy_adopt_ms | informational | 17.000 ms | informational; above report threshold 16 ms', rows)
+        self.assertIn('recent_locations_open_ms | informational | 101.000 ms | informational; above report threshold 100 ms', rows)
 
     def test_server_expansion_is_reported_as_unmeasured_with_its_reason(self):
         for record in [self.record(), None]:
@@ -2037,6 +2041,17 @@ class StructureNavTests(unittest.TestCase):
         for field, value, message in [
             ('call_hierarchy_count', 4999, '5000 caller rows'),
             ('call_hierarchy_scroll_ms', [8] * 299, '300 valid samples'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.structure_nav_readings(record)
+
+    def test_recent_locations_requires_full_list_and_disk_snippets(self):
+        for field, value, message in [
+            ('recent_locations_count', 49, '50 recent locations'),
+            ('recent_locations_disk_count', 24, '25 snippets from disk'),
         ]:
             with self.subTest(field=field):
                 record = self.record()
@@ -2066,7 +2081,7 @@ class StructureNavTests(unittest.TestCase):
 
     def test_non_finite_timings_are_rejected(self):
         for field in ['apply_ms', 'scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms',
-                      'call_hierarchy_adopt_ms', 'call_hierarchy_scroll_ms']:
+                      'call_hierarchy_adopt_ms', 'call_hierarchy_scroll_ms', 'recent_locations_open_ms']:
             with self.subTest(field=field):
                 record = self.record()
                 value = record['structure_nav'][field]

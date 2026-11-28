@@ -2578,6 +2578,22 @@ mod tests {
     }
 
     #[test]
+    fn structure_nav_recent_locations_requires_fifty_ready_entries_with_disk_snippets() {
+        let mut run = StructureNavReadings::new(7);
+        run.begin_recent_locations(8, 1.);
+        run.recent_locations_painted(8, 49, 25, 2.);
+        run.submitted(1.5, 3.);
+        run.recent_locations_painted(8, 50, 24, 4.);
+        run.submitted(3., 5.);
+        run.recent_locations_painted(9, 50, 25, 6.);
+        run.submitted(5., 7.);
+        assert_eq!(run.recent_locations_open_ms, None);
+        run.recent_locations_painted(8, 50, 25, 8.);
+        run.submitted(7., 9.);
+        assert_eq!(run.recent_locations_open_ms, Some(8.));
+    }
+
+    #[test]
     fn structure_nav_typing_needs_editor_structure_and_crumbs_in_one_submission() {
         let mut m = Measurement {
             structure_nav: Some(StructureNavReadings::new(7)),
@@ -3680,6 +3696,9 @@ pub struct StructureNavReadings {
     pub call_hierarchy_count: usize,
     pub call_hierarchy_adopt_ms: Option<f64>,
     pub call_hierarchy_scroll_ms: Vec<f64>,
+    pub recent_locations_count: usize,
+    pub recent_locations_disk_count: usize,
+    pub recent_locations_open_ms: Option<f64>,
     #[serde(skip)]
     call_hierarchy_request: Option<(u64, f64)>,
     #[serde(skip)]
@@ -3688,6 +3707,10 @@ pub struct StructureNavReadings {
     pub(crate) call_hierarchy_scrolling: bool,
     #[serde(skip)]
     last_call_hierarchy_y: Option<f32>,
+    #[serde(skip)]
+    recent_locations_request: Option<(u64, f64)>,
+    #[serde(skip)]
+    recent_locations_paint: Option<((usize, usize), f64)>,
 }
 
 #[derive(Debug)]
@@ -3717,6 +3740,8 @@ impl StructureNavReadings {
     pub const SCROLL_SAMPLES: usize = 300;
     pub const KEY_SAMPLES: usize = 100;
     pub const CALLERS: usize = 5_000;
+    pub(crate) const RECENT_LOCATIONS: usize = 50;
+    pub(crate) const RECENT_FROM_DISK: usize = 25;
 
     pub(crate) fn new(document: u64) -> Self {
         Self {
@@ -3779,6 +3804,7 @@ impl StructureNavReadings {
 
     fn submitted(&mut self, start: f64, end: f64) {
         self.call_hierarchy_submitted(start, end);
+        self.recent_locations_submitted(start, end);
         let editor = submitted_paint(&mut self.editor_paint, start, end);
         let tree = submitted_paint(&mut self.structure_paint, start, end);
         let crumb = submitted_paint(&mut self.crumb_paint, start, end);
@@ -3865,6 +3891,9 @@ impl StructureNavReadings {
         {
             return Err("the full call hierarchy and submitted scroll samples");
         }
+        if self.recent_locations_open_ms.is_none() {
+            return Err("the Recent Locations popup with all snippets ready");
+        }
         self.complete = true;
         Ok(())
     }
@@ -3896,6 +3925,37 @@ impl StructureNavReadings {
                 self.call_hierarchy_scroll_ms.push(end - start);
             }
             self.last_call_hierarchy_y = Some(y);
+        }
+    }
+
+    pub(crate) fn begin_recent_locations(&mut self, generation: u64, at: f64) {
+        self.call_hierarchy_scrolling = false;
+        self.recent_locations_request = Some((generation, at));
+    }
+
+    pub(crate) fn recent_locations_painted(
+        &mut self,
+        generation: u64,
+        rows: usize,
+        disk: usize,
+        at: f64,
+    ) {
+        if rows == Self::RECENT_LOCATIONS
+            && disk >= Self::RECENT_FROM_DISK
+            && self
+                .recent_locations_request
+                .is_some_and(|(id, requested)| id == generation && at >= requested)
+        {
+            self.recent_locations_paint = Some(((rows, disk), at));
+        }
+    }
+
+    fn recent_locations_submitted(&mut self, start: f64, end: f64) {
+        if let Some((rows, disk)) = submitted_paint(&mut self.recent_locations_paint, start, end) {
+            self.recent_locations_count = rows;
+            self.recent_locations_disk_count = disk;
+            let (_, requested) = self.recent_locations_request.unwrap();
+            self.recent_locations_open_ms.get_or_insert(end - requested);
         }
     }
 }

@@ -2488,6 +2488,58 @@ mod structure_nav_ui_tests {
             );
         });
     }
+
+    #[gpui::test]
+    fn structure_nav_workload_waits_for_closed_file_snippets_before_measuring_the_popup(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let stress = fixture.project.join("stress");
+        std::fs::create_dir(&stress).unwrap();
+        for index in 0..25 {
+            std::fs::write(
+                stress.join(format!("entry-{index:05}.ts")),
+                "export const value = 1;\n",
+            )
+            .unwrap();
+        }
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        begin_fixture(&fixture, &owner, &mut visual, file.path());
+
+        let (release, gate) = tokio::sync::oneshot::channel();
+        crate::recent_locations::READ_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+        let started = now();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_perf_recent_locations(window, cx).unwrap()
+            });
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            assert_eq!(
+                m.structure_nav.as_ref().unwrap().recent_locations_open_ms,
+                None
+            );
+        });
+
+        let started = now();
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            let run = m.structure_nav.as_ref().unwrap();
+            assert_eq!(run.recent_locations_count, 50);
+            assert_eq!(run.recent_locations_disk_count, 25);
+            assert!(run.recent_locations_open_ms.is_some());
+        });
+    }
 }
 
 const PERF_STRUCTURE_NAV_EDIT_COLUMN: usize = "function symbol00000() { /* ".len();
@@ -2818,6 +2870,87 @@ impl crate::foundation::Foundation {
                 record(|m| {
                     if let Some(run) = &mut m.structure_nav {
                         run.call_hierarchy_painted(generation, rows, y, now());
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    pub fn open_perf_recent_locations(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), &'static str> {
+        use crate::state::{measurement::StructureNavReadings as Readings, navigation::Location};
+        use tempest_project::DocumentKey;
+
+        if self.recent_locations().is_some() {
+            return Err("a closed Recent Locations popup before measurement");
+        }
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .ok_or("the recent locations fixture root")?;
+        let doc = self
+            .documents
+            .active()
+            .ok_or("the active recent locations fixture document")?;
+        let buffer = doc
+            .buffer
+            .as_ref()
+            .ok_or("the open recent locations fixture buffer")?;
+        let active =
+            Location::active(&self.documents).ok_or("the recent locations fixture caret")?;
+        let mut history = crate::state::navigation::History::default();
+        for index in 0..Readings::RECENT_FROM_DISK {
+            let path = root.join(format!("stress/entry-{index:05}.ts"));
+            let key = DocumentKey::new(path).map_err(|_| "the closed stress fixture file")?;
+            history.record_visit(Location { key, byte: 0 });
+        }
+        // Spacing the edits more than five lines apart keeps each anchor distinct.
+        for index in 0..(Readings::RECENT_LOCATIONS - Readings::RECENT_FROM_DISK) {
+            let location = Location {
+                key: active.key.clone(),
+                byte: buffer.line_to_byte(index * 6),
+            };
+            history.record_edit(location, buffer);
+        }
+        self.history = history;
+        let at = now();
+        self.open_recent_locations(window, cx);
+        if self.recent_locations().is_none() {
+            return Err("the opened Recent Locations popup");
+        }
+        let session = self.recent_locations.as_mut().unwrap();
+        if session.entries.len() != Readings::RECENT_LOCATIONS
+            || session.measure_disk_loads() != Readings::RECENT_FROM_DISK
+        {
+            return Err("50 recent locations with 25 closed-file snippets");
+        }
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .map(|run| run.begin_recent_locations(self.popup_generation, at))
+        })
+        .flatten()
+        .ok_or("Structure navigation measurements")
+    }
+
+    pub(crate) fn perf_recent_locations_paint(
+        &self,
+        generation: u64,
+        rows: usize,
+        disk: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.recent_locations_painted(generation, rows, disk, now());
                     }
                 });
             },

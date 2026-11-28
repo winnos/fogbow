@@ -809,6 +809,7 @@ STRUCTURE_NAV_INFORMATIONAL_ROWS = {
     'call_hierarchy_scroll_frame_p95': 10,
     'call_hierarchy_adopt_ms': 16,
     'call_hierarchy_expand_ms': None,
+    'recent_locations_open_ms': 100,
 }
 
 def fold_readings(record):
@@ -1026,13 +1027,19 @@ def structure_nav_readings(record):
     if not search_timing(apply):
         raise RuntimeError('structure_window_apply_ms has an invalid timing')
     values = {'structure_window_apply_ms': apply}
-    callers = workload.get('call_hierarchy_count')
-    if type(callers) is not int or callers < 5000:
-        raise RuntimeError('perf-structure-nav requires at least 5000 caller rows')
-    adopt = workload.get('call_hierarchy_adopt_ms')
-    if not search_timing(adopt):
-        raise RuntimeError('call_hierarchy_adopt_ms has an invalid timing')
-    values['call_hierarchy_adopt_ms'] = adopt
+    for field, minimum, label in [
+        ('call_hierarchy_count', 5000, 'caller rows'),
+        ('recent_locations_count', 50, 'recent locations'),
+        ('recent_locations_disk_count', 25, 'snippets from disk'),
+    ]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-structure-nav requires at least {minimum} {label}')
+    for field in ['call_hierarchy_adopt_ms', 'recent_locations_open_ms']:
+        timing = workload.get(field)
+        if not search_timing(timing):
+            raise RuntimeError(f'{field} has an invalid timing')
+        values[field] = timing
     values['call_hierarchy_expand_ms'] = None
     for name, field, minimum in [
         ('structure_window_scroll_frame_p95', 'scroll_ms', 300),

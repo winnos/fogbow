@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub shown: Vec<usize>,
     generation: u64,
     load: Option<Task<()>>,
+    perf_disk_count: Option<usize>,
 }
 
 pub(crate) struct Entry {
@@ -226,6 +227,7 @@ impl Foundation {
             applied_changed_only: Some(false),
             generation: self.popup_generation,
             load: None,
+            perf_disk_count: None,
         };
         popup.state.set_items(session.items());
         self.popup = Some(popup);
@@ -801,7 +803,19 @@ impl Foundation {
                             .track_scroll(&popup.scroll),
                         )
                     }),
-            );
+            )
+            .when_some(session.perf_disk_count, |el, disk| {
+                if count == session.entries.len()
+                    && session
+                        .entries
+                        .iter()
+                        .all(|entry| matches!(entry.snippet, Snippet::Lines { .. }))
+                {
+                    el.child(self.perf_recent_locations_paint(session.generation, count, disk))
+                } else {
+                    el
+                }
+            });
         Some(
             div()
                 .id("recent-locations-overlay")
@@ -824,5 +838,18 @@ impl Foundation {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+}
+
+impl Session {
+    pub(crate) fn measure_disk_loads(&mut self) -> usize {
+        // A pending snippet can only become Lines through the closed-file reader.
+        let count = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.snippet, Snippet::Pending))
+            .count();
+        self.perf_disk_count = Some(count);
+        count
     }
 }

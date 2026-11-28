@@ -4191,6 +4191,23 @@ fn run_structure_nav<'a>(
         )
         .await;
 
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.open_perf_recent_locations(window, cx)
+                    .unwrap_or_else(|error| fail(error));
+            });
+        })
+        .expect("the Recent Locations perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(|run| run.recent_locations_open_ms.is_some()),
+            "50 submitted recent locations with 25 snippets from disk",
+        )
+        .await;
+
         if let Some(path) = std::env::var_os("TEMPEST_LSP_LOG") {
             match std::fs::File::open(path) {
                 Ok(log) => match measurement::structure_nav_requested_symbols(
