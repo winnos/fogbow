@@ -5,17 +5,384 @@ use std::{
 };
 
 use tempest_dap::{
-    MAX_OUTPUT_ENTRIES, OutputCategory, SessionId,
-    protocol::{EvaluateResult, Variable},
+    MAX_OUTPUT_ENTRIES, OutputCategory, SessionId, completion_range,
+    protocol::{CompletionItem, EvaluateResult, Variable},
 };
 
 use super::{
     debug::{EvaluatePurpose, FrameSelection, Ticket, VariableRow},
     evaluate::{Evaluation, ValueResult},
+    fuzzy::{Match, RankedMatch},
+    line_input::LineInput,
+    popup::{Item, Popup},
     virtual_tree::{Key, Node},
 };
 
 const MAX_LINE_CHARS: usize = 10_000;
+
+pub(crate) type CompletionTarget = (Ticket, Option<FrameSelection>);
+
+pub(crate) struct Completion {
+    pub(crate) request: u64,
+    target: CompletionTarget,
+    revision: u64,
+    pub(crate) caret: usize,
+    pub(crate) text: String,
+    word: Range<usize>,
+    pub(crate) items: Vec<CompletionItem>,
+    pub(crate) list: Option<Popup>,
+}
+
+impl Completion {
+    pub(crate) fn new(request: u64, target: CompletionTarget, input: &LineInput) -> Self {
+        let text = committed_text(input);
+        let caret = input.selections.selections[0].head;
+        let word_start = text[..caret].trim_end_matches(identifier).len();
+        let word_end = text.len() - text[caret..].trim_start_matches(identifier).len();
+        Self {
+            request,
+            target,
+            revision: input.revision,
+            caret,
+            text,
+            word: word_start..word_end,
+            items: Vec::new(),
+            list: None,
+        }
+    }
+
+    pub(crate) fn reply(
+        &mut self,
+        target: Option<CompletionTarget>,
+        input: &LineInput,
+        result: Result<Vec<CompletionItem>, String>,
+        max_visible: usize,
+    ) -> bool {
+        if self.list.is_some() || !self.sync(target, input) {
+            return false;
+        }
+        let Ok(mut items) = result else {
+            return false;
+        };
+        if items.is_empty() {
+            return false;
+        }
+        items.sort_by(|a, b| {
+            a.sort_text
+                .as_deref()
+                .unwrap_or(&a.label)
+                .cmp(b.sort_text.as_deref().unwrap_or(&b.label))
+        });
+        self.list = Some(Popup::list_only(
+            items
+                .iter()
+                .map(|item| Item {
+                    text: item.label.clone(),
+                    enabled: true,
+                })
+                .collect(),
+            max_visible,
+        ));
+        self.items = items;
+        true
+    }
+
+    pub(crate) fn sync(&mut self, target: Option<CompletionTarget>, input: &LineInput) -> bool {
+        if !self.targets(target) {
+            return false;
+        }
+        let selection = input.selections.selections[0];
+        if !selection.is_empty() {
+            return false;
+        }
+        let text = committed_text(input);
+        let Some(word) = self.current_word(&text) else {
+            return false;
+        };
+        match &mut self.list {
+            Some(list) if word.start <= selection.head && selection.head <= word.end => {
+                let query = if input.revision != self.revision
+                    || selection.head != self.caret
+                    || text != self.text
+                {
+                    &text[word.start..selection.head]
+                } else {
+                    ""
+                };
+                if query != list.query() {
+                    // JavaScript identifiers distinguish case and accents.
+                    let matches = list
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| item.text.starts_with(query))
+                        .map(|(index, _)| RankedMatch {
+                            index,
+                            matched: Match {
+                                score: 0,
+                                positions: Vec::new(),
+                            },
+                        })
+                        .collect();
+                    list.set_ranked(query, matches);
+                }
+                true
+            }
+            Some(_) => false,
+            None => {
+                input.revision == self.revision && selection.head == self.caret && text == self.text
+            }
+        }
+    }
+
+    pub(crate) fn targets(&self, target: Option<CompletionTarget>) -> bool {
+        target == Some(self.target)
+    }
+
+    fn current_word(&self, text: &str) -> Option<Range<usize>> {
+        let word = text
+            .strip_prefix(&self.text[..self.word.start])?
+            .strip_suffix(&self.text[self.word.end..])?;
+        word.chars()
+            .all(identifier)
+            .then_some(self.word.start..self.word.start + word.len())
+    }
+
+    pub(crate) fn replacement<'a>(
+        &'a self,
+        input: &LineInput,
+        index: usize,
+    ) -> (Range<usize>, &'a str) {
+        let text = committed_text(input);
+        let word = self
+            .current_word(&text)
+            .expect("completion is synced before acceptance");
+        let item = &self.items[index];
+        let range = completion_range(&self.text, item)
+            .map(|range| map_completion_range(range, &self.text, &text, &self.word, &word))
+            .unwrap_or(word.start..input.selections.selections[0].head);
+        (range, item.text.as_deref().unwrap_or(&item.label))
+    }
+}
+
+fn committed_text(input: &LineInput) -> String {
+    input
+        .buffer
+        .slice(0..input.buffer.len_bytes())
+        .expect("whole input")
+        .to_string()
+}
+
+fn identifier(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '$' | '_')
+}
+
+// DAP offsets are relative to the requested text. Track the edited span within
+// the identifier so accepting a filtered item also replaces the letters typed since the request.
+fn map_completion_range(
+    range: Range<usize>,
+    before: &str,
+    after: &str,
+    old_word: &Range<usize>,
+    new_word: &Range<usize>,
+) -> Range<usize> {
+    let old = &before[old_word.clone()];
+    let new = &after[new_word.clone()];
+    let shared_prefix = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let shared_suffix = old[shared_prefix..]
+        .chars()
+        .rev()
+        .zip(new[shared_prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let start = old_word.start + shared_prefix;
+    let old_end = old_word.end - shared_suffix;
+    let new_end = new_word.end - shared_suffix;
+    let project = |byte: usize, right: bool| {
+        if byte < start || byte == start && !right {
+            byte
+        } else if byte >= old_end {
+            new_end + (byte - old_end)
+        } else if right {
+            new_end
+        } else {
+            start
+        }
+    };
+    project(range.start, false)..project(range.end, true)
+}
+
+pub(crate) fn completion_kind(kind: Option<&str>) -> u32 {
+    match kind {
+        Some("method") => 2,
+        Some("function") => 3,
+        Some("constructor") => 4,
+        Some("field") => 5,
+        Some("variable") => 6,
+        Some("class") => 7,
+        Some("interface") => 8,
+        Some("module") => 9,
+        Some("property") => 10,
+        Some("unit") => 11,
+        Some("value") => 12,
+        Some("enum") => 13,
+        Some("keyword") => 14,
+        Some("snippet") => 15,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    use crate::state::line_input::LineInput;
+    use std::time::Duration;
+    use tempest_text::{EditCommand, EditKind};
+
+    const TARGET: (Ticket, Option<FrameSelection>) = (
+        Ticket {
+            launch: 1,
+            session: SessionId::ROOT,
+            generation: 0,
+        },
+        None,
+    );
+
+    fn item(label: &str, range: Option<(u32, u32)>) -> tempest_dap::protocol::CompletionItem {
+        tempest_dap::protocol::CompletionItem {
+            label: label.into(),
+            text: None,
+            sort_text: None,
+            kind: None,
+            start: range.map(|(start, _)| start),
+            length: range.map(|(_, length)| length),
+        }
+    }
+
+    fn showing(input: &LineInput, items: Vec<tempest_dap::protocol::CompletionItem>) -> Completion {
+        let mut completion = Completion::new(1, TARGET, input);
+        assert!(completion.reply(Some(TARGET), input, Ok(items), 5));
+        completion
+    }
+
+    fn type_text(input: &mut LineInput, text: &str) {
+        assert!(input.edit(EditCommand::Insert(text), EditKind::Typing, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_stale_completion_reply_is_dropped_after_an_edit() {
+        let mut input = LineInput::multiline("o.al");
+        let mut completion = Completion::new(1, TARGET, &input);
+        input.selections.selections[0] = tempest_text::Selection { anchor: 3, head: 4 };
+        type_text(&mut input, "b");
+        assert_eq!(input.selections.selections[0].head, 4);
+        assert!(!completion.reply(Some(TARGET), &input, Ok(vec![item("alpha", None)]), 5));
+    }
+
+    #[test]
+    fn typing_identifier_characters_filters_without_a_new_request() {
+        let mut input = LineInput::multiline("o.a");
+        let mut completion = showing(
+            &input,
+            vec![item("about", None), item("alpha", Some((2, 1)))],
+        );
+        type_text(&mut input, "l");
+        assert!(completion.sync(Some(TARGET), &input));
+        assert_eq!(completion.request, 1);
+        let list = completion.list.as_ref().unwrap();
+        assert_eq!(list.query(), "al");
+        assert_eq!(list.filtered.len(), 1);
+        assert_eq!(list.filtered[0].index, 1);
+        assert_eq!(completion.replacement(&input, 1), (2..4, "alpha"));
+    }
+
+    #[test]
+    fn typing_vietnamese_letters_keeps_the_list_open() {
+        let mut input = LineInput::multiline("o.");
+        let mut completion = showing(&input, vec![item("tiếng", None), item("timer", None)]);
+        type_text(&mut input, "tiế");
+        assert!(completion.sync(Some(TARGET), &input));
+        let list = completion.list.as_ref().unwrap();
+        assert_eq!(list.query(), "tiế");
+        assert_eq!(list.filtered.len(), 1);
+        assert_eq!(
+            completion.replacement(&input, list.filtered[0].index),
+            (2..7, "tiếng")
+        );
+    }
+
+    #[test]
+    fn a_non_identifier_character_closes_the_list() {
+        let mut input = LineInput::multiline("o.al");
+        let mut completion = showing(&input, vec![item("alpha", None)]);
+        type_text(&mut input, ".");
+        assert!(!completion.sync(Some(TARGET), &input));
+    }
+
+    #[test]
+    fn accepting_replaces_the_adapter_range_given_in_utf16() {
+        let input = LineInput::multiline("'😀 tiếng'; o.al");
+        let text = input.buffer.serialize();
+        let start = text.find(".al").unwrap() + 1;
+        let item = tempest_dap::protocol::CompletionItem {
+            text: Some("alternative".into()),
+            ..item(
+                "alpha",
+                Some((text[..start].encode_utf16().count() as u32, 2)),
+            )
+        };
+        let completion = showing(&input, vec![item]);
+        assert_eq!(
+            completion.replacement(&input, 0),
+            (start..text.len(), "alternative")
+        );
+    }
+
+    #[test]
+    fn accepting_without_a_range_replaces_the_word_before_the_caret() {
+        let input = LineInput::multiline("object.$al");
+        let completion = showing(&input, vec![item("$alpha", None)]);
+        assert_eq!(completion.replacement(&input, 0), (7..10, "$alpha"));
+    }
+
+    #[test]
+    fn accepting_in_a_multiline_input_uses_offsets_in_the_whole_text() {
+        let input = LineInput::multiline("'😀'\no.al");
+        let completion = showing(&input, vec![item("alpha", Some((7, 2)))]);
+        assert_eq!(completion.replacement(&input, 0), (9..11, "alpha"));
+    }
+
+    #[test]
+    fn dap_types_map_to_completion_kinds() {
+        let kinds = [
+            "text",
+            "method",
+            "function",
+            "constructor",
+            "field",
+            "variable",
+            "class",
+            "interface",
+            "module",
+            "property",
+            "unit",
+            "value",
+            "enum",
+            "keyword",
+            "snippet",
+        ];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            assert_eq!(completion_kind(Some(kind)), index as u32 + 1, "{kind}");
+        }
+        assert_eq!(completion_kind(None), 1);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {

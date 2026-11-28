@@ -7,14 +7,15 @@ use std::{
 use tempest_dap::{
     DebugState, EndReason, EvaluateContext, SessionEvent, SessionId, SessionState,
     protocol::{
-        Breakpoint, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint, StackFrame, Thread,
-        Variable,
+        Breakpoint, CompletionItem, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint,
+        StackFrame, Thread, Variable,
     },
 };
 
 use super::{
     breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
-    debug_console::{Console, RowView, Scope as ConsoleScope},
+    debug_console::{Completion, CompletionTarget, Console, RowView, Scope as ConsoleScope},
+    line_input::LineInput,
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -220,6 +221,13 @@ pub enum DebugCommand {
         frame: Option<FrameSelection>,
         expression: String,
     },
+    Completions {
+        ticket: Ticket,
+        frame: Option<FrameSelection>,
+        request: u64,
+        text: String,
+        caret: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,6 +289,10 @@ pub enum DebugReply {
         entry: u64,
         frame: Option<FrameSelection>,
         result: Result<EvaluateResult, String>,
+    },
+    Completions {
+        request: u64,
+        result: Result<Vec<CompletionItem>, String>,
     },
 }
 
@@ -1208,6 +1220,35 @@ impl DebugController {
         }
     }
 
+    pub(crate) fn console_completion_target(&self) -> Option<CompletionTarget> {
+        let target = self.console_target().ok()?;
+        self.state
+            .session(target.0.session)?
+            .capabilities
+            .completions
+            .then_some(target)
+    }
+
+    pub(crate) fn console_completions(
+        &self,
+        request: u64,
+        input: &LineInput,
+    ) -> Option<(DebugCommand, Completion)> {
+        let (ticket, frame) = self.console_completion_target()?;
+        if input.composition().is_some() || !input.selections.selections[0].is_empty() {
+            return None;
+        }
+        let completion = Completion::new(request, (ticket, frame), input);
+        let command = DebugCommand::Completions {
+            ticket,
+            frame,
+            request,
+            text: completion.text.clone(),
+            caret: completion.caret,
+        };
+        Some((command, completion))
+    }
+
     pub(crate) fn console_submit(&mut self, text: &str) -> Vec<DebugCommand> {
         let Ok((ticket, frame)) = self.console_target() else {
             return Vec::new();
@@ -2056,6 +2097,71 @@ mod tests {
         let mut controller = running();
         start_console_thread(&mut controller, ROOT);
         controller
+    }
+
+    fn advertise_completions(controller: &mut DebugController, completions: bool) {
+        controller.event(&SessionEvent::Capabilities {
+            session: ROOT,
+            capabilities: tempest_dap::protocol::Capabilities {
+                completions,
+                ..Default::default()
+            },
+        });
+    }
+
+    #[test]
+    fn a_completion_request_needs_the_adapter_capability() {
+        let mut controller = running_console();
+        let input = super::super::line_input::LineInput::multiline("process.");
+        assert!(controller.console_completions(1, &input).is_none());
+        advertise_completions(&mut controller, true);
+        assert!(controller.console_completions(2, &input).is_some());
+        controller.act(DebugAction::Stop);
+        assert!(controller.console_completions(3, &input).is_none());
+    }
+
+    #[test]
+    fn a_completion_request_carries_the_frame_only_when_paused() {
+        let mut controller = running_console();
+        advertise_completions(&mut controller, true);
+        let input = super::super::line_input::LineInput::multiline("o.ấ");
+        assert!(matches!(
+            controller.console_completions(1, &input),
+            Some((DebugCommand::Completions { request: 1, ticket, frame: None, text, caret }, _))
+                if ticket.session == ROOT && text == "o.ấ" && caret == text.len()
+        ));
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        assert!(matches!(
+            controller.console_completions(2, &input),
+            Some((DebugCommand::Completions { request: 2, ticket: target, frame: Some(frame), .. }, _))
+                if target == ticket && Some(frame) == controller.selected_frame()
+        ));
+    }
+
+    #[test]
+    fn a_completion_reply_after_a_resume_is_dropped() {
+        let mut controller = running_console();
+        advertise_completions(&mut controller, true);
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let input = super::super::line_input::LineInput::multiline("o.al");
+        let (_, mut completion) = controller.console_completions(1, &input).unwrap();
+        controller.event(&SessionEvent::Continued {
+            session: ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        let items = vec![tempest_dap::protocol::CompletionItem {
+            label: "alpha".into(),
+            text: None,
+            sort_text: None,
+            kind: None,
+            start: None,
+            length: None,
+        }];
+        assert!(!completion.reply(controller.console_completion_target(), &input, Ok(items), 5));
     }
 
     #[test]

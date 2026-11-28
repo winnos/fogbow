@@ -34,6 +34,7 @@ use crate::{
             DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose, LaunchKind,
             LaunchRequest,
         },
+        debug_console::Completion,
         dock::ToolWindowId,
         evaluate::Evaluation,
         hover::WordKey,
@@ -87,6 +88,8 @@ pub(crate) struct Host {
     #[cfg(test)]
     pub(crate) console_rows_built: Cell<usize>,
     pub(crate) console_input: crate::debug_console::ConsoleInput,
+    pub(crate) console_completion: Option<Completion>,
+    console_completion_sequence: u64,
 }
 
 enum Work {
@@ -360,6 +363,9 @@ impl Foundation {
             self.debug.next_lookup_ticket();
         }
         let commands = self.debug.controller.act(action);
+        if !commands.is_empty() && action != DebugAction::Pause {
+            self.debug.console_completion = None;
+        }
         for command in commands {
             self.debug.send(command);
         }
@@ -378,6 +384,14 @@ impl Foundation {
         let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {
+                if matches!(
+                    event,
+                    SessionEvent::Stopped { .. }
+                        | SessionEvent::Continued { .. }
+                        | SessionEvent::Ended { .. }
+                ) {
+                    self.debug.console_completion = None;
+                }
                 if matches!(event, SessionEvent::Ended { .. }) {
                     self.debug.worker = None;
                 }
@@ -426,6 +440,27 @@ impl Foundation {
                             purpose,
                         }) {
                             value.children(&key, result);
+                        }
+                        Vec::new()
+                    }
+                    DebugReply::Completions { request, result } => {
+                        let debug = &mut self.debug;
+                        let max_rows = cx
+                            .global::<crate::theme_adapter::ThemeAdapter>()
+                            .scales
+                            .metric
+                            .completion_max_rows as usize;
+                        if let Some(completion) = &mut debug.console_completion
+                            && completion.request == request
+                            && completion.list.is_none()
+                            && !completion.reply(
+                                debug.controller.console_completion_target(),
+                                &debug.console_input.input,
+                                result,
+                                max_rows,
+                            )
+                        {
+                            debug.console_completion = None;
                         }
                         Vec::new()
                     }
@@ -540,6 +575,16 @@ impl Foundation {
     ) {
         self.sync_evaluate_panel(cx);
         self.sync_value_hover();
+        if self
+            .debug
+            .console_completion
+            .as_ref()
+            .is_some_and(|completion| {
+                !completion.targets(self.debug.controller.console_completion_target())
+            })
+        {
+            self.debug.console_completion = None;
+        }
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
@@ -687,12 +732,25 @@ impl Host {
             #[cfg(test)]
             console_rows_built: Cell::new(0),
             console_input: crate::debug_console::ConsoleInput::new(cx),
+            console_completion: None,
+            console_completion_sequence: 0,
         }
     }
 
     pub(crate) fn next_lookup_ticket(&mut self) -> u64 {
         self.lookup_ticket += 1;
         self.lookup_ticket
+    }
+
+    pub(crate) fn request_console_completion(&mut self) {
+        self.console_completion_sequence += 1;
+        self.console_completion = self
+            .controller
+            .console_completions(self.console_completion_sequence, &self.console_input.input)
+            .map(|(command, completion)| {
+                self.send(command);
+                completion
+            });
     }
 
     pub(crate) fn is_current_lookup(&self, ticket: u64) -> bool {
@@ -950,6 +1008,19 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     frame,
                     result,
                 },
+            );
+            return;
+        }
+        Completions {
+            ticket,
+            frame,
+            request,
+            text,
+            caret,
+        } => {
+            updates.wait(
+                session.completions(ticket.session, frame.map(|frame| frame.id), &text, caret),
+                move |result| DebugReply::Completions { request, result },
             );
             return;
         }
