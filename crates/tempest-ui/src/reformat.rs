@@ -280,7 +280,8 @@ impl Foundation {
                 Ok(Ok(Answer::Stale)) | Err(_) => return Err(StepFailure::Stale),
                 Ok(Err(error)) => {
                     return Err(StepFailure::Failed(format!(
-                        "Could not reformat the file. {error}"
+                        "Could not reformat the file. {}",
+                        crate::state::quality_edit::language_request_notice(&error)
                     )));
                 }
                 Ok(Ok(_)) => {

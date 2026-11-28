@@ -692,7 +692,6 @@ fn a_timed_out_request_leaves_the_buffer_unchanged_and_says_it_timed_out(cx: &mu
 }
 
 #[gpui::test]
-#[ignore = "bug: the timeout notice shows the Rust debug form Protocol(\"Language request timed out\")"]
 fn a_timed_out_request_notice_reads_as_a_sentence(cx: &mut TestAppContext) {
     with_fake_timeout(cx, true, Duration::from_secs(1), |work, fixture, _| {
         response(fixture, REMOVE, Vec::new());
@@ -703,7 +702,10 @@ fn a_timed_out_request_notice_reads_as_a_sentence(cx: &mut TestAppContext) {
         });
         fs::remove_file(hold).unwrap();
         let reason = notice(work).unwrap();
-        assert!(!reason.contains("Protocol("), "{reason}");
+        assert_eq!(
+            reason,
+            "Could not optimize imports. Language request timed out."
+        );
     });
 }
 

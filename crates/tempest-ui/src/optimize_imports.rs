@@ -183,7 +183,8 @@ async fn answer(result: oneshot::Receiver<Result<Answer, Error>>) -> Result<Answ
     match result.await {
         Ok(Ok(Answer::Stale)) | Err(_) => Err(StepFailure::Stale),
         Ok(Err(error)) => Err(StepFailure::Failed(format!(
-            "Could not optimize imports. {error}"
+            "Could not optimize imports. {}",
+            crate::state::quality_edit::language_request_notice(&error)
         ))),
         Ok(Ok(answer)) => Ok(answer),
     }

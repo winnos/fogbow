@@ -293,6 +293,29 @@ fn selection_without_a_range_provider_uses_the_quality_notice(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_timed_out_formatter_notice_reads_as_a_sentence(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        work.update(|view, _, _| {
+            view.lsp_environment.request_timeout = Duration::from_secs(1);
+        });
+        let id = open(work, "a.ts", SOURCE);
+        ready(work);
+        let hold = fixture.log.with_extension("jsonl.hold");
+        fs::write(&hold, "").unwrap();
+        work.keys("alt-cmd-l");
+        work.until("the timed-out formatter left no notice", |work| {
+            work.read(|view, _| view.code_quality.notice.is_some())
+        });
+        fs::remove_file(hold).unwrap();
+        assert_eq!(
+            work.read(|view, _| view.code_quality.notice.as_ref().unwrap().0.clone()),
+            "Could not reformat the file. Language request timed out."
+        );
+        assert_eq!(work.text(id), SOURCE);
+    });
+}
+
+#[gpui::test]
 fn a_formatting_answer_for_an_older_version_is_discarded(cx: &mut TestAppContext) {
     with_fake(cx, true, |work, fixture| {
         let id = open(work, "a.ts", SOURCE);

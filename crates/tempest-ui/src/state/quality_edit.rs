@@ -60,6 +60,24 @@ pub(crate) fn changed_lines(original: &Buffer, output: &str) -> Vec<Change> {
         let mut inserted = Vec::new();
         for line in hunk.lines {
             match line.kind {
+pub(crate) fn language_request_notice(error: &tempest_lsp::rpc::Error) -> String {
+    use tempest_lsp::rpc::Error;
+
+    let message = match error {
+        Error::Unsupported => "The language server does not support this request",
+        Error::Closed => "The language server disconnected",
+        Error::Transport(message) | Error::Protocol(message) => message.trim(),
+        Error::Remote(error) => error.message.trim(),
+    };
+    if message.is_empty() {
+        "The language request failed.".into()
+    } else if message.ends_with(['.', '!', '?']) {
+        message.into()
+    } else {
+        format!("{message}.")
+    }
+}
+
                 LineKind::Added => inserted.extend(line.content),
                 LineKind::Removed => end += line.content.len(),
                 LineKind::Context => {
