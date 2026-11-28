@@ -323,15 +323,20 @@ impl Foundation {
     fn console_input_enabled(&self) -> bool {
         !matches!(
             self.debug.controller.console_input_state(),
-            ConsoleInputState::Disabled(_)
+            ConsoleInputState::Disabled(_) | ConsoleInputState::Connecting { .. }
         )
     }
 
-    pub(crate) fn console_input_placeholder(&self) -> &'static str {
+    pub(crate) fn console_input_placeholder(&self) -> SharedString {
         match self.debug.controller.console_input_state() {
-            ConsoleInputState::Disabled(reason) => reason,
-            ConsoleInputState::Paused => "Evaluate an expression",
-            ConsoleInputState::Running => "Running — expressions evaluate in the global scope",
+            ConsoleInputState::Disabled(reason) => reason.into(),
+            ConsoleInputState::Paused => "Evaluate an expression".into(),
+            ConsoleInputState::Running => {
+                "Running — expressions evaluate in the global scope".into()
+            }
+            ConsoleInputState::Connecting { host, port } => {
+                format!("Connecting to {host}:{port}…").into()
+            }
         }
     }
 
@@ -753,7 +758,7 @@ impl Foundation {
         console.bounds = Some(input_bounds);
         window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
             if !enabled || buffer.is_empty() && mark.is_none() {
-                crate::ime::shape_field_text(placeholder.into(), placeholder_ink, window, cx)
+                crate::ime::shape_field_text(placeholder, placeholder_ink, window, cx)
                     .paint(
                         viewport.origin,
                         line_height,

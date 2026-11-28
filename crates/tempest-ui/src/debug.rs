@@ -19,8 +19,8 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    EndReason, EvaluateContext, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
-    SessionEvent, SessionShutdown, locate,
+    AttachConfig, EndReason, EvaluateContext, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending,
+    Session, SessionEvent, SessionShutdown, locate,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -313,6 +313,33 @@ impl Foundation {
         }
         self.send_debug_commands(commands, cx);
         cx.notify();
+    }
+
+    pub(crate) fn start_attach(
+        &mut self,
+        host: String,
+        port: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if let Some(reason) = self.debug_start_disabled_reason() {
+            return Err(reason);
+        }
+        let root = self
+            .project_root
+            .clone()
+            .ok_or("Open a project to attach the debugger")?;
+        let request = LaunchRequest {
+            name: format!("Attach {host}:{port}"),
+            cwd: root.clone(),
+            root,
+            target: LaunchKind::Attach { host, port },
+            args: Vec::new(),
+            breakpoints: self.breakpoint_requests(),
+            exception_filters: Vec::new(),
+        };
+        self.start_debug(request, window, cx);
+        Ok(())
     }
 
     fn quick_evaluate_range(&self) -> Option<std::ops::Range<usize>> {
@@ -828,6 +855,22 @@ fn launch_session(
     let target = match &request.target {
         LaunchKind::Program(program) => LaunchTarget::Program(program),
         LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
+        LaunchKind::Attach { host, port } => {
+            return Session::attach_cancellable(
+                &adapter,
+                AttachConfig {
+                    project_root: &request.root,
+                    host,
+                    port: *port,
+                    path_env: &path_env,
+                    breakpoints: request.breakpoints,
+                    exception_filters: request.exception_filters,
+                },
+                &trust,
+                cancelled,
+            )
+            .map_err(|error| error.to_string());
+        }
     };
     Session::launch_cancellable(
         &adapter,

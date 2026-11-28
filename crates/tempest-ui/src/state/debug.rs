@@ -135,6 +135,10 @@ pub enum LaunchKind {
         executable: &'static str,
         args: Vec<String>,
     },
+    Attach {
+        host: String,
+        port: u16,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,10 +312,11 @@ pub enum DebugAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConsoleInputState {
+pub(crate) enum ConsoleInputState<'a> {
     Disabled(&'static str),
     Paused,
     Running,
+    Connecting { host: &'a str, port: u16 },
 }
 
 static JS_DEBUG_EXCEPTION_FILTERS: LazyLock<[ExceptionFilter; 2]> = LazyLock::new(|| {
@@ -458,6 +463,19 @@ impl DebugController {
         if !self.live() {
             return Vec::new();
         }
+        if let SessionEvent::Ended { reason } = event {
+            let failure = match reason {
+                EndReason::StartFailed(message) => Some(match self.attach_target() {
+                    Some((host, port)) if self.phase != Phase::Starting => {
+                        format!("No Node.js inspector at {host}:{port} ({message})")
+                    }
+                    _ => message.clone(),
+                }),
+                EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
+                _ => None,
+            };
+            return self.finish_session(reason, failure);
+        }
         let reply = match event {
             SessionEvent::Breakpoints {
                 session, source, ..
@@ -504,32 +522,10 @@ impl DebugController {
         if reply.is_some()
             || matches!(
                 event,
-                SessionEvent::BreakpointChanged { .. }
-                    | SessionEvent::ChildEnded { .. }
-                    | SessionEvent::Ended { .. }
+                SessionEvent::BreakpointChanged { .. } | SessionEvent::ChildEnded { .. }
             )
         {
             self.verification_revision = next_revision();
-        }
-        if let SessionEvent::Ended { reason } = event {
-            self.phase = Phase::Idle;
-            if std::mem::take(&mut self.live_exception_filters_empty) {
-                self.exception_revision = next_revision();
-            }
-            self.selected = None;
-            self.reset_frame();
-            self.failure = match reason {
-                EndReason::StartFailed(message) => Some(message.clone()),
-                EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
-                _ => None,
-            };
-            if std::mem::take(&mut self.restart_pending)
-                && let Some(mut request) = self.launch.take()
-            {
-                request.breakpoints = std::mem::take(&mut self.sources).into_iter().collect();
-                return self.launch(request);
-            }
-            return Vec::new();
         }
         if let SessionEvent::Output {
             session,
@@ -608,6 +604,27 @@ impl DebugController {
         Vec::new()
     }
 
+    fn finish_session(&mut self, reason: &EndReason, failure: Option<String>) -> Vec<DebugCommand> {
+        self.state.apply(&SessionEvent::Ended {
+            reason: reason.clone(),
+        });
+        self.verification_revision = next_revision();
+        self.phase = Phase::Idle;
+        if std::mem::take(&mut self.live_exception_filters_empty) {
+            self.exception_revision = next_revision();
+        }
+        self.selected = None;
+        self.reset_frame();
+        self.failure = failure;
+        if std::mem::take(&mut self.restart_pending)
+            && let Some(mut request) = self.launch.take()
+        {
+            request.breakpoints = std::mem::take(&mut self.sources).into_iter().collect();
+            return self.launch(request);
+        }
+        Vec::new()
+    }
+
     pub fn reply(&mut self, reply: DebugReply) -> Vec<DebugCommand> {
         match reply {
             DebugReply::ConsoleVariables { entry, result } => {
@@ -629,10 +646,9 @@ impl DebugController {
                 self.console.push_result(entry, scope, result);
             }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
-            DebugReply::StartFailed(message) => {
-                return self.event(&SessionEvent::Ended {
-                    reason: EndReason::StartFailed(message),
-                });
+            DebugReply::StartFailed(message) if self.live() => {
+                return self
+                    .finish_session(&EndReason::StartFailed(message.clone()), Some(message));
             }
             DebugReply::Threads { ticket, result } if self.current_stop(ticket) => {
                 let previous = self.active_thread();
@@ -938,6 +954,17 @@ impl DebugController {
         self.phase != Phase::Idle
     }
 
+    fn attach_target(&self) -> Option<(&str, u16)> {
+        match &self.launch.as_ref()?.target {
+            LaunchKind::Attach { host, port } => Some((host, *port)),
+            _ => None,
+        }
+    }
+
+    pub fn attached(&self) -> bool {
+        self.live() && self.attach_target().is_some()
+    }
+
     pub fn can(&self, action: DebugAction) -> bool {
         match action {
             DebugAction::Restart | DebugAction::Stop => self.live() && self.phase != Phase::Ending,
@@ -1212,10 +1239,14 @@ impl DebugController {
         }
     }
 
-    pub(crate) fn console_input_state(&self) -> ConsoleInputState {
+    pub(crate) fn console_input_state(&self) -> ConsoleInputState<'_> {
         match self.console_target() {
             Ok((_, Some(_))) => ConsoleInputState::Paused,
             Ok((_, None)) => ConsoleInputState::Running,
+            Err(_) if self.phase == Phase::Running => match self.attach_target() {
+                Some((host, port)) => ConsoleInputState::Connecting { host, port },
+                None => ConsoleInputState::Disabled("Waiting for the program to start"),
+            },
             Err(reason) => ConsoleInputState::Disabled(reason),
         }
     }
@@ -1481,6 +1512,56 @@ mod tests {
         controller.launch(request());
         controller.reply(DebugReply::Started);
         controller
+    }
+
+    fn attach_request() -> LaunchRequest {
+        LaunchRequest {
+            target: LaunchKind::Attach {
+                host: "127.0.0.1".into(),
+                port: 9330,
+            },
+            ..request()
+        }
+    }
+
+    #[test]
+    fn an_attach_request_is_attached_from_starting() {
+        let mut controller = DebugController::default();
+        assert!(!controller.attached());
+        controller.launch(attach_request());
+        assert_eq!(controller.phase, Phase::Starting);
+        assert!(controller.attached());
+        controller.reply(DebugReply::Started);
+        assert!(controller.attached());
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        });
+        assert!(!controller.attached());
+        controller.launch(request());
+        assert!(!controller.attached());
+    }
+
+    #[test]
+    fn a_failed_attach_names_the_host_and_port() {
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        controller.reply(DebugReply::Started);
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::StartFailed("connection refused".into()),
+        });
+        assert_eq!(
+            controller.failure.as_deref(),
+            Some("No Node.js inspector at 127.0.0.1:9330 (connection refused)")
+        );
+    }
+
+    #[test]
+    fn a_missing_adapter_is_not_reported_as_a_missing_inspector() {
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        controller.reply(DebugReply::StartFailed("adapter not found".into()));
+        assert_eq!(controller.phase, Phase::Idle);
+        assert_eq!(controller.failure.as_deref(), Some("adapter not found"));
     }
 
     fn stop(controller: &mut DebugController, session: SessionId) -> Ticket {
