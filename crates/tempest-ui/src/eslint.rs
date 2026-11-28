@@ -1,6 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -18,7 +19,7 @@ use tempest_project::DocumentKey;
 use tempest_text::Buffer;
 
 use crate::{
-    actions,
+    actions, eslint_actions,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
@@ -152,6 +153,7 @@ impl Foundation {
             eslint.fixing = false;
             eslint.retiring = exit.clone();
             self.clear_eslint_diagnostics();
+            self.clear_intentions_eslint(cx);
             self.await_eslint_retirement(exit, cx);
         }
         let Some(scope) = scope else {
@@ -392,6 +394,7 @@ impl Foundation {
                 worker.client.invalidate_config();
             }
             eslint.scheduler.config_saved(now);
+            self.clear_intentions_eslint(cx);
         } else {
             eslint.scheduler.saved(id, now);
         }
@@ -481,6 +484,7 @@ impl Foundation {
                     if this.code_quality.eslint.generation == generation {
                         this.code_quality.eslint.stopped = Some(reason);
                         this.clear_eslint_diagnostics();
+                        this.clear_intentions_eslint(cx);
                         cx.notify();
                     }
                 });
@@ -501,6 +505,37 @@ impl Foundation {
                 doc.key()
                     .is_some_and(|key| eslint.scheduler.configured(doc.id, key))
             });
+    }
+
+    pub(crate) fn eslint_intentions_allowed(&self, id: DocumentId) -> bool {
+        self.code_quality.eslint.stopped.is_none()
+            && self.eslint_scope().is_some_and(|scope| {
+                self.documents
+                    .get(id)
+                    .is_some_and(|doc| candidate(doc, &scope.root).is_some())
+            })
+    }
+
+    pub(crate) fn eslint_intention_actions(
+        &mut self,
+        id: DocumentId,
+        cancelled: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<eslint_actions::Actions>> {
+        let scope = self.eslint_scope()?;
+        let snapshot = Snapshot::new(self.documents.get(id)?)?;
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        Some(cx.spawn(async move |_, _| {
+            let Ok(worker) = ready.await else {
+                return eslint_actions::Actions::default();
+            };
+            worker
+                .request(move |worker| {
+                    eslint_actions::load(worker, snapshot.key.path(), &snapshot.buffer, &cancelled)
+                })
+                .await
+                .unwrap_or_default()
+        }))
     }
 
     pub(crate) fn eslint_fix_edit(

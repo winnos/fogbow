@@ -317,6 +317,12 @@ mod real {
         let worker = EslintWorker::spawn(&root, true, None).unwrap();
         let file = Path::new("flat.js");
         let text = "const unused = 1\n";
+        let actions = worker.lint_actions(file, text, TIMEOUT).unwrap();
+        let semicolon = actions
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.rule.as_deref() == Some("semi"))
+            .expect("the worker should return the fixable ESLint message");
         let fixed = worker.fix(file, text, TIMEOUT).unwrap();
         assert_eq!(fixed.formatted.text, "const unused = 1;\n");
         assert_eq!(
@@ -326,6 +332,7 @@ mod real {
                 text: ";".into()
             })
         );
+        assert_eq!(semicolon.fix, fixed.formatted.edit);
         let [warning] = fixed.remaining.diagnostics.as_slice() else {
             panic!("{fixed:?}")
         };

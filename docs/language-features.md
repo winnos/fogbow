@@ -181,8 +181,9 @@ such as converting an arrow function to a function expression and back.
 Inline function is unavailable. Type alias and interface extraction work
 from a type literal.
 
-In a trusted project with project-local ESLint, the action popup can show
-fixes and suggestions for the caret line after the TypeScript rows.
+When `eslint.enabled` is on in a trusted project, the action popup uses the
+same project-local ESLint worker as Problems. Fixes and suggestions for the
+caret line appear after the TypeScript rows.
 **ESLint: Fix all auto-fixable problems** previews fixes across the active file.
 
 Press ⇧F6 on a symbol to select its name and edit matching occurrences in

@@ -1,12 +1,15 @@
 //! Project-local ESLint edits for the caret action pickers.
-use std::{ops::RangeInclusive, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    ops::RangeInclusive,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
-use crate::state::intentions::EslintAction;
-use tempest_format::{Document, eslint_fix_cancellable, eslint_lint_cancellable};
+use crate::{eslint::FIX_LIMIT, state::intentions::EslintAction};
+use tempest_format::EslintWorker;
 use tempest_text::Buffer;
 
 pub(crate) const FIX_ALL: &str = "ESLint: Fix all auto-fixable problems";
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(crate) struct Actions(Vec<(Option<RangeInclusive<usize>>, EslintAction)>);
@@ -21,8 +24,17 @@ impl Actions {
     }
 }
 
-pub(crate) fn load(document: &Document<'_>, buffer: &Buffer, cancelled: &AtomicBool) -> Actions {
-    let Ok(report) = eslint_lint_cancellable(document, TIMEOUT, cancelled) else {
+pub(crate) fn load(
+    worker: &EslintWorker,
+    path: &Path,
+    buffer: &Buffer,
+    cancelled: &AtomicBool,
+) -> Actions {
+    if cancelled.load(Ordering::Relaxed) {
+        return Actions::default();
+    }
+    let text = buffer.serialize();
+    let Ok(report) = worker.lint_actions(path, &text, FIX_LIMIT) else {
         return Actions::default();
     };
     let has_fixes = report
@@ -53,7 +65,8 @@ pub(crate) fn load(document: &Document<'_>, buffer: &Buffer, cancelled: &AtomicB
         }
     }
     if has_fixes
-        && let Ok(fixed) = eslint_fix_cancellable(document, TIMEOUT, cancelled)
+        && !cancelled.load(Ordering::Relaxed)
+        && let Ok(fixed) = worker.fix(path, &text, FIX_LIMIT)
         && let Some(edit) = fixed.formatted.edit
     {
         push(None, FIX_ALL.into(), edit);

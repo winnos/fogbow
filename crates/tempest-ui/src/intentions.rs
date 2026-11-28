@@ -40,7 +40,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::Duration,
 };
 use tempest_lsp::{
@@ -360,12 +359,11 @@ impl Foundation {
     }
 
     fn request_eslint(&mut self, target: Target, cx: &mut Context<Self>) {
-        if self.server_trust() != Some(true) {
+        if !self.eslint_intentions_allowed(target.document) {
             return;
         }
-        let (Some(popup), Some(root), Some(buffer)) = (
+        let (Some(popup), Some(buffer)) = (
             self.intentions.as_mut(),
-            self.canonical_file_operation_root.clone(),
             self.documents
                 .get(target.document)
                 .and_then(|doc| doc.buffer.as_ref()),
@@ -402,44 +400,22 @@ impl Foundation {
             if run.document != target.document || run.version != version {
                 self.intentions_eslint.cancel();
             }
-            // A cancelled child must finish terminating before another run starts.
+            // Finish the current request before queuing another picker snapshot.
             return;
         }
-        let buffer = buffer.snapshot();
-        let path_env = self.lsp_environment.path.clone();
-        let path = version.key.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
-        let worker_cancelled = cancelled.clone();
-        let (reply, incoming) = oneshot::channel();
-        // Keep a slow process off the executor that serves editor work.
-        if thread::Builder::new()
-            .name("tempest-eslint".into())
-            .spawn(move || {
-                let actions = eslint_actions::load(
-                    &tempest_format::Document {
-                        project_root: &root,
-                        path: path.path(),
-                        text: &buffer.serialize(),
-                        trusted: true,
-                        path_env: Some(&path_env),
-                    },
-                    &buffer,
-                    &worker_cancelled,
-                );
-                let _ = reply.send(actions);
-            })
-            .is_err()
-        {
+        let Some(actions) = self.eslint_intention_actions(target.document, cancelled.clone(), cx)
+        else {
             self.install_eslint_actions(Vec::new(), cx);
             return;
-        }
+        };
         self.intentions_eslint.running = Some(EslintRun {
             document: target.document,
             version,
             cancelled,
         });
         cx.spawn(async move |this, cx| {
-            let actions = incoming.await.unwrap_or_default();
+            let actions = actions.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(run) = this.intentions_eslint.running.take()
                     && !run.cancelled.load(Ordering::Relaxed)
@@ -467,6 +443,27 @@ impl Foundation {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn clear_intentions_eslint(&mut self, cx: &mut Context<Self>) -> bool {
+        self.intentions_eslint.cancel();
+        self.intentions_eslint.cached.clear();
+        let Some(popup) = self.intentions.as_ref().filter(|popup| {
+            popup.target.is_some()
+                && (popup.list.has_eslint()
+                    || popup
+                        .parent
+                        .as_ref()
+                        .is_some_and(|(_, list)| list.has_eslint()))
+        }) else {
+            return false;
+        };
+        let selected = popup
+            .list
+            .selected()
+            .is_some_and(|entry| entry.eslint.is_some());
+        self.install_eslint_actions(Vec::new(), cx);
+        selected
     }
 
     fn install_eslint_actions(&mut self, actions: Vec<EslintAction>, cx: &mut Context<Self>) {
@@ -620,7 +617,7 @@ impl Foundation {
             self.request_intentions(current, cx);
             return false;
         }
-        true
+        self.eslint_intentions_allowed(current.document) || !self.clear_intentions_eslint(cx)
     }
 
     fn preview_intention(&mut self, cx: &mut Context<Self>) {

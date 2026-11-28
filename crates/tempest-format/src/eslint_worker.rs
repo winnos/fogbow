@@ -17,6 +17,7 @@ use tempest_process::{Spec, find_executable_in};
 use crate::{
     EslintConfig, Formatted, Severity, Tool, Unavailable, discover,
     discovery::project_file,
+    eslint::{LintReport, Message, lint_report},
     eslint_config::{ConfigSources, config_sources},
     trimmed_edit,
 };
@@ -131,6 +132,7 @@ struct Job {
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Lint,
+    Actions,
     Fix,
 }
 
@@ -155,6 +157,7 @@ struct WireReply {
     ready: bool,
     report: EslintReport,
     output: Option<String>,
+    messages: Option<Vec<Message>>,
 }
 
 #[derive(Clone, Copy)]
@@ -265,6 +268,29 @@ impl EslintWorker {
     ) -> Result<EslintReport, EslintWorkerError> {
         self.request(Operation::Lint, file, text, timeout)
             .map(|reply| reply.report)
+    }
+
+    /// Lint the picker snapshot and retain the fixes and suggestions ESLint provides.
+    pub fn lint_actions(
+        &self,
+        file: &Path,
+        text: &str,
+        timeout: Duration,
+    ) -> Result<LintReport, EslintWorkerError> {
+        let reply = self.request(Operation::Actions, file, text, timeout)?;
+        if reply.report.ignored {
+            return Ok(LintReport {
+                ignored: true,
+                ..LintReport::default()
+            });
+        }
+        let messages = reply.messages.ok_or_else(|| {
+            EslintWorkerError::Failed(reply.report.diagnostics.into_iter().next().map_or_else(
+                || "ESLint worker did not return action messages".into(),
+                |diagnostic| diagnostic.message,
+            ))
+        })?;
+        lint_report(messages, text).map_err(|error| EslintWorkerError::Failed(error.to_string()))
     }
 
     /// Diagnostics are positioned in the returned text. Apply its snapshot as line

@@ -86,6 +86,7 @@ async function answer(request) {
         diagnostics: result ? result.messages.map(diagnostic) : [],
       },
       output: result?.output,
+      messages: op === "actions" ? result?.messages : undefined,
     };
   } catch (error) {
     let message = error instanceof Error ? error.message : String(error);
