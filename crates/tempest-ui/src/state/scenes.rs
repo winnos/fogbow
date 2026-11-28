@@ -2309,6 +2309,12 @@ pub const SCENES: &[Scene] = &[
             Step::Nav(NavScene::BreadcrumbsSiblings),
         ],
     },
+    Scene {
+        name: "perf-structure-nav",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

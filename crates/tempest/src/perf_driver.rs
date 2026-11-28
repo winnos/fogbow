@@ -3489,6 +3489,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-problems-tree" => Some(run_problems_tree),
         "perf-json-validate" => Some(run_json_validate),
         "perf-debug-breakpoints" => Some(run_debug_breakpoints),
+        "perf-structure-nav" => Some(run_structure_nav),
         _ => None,
     }
 }
@@ -4055,4 +4056,221 @@ fn the_in_memory_driver_routes_perf_debug_breakpoints_to_its_workload() {
         run,
         run_debug_breakpoints as InMemoryWorkload
     ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_structure_nav_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-structure-nav").unwrap();
+    assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
+    assert!(!scene.tree_required);
+    let run = in_memory_workload(scene.name).expect("in-memory Structure navigation driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_structure_nav as InMemoryWorkload
+    ));
+}
+
+#[test]
+fn structure_nav_lsp_guard_detects_sent_symbol_requests_for_its_workload_uri() {
+    use measurement::structure_nav_requested_symbols;
+    let uri = "file:///fixture%20root/workload.ts";
+    let received = r#"{"direction":"Received","message":{"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///fixture%20root/workload.ts"}}}}"#;
+    let other = received
+        .replace("Received", "Sent")
+        .replace("workload.ts", "other.ts");
+    let did_open = received
+        .replace("Received", "Sent")
+        .replace("documentSymbol", "didOpen");
+    let safe = format!("{received}\n{other}\n{did_open}\n");
+    assert!(!structure_nav_requested_symbols(safe.as_bytes(), uri).unwrap());
+    let sent = received.replace("Received", "Sent");
+    assert!(structure_nav_requested_symbols(format!("{safe}{sent}\n").as_bytes(), uri).unwrap());
+}
+
+fn run_structure_nav<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::StructureNavReadings as Readings;
+    Box::pin(async move {
+        let root = std::env::args_os().nth(1).expect("perf fixture root");
+        let file = tempfile::Builder::new()
+            .prefix(".tempest-structure-nav-")
+            .suffix(".ts")
+            .tempfile_in(root)
+            .unwrap_or_else(|error| fail(&format!("the Structure fixture file: {error}")));
+        let uri = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                view.update(cx, |view, cx| {
+                    view.begin_perf_structure_nav(file.path(), window, cx)
+                })
+                .unwrap_or_else(|error| fail(error))
+            })
+            .expect("Structure navigation perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |_| structure_nav_measured(|run| run.editor_rendered),
+            "the submitted Structure fixture editor",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Typing(false)).await;
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.prepare_perf_structure_typing(true, window, cx)
+            });
+        })
+        .expect("the editor with Structure and breadcrumbs enabled");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(Readings::fixture_rendered),
+            "50,000 submitted Structure symbols",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Typing(true)).await;
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.prepare_perf_breadcrumbs(cx)))
+            .expect("the breadcrumb caret starting position");
+        structure_nav_keys(view, cx, StructureNavKeys::Caret).await;
+
+        cx.update(|window, _| scroll_structure_nav(window, view.clone(), 1))
+            .expect("the Structure scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| structure_nav_measured(|run| run.scroll_ms.len() >= Readings::SCROLL_SAMPLES),
+            "300 submitted Structure scroll frames",
+        )
+        .await;
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.focus_perf_structure_filter(window, cx))
+        })
+        .expect("the Structure filter focus");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| structure_nav_measured(|run| run.filter_rendered),
+            "the submitted focused Structure filter",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Filter).await;
+
+        if let Some(path) = std::env::var_os("TEMPEST_LSP_LOG") {
+            match std::fs::File::open(path) {
+                Ok(log) => match measurement::structure_nav_requested_symbols(
+                    std::io::BufReader::new(log),
+                    &uri,
+                ) {
+                    Ok(false) => {}
+                    Ok(true) => fail(
+                        "Structure navigation sampling without a documentSymbol request for the fixture URI",
+                    ),
+                    Err(error) => {
+                        fail(&format!("a readable Structure navigation LSP log: {error}"))
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => fail(&format!("the Structure navigation LSP log: {error}")),
+            }
+        }
+
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_structure_nav()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Structure navigation perf shutdown");
+    })
+}
+
+fn structure_nav_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::StructureNavReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.structure_nav.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+#[derive(Clone, Copy)]
+enum StructureNavKeys {
+    Typing(bool),
+    Caret,
+    Filter,
+}
+
+async fn structure_nav_keys(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    phase: StructureNavKeys,
+) {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    for index in 0..StructureNavReadings::KEY_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let view = owner.read(cx);
+                let (request, key) = match phase {
+                    StructureNavKeys::Typing(enabled) => {
+                        (view.type_perf_structure_nav(enabled), "x")
+                    }
+                    StructureNavKeys::Caret => (view.move_perf_breadcrumbs(), "down"),
+                    StructureNavKeys::Filter if index % 2 == 0 => {
+                        (view.filter_perf_structure("9"), "9")
+                    }
+                    StructureNavKeys::Filter => (view.filter_perf_structure(""), "backspace"),
+                };
+                request.unwrap_or_else(|| fail("Structure navigation input preparation"));
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+        })
+        .expect("Structure navigation input window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                structure_nav_measured(|run| {
+                    let samples = match phase {
+                        StructureNavKeys::Typing(false) => &run.baseline_ms,
+                        StructureNavKeys::Typing(true) => &run.typing_ms,
+                        StructureNavKeys::Caret => &run.caret_ms,
+                        StructureNavKeys::Filter => &run.filter_ms,
+                    };
+                    samples.len() > index
+                })
+            },
+            match phase {
+                StructureNavKeys::Typing(false) => "a submitted baseline editor keystroke",
+                StructureNavKeys::Typing(true) => {
+                    "a submitted editor keystroke with Structure and breadcrumbs"
+                }
+                StructureNavKeys::Caret => "a submitted breadcrumb caret step",
+                StructureNavKeys::Filter => "a submitted Structure filter result",
+            },
+        )
+        .await;
+    }
+}
+
+fn scroll_structure_nav(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if structure_nav_measured(|run| run.scroll_ms.len() >= StructureNavReadings::SCROLL_SAMPLES)
+        {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_structure(step, cx));
+        scroll_structure_nav(window, view, step + 1);
+        window.refresh();
+    });
 }
