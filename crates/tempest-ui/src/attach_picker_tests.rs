@@ -425,8 +425,9 @@ fn the_picker_lists_injected_processes_with_pid_and_port(cx: &mut TestAppContext
     );
     assert!(
         visual
-            .debug_bounds("attach-picker-detail-random port — type host:port")
-            .is_some()
+            .debug_bounds("attach-picker-detail-pid 4243 · random port — type host:port")
+            .is_some(),
+        "random-port process detail should include pid 4243"
     );
 }
 
@@ -748,8 +749,11 @@ fn attach_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext) {
                 );
                 assert!(
                     visual
-                        .debug_bounds("attach-picker-detail-random port — type host:port")
-                        .is_some()
+                        .debug_bounds(
+                            "attach-picker-detail-pid 4238 · random port — type host:port"
+                        )
+                        .is_some(),
+                    "random-port scene detail should include pid 4238"
                 );
             }
         }

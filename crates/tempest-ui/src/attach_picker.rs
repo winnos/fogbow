@@ -389,7 +389,7 @@ impl Foundation {
         };
         let text = match port {
             Some(port) => format!("pid {pid} · :{port}"),
-            None => "random port — type host:port".into(),
+            None => format!("pid {pid} · random port — type host:port"),
         };
         let colors = &a.theme.color;
         let selector = format!("attach-picker-detail-{text}");

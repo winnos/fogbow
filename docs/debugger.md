@@ -370,10 +370,11 @@ returns focus to the editor when the input has no mark or open suggestions.
 In a trusted project, choose **Attach to Node.js/Chrome…** from the command
 palette to connect to a Node.js inspector. The picker takes a snapshot of your
 local Node.js processes with inspector flags such as `--inspect` and
-`--inspect-brk`. Each row shows the command, PID and configured port. Scripts
-inside the project appear with project-relative paths and sort first. Type
-part of a command, a PID or a port to filter. An exact PID or port selects a
-matching attachable process. Select a row and press Enter to attach.
+`--inspect-brk`. Each row shows the command and PID, plus the configured port
+or a random-port hint. Scripts inside the project appear with project-relative
+paths and sort first. Type part of a command, a PID or a port to filter. An
+exact PID or port selects a matching attachable process. Select a row and
+press Enter to attach.
 
 Enter a port for IPv4 loopback or type a full address, such as
 `192.168.1.10:9229` or `[::1]:9229`. With an empty query, Enter connects to
