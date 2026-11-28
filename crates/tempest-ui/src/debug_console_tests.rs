@@ -13,6 +13,7 @@ use crate::{
         debug::{DebugCommand, DebugReply, EvaluatePurpose},
         debug_console::RowView,
         run_configs::Selection,
+        scenes::{DebugScene, Step, find},
         theme::Appearance,
     },
     theme_adapter::{ThemeAdapter, length},
@@ -1315,4 +1316,200 @@ fn up_and_down_while_composing_keep_the_mark_the_caret_and_the_history_position(
     }
     visual.simulate_keystrokes("escape down");
     assert_console_text(&view, &visual, "draft");
+}
+
+const CONSOLE_SCENES: [(&str, &str); 6] = [
+    ("debug-console", "debug-console-input"),
+    ("debug-console-repl", "debug-console-toggle-5"),
+    ("debug-console-multiline", "debug-console-input"),
+    ("debug-console-telex", "debug-console-input"),
+    ("debug-console-completion", "debug-console-completion-row-1"),
+    ("debug-console-running", "debug-console-row-3"),
+];
+
+fn with_console_scene(
+    cx: &mut TestAppContext,
+    name: &str,
+    check: impl FnOnce(DebugScene, &Entity<Foundation>, &mut VisualTestContext),
+) {
+    let scene = find(name).expect(name);
+    let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+        panic!("{name} should drive the Debug scene directly");
+    };
+    let fixture = Fixture::new(cx, true);
+    std::fs::write(
+        fixture.project.join("server.js"),
+        "function start() {\n  const port = 3000;\n  const config = { host: 'localhost', retries: 3 };\n  console.log(`Listening on ${config.host}:${port}`);\n  return port;\n}\n\nstart();\n",
+    )
+    .unwrap();
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    for _ in 0..3 {
+        visual.update(|window, app| {
+            view.update(app, |view, cx| {
+                if !view.debug_scene_ready(*kind) {
+                    view.arrange_debug_scene(*kind, &fixture.project, window, cx);
+                }
+            });
+        });
+        visual.run_until_parked();
+    }
+    assert!(
+        view.read_with(&visual, |view, _| view.debug_scene_ready(*kind)),
+        "{name}"
+    );
+    check(*kind, &view, &mut visual);
+}
+
+#[gpui::test]
+fn console_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext) {
+    for (name, selector) in CONSOLE_SCENES {
+        with_console_scene(cx, name, |_, view, visual| {
+            for appearance in [Appearance::Dark, Appearance::Light] {
+                visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+                paint(visual);
+                let input = visual.debug_bounds("debug-console-input").unwrap();
+                let bounds = visual.debug_bounds(selector).expect(selector);
+                if name == "debug-console-repl" {
+                    assert!(visual.debug_bounds("debug-console-toggle-9").is_some());
+                }
+                view.read_with(visual, |view, app| {
+                    let state = &view.debug.console_input.input;
+                    let controller = &view.debug.controller;
+                    match name {
+                        "debug-console" => assert!(matches!(
+                            controller.console_input_state(),
+                            crate::state::debug::ConsoleInputState::Paused
+                        )),
+                        "debug-console-repl" => {
+                            assert!(matches!(
+                                controller.console_row(3),
+                                Some(RowView::Value { value: "4", .. })
+                            ));
+                            assert!(matches!(
+                                controller.console_row(6),
+                                Some(RowView::Value {
+                                    name: Some("host"),
+                                    ..
+                                })
+                            ));
+                            assert!(matches!(controller.console_row(8), Some(RowView::Error(_))));
+                            assert!(matches!(
+                                controller.console_row(10),
+                                Some(RowView::Value {
+                                    name: Some("status"),
+                                    ..
+                                })
+                            ));
+                        }
+                        "debug-console-multiline" => {
+                            let head = state.selections.selections[0].head;
+                            assert_eq!(state.buffer.line_count(), 3);
+                            assert_eq!(state.buffer.byte_to_line(head), 1);
+                            assert!(view.debug_console_focused() && view.caret_visible(app));
+                        }
+                        "debug-console-telex" => {
+                            assert_eq!(state.composition().unwrap().text, "tiếng");
+                            assert!(state.buffer.is_empty() && view.debug_console_focused());
+                        }
+                        "debug-console-completion" => {
+                            let completion = view.debug.console_completion.as_ref().unwrap();
+                            let list = completion.list.as_ref().unwrap();
+                            assert!(list.items.len() >= 2);
+                            assert_eq!(list.selected, Some(1));
+                            assert!(bounds.bottom() <= input.top());
+                        }
+                        "debug-console-running" => {
+                            assert_eq!(controller.phase, crate::state::debug::Phase::Running);
+                            assert_eq!(
+                                view.console_input_placeholder(),
+                                "Running — expressions evaluate in the global scope"
+                            );
+                            assert!(matches!(
+                                controller.console_row(3),
+                                Some(RowView::Value {
+                                    value: "'node'",
+                                    ..
+                                })
+                            ));
+                        }
+                        _ => unreachable!(),
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn console_scenes_leave_no_pending_row(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    for (name, _) in CONSOLE_SCENES {
+        with_console_scene(cx, name, |kind, view, visual| {
+            let (row_count, command_count) = view.read_with(visual, |view, _| {
+                (
+                    view.debug.controller.console().len(),
+                    view.debug_commands().len(),
+                )
+            });
+            visual.update(|window, app| {
+                view.update(app, |view, cx| {
+                    let root = view.project_root.clone().unwrap();
+                    view.arrange_debug_scene(kind, &root, window, cx);
+                });
+            });
+            visual.run_until_parked();
+            view.read_with(visual, |view, _| {
+                let controller = &view.debug.controller;
+                assert!(view.debug_scene_ready(kind), "{name}");
+                assert_eq!(controller.console().len(), row_count, "{name}");
+                assert_eq!(view.debug_commands().len(), command_count, "{name}");
+                assert!(!controller.scopes_pending, "{name}");
+                assert!(
+                    view.debug
+                        .console_completion
+                        .as_ref()
+                        .is_none_or(|completion| completion.list.is_some()),
+                    "{name}"
+                );
+                for index in 0..row_count {
+                    let row = controller.console_row(index).unwrap();
+                    assert!(
+                        !matches!(
+                            row,
+                            RowView::Pending
+                                | RowView::Input { pending: true, .. }
+                                | RowView::Value { loading: true, .. }
+                        ),
+                        "{name} row {index}: {row:?}"
+                    );
+                }
+            });
+            // Like the scene driver, deliver the ready paint and its queued frame work
+            // before measuring whether the scene keeps scheduling redraws.
+            paint(visual);
+            visual.update(|window, app| window.simulate_next_frame(app));
+            visual.run_until_parked();
+
+            let notifications = Rc::new(Cell::new(0));
+            let count = notifications.clone();
+            visual.update(|_, app| {
+                app.observe(view, move |_, _| count.set(count.get() + 1))
+                    .detach();
+            });
+            let mut frames = 0;
+            for _ in 0..20 {
+                visual.executor().advance_clock(Duration::from_millis(100));
+                visual.run_until_parked();
+                frames += visual.update(|window, app| window.simulate_next_frame(app));
+                visual.run_until_parked();
+            }
+            assert_eq!(
+                (notifications.get(), frames),
+                (0, 0),
+                "{name} redraws after ready"
+            );
+        });
+    }
 }

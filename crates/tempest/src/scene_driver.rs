@@ -2093,4 +2093,32 @@ mod tests {
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
         }
     }
+
+    #[test]
+    fn console_scenes_build_their_fixture_and_steps() {
+        use tempest_ui::state::scenes::find;
+
+        for name in [
+            "debug-console-repl",
+            "debug-console-multiline",
+            "debug-console-telex",
+            "debug-console-completion",
+            "debug-console-running",
+        ] {
+            let scene = find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("const config = { host: 'localhost', retries: 3 }"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
 }

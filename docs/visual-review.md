@@ -1416,3 +1416,30 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 - `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`
 - `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`
 - `debug-hover-value`, `debug-test-paused`
+
+## M5 Debug console and attach review — 2026-11-28
+
+### Scene inventory
+
+| Scene | Dark | Light | Findings |
+|---|---|---|---|
+| `debug-console` | pending-manager | pending-manager | Re-record the existing stdout with the enabled input beneath it. |
+| `debug-console-repl` | pending-manager | pending-manager | Check the echoed expressions, primitive result, expanded result and program-logged object, and evaluation error. |
+| `debug-console-multiline` | pending-manager | pending-manager | The input shows three lines with the caret on the second. |
+| `debug-console-telex` | pending-manager | pending-manager | The input shows the underlined mark “tiếng”. |
+| `debug-console-completion` | pending-manager | pending-manager | The suggestions open above the input with the second row selected. |
+| `debug-console-running` | pending-manager | pending-manager | The global-scope placeholder remains visible below an earlier global result. |
+
+### Bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Console rows | Echoes, stdout, and evaluation errors are legible in both themes. The value rows use the Variables tree indent and chevrons. Capture once the scene reports ready. | pending-manager |
+| REPL input | The focus ring, caret, and composition underline stay legible in both themes. The completion list sits above the active input and the selected row spans its width. | pending-manager |
+
+### Live input checklist
+
+| Action or observation | User result |
+|---|---|
+| Compose “tiếng” with Gõ Nhanh / Telex and check that the candidate position follows the Console input. Try Enter, Shift+Enter, Tab, Up, Down, and Escape in separate compositions. Check that each key acts on the composition only. | pending-user |
+| Pause in a Node frame, submit a multiline expression, and expand an object result and a logged object. Use Up and Down to recall an expression and return to the draft. Resume, evaluate in the global scope, and try Tab after typing `process.`. | pending-user |

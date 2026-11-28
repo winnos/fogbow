@@ -165,6 +165,11 @@ pub enum DebugScene {
     QuickEvaluate,
     HoverValue,
     TestPaused,
+    ConsoleRepl,
+    ConsoleMultiline,
+    ConsoleTelex,
+    ConsoleCompletion,
+    ConsoleRunning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2187,6 +2192,36 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "debug-console-repl",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleRepl)],
+    },
+    Scene {
+        name: "debug-console-multiline",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleMultiline)],
+    },
+    Scene {
+        name: "debug-console-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleTelex)],
+    },
+    Scene {
+        name: "debug-console-completion",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleCompletion)],
+    },
+    Scene {
+        name: "debug-console-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleRunning)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2648,6 +2683,25 @@ mod tests {
         for scene in lane {
             assert!(!scene.tree_required, "{}", scene.name);
             assert!(!arranges_a_tree(scene), "{}", scene.name);
+        }
+    }
+
+    #[test]
+    fn the_console_scenes_are_registered() {
+        for name in [
+            "debug-console",
+            "debug-console-repl",
+            "debug-console-multiline",
+            "debug-console-telex",
+            "debug-console-completion",
+            "debug-console-running",
+        ] {
+            let scene = find(name).expect(name);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::Debug(_)]),
+                "{name}"
+            );
+            assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
         }
     }
 }

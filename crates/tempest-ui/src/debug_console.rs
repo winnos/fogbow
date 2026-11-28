@@ -307,6 +307,12 @@ impl Foundation {
             && self.console_input_enabled()
     }
 
+    pub(crate) fn focus_console_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_tool_window(ToolWindowId::Debug, window, cx);
+        self.debug.console_input.focused = true;
+        window.focus(&self.debug.console_input.focus, cx);
+    }
+
     pub(crate) fn blur_console_input(&mut self) {
         if self.debug_console_focused() {
             self.commit_composition();
@@ -489,9 +495,7 @@ impl Foundation {
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         this.commit_composition();
                         if !this.debug_console_focused() {
-                            this.focus_tool_window(ToolWindowId::Debug, window, cx);
-                            this.debug.console_input.focused = true;
-                            window.focus(&this.debug.console_input.focus, cx);
+                            this.focus_console_input(window, cx);
                         }
                         this.input.line_bounds = this.debug.console_input.bounds;
                         if let Some(offset) =
