@@ -275,3 +275,18 @@ fn tempest_compiler_configs_allow_comments_but_http_and_data_configs_are_strict(
         assert_eq!(json_dialect(path, None), Some(JsonDialect::Json), "{name}");
     }
 }
+
+#[test]
+fn babel_json_config_files_use_json5() {
+    use tempest_syntax::{JsonDialect, json_dialect, language_for_path};
+
+    for path in [
+        ".babelrc.json",
+        "babel.config.json",
+        "workspace/.tempest/babel.config.json",
+        "workspace/.vscode/.babelrc.json",
+    ] {
+        assert_eq!(json_dialect(path, None), Some(JsonDialect::Json5), "{path}");
+        assert_eq!(language_for_path(path).unwrap().id, "json5", "{path}");
+    }
+}

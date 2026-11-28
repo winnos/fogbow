@@ -168,6 +168,8 @@ const JSON_FILENAME_OVERRIDES: &[(&str, JsonDialect)] = &[
     ("tsconfig.*.json", JsonDialect::Jsonc),
     ("jsconfig.json", JsonDialect::Jsonc),
     ("jsconfig.*.json", JsonDialect::Jsonc),
+    (".babelrc.json", JsonDialect::Json5),
+    ("babel.config.json", JsonDialect::Json5),
     (".tempest/*.json", JsonDialect::Json),
     (".vscode/*.json", JsonDialect::Jsonc),
     (".devcontainer/devcontainer.json", JsonDialect::Jsonc),
