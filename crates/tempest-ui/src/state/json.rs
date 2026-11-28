@@ -39,6 +39,10 @@ pub enum SchemaStatus {
         name: String,
         uri: String,
     },
+    TooLarge {
+        name: String,
+        uri: String,
+    },
 }
 
 impl SchemaStatus {
@@ -47,6 +51,7 @@ impl SchemaStatus {
             Self::None => "No schema".into(),
             Self::Resolved { name, .. } => name.clone(),
             Self::Offline { name, .. } => format!("{name} (offline)"),
+            Self::TooLarge { name, .. } => format!("{name} (too large)"),
         }
     }
 
@@ -67,6 +72,7 @@ impl SchemaStatus {
                 Some(format!("{uri}\n{origin}"))
             }
             Self::Offline { uri, .. } => Some(format!("Schema not available offline: {uri}")),
+            Self::TooLarge { uri, .. } => Some(format!("{uri}\nFile is too large to validate.")),
         }
     }
 
@@ -338,6 +344,25 @@ impl Request {
                     &mut diagnostics,
                     tempest_json::validate(&schema.set, schema.id, &document),
                 );
+            }
+        } else {
+            let association = Resolver::schema_association(
+                &self.path,
+                &self.root,
+                &document,
+                &self.configuration.mappings,
+            );
+            let uri = match (config_schema, association) {
+                (Some(config), None | Some((_, SchemaSource::Catalogue))) => {
+                    Some(config.uri().into())
+                }
+                (_, association) => association.map(|(uri, _)| uri),
+            };
+            if let Some(uri) = uri {
+                status = SchemaStatus::TooLarge {
+                    name: schema_name(&uri),
+                    uri,
+                };
             }
         }
         Validation {
@@ -684,7 +709,12 @@ mod tests {
             &Mappings::default(),
         );
         assert!(capped.schema.is_none());
-        assert_eq!(capped.status, Some(SchemaStatus::None));
+        let status = capped.status.unwrap();
+        assert_eq!(status.label(), "package (too large)");
+        assert!(
+            status.tooltip().unwrap().contains("too large to validate"),
+            "status should explain the size limit"
+        );
         assert_eq!(capped.diagnostics.len(), 1);
         assert_eq!(
             capped.diagnostics[0].message,

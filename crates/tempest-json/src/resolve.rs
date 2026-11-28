@@ -78,6 +78,30 @@ pub struct Resolved {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+fn select_schema(
+    path: &Path,
+    project_root: &Path,
+    document: &Document<'_>,
+    mappings: &Mappings,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(String, SchemaSource, Range<usize>)> {
+    let name = path.file_name().map(Path::new);
+    let relative = path.strip_prefix(project_root).ok();
+    if let Some((uri, range)) = document_schema_reference(document) {
+        return Some((uri.into_owned(), SchemaSource::Document, range));
+    }
+    if let Some(uri) = mapping_target(&mappings.project, name, relative, diagnostics) {
+        return Some((uri.to_owned(), SchemaSource::ProjectMapping, 0..0));
+    }
+    if let Some(uri) = mapping_target(&mappings.user, name, relative, diagnostics) {
+        return Some((uri.to_owned(), SchemaSource::UserMapping, 0..0));
+    }
+    CATALOGUE_PATTERNS
+        .iter()
+        .find(|(pattern, matcher, _)| matches_path(pattern, matcher, name, relative))
+        .map(|(_, _, schema)| (schema.uri.to_owned(), SchemaSource::Catalogue, 0..0))
+}
+
 /// Resolves document schemas using the bundle, explicit registrations, and local files.
 #[derive(Default)]
 pub struct Resolver {
@@ -118,26 +142,13 @@ impl Resolver {
     ) -> Resolved {
         let path = project_root.join(path);
         let mut resolved = Resolved::default();
-        let explicit =
-            document_schema_reference(document).map(|(uri, range)| (uri.into_owned(), range));
-        let name = path.file_name().map(Path::new);
-        let relative = path.strip_prefix(project_root).ok();
-        let (uri, source, range) = if let Some((uri, range)) = explicit {
-            (uri, SchemaSource::Document, range)
-        } else if let Some(uri) =
-            mapping_target(&mappings.project, name, relative, &mut resolved.diagnostics)
-        {
-            (uri.to_owned(), SchemaSource::ProjectMapping, 0..0)
-        } else if let Some(uri) =
-            mapping_target(&mappings.user, name, relative, &mut resolved.diagnostics)
-        {
-            (uri.to_owned(), SchemaSource::UserMapping, 0..0)
-        } else if let Some((_, _, schema)) = CATALOGUE_PATTERNS
-            .iter()
-            .find(|(pattern, matcher, _)| matches_path(pattern, matcher, name, relative))
-        {
-            (schema.uri.to_owned(), SchemaSource::Catalogue, 0..0)
-        } else {
+        let Some((uri, source, range)) = select_schema(
+            &path,
+            project_root,
+            document,
+            mappings,
+            &mut resolved.diagnostics,
+        ) else {
             return resolved;
         };
 
@@ -200,6 +211,19 @@ impl Resolver {
         };
         resolved.uri = Some(display_uri.into_owned());
         resolved
+    }
+
+    /// Selects the document's schema without loading it or registering any references.
+    pub fn schema_association(
+        path: &Path,
+        project_root: &Path,
+        document: &Document<'_>,
+        mappings: &Mappings,
+    ) -> Option<(String, SchemaSource)> {
+        let path = project_root.join(path);
+        let (uri, source, _) =
+            select_schema(&path, project_root, document, mappings, &mut Vec::new())?;
+        Some((without_userinfo(&uri).into_owned(), source))
     }
 
     fn register_bundle(&mut self) {
