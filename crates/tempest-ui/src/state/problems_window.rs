@@ -399,13 +399,23 @@ fn compiler_rows(rows: &[TscDiagnostic], filters: Filters) -> Vec<Node<ProblemNo
     if !filters.includes(Filter::Errors) {
         return Vec::new();
     }
+    let mut occurrences = BTreeMap::new();
     rows.iter()
-        .enumerate()
-        .map(|(index, row)| Node {
-            part: format!("tsc/{index}"),
-            value: ProblemNode::Compiler(row.clone()),
-            expandable: false,
-            children: None,
+        .map(|row| {
+            let location = row
+                .location
+                .as_ref()
+                .map(|location| (location.path.as_path(), location.line, location.column));
+            let identity = (location, row.code.as_str(), row.message.as_str());
+            let occurrence = occurrences.entry(identity).or_insert(0);
+            let part = format!("tsc/{identity:?}/{occurrence}");
+            *occurrence += 1;
+            Node {
+                part,
+                value: ProblemNode::Compiler(row.clone()),
+                expandable: false,
+                children: None,
+            }
         })
         .collect()
 }

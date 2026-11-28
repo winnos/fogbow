@@ -575,3 +575,36 @@ fn thousands_of_live_and_compiler_problems_group_and_count_exactly() {
     assert_eq!(labels[2_000], "open/000.ts");
     assert_eq!(labels[2_499], "open/499.ts");
 }
+
+#[test]
+fn a_compiler_refresh_keeps_the_selected_diagnostic() {
+    let path = Path::new("/project/a.ts");
+    let selected = compiler_at(path, 2);
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_at(path, 1),
+        selected.clone(),
+        compiler_at(path, 3),
+    ]);
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&[])
+    });
+    let key = model.tree().rows()[2].key.clone();
+    model.tree_mut().select(Some(key));
+
+    project.replace(vec![selected.clone(), compiler_at(path, 3)]);
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&[])
+    });
+    let key = model
+        .tree()
+        .selected()
+        .expect("the diagnostic still exists");
+    let Some(ProblemNode::Compiler(actual)) = model.tree().get(key) else {
+        panic!("expected a compiler diagnostic");
+    };
+    assert_eq!(actual, &selected);
+}
