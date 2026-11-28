@@ -611,7 +611,6 @@ fn a_prettier_crash_leaves_the_buffer_unchanged_and_shows_a_notice(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "bug: a Prettier run killed by a signal with no stderr shows an empty notice"]
 fn a_prettier_crash_without_stderr_names_what_happened(cx: &mut TestAppContext) {
     with_prettier(cx, |work, fixture| {
         work.write("package.json", DECLARED);
@@ -623,7 +622,10 @@ fn a_prettier_crash_without_stderr_names_what_happened(cx: &mut TestAppContext) 
             notice(work).is_some()
         });
         let reason = notice(work).unwrap();
-        assert!(!reason.trim().is_empty(), "the notice is empty");
+        assert!(
+            reason.contains("signal") || reason.contains("exited without output"),
+            "unexpected crash notice: {reason:?}"
+        );
     });
 }
 

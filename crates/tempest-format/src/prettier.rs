@@ -36,6 +36,12 @@ pub fn prettier_format_cancellable(
     let output =
         process::run_cancellable(&tool, &args, document.text.as_bytes(), timeout, cancelled)?;
     if output.code != Some(0) {
+        if output.code.is_none() && output.stderr.iter().all(u8::is_ascii_whitespace) {
+            return Err(ToolError::Failed {
+                code: None,
+                message: "Prettier exited without output.".into(),
+            });
+        }
         return Err(output.failure());
     }
     let formatted =
