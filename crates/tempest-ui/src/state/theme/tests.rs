@@ -41,6 +41,24 @@ fn checkbox_stays_visible_on_a_selected_row() {
 }
 
 #[test]
+fn a_disabled_checked_checkbox_uses_the_dimmed_palette() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let c = &theme.color;
+        let checked = c.checkbox_colors(true, false);
+        assert_eq!(
+            (checked.fill, checked.glyph, checked.border),
+            (
+                Some(c.fill_selected),
+                c.text_disabled,
+                c.checkbox_border_disabled
+            ),
+            "{appearance:?}"
+        );
+    }
+}
+
+#[test]
 fn completion_tokens_match_the_approved_delta() {
     for (appearance, fill, outline) in [
         (Appearance::Dark, "#2C2440", "#B79AF2"),

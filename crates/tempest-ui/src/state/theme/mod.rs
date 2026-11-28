@@ -158,8 +158,16 @@ impl Colors {
             } else {
                 self.checkbox_border
             },
-            fill: checked.then_some(self.checkbox_fill_checked),
-            glyph: self.checkbox_glyph_checked,
+            fill: checked.then_some(if enabled {
+                self.checkbox_fill_checked
+            } else {
+                self.fill_selected
+            }),
+            glyph: if enabled {
+                self.checkbox_glyph_checked
+            } else {
+                self.text_disabled
+            },
         }
     }
 }
