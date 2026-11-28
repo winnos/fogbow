@@ -11,6 +11,7 @@ tempest-project = { path = "../tempest-project" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]
 tree-sitter.workspace = true

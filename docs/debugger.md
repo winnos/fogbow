@@ -120,6 +120,18 @@ errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
 reports the end reason, including a rejected launch or attach and revoked trust.
 [Session errors and events](../crates/tempest-dap/src/session.rs)
 
+Inspector discovery reads a local process snapshot. It lists the current user's
+`node` processes and excludes js-debug adapters. The scan reads `NODE_OPTIONS`
+before command-line options and stops parsing at the script or `--`. The
+`--inspect`, `--inspect-brk`, and `--inspect-wait` flags enable discovery.
+`--inspect-port` and `--debug-port` change the address. A port-only flag keeps
+the configured host. A port of `0` requests a random port, so enter the actual
+port when attaching. Wildcard addresses resolve to their loopback equivalents.
+If two processes claim the same inspector port, the scan can list both because
+it reads process options without probing sockets.
+On macOS, `NODE_OPTIONS` is hidden for platform binaries. Node installed through nvm or Homebrew runs as a user executable.
+[Inspector discovery implementation](../crates/tempest-dap/src/inspect.rs)
+
 ## Breakpoints, stepping and inspection
 
 `set_breakpoints` replaces the breakpoint list for a source on every live
