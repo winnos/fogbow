@@ -1332,7 +1332,7 @@ impl Foundation {
             }),
             documentation: self.render_intention_preview(popup, a, cx),
             documentation_bounds: popup.preview_bounds.clone(),
-            panel_gap: s.space.step_1,
+            panel_gap: s.space.step_0,
         })
     }
 

@@ -740,6 +740,27 @@ fn all_four_context_action_scenes_render_in_both_squall_themes(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_side_preview_leaves_no_gap_beside_the_action_list(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    let clock = cx.executor().clone();
+    let mut work = Workbench::new(&root, cx);
+    let kind = RefactorScene::Intentions;
+    work.update(|view, window, cx| view.arrange_refactor_scene(kind, window, cx));
+    work.until("intentions-popup", |work| {
+        clock.advance_clock(Duration::from_millis(10));
+        work.read(|view, _| view.refactor_scene_ready(kind))
+    });
+    let list = work.bounds("intentions-popup").unwrap();
+    let preview = work.bounds("intentions-preview").unwrap();
+    let beside = preview.left() == list.right() || preview.right() == list.left();
+    let stacked = preview.top() == list.bottom() || preview.bottom() == list.top();
+    assert!(
+        beside || stacked,
+        "editor text shows between list {list:?} and preview {preview:?}"
+    );
+}
+
+#[gpui::test]
 fn five_thousand_actions_paint_only_the_visible_rows(cx: &mut TestAppContext) {
     fixture(cx, |work, server, _| {
         let path = work.write("source.ts", TEXT);
