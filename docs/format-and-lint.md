@@ -31,7 +31,7 @@ Real-tool tests use a 60-second per-tool timeout. Prepare the pinned dependencie
 ## Project check
 
 In a trusted folder with a root `tsconfig.json`, **Problems → Project Errors**
-runs `tsc --noEmit --pretty false -p tsconfig.json` from the project root.
+checks the TypeScript project from the project root.
 Tempest runs Node from PATH and uses `node_modules/typescript/bin/tsc`, or
 `bin/tsc` next to the configured `typescript.tsdk` directory. Fileless compiler
 errors appear under **Project**. An open file's TypeScript diagnostics take
@@ -42,10 +42,9 @@ A completed save schedules a check after one second. Saves during a check
 queue one follow-up. When a check exceeds two minutes, automatic checks pause
 until you reopen the project or turn `problems.projectErrors` off and back on.
 
-The check covers the root config's TypeScript program. Solution-style configs
-which list only project references require a separate build-mode check
-(`tsc -b`) to visit the referenced projects. The project check discards
-incremental build metadata for incremental and composite projects.
+The check covers the root config and its project references. TypeScript reads
+referenced source directly, so this check needs no build outputs and writes no
+JavaScript, declarations, or incremental metadata.
 
 ## ESLint worker
 

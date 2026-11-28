@@ -91,10 +91,6 @@ pub fn check_typescript_project(
                 READ_ONLY_TSC.into(),
                 "--".into(),
                 compiler.into_os_string(),
-                "--noEmit".into(),
-                "--pretty".into(),
-                "false".into(),
-                "-p".into(),
                 "tsconfig.json".into(),
             ]
             .into(),

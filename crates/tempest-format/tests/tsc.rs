@@ -123,6 +123,60 @@ fn check_fixture(root: &Path) -> Vec<TscDiagnostic> {
 
 #[cfg(unix)]
 #[test]
+fn a_solution_config_reports_errors_in_its_referenced_project() {
+    let root = isolated_compiler();
+    let root = root.path().canonicalize().unwrap();
+    let package = root.join("package");
+    fs::create_dir(&package).unwrap();
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"files":[],"references":[{"path":"./package"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("tsconfig.json"),
+        r#"{"compilerOptions":{"composite":true},"files":["unopened.ts"]}"#,
+    )
+    .unwrap();
+    let file = package.join("unopened.ts");
+    fs::write(&file, "export const value: number = 'bad';\n").unwrap();
+    let rows = check_fixture(&root);
+    assert!(
+        rows.iter().any(|row| {
+            row.code == "TS2322"
+                && row
+                    .location
+                    .as_ref()
+                    .is_some_and(|location| location.path == file)
+        }),
+        "missing TS2322 from the referenced project: {rows:?}"
+    );
+
+    let entry = root.join("index.ts");
+    fs::write(
+        &entry,
+        "import { value } from './package/unopened';\nexport const label: string = value;\n",
+    )
+    .unwrap();
+    fs::write(&file, "export const value: number = 42;\n").unwrap();
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"files":["index.ts"],"references":[{"path":"./package"}]}"#,
+    )
+    .unwrap();
+    let rows = check_fixture(&root);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (&*row.code, row.location.as_ref().unwrap().path.as_path()))
+            .collect::<Vec<_>>(),
+        [("TS2322", entry.as_path())]
+    );
+    assert!(!package.join("unopened.d.ts").exists());
+    assert!(!package.join("tsconfig.tsbuildinfo").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn project_checks_leave_incremental_build_metadata_untouched() {
     let root = isolated_compiler();
     let root = root.path();
@@ -201,10 +255,7 @@ mod unix {
         let (_, compiler_args) = args.split_once("\n--\n").unwrap();
         assert_eq!(
             compiler_args,
-            format!(
-                "{}\n--noEmit\n--pretty\nfalse\n-p\ntsconfig.json\n",
-                compiler.display()
-            ),
+            format!("{}\ntsconfig.json\n", compiler.display()),
         );
     }
 
