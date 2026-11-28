@@ -443,12 +443,19 @@ impl Driver {
                 }
                 break Some(reason);
             }
+            let idle = job.is_none();
             if let Some(job) = job {
                 let _ = job
                     .result
                     .send(Err(EslintWorkerError::Failed(reason.clone())));
             }
-            if self.shared.lock().unwrap().shutdown.is_some() {
+            if idle {
+                match self.wait_for_request() {
+                    Ok(true) => {}
+                    Ok(false) => break None,
+                    Err(error) => break Some(format!("Could not wait to restart ESLint: {error}")),
+                }
+            } else if self.shared.lock().unwrap().shutdown.is_some() {
                 break None;
             }
             worker_log(format_args!(
@@ -480,6 +487,21 @@ impl Driver {
         if let (Some(reason), Some(notify)) = (stop_reason, shared.on_stop.take()) {
             drop(shared);
             notify(reason);
+        }
+    }
+
+    fn wait_for_request(&mut self) -> io::Result<bool> {
+        loop {
+            {
+                let shared = self.shared.lock().unwrap();
+                if shared.shutdown.is_some() {
+                    return Ok(false);
+                }
+                if !shared.queue.is_empty() {
+                    return Ok(true);
+                }
+            }
+            transport::wait_for_wake(&mut self.wake)?;
         }
     }
 

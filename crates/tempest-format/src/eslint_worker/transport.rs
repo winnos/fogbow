@@ -1,7 +1,10 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     process::ExitStatus,
     time::{Duration, Instant},
 };
@@ -16,6 +19,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
 
 pub(super) struct Transport {
     child: Option<ChildPid>,
+    exit_watch: Option<OwnedFd>,
     stdin: Option<File>,
     stdout: Option<File>,
     stderr: Option<File>,
@@ -26,8 +30,9 @@ pub(super) struct Transport {
 impl Transport {
     pub(super) fn spawn(spec: &Spec) -> io::Result<Self> {
         let child = spawn_clean(spec, SpawnStdin::Piped)?;
-        let transport = Self {
+        let mut transport = Self {
             child: Some(child.pid),
+            exit_watch: None,
             stdin: child.stdin.map(File::from),
             stdout: Some(File::from(child.stdout)),
             stderr: Some(File::from(child.stderr)),
@@ -40,6 +45,7 @@ impl Transport {
         {
             nonblocking(pipe)?;
         }
+        transport.exit_watch = watch_exit(transport.child.as_ref().expect("unreaped worker"))?;
         Ok(transport)
     }
 
@@ -58,28 +64,18 @@ impl Transport {
         expected: Option<u64>,
         wait: Option<Duration>,
     ) -> io::Result<Option<WireReply>> {
-        let fd = |pipe: Option<&File>, events| libc::pollfd {
-            fd: pipe.map_or(-1, AsRawFd::as_raw_fd),
-            events,
-            revents: 0,
-        };
+        if self.exit_watch.is_none() && self.exited()? {
+            return Ok(None);
+        }
         let stdin = self.stdin.as_ref().filter(|_| !send.is_empty());
         let mut fds = [
-            fd(stdin, libc::POLLOUT),
-            fd(self.stdout.as_ref(), libc::POLLIN),
-            fd(self.stderr.as_ref(), libc::POLLIN),
-            libc::pollfd {
-                fd: wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            poll_fd(stdin, libc::POLLOUT),
+            poll_fd(self.stdout.as_ref(), libc::POLLIN),
+            poll_fd(self.stderr.as_ref(), libc::POLLIN),
+            poll_fd(Some(wake), libc::POLLIN),
+            poll_fd(self.exit_watch.as_ref(), libc::POLLIN),
         ];
-        let millis = wait.map_or(-1, |wait| {
-            wait.as_millis().clamp(1, i32::MAX as u128) as i32
-        });
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
-            return retryable(io::Error::last_os_error()).map(|_| None);
-        }
+        poll_ready(&mut fds, wait)?;
 
         let mut chunk = [0; CHUNK];
         if fds[3].revents != 0 {
@@ -188,6 +184,7 @@ impl Transport {
 
     fn kill_and_reap(&mut self) -> Option<ExitStatus> {
         let child = self.child.take()?;
+        self.exit_watch = None;
         child.kill_group();
         match child.wait() {
             Ok(status) => Some(status),
@@ -203,6 +200,95 @@ impl Drop for Transport {
     fn drop(&mut self) {
         self.kill_and_reap();
     }
+}
+
+pub(super) fn wait_for_wake(wake: &mut UnixStream) -> io::Result<()> {
+    let mut fd = poll_fd(Some(wake), libc::POLLIN);
+    poll_ready(std::slice::from_mut(&mut fd), None)?;
+    if fd.revents != 0 {
+        let _ = wake.read(&mut [0; CHUNK]);
+    }
+    Ok(())
+}
+
+fn poll_fd(fd: Option<&impl AsRawFd>, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd {
+        fd: fd.map_or(-1, AsRawFd::as_raw_fd),
+        events,
+        revents: 0,
+    }
+}
+
+fn poll_ready(fds: &mut [libc::pollfd], wait: Option<Duration>) -> io::Result<()> {
+    let millis = wait.map_or(-1, |wait| {
+        wait.as_millis().clamp(1, i32::MAX as u128) as i32
+    });
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
+        return retryable(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn watch_exit(child: &ChildPid) -> io::Result<Option<OwnedFd>> {
+    use std::{os::fd::FromRawFd, ptr};
+
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let event = libc::kevent {
+        ident: child.id() as _,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: ptr::null_mut(),
+    };
+    loop {
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &event,
+                1,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Ok(Some(queue));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) && child.has_exited()? {
+            return Ok(None);
+        }
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn watch_exit(child: &ChildPid) -> io::Result<Option<OwnedFd>> {
+    use std::os::fd::FromRawFd;
+
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0u32) };
+    if fd >= 0 {
+        return Ok(Some(unsafe { OwnedFd::from_raw_fd(fd as _) }));
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Kernels without pidfd support can still detect closed worker pipes.
+        Some(libc::ENOSYS | libc::EPERM) => Ok(None),
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn watch_exit(_: &ChildPid) -> io::Result<Option<OwnedFd>> {
+    Ok(None)
 }
 
 fn nonblocking(fd: &impl AsRawFd) -> io::Result<()> {

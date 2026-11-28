@@ -50,6 +50,58 @@ fn the_idle_driver_blocks_until_a_socket_event() {
 }
 
 #[test]
+fn an_idle_worker_exit_reaps_its_group_with_inherited_pipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let spec = command(
+        &root,
+        r#"
+        printf '%s\n' "$$" >> starts
+        id=1
+        if [ ! -e helper.pid ]; then
+            id=0
+            /bin/sleep 60 &
+            printf '%s\n' "$!" > helper.pid
+        fi
+        while IFS= read -r request; do
+            id=$((id+1))
+            printf '{"id":%s,"ready":true,"report":{"ignored":false,"diagnostics":[]}}\n' "$id"
+        done
+    "#,
+    );
+    let worker = EslintWorker::spawn_with_command(&root, true, spec).unwrap();
+    let leader = worker.pid().unwrap();
+    let file = Path::new("a.js");
+    wait_for(|| worker.shared.lock().unwrap().idle_waits > 0);
+    worker.lint(file, "", TEST_WAIT).unwrap();
+    let helper: libc::pid_t = fs::read_to_string(root.join("helper.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    wait_for(|| worker.shared.lock().unwrap().idle_waits >= 2);
+    assert_eq!(unsafe { libc::getpgid(helper) }, leader as libc::pid_t);
+    assert_eq!(
+        unsafe { libc::kill(leader as libc::pid_t, libc::SIGKILL) },
+        0
+    );
+
+    // The helper holds the output pipes open. The group must go away on its own.
+    assert_group_gone(leader);
+    assert_eq!(unsafe { libc::kill(helper, 0) }, -1);
+    wait_for(|| worker.pid().is_none());
+    assert_eq!(
+        fs::read_to_string(root.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    worker.lint(file, "", TEST_WAIT).unwrap();
+    assert_ne!(worker.pid().unwrap(), leader);
+}
+
+#[test]
 fn a_newer_lint_for_the_same_file_replaces_the_queued_one() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

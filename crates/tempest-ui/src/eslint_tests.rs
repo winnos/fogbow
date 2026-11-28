@@ -662,13 +662,18 @@ fn answering_trust_starts_eslint_and_the_project_check_for_open_documents(cx: &m
 fn eslint_stays_stopped_and_reports_the_reason_after_two_crashes(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx, true, true, false);
     workbench.ready(cx);
-    for expected in [1, 2] {
-        wait(cx, |_| workbench.pids().len() == expected);
-        assert_eq!(
-            unsafe { libc::killpg(workbench.pids()[expected - 1], libc::SIGKILL) },
-            0
-        );
-    }
+    let first = workbench.pids()[0];
+    assert_eq!(unsafe { libc::killpg(first, libc::SIGKILL) }, 0);
+    wait(cx, |_| !process_group_alive(first));
+    assert_eq!(workbench.pids(), [first]);
+
+    workbench.type_text("// request a fresh lint\n", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait(cx, |_| {
+        workbench.pids().len() == 2 && workbench.requests("lint").len() == 2
+    });
+    let second = workbench.pids()[1];
+    assert_eq!(unsafe { libc::killpg(second, libc::SIGKILL) }, 0);
     wait(cx, |cx| {
         workbench
             .owner
