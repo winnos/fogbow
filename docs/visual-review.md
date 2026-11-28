@@ -1350,3 +1350,69 @@ settled view.
 | Input | Action | State |
 |---|---|---|
 | Editor and status bar | During a slow save, cancel with × and repeat with the Command Palette. During another run, open completion and press Escape to close it. Compose tiếng with Gõ Nhanh and press Escape during a held step to check that the input method receives the key. Run a failing step and click its warning to see the report. | pending-user |
+
+## M3 JSON Schema and breakpoints review
+
+| Scene | Squall Dark | Squall Light | Check |
+| --- | --- | --- | --- |
+| `gutter-breakpoint-kinds` | pending-manager | pending-manager | Each of the three glyphs appears verified, unverified and disabled. Shape and fill distinguish the nine combinations within the original breakpoint bounds. |
+| `breakpoint-popover` | pending-manager | pending-manager | A conditional breakpoint has its condition and hit count visible. |
+| `breakpoint-popover-logpoint` | pending-manager | pending-manager | Suspend is off and Log message has the focus ring. |
+| `breakpoint-popover-telex` | pending-manager | pending-manager | The Condition field shows the underlined Telex mark “tiếng”. |
+| `breakpoint-popover-unsupported` | pending-manager | pending-manager | The adapter warning is readable under the fields. |
+
+### Bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Breakpoint popover | The popover has readable labels, fields and warning text in both themes, and a visible focus ring. It anchors below the disc and flips above near the editor's bottom edge. The original gutter widths and disc bounds stay fixed. | pending-manager |
+
+### Live input checklist
+
+| Action or observation | User result |
+|---|---|
+| Compose “tiếng” with Gõ Nhanh / Telex in Condition, Hit count and Log message. Check that the native candidate position follows the active field. Try Enter, Escape and Tab in separate compositions and check that the popover stays open and focus stays put. | pending-user |
+| Right-click a disc while composing in the source editor and check that the mark commits once before Condition takes focus. | pending-user |
+| Apply an edit by clicking another disc and check that the second breakpoint keeps its state. Apply another edit by clicking in the source and check that the caret moves and typing reaches the editor. | pending-user |
+
+### JSON scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `json-diagnostics` | pending-manager | pending-manager | A package config shows two schema errors, the Problems count and the `package` segment. |
+| `json-strict-comment` | pending-manager | pending-manager | Strict JSON marks the comment and trailing comma and shows **No schema**. |
+| `jsonc-comments` | pending-manager | pending-manager | A VS Code settings file colours comments, accepts trailing commas and shows **No schema**. |
+| `json5-highlight` | pending-manager | pending-manager | The file distinguishes unquoted keys, single-quoted strings, hex numbers, literals and comments. |
+| `json-schema-offline` | pending-manager | pending-manager | The schema segment says `theme.schema (offline)` and the document has an informational mark on the URI. |
+| `json-schema-mapped` | pending-manager | pending-manager | An application config shows one schema error and the `package` segment. Its tooltip identifies `json.schemas` as the source. |
+| `json-settings-schema` | pending-manager | pending-manager | The editor flags a font size above the allowed range and shows the **Tempest settings** segment. |
+| `json-completion-keys` | pending-manager | pending-manager | The key list opens inside `compilerOptions` with schema documentation for `strict`. |
+| `json-completion-values` | pending-manager | pending-manager | The list offers module enum values at the value after `"module": `. |
+| `json-hover` | pending-manager | pending-manager | The hover card shows the bundled schema description for `name` in `package.json`. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Schema status | The segment sits after the other file metadata. The offline label uses the warning token, and the tooltip shows the URI. The bundled label's tooltip shows the URI and source. | pending-manager |
+| JSON5 highlighting | Keys, strings, numbers, literals and comments remain legible in both themes. | pending-manager |
+| JSON completion and hover | Compare with `completion-doc` and `hover-doc`. Check the selected row, documentation spacing, caret anchoring and readable Markdown in both themes. | pending-manager |
+
+Re-record the `settings-error` baseline in both themes wherever its active
+document shows the JSON schema segment.
+
+### Breakpoints tab scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `debug-breakpoints-list` | pending-manager | pending-manager | Two project-relative file groups, an expanded and a collapsed chevron, condition and log summaries, a disabled checkbox and an unverified message. |
+| `debug-breakpoints-empty` | pending-manager | pending-manager | With no session, both default exception filters are off and the centred message below them points to the gutter and ⌘F8. |
+| `debug-breakpoints-exceptions` | pending-manager | pending-manager | The Exception Breakpoints group shows the adapter labels and descriptions. Uncaught Exceptions is on, Caught Exceptions is off, and one file group follows. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Breakpoints list | Compare with the Debug Variables tree. Selection and hover span the row, checkboxes align with each other, and long summaries truncate within the dock. | pending-manager |
+
+Re-record these Debug dock baselines in both themes with the third tab visible.
+
+- `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`
+- `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`
+- `debug-hover-value`, `debug-test-paused`

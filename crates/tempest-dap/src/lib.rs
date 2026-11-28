@@ -7,6 +7,8 @@ mod event;
 mod fake;
 pub mod framing;
 #[cfg(unix)]
+mod js_logpoint;
+#[cfg(unix)]
 mod launch;
 mod locate;
 pub mod protocol;

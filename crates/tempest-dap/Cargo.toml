@@ -11,3 +11,7 @@ tempest-project = { path = "../tempest-project" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+tree-sitter.workspace = true
+tree-sitter-javascript.workspace = true

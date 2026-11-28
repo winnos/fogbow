@@ -1,5 +1,6 @@
 //! User settings schema and atomic, toolkit-independent validation.
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -17,6 +18,53 @@ pub enum SettingType {
     Integer,
     Number,
     Boolean,
+    Object,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchemaMappings(pub Vec<(String, String)>);
+
+impl Serialize for SchemaMappings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(glob, target)| (glob, target)))
+    }
+}
+
+impl SchemaMappings {
+    fn parse(source: &str, value: &Value<'_>) -> Result<Self, ConfigError> {
+        let error = |offset, message| ConfigError::at("settings.json", source, offset, message);
+        let object = value
+            .as_object()
+            .ok_or_else(|| error(value.start(), "json.schemas must be an object"))?;
+        let mut mappings = Vec::with_capacity(object.properties.len());
+        let mut seen = HashSet::with_capacity(object.properties.len());
+        let home = std::env::home_dir();
+        for property in &object.properties {
+            let glob = property.name.as_str();
+            if glob.is_empty() {
+                return Err(error(property.start(), "json.schemas has an empty glob"));
+            }
+            if !seen.insert(glob) {
+                return Err(error(property.start(), "Repeated glob in json.schemas"));
+            }
+            let offset = property.value.start();
+            let target = property
+                .value
+                .as_string_lit()
+                .ok_or_else(|| error(offset, "json.schemas targets must be strings"))?;
+            if target.value.is_empty() {
+                return Err(error(offset, "json.schemas has an empty target"));
+            }
+            let target = super::json::schema_target(&target.value, home.as_deref()).ok_or_else(|| {
+                error(
+                    offset,
+                    "json.schemas requires an absolute path (including ~/), an HTTP(S) URL, or a catalogue short name",
+                )
+            })?;
+            mappings.push((glob.to_owned(), target));
+        }
+        Ok(Self(mappings))
+    }
 }
 
 pub struct SettingSpec {
@@ -29,6 +77,19 @@ pub struct SettingSpec {
 
 // A declaration owns the typed field, default, registry row and deserialization.
 macro_rules! settings_schema {
+    (@read Object, $ty:ty, $key:expr, $source:expr, $value:expr) => {
+        <$ty>::parse($source, $value)
+    };
+    (@read $kind:ident, $ty:ty, $key:expr, $source:expr, $value:expr) => {
+        serde_json::from_str($value.text($source)).map_err(|error| {
+            ConfigError::at(
+                "settings.json",
+                $source,
+                $value.start(),
+                format!("{}: {error}", $key),
+            )
+        })
+    };
     ($( $field:ident: $ty:ty, $key:literal, $kind:ident, $default:expr, $range:expr, $description:literal; )*) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct Settings { $(pub $field: $ty,)* }
@@ -46,9 +107,7 @@ macro_rules! settings_schema {
         impl Settings {
             fn apply(&mut self, key: &str, source: &str, value: &Value<'_>) -> Result<(), ConfigError> {
                 match key {
-                    $($key => self.$field = serde_json::from_str(value.text(source))
-                        .map_err(|error| ConfigError::at("settings.json", source, value.start(),
-                            format!("{key}: {error}")))?,)*
+                    $($key => self.$field = settings_schema!(@read $kind, $ty, key, source, value)?,)*
                     _ => unreachable!("only registered settings are applied"),
                 }
                 Ok(())
@@ -81,6 +140,7 @@ settings_schema! {
     actions_on_save_optimize_imports: bool, "actionsOnSave.optimizeImports", Boolean, false, None, "Organize imports when saving with ⌘S.";
     actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
     actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
+    json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -306,6 +366,7 @@ mod tests {
             "actionsOnSave.optimizeImports",
             "actionsOnSave.eslintFix",
             "actionsOnSave.reformat",
+            "json.schemas",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -369,5 +430,68 @@ mod tests {
         let source = "{\n /* editor.fontSize */\n \"editor.font\\u0053ize\": false\n}";
         let error = load(&previous(), Some(source)).unwrap_err();
         assert_eq!((error.line, error.column), (3, 26));
+    }
+
+    #[test]
+    fn json_schemas_reads_an_object_in_source_order_with_comments_and_a_trailing_comma() {
+        let source = r#"{
+            "json.schemas": {
+                // The first match wins.
+                "z*.json": "tsconfig",
+                "a*.json": "package",
+            },
+        }"#;
+        let settings = load(&previous(), Some(source)).unwrap();
+        assert_eq!(
+            settings
+                .json_schemas
+                .0
+                .iter()
+                .map(|(glob, _)| glob.as_str())
+                .collect::<Vec<_>>(),
+            ["z*.json", "a*.json"]
+        );
+    }
+
+    #[test]
+    fn json_schemas_rejects_non_objects_empty_entries_and_repeated_globs() {
+        for value in ["null", "[]", "5", r#""package""#] {
+            let source = format!("{{\n  \"json.schemas\": {value}\n}}");
+            let error = load(&previous(), Some(&source)).unwrap_err();
+            assert_eq!((error.line, error.column), (2, 19), "{value}");
+            assert!(error.message.contains("object"));
+        }
+        for (value, message) in [
+            (r#""": "package""#, "empty glob"),
+            (r#""*.json": """#, "empty target"),
+            (r#""*.json": null"#, "string"),
+            (
+                r#""*.json": "relative/schema.json""#,
+                "catalogue short name",
+            ),
+        ] {
+            let source = format!("{{\n  \"json.schemas\": {{\n  {value}\n  }}\n}}");
+            let error = load(&previous(), Some(&source)).unwrap_err();
+            assert_eq!(error.line, 3, "{value}");
+            assert!(error.message.contains(message), "{error}");
+        }
+        let source = "{\n  \"json.schemas\": {\n    \"*.json\": \"package\",\n    \"*\\u002ejson\": \"tsconfig\"\n  }\n}";
+        let error = load(&previous(), Some(source)).unwrap_err();
+        assert_eq!((error.line, error.column), (4, 5));
+        assert!(error.message.contains("Repeated glob"));
+    }
+
+    #[test]
+    fn json_schemas_is_an_empty_object_in_the_default_file() {
+        assert_eq!(
+            serde_json::to_value(Settings::default().json_schemas).unwrap(),
+            serde_json::json!({})
+        );
+        let default = default_file();
+        assert!(default.contains("// \"json.schemas\": {},"));
+        assert_eq!(
+            load(&previous(), Some(&default)).unwrap(),
+            Settings::default()
+        );
     }
 }

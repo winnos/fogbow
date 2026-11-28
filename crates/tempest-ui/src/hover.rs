@@ -5,7 +5,8 @@ use crate::{
         debug::{EvaluatePurpose, member_chain},
         evaluate::ValueResult,
         hover::{Documentation, WordKey},
-        lsp::{Answer, Command, Query},
+        json::JSON_GENERATION,
+        lsp::{Answer, Command, HoverAnswer, Query},
         markdown::{self, Block, Paragraph},
         requests::{Current, Ticket},
         theme::TypeStyle,
@@ -14,7 +15,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
 #[cfg(test)]
 thread_local! {
@@ -345,6 +346,10 @@ impl Foundation {
         {
             return None;
         }
+        if self.json_dialect_for(key.document).is_some() {
+            self.json_schema_for(key.document)?;
+            return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
+        }
         Some(key.current(
             self.lsp_epoch,
             self.lsp_status.connection.as_ref().map(|c| c.generation),
@@ -469,6 +474,12 @@ impl Foundation {
         if !self.diagnostic_hover.caret_anchored() && self.sync_paused_value(&key, cx) {
             return;
         }
+        if self.json_dialect_for(key.document).is_some() {
+            if self.hover_documentation.requested.as_ref() != Some(&key) {
+                self.request_hover(key, false, cx);
+            }
+            return;
+        }
         if self.hover_documentation.requested.as_ref() == Some(&key)
             || !self.lsp_attached.contains_key(&key.document)
             || !self
@@ -541,6 +552,17 @@ impl Foundation {
         let Some(current) = self.hover_current(&key) else {
             return;
         };
+        if self.json_dialect_for(key.document).is_some() {
+            if let Some(query) = self.json_schema_query(key.document) {
+                let byte = key.range.start;
+                let job = cx
+                    .background_executor()
+                    .spawn(async move { query.hover(byte) });
+                let ticket = self.hover_documentation.slot.begin(&current);
+                self.await_hover_answer(key, ticket, job, cx);
+            }
+            return;
+        }
         let Some(connection) = &self.lsp_status.connection else {
             return;
         };
@@ -561,28 +583,52 @@ impl Foundation {
             },
             reply,
         });
+        self.await_hover_answer(
+            key,
+            ticket,
+            async move { hover_answer(incoming.await, invoked) },
+            cx,
+        );
+    }
+
+    fn await_hover_answer(
+        &mut self,
+        key: WordKey,
+        ticket: Ticket,
+        answer: impl Future<Output = Option<HoverAnswer>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.hover_documentation.requested = Some(key.clone());
         let markdown = markdown::Caller::current();
         self.hover_request = Some(cx.spawn(async move |this, cx| {
-            if let Some(answer) = hover_answer(incoming.await, invoked) {
-                if !this
-                    .update(cx, |this, _| this.hover_ticket_current(&key, &ticket))
-                    .unwrap_or(false)
-                {
+            let answer = answer.await;
+            if !this
+                .update(cx, |this, _| this.hover_ticket_current(&key, &ticket))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let model = match answer {
+                Some(answer) => Some(
+                    cx.background_executor()
+                        .spawn(async move {
+                            let mut model = markdown.hover(answer.contents).await;
+                            markdown::color_code_blocks(&mut model);
+                            model
+                        })
+                        .await,
+                ),
+                None => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.hover_ticket_current(&key, &ticket) {
                     return;
                 }
-                let model = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let mut model = markdown.hover(answer.contents).await;
-                        markdown::color_code_blocks(&mut model);
-                        model
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
+                this.hover_request = None;
+                if let Some(model) = model {
                     this.accept_hover_model(key, ticket, model, cx);
-                });
-            }
+                }
+            });
         }));
     }
 

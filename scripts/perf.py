@@ -792,6 +792,13 @@ REFACTOR_INFORMATIONAL_ROWS = {
     'refactor_preview_scroll_frame_p95': 10,
 }
 PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'problems_tree_update_ms': None}
+DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
+    'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
+}
+JSON_VALIDATE_INFORMATIONAL_ROWS = {
+    'json_validate_p95': 50, 'json_validate_large_p95': 50,
+    'json_validate_ui_p95': None, 'json_validate_large_ui_p95': None,
+}
 
 def fold_readings(record):
     if record is None:
@@ -972,6 +979,29 @@ def debug_vars_readings(record):
     return values
 
 
+def debug_breakpoints_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS)
+    workload = record.get('debug_breakpoints') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-debug-breakpoints requires a completed workload record')
+    for field, minimum, label in [('breakpoint_count', 5000, 'breakpoints'),
+                                  ('file_count', 200, 'files')]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-debug-breakpoints requires at least {minimum} {label}')
+    values = {}
+    for name, field, minimum in [('debug_breakpoints_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('debug_breakpoints_toggle_p95', 'toggle_ms', 20)]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
 def test_tree_readings(record):
     if record is None:
         return dict.fromkeys(TEST_TREE_INFORMATIONAL_ROWS)
@@ -1020,6 +1050,29 @@ def refactor_readings(record):
         if not isinstance(samples, list) or len(samples) < minimum or not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def json_validate_readings(record):
+    if record is None:
+        return dict.fromkeys(JSON_VALIDATE_INFORMATIONAL_ROWS)
+    workload = record.get('json_validate') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-json-validate requires a completed workload record')
+    lines, large_bytes = workload.get('lines'), workload.get('large_bytes')
+    if (type(lines) is not int or lines < 5000 or type(large_bytes) is not int
+            or not 2 * 1024 * 1024 < large_bytes < 3 * 1024 * 1024):
+        raise RuntimeError('perf-json-validate requires both the 5000-line and the large fixture')
+    values = {}
+    for fixture, prefix in [('normal', 'json_validate'), ('large', 'json_validate_large')]:
+        samples = workload.get(fixture)
+        if not isinstance(samples, list) or len(samples) != 20 or not all(isinstance(s, dict) for s in samples):
+            raise RuntimeError(f'perf-json-validate requires 20 samples from the {fixture} fixture')
+        for field, row in [('elapsed_ms', f'{prefix}_p95'), ('ui_ms', f'{prefix}_ui_p95')]:
+            series = [sample.get(field) for sample in samples]
+            if not all(map(search_timing, series)):
+                raise RuntimeError(f'{row} has invalid timings')
+            values[row] = sorted(series)[(len(series) * 95 + 99) // 100 - 1]
     return values
 
 
@@ -1351,8 +1404,9 @@ def compare(limits, values, snippet=None):
                             *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
                             *REFACTOR_INFORMATIONAL_ROWS.items(),
-
-                            *PROBLEMS_TREE_INFORMATIONAL_ROWS.items()]:
+                            *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
+                            *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1364,7 +1418,9 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
-              or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS) and name in values:
+              or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
+              or name in JSON_VALIDATE_INFORMATIONAL_ROWS
+              or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1423,7 +1479,9 @@ def arguments():
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
-                                      'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree'}:
+                                      'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
+                                      'perf-json-validate',
+                                      'perf-debug-breakpoints'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1564,6 +1622,7 @@ def run_set(destination, scenarios, identity, window, options):
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     refactor = None
+    json_validate = debug_breakpoints = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1611,6 +1670,8 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-test-tree': test_tree = result
                 elif scenario == 'perf-refactor': refactor = result
                 elif scenario == 'perf-problems-tree': problems_tree = result
+                elif scenario == 'perf-json-validate': json_validate = result
+                elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1628,6 +1689,8 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(test_tree_readings(test_tree))
     values.update(refactor_readings(refactor))
     values.update(problems_tree_readings(problems_tree))
+    values.update(json_validate_readings(json_validate))
+    values.update(debug_breakpoints_readings(debug_breakpoints))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

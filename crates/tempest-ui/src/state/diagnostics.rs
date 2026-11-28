@@ -84,6 +84,26 @@ impl Diagnostic {
             .collect::<Vec<_>>()
             .join(" · ")
     }
+
+    pub fn local(
+        server: ServerId,
+        range: Range<usize>,
+        severity: Severity,
+        source: &str,
+        code: Option<String>,
+        message: String,
+    ) -> Self {
+        Self {
+            server,
+            range,
+            severity,
+            unnecessary: false,
+            deprecated: false,
+            source: Some(source.into()),
+            code,
+            message,
+        }
+    }
 }
 #[derive(Default)]
 pub struct Diagnostics {
@@ -184,6 +204,28 @@ impl Diagnostics {
     pub fn clear(&mut self) {
         self.entries = Arc::default();
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Replaces one local producer's diagnostics in document byte coordinates.
+    pub fn receive_local(
+        &mut self,
+        server: ServerId,
+        mut entries: Vec<Diagnostic>,
+        local: u64,
+        current: u64,
+    ) -> bool {
+        if local != current {
+            return false;
+        }
+        for entry in &mut entries {
+            entry.server = server;
+        }
+        let merged = Arc::make_mut(&mut self.entries);
+        merged.retain(|entry| entry.server != server);
+        merged.append(&mut entries);
+        merged.sort_by_key(|entry| (entry.range.start, entry.severity, entry.server.0));
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 }
 pub fn gutter_marker(entries: &[Diagnostic], buffer: &Buffer, line: usize) -> Option<Severity> {

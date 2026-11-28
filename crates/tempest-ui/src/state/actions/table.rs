@@ -228,6 +228,8 @@ macro_rules! action_table {
             ReformatCode, "ReformatCode", "Reformat Code", None, key("l", ALT | CMD), 3, Some(reformat), true;
             OptimizeImports, "OptimizeImports", "Optimize Imports", None, key("o", CTRL | ALT), 3, Some(optimize_imports), true;
             CancelActionsOnSave, "CancelActionsOnSave", "Cancel Actions on Save", None, None, 3, Some(save_actions_running), true;
+            EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
+            ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
         }
     };
 }

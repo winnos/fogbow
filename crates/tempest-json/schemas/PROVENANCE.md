@@ -16,6 +16,10 @@ Its comment credits the source generator.
 | `partial-eslint-plugins.json` | `src/schemas/json/partial-eslint-plugins.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `64cb0d70799fccd67e24ae1befd7643a4808c78e383f361b820932aa80a5cf16` | Apache-2.0 |
 | `prettierrc.json` | `src/schemas/json/prettierrc.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `a5f9c7ed250e12c1b5fb7f0a2ae1b03e064513b40be96688cd2517925f42a6f0` | Apache-2.0 |
 | `tsconfig.json` | `src/schemas/json/tsconfig.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `71ad60f305bfc680085c45e4b2fe2bad01dd8a9994ac7eb55f10b53dc37209bc` | Apache-2.0 |
+| `babelrc.json` | `src/schemas/json/babelrc.json` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `cffaa36ce6f361d8ff9f1d302cc8c2ed667c349242ffcee7879116072d6d7e02` | Apache-2.0 |
+| `vscode-launch.json` | Written in this repository | — | `acb1a075a20dc645684f6741045b7551883c4955cf937934ac65865ecef7595a` | MIT OR Apache-2.0 |
+| `vscode-tasks.json` | Written in this repository | — | `06c22585d86e4b2acd8f903a3ff3e80d91d92acf0c6d9c2301fd36c5067b075a` | MIT OR Apache-2.0 |
+| `vscode-extensions.json` | Written in this repository | — | `d72eb289d6a2ac8b94f78efd29b0753c5295eb8ce2c2304b9fc49e2af676f43e` | MIT OR Apache-2.0 |
 
 The last two hashes cover the respective upstream byte sequences in the combined document.
 
@@ -23,3 +27,10 @@ The last two hashes cover the respective upstream byte sequences in the combined
 | --- | --- | --- | --- | --- |
 | `Apache-2.0.md#license` | `LICENSE` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` | Apache-2.0 |
 | `Apache-2.0.md#schemastore-notice` | `NOTICE` | `d4e0bf0bc80630e48840338fa808edab91ae7537` | `8ef971b09c8988fab0872f534432611ba90611ed93da61cb9cf2722c69a570ef` | Apache-2.0 |
+
+The Babel schema is an unmodified copy of the [pinned upstream file](https://raw.githubusercontent.com/SchemaStore/schemastore/d4e0bf0bc80630e48840338fa808edab91ae7537/src/schemas/json/babelrc.json).
+
+The three VS Code schemas are original Tempest schemas. Their fields follow
+the published format references for [debug configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration),
+[tasks](https://code.visualstudio.com/docs/reference/tasks-appendix) and
+[extension recommendations](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_workspace-recommended-extensions).

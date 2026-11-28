@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1480,3 +1480,35 @@ the first file and replaces that file's 50 diagnostics in one publish.
 The harness requires a completed record with all 200 expanded groups,
 10,000 diagnostic rows, 300 paging samples and one update sample. Both
 readings are informational.
+
+## JSON validation
+
+Run `scripts/perf.sh <label> perf-json-validate` with the frozen binary. The
+driver loads a roughly 5,000-line JSON document and a package-lock-shaped
+document just above 2 MiB. It applies 20 edits to each loaded buffer and
+waits for the corresponding diagnostics after every edit. The large fixture
+exercises syntax-only validation.
+
+| Reading | Measurement |
+|---|---|
+| `json_validate_p95` | Job spawn to diagnostic publication for the 5,000-line document. Report above 50 ms. |
+| `json_validate_large_p95` | Job spawn to diagnostic publication for the large document. Report above 50 ms. |
+| `json_validate_ui_p95`, `json_validate_large_ui_p95` | Time in the foreground sync and diagnostic ingress per edit. |
+
+All readings are informational. Spawn-to-publication excludes the debounce.
+
+## Breakpoints list
+
+Run `scripts/perf.sh <label> perf-debug-breakpoints` with the frozen binary.
+The driver populates the Breakpoints tab with 5,000 line breakpoints across
+200 files in memory. It records 300 submitted frames with a changed list scroll
+position, then 20 submitted changes from collapsing and expanding the Exception
+Breakpoints group. The harness requires the workload counts and both sample
+sets before reporting a complete run.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `debug_breakpoints_scroll_frame_p95` | Draw start to submission during Breakpoints list scrolling | Report above 10 ms |
+| `debug_breakpoints_toggle_p95` | Group collapse or expand request to submission with the requested state | Report above 16 ms |
+
+Both readings are informational.

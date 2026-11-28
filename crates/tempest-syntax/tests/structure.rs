@@ -80,3 +80,32 @@ fn indentation_queries_count_containers_and_skip_multiline_literals() {
         );
     }
 }
+
+#[test]
+fn json_dialects_fold_objects_and_arrays() {
+    let source = "{\n  \"items\": [\n    1\n  ]\n}";
+    let buffer = Buffer::new(source);
+    for id in ["json", "jsonc", "json5"] {
+        let language = language_for_path(format!("a.{id}")).unwrap();
+        let snapshot = SyntaxState::new(language, &buffer).unwrap().snapshot();
+        let candidates = tempest_syntax::fold_candidates_all(&snapshot, &buffer, id);
+        let open = source.find('[').unwrap();
+        let close = source.find(']').unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.start..candidate.end)
+                .collect::<Vec<_>>(),
+            [0..source.len(), open..close + 1],
+            "{id}",
+        );
+        assert_eq!(
+            tempest_syntax::structure::bracket_pair(&snapshot, open, false),
+            Some(open..close + 1),
+        );
+        assert_eq!(
+            tempest_syntax::structure::indentation_level(&snapshot, &buffer, 2, id),
+            Some(2),
+        );
+    }
+}

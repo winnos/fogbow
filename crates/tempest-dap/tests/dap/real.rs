@@ -82,6 +82,7 @@ impl Project {
                 stop_on_entry: false,
                 path_env: path,
                 breakpoints,
+                exception_filters: Vec::new(),
             },
             &self.trust,
         )
@@ -199,14 +200,12 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
     let project = Project::new();
     let program = project.root.join("app.js");
     let logpoint = SourceBreakpoint {
-        line: 9,
-        condition: None,
         log_message: Some("total is {total}".into()),
+        ..SourceBreakpoint::line(9)
     };
     let conditional = SourceBreakpoint {
-        line: 2,
         condition: Some("b === 1".into()),
-        log_message: None,
+        ..SourceBreakpoint::line(2)
     };
     let (session, mut trace) = project.launch(
         &js_debug,
@@ -328,6 +327,57 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
 }
 
 #[test]
+fn conditional_logpoints_log_only_when_true_without_stopping() {
+    let Some((js_debug, path)) =
+        prerequisites("conditional_logpoints_log_only_when_true_without_stopping")
+    else {
+        return;
+    };
+    let project = Project::new();
+    let program = project.root.join("conditional-logpoints.js");
+    let rows = vec![
+        SourceBreakpoint {
+            condition: Some("false".into()),
+            log_message: Some("unexpected logpoint".into()),
+            ..SourceBreakpoint::line(2)
+        },
+        SourceBreakpoint {
+            condition: Some("true".into()),
+            log_message: Some(
+                r#"conditional total is {({value: total}).value} at 100% {"\u007B"}"#.into(),
+            ),
+            ..SourceBreakpoint::line(3)
+        },
+    ];
+    let (_session, mut trace) =
+        project.launch(&js_debug, &path, &program, vec![(program.clone(), rows)]);
+    let mut logged = false;
+    let mut ran = false;
+    let event = trace.wait_for(
+        EVENT_TIMEOUT,
+        "program termination",
+        |event, _| match event {
+            SessionEvent::Stopped { .. } | SessionEvent::Ended { .. } => true,
+            SessionEvent::Output { text, .. } => {
+                assert!(!text.contains("unexpected logpoint"), "{text}");
+                logged |= text.contains("conditional total is 3 at 100% {");
+                ran |= text.contains("program finished");
+                false
+            }
+            _ => false,
+        },
+    );
+    assert_eq!(
+        event,
+        SessionEvent::Ended {
+            reason: EndReason::Terminated
+        },
+        "conditional logpoint interrupted the program"
+    );
+    assert!(logged && ran, "events: {:#?}", trace.seen);
+}
+
+#[test]
 fn pause_stops_a_running_program_and_disconnect_ends_it() {
     let Some((js_debug, path)) =
         prerequisites("pause_stops_a_running_program_and_disconnect_ends_it")
@@ -419,14 +469,8 @@ fn attach_reaches_a_breakpoint_in_a_running_process() {
             host: "127.0.0.1",
             port,
             path_env: &path,
-            breakpoints: vec![(
-                program,
-                vec![SourceBreakpoint {
-                    line: 3,
-                    condition: None,
-                    log_message: None,
-                }],
-            )],
+            breakpoints: vec![(program, vec![SourceBreakpoint::line(3)])],
+            exception_filters: Vec::new(),
         },
         &project.trust,
     )
@@ -492,11 +536,7 @@ fn launch_without_js_debug_reports_where_it_looked() {
 }
 
 fn line_breakpoint(line: u32) -> SourceBreakpoint {
-    SourceBreakpoint {
-        line,
-        condition: None,
-        log_message: None,
-    }
+    SourceBreakpoint::line(line)
 }
 
 #[test]
@@ -697,6 +737,7 @@ fn real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process() {
             stop_on_entry: false,
             path_env: &path,
             breakpoints: vec![(program.clone(), vec![line_breakpoint(line)])],
+            exception_filters: Vec::new(),
         },
         &trust,
     )
@@ -730,4 +771,114 @@ fn real_npm_script_launch_stops_at_a_breakpoint_in_the_child_process() {
     eprintln!("{NAME}: child {child:?} stopped at app.js:{line}");
     session.disconnect().unwrap();
     trace.ended(EndReason::Disconnected);
+}
+
+#[test]
+fn a_hit_condition_stops_on_the_requested_hit() {
+    let Some((js_debug, path)) = prerequisites("a_hit_condition_stops_on_the_requested_hit") else {
+        return;
+    };
+    let project = Project::new();
+    let program = project.root.join("app.js");
+    let breakpoint = SourceBreakpoint {
+        hit_condition: Some("2".into()),
+        ..SourceBreakpoint::line(7)
+    };
+    let (session, mut trace) = project.launch(
+        &js_debug,
+        &path,
+        &program,
+        vec![(program.clone(), vec![breakpoint])],
+    );
+    let child = trace.child();
+    let (thread, _) = trace.stopped(child, Some("breakpoint"));
+    let frame = top_frame(&session, child, thread, &mut trace);
+    let hit = session
+        .evaluate(child, Some(frame.id), "i")
+        .wait(REQUEST_TIMEOUT)
+        .unwrap();
+    assert_eq!((frame.line, hit.result.as_str()), (7, "1"));
+    let capabilities = &trace.state.session(child).unwrap().capabilities;
+    assert!(
+        capabilities.conditional && capabilities.hit_conditional && capabilities.log_points,
+        "{capabilities:?}"
+    );
+}
+
+#[test]
+fn the_uncaught_exception_filter_stops_on_the_throw() {
+    let Some((js_debug, path)) = prerequisites("the_uncaught_exception_filter_stops_on_the_throw")
+    else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let program = root.join("throw.js");
+    std::fs::write(
+        &program,
+        "try { throw new Error('caught'); } catch {}\nthrow new Error('uncaught');\n",
+    )
+    .unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    let (session, events) = Session::launch(
+        &js_debug,
+        LaunchConfig {
+            project_root: &root,
+            target: LaunchTarget::Program(&program),
+            args: &[],
+            cwd: &root,
+            stop_on_entry: false,
+            path_env: &path,
+            breakpoints: Vec::new(),
+            exception_filters: vec!["uncaught".into()],
+        },
+        &trust,
+    )
+    .unwrap();
+
+    let mut trace = EventTrace::new(events);
+    let child = trace.child();
+    let stop = trace.wait_for(EVENT_TIMEOUT, "exception or session end", |event, _| {
+        matches!(event, SessionEvent::Stopped { session, .. } if *session == child)
+            || matches!(event, SessionEvent::Ended { .. })
+    });
+    let SessionEvent::Stopped {
+        thread_id: Some(thread),
+        reason,
+        ..
+    } = stop
+    else {
+        panic!("expected an uncaught exception stop, got {stop:?}");
+    };
+    assert_eq!(reason, "exception");
+    let frame = top_frame(&session, child, thread, &mut trace);
+    assert_eq!(frame.line, 2);
+    assert_eq!(
+        frame
+            .source
+            .and_then(|source| source.path)
+            .map(PathBuf::from),
+        Some(program)
+    );
+
+    let filters = &trace
+        .state
+        .session(child)
+        .unwrap()
+        .capabilities
+        .exception_filters;
+    assert!(
+        filters
+            .iter()
+            .any(|filter| filter.filter == "all" && filter.label == "Caught Exceptions"),
+        "{filters:?}"
+    );
+    assert!(
+        filters
+            .iter()
+            .any(|filter| filter.filter == "uncaught" && filter.label == "Uncaught Exceptions"),
+        "{filters:?}"
+    );
 }

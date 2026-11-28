@@ -799,7 +799,7 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([FindInFiles, ReplaceInFiles])
+                .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .collect(),
         ),
         (
@@ -874,7 +874,11 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([ToggleLineBreakpoint, ToggleBreakpointEnabled])
+                .chain([
+                    ToggleLineBreakpoint,
+                    ToggleBreakpointEnabled,
+                    EditBreakpoint,
+                ])
                 .collect(),
         ),
         (
@@ -1164,6 +1168,8 @@ fn enabled_rule_table() {
             ReformatCode,
             OptimizeImports,
             CancelActionsOnSave,
+            EditBreakpoint,
+            ShowBreakpoints,
         ]))
         .copied()
         .collect()
@@ -1474,6 +1480,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ReformatCode,
         OptimizeImports,
         CancelActionsOnSave,
+        EditBreakpoint,
+        ShowBreakpoints,
     ]
     .into_iter()
     .collect();
@@ -1630,4 +1638,31 @@ fn close_project_is_an_unbound_palette_action_requiring_an_idle_project() {
     assert!(!spec.enabled(&context, false));
     context.dialog_open = true;
     assert!(!spec.enabled(&context, true));
+}
+#[test]
+fn edit_breakpoint_needs_a_breakpoint_at_the_caret() {
+    let id = ActionId::from_identifier("EditBreakpoint").expect("edit breakpoint action");
+    let mut context = ActionContext {
+        can_toggle_breakpoint: true,
+        ..Default::default()
+    };
+    assert!(!id.spec().enabled(&context, true));
+    context.breakpoint_at_caret = true;
+    assert!(id.spec().enabled(&context, true));
+    context.dock_focused = true;
+    assert!(!id.spec().enabled(&context, true));
+}
+
+#[test]
+fn show_breakpoints_requires_an_open_project() {
+    let id = ActionId::from_identifier("ShowBreakpoints").expect("view breakpoints action");
+    assert!(!id.spec().enabled(&ActionContext::default(), true));
+    assert!(id.spec().enabled(
+        &ActionContext {
+            has_project: true,
+            dock_focused: true,
+            ..Default::default()
+        },
+        true
+    ));
 }

@@ -1,5 +1,7 @@
 use crate::event::{EndReason, OutputCategory, SessionEvent, SessionId};
-use crate::protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable};
+use crate::protocol::{
+    Breakpoint, Capabilities, EvaluateResult, Scope, StackFrame, Thread, Variable,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
@@ -44,6 +46,7 @@ pub struct SessionState {
     pub evaluations: VecDeque<Evaluation>,
     pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
     pub output: VecDeque<OutputEntry>,
+    pub capabilities: Capabilities,
 }
 
 impl SessionState {
@@ -63,6 +66,7 @@ impl SessionState {
             evaluations: VecDeque::new(),
             breakpoints: BTreeMap::new(),
             output: VecDeque::new(),
+            capabilities: Capabilities::default(),
         }
     }
 
@@ -174,6 +178,7 @@ impl DebugState {
             | BreakpointsRevision { session, .. }
             | BreakpointChanged { session, .. }
             | Output { session, .. }
+            | Capabilities { session, .. }
             | Exited { session, .. } => *session,
         };
         let Some(state) = self.session_mut(id) else {
@@ -276,6 +281,7 @@ impl DebugState {
                 }
             }
             Exited { exit_code, .. } => state.exit_code = Some(*exit_code),
+            Capabilities { capabilities, .. } => state.capabilities = capabilities.clone(),
             ChildStarted { .. } | Ended { .. } | AdapterLog { .. } => {}
         }
     }

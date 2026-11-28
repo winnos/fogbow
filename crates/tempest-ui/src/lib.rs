@@ -270,3 +270,20 @@ mod optimize_imports_tests;
 mod save_actions;
 
 mod save_actions_status;
+
+#[cfg(test)]
+mod json_dialect_tests;
+
+mod breakpoint_popover;
+#[cfg(test)]
+mod breakpoint_popover_tests;
+pub mod breakpoint_scenes;
+
+mod json;
+pub mod json_scenes;
+#[cfg(test)]
+mod json_tests;
+
+mod breakpoints_list;
+#[cfg(test)]
+mod breakpoints_list_tests;

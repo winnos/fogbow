@@ -84,7 +84,10 @@ fn the_launch_carries_enabled_breakpoints_only(cx: &mut TestAppContext) {
         };
         assert_eq!(
             request.breakpoints,
-            [(fixture.project.join("app.js"), vec![2])]
+            [(
+                fixture.project.join("app.js"),
+                vec![tempest_dap::protocol::SourceBreakpoint::line(2)]
+            )]
         );
     });
 }
@@ -345,6 +348,7 @@ fn start_silent_adapter(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
         cx,
         "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec /bin/sleep 60\n",
         "",
+        |_| {},
     )
 }
 
@@ -352,6 +356,7 @@ fn start_fake_adapter(
     cx: &mut TestAppContext,
     script: &str,
     server: &str,
+    prepare: impl FnOnce(&mut Foundation),
 ) -> (Fixture, SilentAdapter) {
     use std::os::unix::fs::PermissionsExt;
 
@@ -367,6 +372,7 @@ fn start_fake_adapter(
         view.debug.spawn_worker = true;
         view.debug.adapter_env = Some(adapter.clone().into());
         view.run_environment = Some(adapter.into());
+        prepare(view);
     });
     launch(&fixture, cx);
     let pid = fake_adapter_marker(&fixture, "adapter.pid")
@@ -423,6 +429,7 @@ fn quit_during_startup_reaps_a_group_that_ignores_sigterm(cx: &mut TestAppContex
         cx,
         "#!/bin/sh\ntrap '' TERM\n/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > child.pid\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nwait\n",
         "",
+        |_| {},
     );
     let child: libc::pid_t = fake_adapter_marker(&fixture, "child.pid")
         .trim()
@@ -476,17 +483,33 @@ fn stop_interrupts_a_held_live_breakpoint_request(cx: &mut TestAppContext) {
     adapter.assert_stopped();
 }
 
-fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+fn start_node_adapter(cx: &mut TestAppContext, server: &str) -> (Fixture, SilentAdapter) {
+    start_node_adapter_prepared(cx, server, |_| {})
+}
+
+fn start_node_adapter_prepared(
+    cx: &mut TestAppContext,
+    server: &str,
+    prepare: impl FnOnce(&mut Foundation),
+) -> (Fixture, SilentAdapter) {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
     let node = tempest_process::find_executable(OsStr::new("node"), &path_env)
         .expect("Node is required by the fake DAP adapter");
-    let (fixture, adapter) = start_fake_adapter(
+    start_fake_adapter(
         cx,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec '{}' \"$@\"\n",
             node.display(),
         ),
-        HELD_BREAKPOINT_ADAPTER,
+        server,
+        prepare,
+    )
+}
+
+fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
+    let (fixture, adapter) = start_node_adapter(
+        cx,
+        &breakpoint_adapter("fs.writeFileSync('set-breakpoints-held', 'held'); continue;"),
     );
     let view = fixture.view(cx);
     Foundation::debug_wait_for(
@@ -504,11 +527,21 @@ fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAda
     (fixture, adapter)
 }
 
-const HELD_BREAKPOINT_ADAPTER: &str = r#"
+fn breakpoint_adapter(on_breakpoints: &str) -> String {
+    node_adapter(
+        &format!("if (request.command === 'setBreakpoints') {{ {on_breakpoints} }}"),
+        "",
+    )
+}
+
+fn node_adapter(on_request: &str, after_reply: &str) -> String {
+    r#"
 const fs = require('node:fs');
 const net = require('node:net');
 let seq = 0;
+let connections = 0;
 const server = net.createServer(socket => {
+  /* on connect */
   let input = Buffer.alloc(0);
   socket.on('data', bytes => {
     input = Buffer.concat([input, bytes]);
@@ -520,20 +553,23 @@ const server = net.createServer(socket => {
       if (input.length < next) return;
       const request = JSON.parse(input.subarray(end + 4, next));
       input = input.subarray(next);
-      if (request.command === 'setBreakpoints') {
-        fs.writeFileSync('set-breakpoints-held', 'held');
-        continue;
-      }
+      let response = {};
+      if (request.type !== 'request') continue;
+      /* on request */
       const body = JSON.stringify({
         seq: ++seq, type: 'response', request_seq: request.seq,
-        success: true, command: request.command, body: {}
+        success: true, command: request.command, body: response
       });
       socket.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+      /* after reply */
     }
   });
 });
 server.listen(process.argv[2], () => console.log('Debug server listening at ' + process.argv[2]));
-"#;
+"#
+    .replace("/* on request */", on_request)
+    .replace("/* after reply */", after_reply)
+}
 
 #[gpui::test]
 fn real_js_debug_expands_a_variable_and_evaluates_a_watch(cx: &mut TestAppContext) {
@@ -1403,17 +1439,17 @@ fn toggling_a_breakpoint_while_live_resends_that_file_once(cx: &mut TestAppConte
     band(&mut visual);
     band(&mut visual);
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands(), [DebugCommand::Launch(_), DebugCommand::SetBreakpoints { path: sent, lines, .. }] if *sent == path && lines == &[3]));
+        assert!(matches!(view.debug_commands(), [DebugCommand::Launch(_), DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }] if *sent == path && breakpoints.iter().map(|bp| bp.line).eq([3])));
     });
     visual.simulate_keystrokes("escape cmd-up enter");
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines, .. }) if *sent == path && lines == &[4]));
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }) if *sent == path && breakpoints.iter().map(|bp| bp.line).eq([4])));
     });
     view.update(&mut visual, |view, cx| view.toggle_breakpoint_at(3, cx));
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, lines, .. }) if *sent == path && lines.is_empty()));
+        assert!(matches!(view.debug_commands().last(), Some(DebugCommand::SetBreakpoints { path: sent, breakpoints, .. }) if *sent == path && breakpoints.is_empty()));
         assert_eq!(view.debug_commands().len(), 4);
     });
 }
@@ -1576,14 +1612,8 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_co
             cwd: &runner.package_dir,
             stop_on_entry: false,
             path_env: &path_env,
-            breakpoints: vec![(
-                file.clone(),
-                vec![SourceBreakpoint {
-                    line,
-                    condition: None,
-                    log_message: None,
-                }],
-            )],
+            breakpoints: vec![(file.clone(), vec![SourceBreakpoint::line(line)])],
+            exception_filters: Vec::new(),
         },
         &trust,
     )
@@ -1717,8 +1747,10 @@ fn undo_and_redo_while_live_resend_the_breakpoint_at_its_current_line(cx: &mut T
         band(visual);
         view.read_with(visual, |view, _| match view.debug_commands().last() {
             Some(DebugCommand::SetBreakpoints {
-                path: sent, lines, ..
-            }) if *sent == path => lines.clone(),
+                path: sent,
+                breakpoints,
+                ..
+            }) if *sent == path => breakpoints.iter().map(|bp| bp.line).collect::<Vec<_>>(),
             other => panic!("expected breakpoints for app.js, got {other:?}"),
         })
     };
@@ -1726,4 +1758,152 @@ fn undo_and_redo_while_live_resend_the_breakpoint_at_its_current_line(cx: &mut T
     assert_eq!(sent(&mut visual, "escape cmd-up enter"), [4]);
     assert_eq!(sent(&mut visual, "cmd-z"), [3]);
     assert_eq!(sent(&mut visual, "cmd-shift-z"), [4]);
+}
+
+#[gpui::test]
+fn a_logpoint_on_an_adapter_without_log_points_is_not_sent_and_shows_unsupported(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::breakpoints::Options;
+    use tempest_dap::protocol::UNSUPPORTED_LOG_POINTS;
+
+    let script = breakpoint_adapter(
+        r#"
+        const sent = request.arguments.breakpoints;
+        fs.writeFileSync('set-breakpoints-sent', JSON.stringify(sent));
+        response = {breakpoints: sent.map(bp => ({line: bp.line, verified: true}))};
+    "#,
+    );
+    let (fixture, adapter) = start_node_adapter(cx, &script);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        view.toggle_breakpoint_at(2, cx);
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().breakpoints.set_options(
+            1,
+            Options {
+                log_message: Some("Value: {value}".into()),
+                ..Options::default()
+            },
+        );
+        view.sync_debug_breakpoints(cx);
+    });
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.verified(&path, 1).is_some(),
+        WORKER_TIMEOUT,
+    );
+
+    let sent: serde_json::Value =
+        serde_json::from_str(&fake_adapter_marker(&fixture, "set-breakpoints-sent")).unwrap();
+    assert_eq!(sent, serde_json::json!([{"line": 3}]));
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    band(&mut visual);
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug.controller.verified(&path, 0), Some(false));
+        assert_eq!(view.debug.controller.verified(&path, 1), Some(true));
+        assert_eq!(
+            view.debug.controller.message(&path, 0),
+            Some(UNSUPPORTED_LOG_POINTS)
+        );
+        assert_eq!(
+            view.tooltips
+                .content_for("breakpoint-row-1")
+                .map(|content| content.lines()),
+            Some(vec![UNSUPPORTED_LOG_POINTS.to_owned()])
+        );
+    });
+    cx.quit();
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestAppContext) {
+    let script = node_adapter(
+        r#"
+      if (request.command === 'initialize') {
+        response = {exceptionBreakpointFilters: connection === 0
+          ? [{filter: 'caught', label: 'Caught Exceptions'}]
+          : [{filter: 'uncaught', label: 'Uncaught Exceptions', description: 'Stops at unhandled throws'}]};
+      }
+      if (request.command === 'setExceptionBreakpoints') {
+        const marker = `exceptions-${connection}-${++exceptionRequests}`;
+        fs.writeFileSync(marker + '.tmp', JSON.stringify(request.arguments));
+        fs.renameSync(marker + '.tmp', marker);
+      }
+"#,
+        r#"
+      if (connection === 0 && (request.command === 'launch'
+          || (request.command === 'setExceptionBreakpoints' && exceptionRequests === 2))) {
+        const reverse = JSON.stringify({
+          seq: ++seq, type: 'request', command: 'startDebugging',
+          arguments: {request: 'launch', configuration: {name: 'Child', type: 'pwa-node'}}
+        });
+        socket.write('Content-Length: ' + Buffer.byteLength(reverse) + '\r\n\r\n' + reverse);
+      }
+"#,
+    ).replace("/* on connect */", "const connection = connections++; let exceptionRequests = 0;");
+    let (fixture, adapter) = start_node_adapter_prepared(cx, &script, |view| {
+        assert!(
+            view.debug
+                .controller
+                .toggle_exception_filter("uncaught")
+                .is_empty()
+        );
+    });
+    let read = |name| {
+        serde_json::from_str::<serde_json::Value>(&fake_adapter_marker(&fixture, name)).unwrap()
+    };
+    assert_eq!(read("exceptions-0-1"), serde_json::json!({"filters": []}));
+    assert_eq!(
+        read("exceptions-1-1"),
+        serde_json::json!({"filters": ["uncaught"]})
+    );
+
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| {
+            debug.phase == Phase::Running
+                && debug.state.session(SessionId(1)).is_some_and(|child| {
+                    child
+                        .capabilities
+                        .exception_filters
+                        .iter()
+                        .any(|filter| filter.filter == "uncaught")
+                })
+        },
+        WORKER_TIMEOUT,
+    );
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.simulate_keystrokes("cmd-shift-f8");
+    band(&mut visual);
+    let caught = visual
+        .debug_bounds("debug-exception-filter-caught")
+        .unwrap();
+    assert!(
+        visual
+            .debug_bounds("debug-exception-filter-uncaught")
+            .is_some()
+    );
+    visual.simulate_click(caught.center(), Default::default());
+    assert_eq!(
+        read("exceptions-0-2"),
+        serde_json::json!({"filters": ["caught"]})
+    );
+    let uncaught = serde_json::json!({"filters": ["uncaught"]});
+    assert_eq!(read("exceptions-1-2"), uncaught);
+    assert_eq!(read("exceptions-2-1"), uncaught);
+    cx.quit();
+    adapter.assert_stopped();
 }

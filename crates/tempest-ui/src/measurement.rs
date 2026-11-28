@@ -2139,3 +2139,206 @@ mod problems_tree_tests {
         );
     }
 }
+
+pub(crate) fn json_validation_sync(
+    document: crate::state::documents::DocumentId,
+    version: u64,
+    elapsed: Duration,
+) {
+    record(|m| {
+        if let Some(edit) = m
+            .json_validate
+            .as_mut()
+            .and_then(|run| run.pending.as_mut())
+            && edit.document == document
+            && edit.version == version
+        {
+            edit.sync_ms = Some(elapsed.as_secs_f64() * 1000.);
+        }
+    });
+}
+
+pub(crate) fn json_validation_landed(
+    document: crate::state::documents::DocumentId,
+    version: u64,
+    elapsed: Duration,
+    ingress: Duration,
+) {
+    record(|m| {
+        if let Some(run) = &mut m.json_validate {
+            run.landed(
+                document,
+                version,
+                elapsed.as_secs_f64() * 1000.,
+                ingress.as_secs_f64() * 1000.,
+            );
+        }
+    });
+}
+
+impl crate::foundation::Foundation {
+    pub fn perf_json_validation_ready(&self, path: &std::path::Path) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.path == path
+                && self.json_validation_ready(doc.id)
+                && doc
+                    .diagnostics
+                    .entries
+                    .iter()
+                    .any(|entry| entry.server == crate::state::json::JSON_SERVER)
+        })
+    }
+
+    pub fn begin_perf_json_validate(&self, large: bool) -> Result<(), &'static str> {
+        use crate::state::json::SCHEMA_SIZE_LIMIT;
+        let buffer = self
+            .documents
+            .active()
+            .and_then(|doc| doc.buffer.as_ref())
+            .ok_or("Missing JSON fixture")?;
+        record(|m| {
+            let run = m.json_validate.get_or_insert_with(Default::default);
+            if large {
+                if buffer.len_bytes() <= SCHEMA_SIZE_LIMIT {
+                    return Err("The large JSON fixture did not cross the schema size limit");
+                }
+                run.large_bytes = buffer.len_bytes();
+            } else {
+                if buffer.line_count() < 5_000 || buffer.len_bytes() > SCHEMA_SIZE_LIMIT {
+                    return Err("Expected a 5,000-line JSON fixture below the schema size limit");
+                }
+                run.lines = buffer.line_count();
+            }
+            Ok(())
+        })
+        .ok_or("No performance measurement session")?
+    }
+
+    pub fn edit_perf_json_validate(
+        &mut self,
+        large: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), &'static str> {
+        use crate::state::measurement::JsonValidateEdit;
+        use gpui::EntityInputHandler as _;
+        let doc = self.documents.active().ok_or("Missing JSON fixture")?;
+        let (document, version) = (doc.id, doc.version.wrapping_add(1));
+        record(|m| {
+            let run = m
+                .json_validate
+                .as_mut()
+                .ok_or("JSON workload has not started")?;
+            if run.pending.is_some() {
+                return Err("Previous JSON validation sample is pending");
+            }
+            run.pending = Some(JsonValidateEdit {
+                document,
+                version,
+                large,
+                sync_ms: None,
+            });
+            Ok(())
+        })
+        .ok_or("No performance measurement session")??;
+        self.select_at(0, false, false, cx);
+        self.replace_text_in_range(None, " ", window, cx);
+        Ok(())
+    }
+
+    pub fn finish_perf_json_validate(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::JsonValidateReadings;
+        record(|m| {
+            let run = m
+                .json_validate
+                .as_mut()
+                .ok_or("JSON workload has not started")?;
+            if run.pending.is_some()
+                || [false, true]
+                    .into_iter()
+                    .any(|large| run.samples(large).len() != JsonValidateReadings::EDITS)
+            {
+                return Err("Incomplete JSON validation samples");
+            }
+            run.complete = true;
+            Ok(())
+        })
+        .ok_or("No performance measurement session")?
+    }
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_breakpoints(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{breakpoints::Lines, measurement::DebugBreakpointsReadings as Readings};
+
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())?;
+        record(|m| m.debug_breakpoints = Some(Default::default()))?;
+        for file in 0..Readings::FILES {
+            let mut lines = Lines::default();
+            for row in 0..(Readings::BREAKPOINTS / Readings::FILES) {
+                lines.toggle(row);
+            }
+            self.documents
+                .breakpoints
+                .park(root.join(format!("perf/breakpoints-{file:03}.js")), lines);
+        }
+        self.show_breakpoints(window, cx);
+        cx.notify();
+        Some(())
+    }
+
+    pub fn scroll_perf_debug_breakpoints(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugBreakpointsReadings;
+        let index = (step * 17) % DebugBreakpointsReadings::BREAKPOINTS;
+        self.debug
+            .breakpoints
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn toggle_perf_debug_breakpoints(&mut self, cx: &mut gpui::Context<Self>) {
+        let list = &mut self.debug.breakpoints;
+        let key = vec![crate::state::breakpoints_list::EXCEPTION_GROUP.into()];
+        let expand = !list.tree.expanded().contains(&key);
+        list.scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        let requested = now();
+        record(|m| {
+            m.debug_breakpoints
+                .as_mut()
+                .unwrap()
+                .toggle_requested(expand, requested);
+        });
+        list.tree.toggle(&key);
+        cx.notify();
+    }
+
+    pub fn finish_perf_debug_breakpoints(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugBreakpointsReadings as Readings;
+        record(|m| {
+            let readings = m
+                .debug_breakpoints
+                .as_mut()
+                .ok_or("missing Breakpoints list measurements")?;
+            if !readings.fixture_rendered()
+                || readings.scroll_ms.len() < Readings::SCROLL_SAMPLES
+                || readings.toggle_ms.len() < Readings::TOGGLE_SAMPLES
+            {
+                return Err(
+                    "insufficient breakpoints, files or submitted scroll and toggle frames",
+                );
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}

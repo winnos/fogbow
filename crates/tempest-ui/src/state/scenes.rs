@@ -79,6 +79,8 @@ pub enum Step {
     Refactor(super::refactor_scenes::RefactorScene),
     Quality(super::quality_scenes::QualityScene),
     PrettierLive,
+    Breakpoints(BreakpointScene),
+    Json(JsonScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -201,6 +203,32 @@ impl ChromeScene {
             Self::Welcome | Self::WelcomeSearch | Self::WelcomeEmpty
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointScene {
+    GutterKinds,
+    Popover,
+    PopoverLogpoint,
+    PopoverTelex,
+    PopoverUnsupported,
+    List,
+    ListEmpty,
+    ListExceptions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonScene {
+    Diagnostics,
+    StrictComment,
+    JsoncComments,
+    Json5Highlight,
+    Offline,
+    SchemaMapped,
+    SettingsSchema,
+    CompletionKeys,
+    CompletionValues,
+    Hover,
 }
 
 #[derive(Debug)]
@@ -2021,6 +2049,144 @@ pub const SCENES: &[Scene] = &[
             )),
         ],
     },
+    Scene {
+        name: "gutter-breakpoint-kinds",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::GutterKinds),
+        ],
+    },
+    Scene {
+        name: "breakpoint-popover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Breakpoints(BreakpointScene::Popover)],
+    },
+    Scene {
+        name: "breakpoint-popover-logpoint",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverLogpoint),
+        ],
+    },
+    Scene {
+        name: "breakpoint-popover-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverTelex),
+        ],
+    },
+    Scene {
+        name: "breakpoint-popover-unsupported",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::PopoverUnsupported),
+        ],
+    },
+    Scene {
+        name: "json-diagnostics",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Diagnostics)],
+    },
+    Scene {
+        name: "json-strict-comment",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::StrictComment)],
+    },
+    Scene {
+        name: "jsonc-comments",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::JsoncComments)],
+    },
+    Scene {
+        name: "json5-highlight",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Json5Highlight)],
+    },
+    Scene {
+        name: "json-schema-offline",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Offline)],
+    },
+    Scene {
+        name: "perf-json-validate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "json-schema-mapped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::SchemaMapped)],
+    },
+    Scene {
+        name: "json-settings-schema",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::SettingsSchema)],
+    },
+    Scene {
+        name: "json-completion-keys",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::CompletionKeys)],
+    },
+    Scene {
+        name: "json-completion-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::CompletionValues)],
+    },
+    Scene {
+        name: "json-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Hover)],
+    },
+    Scene {
+        name: "debug-breakpoints-list",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Breakpoints(BreakpointScene::List)],
+    },
+    Scene {
+        name: "debug-breakpoints-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::ListEmpty),
+        ],
+    },
+    Scene {
+        name: "debug-breakpoints-exceptions",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::ListExceptions),
+        ],
+    },
+    Scene {
+        name: "perf-debug-breakpoints",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2328,5 +2494,160 @@ mod tests {
         let scene = find("perf-problems-tree").unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
         assert!(scene.tree_required);
+    }
+
+    #[test]
+    fn the_gutter_breakpoint_kinds_scene_is_registered() {
+        let scene = find("gutter-breakpoint-kinds").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::Breakpoints(BreakpointScene::GutterKinds)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_breakpoint_popover_scenes_are_registered() {
+        for (name, kind) in [
+            ("breakpoint-popover", BreakpointScene::Popover),
+            (
+                "breakpoint-popover-logpoint",
+                BreakpointScene::PopoverLogpoint,
+            ),
+            ("breakpoint-popover-telex", BreakpointScene::PopoverTelex),
+            (
+                "breakpoint-popover-unsupported",
+                BreakpointScene::PopoverUnsupported,
+            ),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::Breakpoints(kind)]);
+        }
+    }
+    #[test]
+    fn the_json_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-diagnostics", JsonScene::Diagnostics),
+            ("json-strict-comment", JsonScene::StrictComment),
+            ("jsonc-comments", JsonScene::JsoncComments),
+            ("json5-highlight", JsonScene::Json5Highlight),
+            ("json-schema-offline", JsonScene::Offline),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn perf_json_validate_is_registered() {
+        assert_eq!(
+            find("perf-json-validate").unwrap().steps,
+            &[Step::ShowShell]
+        );
+    }
+
+    #[test]
+    fn the_json_mapping_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-schema-mapped", JsonScene::SchemaMapped),
+            ("json-settings-schema", JsonScene::SettingsSchema),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_json_completion_and_hover_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-completion-keys", JsonScene::CompletionKeys),
+            ("json-completion-values", JsonScene::CompletionValues),
+            ("json-hover", JsonScene::Hover),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_breakpoints_list_scenes_are_registered() {
+        for (name, kind) in [
+            ("debug-breakpoints-list", BreakpointScene::List),
+            ("debug-breakpoints-empty", BreakpointScene::ListEmpty),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Breakpoints(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn perf_debug_breakpoints_is_registered() {
+        let scene = find("perf-debug-breakpoints").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn the_exception_breakpoints_scene_is_registered() {
+        let scene = find("debug-breakpoints-exceptions").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::Breakpoints(BreakpointScene::ListExceptions)
+            ]
+        );
+    }
+
+    fn arranges_a_tree(scene: &Scene) -> bool {
+        scene
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::MainTree | Step::StressTree | Step::LongNameTree))
+    }
+
+    #[test]
+    fn every_capture_scene_that_waits_on_the_tree_arranges_it() {
+        // Perf scenes are driven by the perf driver, which owns their readiness.
+        for scene in SCENES
+            .iter()
+            .filter(|scene| scene.tree_required && !scene.name.starts_with("perf-"))
+        {
+            assert!(
+                arranges_a_tree(scene),
+                "{} waits on the Project tree without arranging it",
+                scene.name
+            );
+        }
+    }
+
+    #[test]
+    fn breakpoint_and_json_scenes_open_their_own_project_and_never_wait_on_the_main_tree() {
+        // These scenes switch to a fixture project, so the ts-sample tree arrangement
+        // would target a tree they replace; their readiness must not depend on it.
+        let lane: Vec<_> = SCENES
+            .iter()
+            .filter(|scene| {
+                scene
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Breakpoints(_) | Step::Json(_)))
+            })
+            .collect();
+        assert_eq!(lane.len(), 18);
+        for scene in lane {
+            assert!(!scene.tree_required, "{}", scene.name);
+            assert!(!arranges_a_tree(scene), "{}", scene.name);
+        }
     }
 }

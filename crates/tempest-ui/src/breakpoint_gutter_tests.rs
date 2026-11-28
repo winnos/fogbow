@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use gpui::{
-    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, TestAppContext,
-    VisualTestContext, point,
+    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, PaintQuad, Pixels, Point,
+    TestAppContext, VisualTestContext, point,
 };
 
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     git_gutter_tests::{self, SOURCE},
     input::tests::{setup, state},
     state::{
-        breakpoints::BreakpointLook,
+        breakpoints::{BreakpointKind, BreakpointLook, Options},
         diagnostics::{Diagnostic, Severity},
         scenes::DebugScene,
     },
@@ -26,10 +26,26 @@ struct GutterRow {
     chevron: bool,
 }
 
+enum GlyphPrimitive {
+    Quad(PaintQuad),
+    Path(Bounds<Pixels>),
+}
+
+impl GlyphPrimitive {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Quad(quad) => quad.bounds,
+            Self::Path(bounds) => *bounds,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Paint {
     rows: BTreeMap<usize, GutterRow>,
     breakpoints: BTreeMap<usize, BreakpointLook>,
+    kinds: BTreeMap<usize, BreakpointKind>,
+    primitives: BTreeMap<usize, Vec<GlyphPrimitive>>,
     discs: BTreeMap<usize, Bounds<Pixels>>,
     arrows: BTreeMap<usize, (Bounds<Pixels>, Option<Bounds<Pixels>>)>,
 }
@@ -62,11 +78,33 @@ pub(crate) fn observe_gutter_row(
     });
 }
 
-pub(crate) fn observe_breakpoint(row: usize, look: BreakpointLook, disc: Bounds<Pixels>) {
+pub(crate) fn observe_breakpoint(
+    row: usize,
+    look: BreakpointLook,
+    kind: BreakpointKind,
+    disc: Bounds<Pixels>,
+) {
     PAINT.with(|paint| {
         if let Some(paint) = paint.borrow_mut().as_mut() {
             paint.breakpoints.insert(row, look);
+            paint.kinds.insert(row, kind);
             paint.discs.insert(row, disc);
+        }
+    });
+}
+
+pub(crate) fn observe_quad(row: usize, quad: &PaintQuad) {
+    observe_primitive(row, GlyphPrimitive::Quad(quad.clone()));
+}
+
+pub(crate) fn observe_path(row: usize, bounds: Bounds<Pixels>) {
+    observe_primitive(row, GlyphPrimitive::Path(bounds));
+}
+
+fn observe_primitive(row: usize, primitive: GlyphPrimitive) {
+    PAINT.with(|paint| {
+        if let Some(paint) = paint.borrow_mut().as_mut() {
+            paint.primitives.entry(row).or_default().push(primitive);
         }
     });
 }
@@ -620,12 +658,14 @@ fn verification_follows_each_breakpoint_when_adjacent_rows_move(cx: &mut TestApp
     );
     owner.update(&mut visual, |view, cx| {
         let Some(DebugCommand::SetBreakpoints {
-            revision, lines, ..
+            revision,
+            breakpoints,
+            ..
         }) = view.debug_commands().last()
         else {
             panic!("expected a live breakpoint update");
         };
-        assert_eq!(lines, &[3, 4]);
+        assert!(breakpoints.iter().map(|bp| bp.line).eq([3, 4]));
         view.debug_inject(
             SessionEvent::BreakpointsRevision {
                 session: SessionId::ROOT,
@@ -815,4 +855,253 @@ fn a_breakpoint_disc_and_git_bar_on_the_same_row_have_distinct_targets(cx: &mut 
         );
     });
     assert_eq!(rows(&owner, &visual).len(), 1);
+}
+
+#[gpui::test]
+fn options_survive_close_and_reopen(cx: &mut TestAppContext) {
+    use crate::state::breakpoints::Options;
+    use tempest_dap::protocol::SourceBreakpoint;
+
+    let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("a.ts");
+    let options = Options {
+        condition: Some("ready".into()),
+        hit_condition: Some("2".into()),
+        log_message: Some("hit {value}".into()),
+    };
+    let expected = SourceBreakpoint {
+        line: 2,
+        condition: options.condition.clone(),
+        hit_condition: options.hit_condition.clone(),
+        log_message: options.log_message.clone(),
+    };
+    owner.update(&mut visual, |view, cx| {
+        view.open_project(root, cx);
+        view.toggle_breakpoint_at(1, cx);
+        let id = view.documents.active.unwrap();
+        let lines = &mut view.documents.get_mut(id).unwrap().breakpoints;
+        lines.set_options(1, options.clone());
+        view.close_document(id, cx);
+    });
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.breakpoint_requests(),
+            [(path.clone(), vec![expected.clone()])]
+        );
+    });
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let row = view.documents.active().unwrap().breakpoints.at(1).unwrap();
+        assert_eq!(row.options, options);
+        assert!(row.enabled);
+        assert_eq!(view.breakpoint_requests(), [(path, vec![expected])]);
+    });
+}
+
+fn set_gutter_options(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    owner.update(visual, |view, cx| {
+        for row in 0..3 {
+            view.toggle_breakpoint_at(row, cx);
+        }
+        let id = view.documents.active.unwrap();
+        let lines = &mut view.documents.get_mut(id).unwrap().breakpoints;
+        lines.set_options(
+            1,
+            Options {
+                hit_condition: Some("3".into()),
+                ..Options::default()
+            },
+        );
+        lines.set_options(
+            2,
+            Options {
+                condition: Some("ready".into()),
+                log_message: Some("value {ready}".into()),
+                ..Options::default()
+            },
+        );
+    });
+}
+
+#[gpui::test]
+fn the_glyph_kind_follows_the_breakpoint_options(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    set_gutter_options(&owner, &mut visual);
+    let painted = paint(&mut visual);
+    assert_eq!(
+        painted.kinds.into_iter().collect::<Vec<_>>(),
+        [
+            (0, BreakpointKind::Line),
+            (1, BreakpointKind::Conditional),
+            (2, BreakpointKind::Logpoint)
+        ]
+    );
+}
+
+#[gpui::test]
+fn every_glyph_stays_inside_the_disc_bounds(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    set_gutter_options(&owner, &mut visual);
+    let painted = paint(&mut visual);
+    assert!(matches!(
+        &painted.primitives[&0][..],
+        [GlyphPrimitive::Quad(_)]
+    ));
+    assert!(matches!(
+        &painted.primitives[&1][..],
+        [
+            GlyphPrimitive::Quad(_),
+            GlyphPrimitive::Quad(_),
+            GlyphPrimitive::Quad(_)
+        ]
+    ));
+    assert!(matches!(
+        &painted.primitives[&2][..],
+        [GlyphPrimitive::Path(_)]
+    ));
+    assert_primitives_inside_discs(&painted);
+}
+
+fn assert_primitives_inside_discs(painted: &Paint) {
+    for (&row, primitives) in &painted.primitives {
+        let disc = painted.discs[&row];
+        for primitive in primitives {
+            let bounds = primitive.bounds();
+            assert!(
+                bounds.left() >= disc.left()
+                    && bounds.top() >= disc.top()
+                    && bounds.right() <= disc.right()
+                    && bounds.bottom() <= disc.bottom(),
+                "row {row}: primitive {bounds:?} escapes {disc:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_line_breakpoint_paints_as_it_did_before(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    owner.update(&mut visual, |view, cx| view.toggle_breakpoint_at(0, cx));
+    let painted = paint(&mut visual);
+    let [GlyphPrimitive::Quad(circle)] = &painted.primitives[&0][..] else {
+        panic!("expected one unmarked circle");
+    };
+    assert_eq!(circle.bounds, painted.discs[&0]);
+    assert_eq!(circle.corner_radii, (circle.bounds.size.width / 2.).into());
+    owner.read_with(&visual, |_, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        assert_eq!(
+            circle.background,
+            gpui::Background::from(crate::theme_adapter::color(
+                a.theme.color.breakpoint_enabled
+            ))
+        );
+        assert_eq!(circle.border_widths, length(a.scales.space.step_0).into());
+        assert_eq!(circle.border_color, crate::theme_adapter::no_fill());
+    });
+}
+
+#[gpui::test]
+fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    let root = temp.path().canonicalize().unwrap();
+    let old = root.join("a.ts");
+    let new = root.join("renamed.ts");
+    let before_typing = owner.update(&mut visual, |view, cx| {
+        view.open_project(root, cx);
+        view.toggle_breakpoint_at(1, cx);
+        assert_eq!(view.breakpoint_sources(), [(old.clone(), vec![2])]);
+        view.breakpoint_revision()
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    let before_rename = owner.read_with(&visual, |view, _| {
+        assert_eq!(view.breakpoint_sources(), [(old.clone(), vec![3])]);
+        view.breakpoint_revision()
+    });
+    assert_ne!(before_typing, before_rename);
+    owner.update(&mut visual, |view, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            assert!(tree.request_context_path(&old, cx));
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        window.dispatch_action(Box::new(crate::actions::Rename), app);
+    });
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        let input = view.line_input.as_mut().expect("rename input");
+        input.buffer = tempest_text::Buffer::new("renamed.ts");
+        input.selections = tempest_text::SelectionSet::caret(0);
+        view.submit_tree_edit(false, cx);
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.breakpoint_sources(), [(new, vec![3])]);
+        assert_ne!(view.breakpoint_revision(), before_rename);
+    });
+}
+
+#[gpui::test]
+fn the_kinds_scene_is_ready_and_paints_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE},
+        state::{scenes::BreakpointScene, theme::Appearance},
+    };
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (temp, owner, mut visual) = setup(cx, b"");
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::write(root.join(KINDS_FILE), KINDS_SOURCE).unwrap();
+        cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+        let kind = BreakpointScene::GutterKinds;
+        for _ in 0..3 {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    if !view.breakpoint_scene_ready(kind) {
+                        view.arrange_breakpoint_scene(kind, &root, window, cx);
+                    }
+                })
+            });
+            visual.run_until_parked();
+            paint(&mut visual);
+        }
+        assert!(owner.read_with(&visual, |view, _| view.breakpoint_scene_ready(kind)));
+        let painted = paint(&mut visual);
+        for (group, kind) in [
+            BreakpointKind::Line,
+            BreakpointKind::Conditional,
+            BreakpointKind::Logpoint,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (row, look) in [
+                BreakpointLook::Solid,
+                BreakpointLook::Ring,
+                BreakpointLook::Muted,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = group * 3 + row;
+                assert_eq!(painted.kinds[&row], kind);
+                assert_eq!(painted.breakpoints[&row], look);
+                let primitives = &painted.primitives[&row];
+                match kind {
+                    BreakpointKind::Line => {
+                        assert!(matches!(&primitives[..], [GlyphPrimitive::Quad(_)]))
+                    }
+                    BreakpointKind::Conditional => assert_eq!(primitives.len(), 3),
+                    BreakpointKind::Logpoint => {
+                        assert!(matches!(&primitives[..], [GlyphPrimitive::Path(_)]))
+                    }
+                }
+            }
+        }
+        assert_eq!(painted.kinds.len(), 9);
+        assert_primitives_inside_discs(&painted);
+    }
 }

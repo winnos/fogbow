@@ -25,6 +25,7 @@ pub(crate) enum DebugTab {
     #[default]
     Debugger,
     Console,
+    Breakpoints,
 }
 
 pub(crate) struct WatchEditor {
@@ -105,6 +106,11 @@ impl Foundation {
         let tabs = [
             (DebugTab::Debugger, "debug-tab-debugger", "Debugger"),
             (DebugTab::Console, "debug-tab-console", "Console"),
+            (
+                DebugTab::Breakpoints,
+                "debug-tab-breakpoints",
+                "Breakpoints",
+            ),
         ]
         .map(|(tab, id, title)| {
             let selected = self.debug.tab == tab;
@@ -127,8 +133,12 @@ impl Foundation {
                 .cursor_pointer()
                 .child(title)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.debug.tab = tab;
-                    this.focus_tool_window(ToolWindowId::Debug, window, cx);
+                    if tab == DebugTab::Breakpoints {
+                        this.show_breakpoints(window, cx);
+                    } else {
+                        this.debug.tab = tab;
+                        this.focus_tool_window(ToolWindowId::Debug, window, cx);
+                    }
                 }))
         });
         div()
@@ -149,6 +159,7 @@ impl Foundation {
             .child(match self.debug.tab {
                 DebugTab::Debugger => self.debugger_view(a, cx),
                 DebugTab::Console => self.debug_console_view(a),
+                DebugTab::Breakpoints => self.breakpoints_view(a, cx),
             })
             .into_any_element()
     }

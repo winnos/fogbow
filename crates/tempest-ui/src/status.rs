@@ -1,6 +1,7 @@
 use crate::{
     foundation::Foundation,
     state::{
+        json::SchemaStatus,
         status::{FileStatus, file_status},
         tooltip::Content,
     },
@@ -60,6 +61,27 @@ impl Foundation {
                     )
                     .into_any_element(),
             );
+        }
+        if let Some(schema) = self
+            .documents
+            .active
+            .and_then(|id| self.json_status_for(id))
+        {
+            let label = segment("status-schema")
+                .id("status-schema")
+                .max_w(length(a.scales.metric.tab_max_width))
+                .text_ellipsis()
+                .when(matches!(schema, SchemaStatus::Offline { .. }), |label| {
+                    label.text_color(color(a.theme.color.status_schema_unavailable))
+                })
+                .child(schema.label());
+            let label = if let Some(tooltip) = schema.tooltip() {
+                self.tooltips
+                    .anchor("status-schema", Content::Text(tooltip), label, a)
+            } else {
+                label
+            };
+            elements.push(label.into_any_element());
         }
         elements
     }

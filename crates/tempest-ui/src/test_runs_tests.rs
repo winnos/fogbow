@@ -885,3 +885,40 @@ fn the_debug_gutter_scene_opens_the_menu_once_and_reaches_readiness(cx: &mut Tes
         );
     });
 }
+
+#[gpui::test]
+fn debugging_a_test_carries_breakpoint_options(cx: &mut TestAppContext) {
+    use crate::state::{breakpoints::Options, debug::DebugCommand};
+    use tempest_dap::protocol::SourceBreakpoint;
+
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture);
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        let document = view.documents.active.unwrap();
+        view.documents
+            .get_mut(document)
+            .unwrap()
+            .breakpoints
+            .set_options(
+                1,
+                Options {
+                    hit_condition: Some("3".into()),
+                    ..Options::default()
+                },
+            );
+    });
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        let mut breakpoint = SourceBreakpoint::line(2);
+        breakpoint.hit_condition = Some("3".into());
+        assert_eq!(request.breakpoints, [(file, vec![breakpoint])]);
+    });
+}

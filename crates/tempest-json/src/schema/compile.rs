@@ -69,6 +69,7 @@ pub(crate) struct Schema {
 
 #[derive(Default)]
 pub(crate) struct Annotations {
+    pub title: Option<String>,
     pub description: Option<String>,
     pub markdown_description: Option<String>,
     pub deprecated: Option<bool>,
@@ -261,6 +262,9 @@ struct Reader<'a, 'd> {
 impl<'d> Reader<'_, 'd> {
     fn annotations(&self) -> Result<Annotations, SchemaError> {
         Ok(Annotations {
+            title: self
+                .get("title")
+                .and_then(|node| node.string().map(|title| title.into_owned())),
             description: self.string("description")?,
             markdown_description: self.string("markdownDescription")?,
             deprecated: self.boolean("deprecated")?,

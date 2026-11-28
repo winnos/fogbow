@@ -2,16 +2,18 @@ use super::{changes, shape};
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, BreakpointRows, Lines},
+        breakpoints::{BreakpointKind, BreakpointLook, BreakpointRequests, Lines},
         documents::Document,
         editor::GutterLanes,
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
 use gpui::{
-    App, BorderStyle, Bounds, Context, Hsla, Pixels, Point, Window, fill, point, quad, size,
+    App, BorderStyle, Bounds, Context, Hsla, PathBuilder, Pixels, Point, Window, fill, point, quad,
+    size,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tempest_dap::protocol::SourceBreakpoint;
 
 pub(super) fn numbers_bounds(
     x: Pixels,
@@ -41,6 +43,7 @@ pub(super) fn disc_bounds(row: Bounds<Pixels>, a: &ThemeAdapter) -> Bounds<Pixel
 
 pub(super) fn paint_breakpoint(
     look: BreakpointLook,
+    kind: BreakpointKind,
     row_bounds: Bounds<Pixels>,
     background: Hsla,
     a: &ThemeAdapter,
@@ -69,18 +72,61 @@ pub(super) fn paint_breakpoint(
             no_fill(),
         ),
     };
-    window.paint_quad(quad(
-        disc,
-        radius,
-        fill,
-        border_width,
-        border,
-        BorderStyle::Solid,
-    ));
     #[cfg(test)]
-    crate::breakpoint_gutter_tests::observe_breakpoint(row, look, disc);
+    crate::breakpoint_gutter_tests::observe_breakpoint(row, look, kind, disc);
     #[cfg(not(test))]
     let _ = row;
+
+    if kind == BreakpointKind::Logpoint {
+        let mut diamond = PathBuilder::fill();
+        trace_diamond(&mut diamond, disc);
+        if look == BreakpointLook::Ring && disc.size.width > border_width * 2. {
+            // The inner contour cuts a transparent center out of the diamond.
+            trace_diamond(&mut diamond, disc.inset(border_width));
+        }
+        match diamond.build() {
+            Ok(glyph) => {
+                #[cfg(test)]
+                crate::breakpoint_gutter_tests::observe_path(row, glyph.bounds);
+                let ink = if look == BreakpointLook::Ring {
+                    border
+                } else {
+                    fill
+                };
+                window.paint_path(glyph, ink);
+            }
+            Err(error) => log::error!("could not paint the breakpoint diamond: {error}"),
+        }
+        return;
+    }
+
+    let circle = quad(disc, radius, fill, border_width, border, BorderStyle::Solid);
+    #[cfg(test)]
+    crate::breakpoint_gutter_tests::observe_quad(row, &circle);
+    window.paint_quad(circle);
+
+    if kind == BreakpointKind::Conditional {
+        let ink = color(match look {
+            BreakpointLook::Ring => colors.breakpoint_unverified,
+            _ => colors.breakpoint_paused_arrow,
+        });
+        let height = length(a.scales.border.hairline).min(radius / 2.);
+        for offset in [-height, height] {
+            let center = disc.center() + point(length(a.scales.space.step_0), offset);
+            let bar = gpui::fill(Bounds::centered_at(center, size(radius, height)), ink);
+            #[cfg(test)]
+            crate::breakpoint_gutter_tests::observe_quad(row, &bar);
+            window.paint_quad(bar);
+        }
+    }
+}
+
+fn trace_diamond(path: &mut PathBuilder, bounds: Bounds<Pixels>) {
+    path.move_to(bounds.top_center());
+    path.line_to(bounds.right_center());
+    path.line_to(bounds.bottom_center());
+    path.line_to(bounds.left_center());
+    path.close();
 }
 
 pub(super) fn paint_paused_arrow(
@@ -131,10 +177,63 @@ pub(super) fn paint_paused_arrow(
 }
 
 impl Foundation {
+    pub(crate) fn breakpoint_geometry(
+        &self,
+        row: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Bounds<Pixels>, f32)> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let (caret, area) = self.caret_anchor_rect(buffer.line_to_byte(row), window, cx)?;
+        let a = cx.global::<ThemeAdapter>();
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let disc = disc_bounds(
+            numbers_bounds(length(area.x), length(caret.y), caret.height, &lanes),
+            a,
+        );
+        Some((disc, area.x + lanes.width))
+    }
+
+    pub(crate) fn edit_caret_breakpoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        if let Some(row) = self.breakpoint_caret_row() {
+            self.open_breakpoint_popover(row, false, window, cx);
+        }
+    }
+
+    pub(super) fn edit_breakpoint_press_at(
+        &mut self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.commit_composition();
+        if let Some(row) = self.breakpoint_row_at(press, bounds, false, window, cx) {
+            self.open_breakpoint_popover(row, shift, window, cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     pub(crate) fn can_toggle_breakpoint(&self) -> bool {
         self.documents
             .active()
             .is_some_and(Document::supports_breakpoints)
+    }
+
+    pub(super) fn supports_logpoint_gesture(&self) -> bool {
+        // Plain breakpoint toggles accept any saved source. The Shift gesture
+        // only claims line numbers in files the Node debugger can execute.
+        self.documents
+            .active()
+            .and_then(|doc| tempest_syntax::language_for_path(&doc.path))
+            .is_some_and(|language| matches!(language.id, "javascript" | "typescript" | "tsx"))
     }
 
     pub(crate) fn breakpoint_at_caret(&self) -> bool {
@@ -169,7 +268,7 @@ impl Foundation {
         }
     }
 
-    fn line_breakpoints_mut(&mut self, row: usize) -> Option<&mut Lines> {
+    pub(crate) fn line_breakpoints_mut(&mut self, row: usize) -> Option<&mut Lines> {
         let id = self.documents.active?;
         let doc = self
             .documents
@@ -278,35 +377,44 @@ impl Foundation {
 
     /// Enabled, one-based rows for the current project's open and closed sources.
     pub fn breakpoint_sources(&self) -> Vec<(PathBuf, Vec<u32>)> {
-        self.breakpoint_source_rows()
-            .into_iter()
-            .map(|(path, rows)| (path, rows.into_iter().map(|(line, _)| line).collect()))
-            .collect()
+        self.collect_breakpoint_sources(Lines::enabled_lines)
     }
 
-    pub(crate) fn breakpoint_source_rows(&self) -> Vec<(PathBuf, BreakpointRows)> {
-        let Some(root) = self
+    pub(crate) fn breakpoint_requests(&self) -> Vec<(PathBuf, Vec<SourceBreakpoint>)> {
+        self.collect_breakpoint_sources(|lines| lines.requests().collect())
+    }
+
+    pub(crate) fn breakpoint_source_rows(&self) -> Vec<(PathBuf, BreakpointRequests)> {
+        self.collect_breakpoint_sources(|lines| lines.enabled_requests().collect())
+    }
+
+    fn collect_breakpoint_sources<T>(
+        &self,
+        rows: impl Fn(&Lines) -> Vec<T>,
+    ) -> Vec<(PathBuf, Vec<T>)> {
+        let root = self
             .canonical_file_operation_root
-            .as_ref()
-            .or(self.project_root.as_ref())
-        else {
-            return Vec::new();
-        };
+            .as_deref()
+            .or(self.project_root.as_deref());
+        let mut sources: Vec<_> = self
+            .breakpoint_lines()
+            .filter(|(path, _)| root.is_some_and(|root| path.starts_with(root)))
+            .filter_map(|(path, lines)| {
+                let rows = rows(lines);
+                (!rows.is_empty()).then(|| (path.to_owned(), rows))
+            })
+            .collect();
+        sources.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        sources
+    }
+
+    pub(crate) fn breakpoint_lines(&self) -> impl Iterator<Item = (&Path, &Lines)> {
         let open = self
             .documents
             .tabs
             .iter()
             .filter(|doc| doc.supports_breakpoints())
             .filter_map(|doc| Some((doc.key()?.path(), &doc.breakpoints)));
-        let mut sources: Vec<_> = open
-            .chain(self.documents.breakpoints.parked())
-            .filter(|(path, _)| path.starts_with(root))
-            .filter_map(|(path, lines)| {
-                let rows: Vec<_> = lines.enabled().collect();
-                (!rows.is_empty()).then(|| (path.to_owned(), rows))
-            })
-            .collect();
-        sources.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        sources
+        open.chain(self.documents.breakpoints.parked())
     }
 }

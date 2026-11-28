@@ -1892,6 +1892,10 @@ pub struct Measurement {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problems_tree: Option<ProblemsTreeReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_validate: Option<JsonValidateReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug_breakpoints: Option<DebugBreakpointsReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2338,6 +2342,9 @@ impl Measurement {
         if let Some(problems_tree) = &mut self.problems_tree {
             problems_tree.submitted(draw_start, submitted);
         }
+        if let Some(debug_breakpoints) = &mut self.debug_breakpoints {
+            debug_breakpoints.submitted(draw_start, submitted);
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -2462,6 +2469,38 @@ mod tests {
         assert_eq!(m.input_samples, [2., 3.]);
         m.submitted(9., 10., None, None);
         assert_eq!(m.input_samples, [2., 3., 2.]);
+    }
+
+    #[test]
+    fn debug_breakpoints_samples_require_the_workload_paint_in_the_submitted_frame() {
+        let mut m = Measurement {
+            debug_breakpoints: Some(Default::default()),
+            ..Default::default()
+        };
+        let run = |m: &mut Measurement, y, expanded, at| {
+            m.debug_breakpoints
+                .as_mut()
+                .unwrap()
+                .painted(y, 5_000, 200, expanded, at);
+        };
+        run(&mut m, 0., true, 2.);
+        m.submitted(1., 3., None, None);
+        run(&mut m, -40., true, 6.);
+        m.submitted(4., 5., None, None);
+        assert!(m.debug_breakpoints.as_ref().unwrap().scroll_ms.is_empty());
+        m.submitted(5., 8., None, None);
+        assert_eq!(m.debug_breakpoints.as_ref().unwrap().scroll_ms, [3.]);
+
+        m.debug_breakpoints.as_mut().unwrap().toggling = Some((false, 9.));
+        run(&mut m, -40., true, 10.);
+        m.submitted(9.5, 12., None, None);
+        assert!(m.debug_breakpoints.as_ref().unwrap().toggle_ms.is_empty());
+        run(&mut m, 0., false, 14.);
+        m.submitted(13., 15., None, None);
+        m.submitted(16., 17., None, None);
+        let readings = m.debug_breakpoints.unwrap();
+        assert_eq!(readings.scroll_ms, [3.]);
+        assert_eq!(readings.toggle_ms, [6.]);
     }
 }
 
@@ -3272,6 +3311,179 @@ impl ProblemsTreeReadings {
         {
             self.update_ms = Some(submitted - answered);
             self.updating = None;
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct JsonValidateReadings {
+    pub complete: bool,
+    pub lines: usize,
+    pub large_bytes: usize,
+    normal: Vec<JsonValidateSample>,
+    large: Vec<JsonValidateSample>,
+    #[serde(skip)]
+    pub(crate) pending: Option<JsonValidateEdit>,
+}
+
+#[derive(Debug)]
+pub(crate) struct JsonValidateEdit {
+    pub document: super::documents::DocumentId,
+    pub version: u64,
+    pub large: bool,
+    pub sync_ms: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonValidateSample {
+    pub elapsed_ms: f64,
+    pub ui_ms: f64,
+}
+
+impl JsonValidateReadings {
+    pub const EDITS: usize = 20;
+
+    pub fn samples(&self, large: bool) -> &[JsonValidateSample] {
+        if large { &self.large } else { &self.normal }
+    }
+
+    pub(crate) fn landed(
+        &mut self,
+        document: super::documents::DocumentId,
+        version: u64,
+        elapsed_ms: f64,
+        ingress_ms: f64,
+    ) {
+        let Some(edit) = self
+            .pending
+            .as_ref()
+            .filter(|edit| edit.document == document && edit.version == version)
+        else {
+            return;
+        };
+        let Some(sync_ms) = edit.sync_ms else {
+            return;
+        };
+        let target = if edit.large {
+            &mut self.large
+        } else {
+            &mut self.normal
+        };
+        target.push(JsonValidateSample {
+            elapsed_ms,
+            ui_ms: sync_ms + ingress_ms,
+        });
+        self.pending = None;
+    }
+}
+
+#[test]
+fn json_validation_samples_require_matching_sync_and_ingress() {
+    let mut readings = JsonValidateReadings::default();
+    readings.pending = Some(JsonValidateEdit {
+        document: 2,
+        version: 6,
+        large: true,
+        sync_ms: None,
+    });
+    readings.landed(2, 6, 65., 0.5);
+    assert!(readings.samples(true).is_empty());
+    readings.pending.as_mut().unwrap().sync_ms = Some(1.);
+    readings.landed(1, 6, 65., 0.5);
+    readings.landed(2, 5, 65., 0.5);
+    assert!(readings.samples(true).is_empty());
+    readings.landed(2, 6, 65., 0.5);
+    assert_eq!(readings.samples(true)[0].elapsed_ms, 65.);
+    assert_eq!(readings.samples(true)[0].ui_ms, 1.5);
+    assert!(readings.pending.is_none());
+    assert!(readings.samples(false).is_empty());
+}
+
+/// Readings from submitted frames of the virtualized Breakpoints list.
+#[derive(Debug, Default, Serialize)]
+pub struct DebugBreakpointsReadings {
+    pub complete: bool,
+    pub breakpoint_count: usize,
+    pub file_count: usize,
+    pub scroll_ms: Vec<f64>,
+    pub toggle_ms: Vec<f64>,
+    #[serde(skip)]
+    toggling: Option<(bool, f64)>,
+    #[serde(skip)]
+    painted: Option<DebugBreakpointsPaint>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+}
+
+#[derive(Debug)]
+struct DebugBreakpointsPaint {
+    y: f32,
+    breakpoints: usize,
+    files: usize,
+    expanded: bool,
+    at: f64,
+}
+
+impl DebugBreakpointsReadings {
+    pub const BREAKPOINTS: usize = 5_000;
+    pub const FILES: usize = 200;
+    pub const SCROLL_SAMPLES: usize = 300;
+    pub const TOGGLE_SAMPLES: usize = 20;
+
+    pub(crate) fn painted(
+        &mut self,
+        y: f32,
+        breakpoints: usize,
+        files: usize,
+        expanded: bool,
+        at: f64,
+    ) {
+        self.painted = Some(DebugBreakpointsPaint {
+            y,
+            breakpoints,
+            files,
+            expanded,
+            at,
+        });
+    }
+
+    pub(crate) fn toggle_requested(&mut self, expand: bool, at: f64) {
+        self.toggling = Some((expand, at));
+    }
+
+    pub fn fixture_rendered(&self) -> bool {
+        self.breakpoint_count == Self::BREAKPOINTS && self.file_count == Self::FILES
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some(frame) = self.painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            self.painted = Some(frame);
+            return;
+        }
+        if frame.at < started {
+            return;
+        }
+        self.breakpoint_count = frame.breakpoints;
+        self.file_count = frame.files;
+        if !self.fixture_rendered() {
+            return;
+        }
+        if self.scroll_ms.len() < Self::SCROLL_SAMPLES && self.toggling.is_none() {
+            if self.last_scroll_y.is_some_and(|y| y != frame.y) {
+                self.scroll_ms.push(submitted - started);
+            }
+            self.last_scroll_y = Some(frame.y);
+        }
+        if let Some((expanded, requested)) = self.toggling
+            && frame.expanded == expanded
+            && frame.y == 0.
+            && requested <= frame.at
+        {
+            self.toggle_ms.push(submitted - requested);
+            self.toggling = None;
         }
     }
 }

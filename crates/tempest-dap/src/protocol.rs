@@ -44,17 +44,104 @@ pub struct Source {
     pub path: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBreakpoint {
     pub line: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    #[serde(
+        rename = "hitCondition",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hit_condition: Option<String>,
     #[serde(
         rename = "logMessage",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub log_message: Option<String>,
+}
+
+impl SourceBreakpoint {
+    pub fn line(line: u32) -> Self {
+        Self {
+            line,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "CapabilitiesUpdate")]
+pub struct Capabilities {
+    pub conditional: bool,
+    pub hit_conditional: bool,
+    pub log_points: bool,
+    pub exception_filters: Vec<ExceptionFilter>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CapabilitiesUpdate {
+    #[serde(rename = "supportsConditionalBreakpoints")]
+    conditional: Option<bool>,
+    #[serde(rename = "supportsHitConditionalBreakpoints")]
+    hit_conditional: Option<bool>,
+    #[serde(rename = "supportsLogPoints")]
+    log_points: Option<bool>,
+    #[serde(rename = "exceptionBreakpointFilters")]
+    exception_filters: Option<Vec<ExceptionFilter>>,
+}
+
+impl CapabilitiesUpdate {
+    pub(crate) fn apply(self, capabilities: &mut Capabilities) {
+        capabilities.conditional = self.conditional.unwrap_or(capabilities.conditional);
+        capabilities.hit_conditional = self.hit_conditional.unwrap_or(capabilities.hit_conditional);
+        capabilities.log_points = self.log_points.unwrap_or(capabilities.log_points);
+        if let Some(filters) = self.exception_filters {
+            capabilities.exception_filters = filters;
+        }
+    }
+}
+
+impl From<CapabilitiesUpdate> for Capabilities {
+    fn from(update: CapabilitiesUpdate) -> Self {
+        let mut capabilities = Self::default();
+        update.apply(&mut capabilities);
+        capabilities
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ExceptionFilter {
+    pub filter: String,
+    pub label: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+pub const UNSUPPORTED_LOG_POINTS: &str = "Debug adapter does not support logpoints";
+pub const UNSUPPORTED_CONDITIONAL_BREAKPOINTS: &str =
+    "Debug adapter does not support conditional breakpoints";
+pub const UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS: &str =
+    "Debug adapter does not support breakpoint hit counts";
+
+pub fn unsupported_reason(
+    breakpoint: &SourceBreakpoint,
+    capabilities: &Capabilities,
+) -> Option<&'static str> {
+    if breakpoint.log_message.is_some() && !capabilities.log_points {
+        Some(UNSUPPORTED_LOG_POINTS)
+    } else if breakpoint.condition.is_some() && !capabilities.conditional {
+        Some(UNSUPPORTED_CONDITIONAL_BREAKPOINTS)
+    } else if breakpoint.hit_condition.is_some() && !capabilities.hit_conditional {
+        Some(UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -60,6 +60,7 @@ use their defaults. For example:
 | `actionsOnSave.optimizeImports` | `false` | Organize imports when saving with ⌘S. |
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
+| `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -77,6 +78,19 @@ time within 10–32. Actual Size (⌘0) restores the current `editor.fontSize` s
 Zoom is session-only and writes nothing to `settings.json`; it does not zoom
 the entire interface. EditorConfig may override indentation for an individual
 file, as described below.
+
+Use `json.schemas` to associate files with a schema. The first matching glob
+wins, and a document's `$schema` takes precedence. Globs containing `/` match
+the project-relative path. Other globs match the filename.
+
+```jsonc
+{
+  "json.schemas": {
+    "config/deployment.json": "~/schemas/deployment.schema.json",
+    "*.manifest.json": "package",
+  },
+}
+```
 
 ## Keymap
 
@@ -424,6 +438,8 @@ expanded when recent projects are available.
 | `ReformatCode` | Reformat Code | `alt-cmd-l` | Built |
 | `OptimizeImports` | Optimize Imports | `ctrl-alt-o` | Built |
 | `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
+| `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
+| `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 
 <!-- /actions -->
 
@@ -530,6 +546,16 @@ runner for the active test file.
 
 Press ⇧⌘T or choose **Go to Test or Subject** from the command palette to
 jump between an open JavaScript or TypeScript file and its counterpart.
+
+Right-click or Control-click a breakpoint disc to edit it. Shift-click in the
+line-number gutter of a debuggable file to add a logpoint and focus Log message,
+or edit the breakpoint already there. You can also choose **Edit Breakpoint…**
+from the command palette with the caret on a breakpoint.
+
+Press ⇧⌘F8 or choose **View Breakpoints** to open the Breakpoints tab in Debug
+and focus its list. Use ↑ and ↓ to move between rows, ← and → to collapse
+or expand a file, Space to toggle a breakpoint, and Delete or Backspace to
+remove it. Press Enter or F4 to open its source.
 
 ## Welcome screen and project layout
 

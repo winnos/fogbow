@@ -1,6 +1,9 @@
 use crate::{
     foundation::Foundation,
-    state::{documents::DocumentId, syntax::SyntaxCommand},
+    state::{
+        documents::DocumentId,
+        syntax::{SyntaxCommand, syntax_language},
+    },
 };
 use gpui::Context;
 use std::ops::Range;
@@ -15,14 +18,15 @@ impl Foundation {
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
-        let language = tempest_syntax::language_for_path(&doc.path);
+        let buffer = doc.syntax_snapshot();
+        let language = syntax_language(&doc.path, buffer.as_ref());
         if doc
             .syntax
             .sync_language(&mut doc.folds, language.map(|language| language.id))
         {
             cx.notify();
         }
-        let Some(buffer) = doc.syntax_snapshot() else {
+        let Some(buffer) = buffer else {
             return;
         };
         let Some(language) = language else {
@@ -42,8 +46,11 @@ impl Foundation {
                 let Some(doc) = this.documents.get_mut(id) else {
                     return;
                 };
-                if tempest_syntax::language_for_path(&doc.path).map(|current| current.id)
-                    != Some(language.id)
+                let buffer = doc
+                    .buffer
+                    .as_ref()
+                    .filter(|_| doc.mode.language_features_enabled());
+                if syntax_language(&doc.path, buffer).map(|current| current.id) != Some(language.id)
                 {
                     let ranges = doc.syntax.desired();
                     this.request_syntax(id, ranges, cx);
@@ -150,7 +157,7 @@ impl Foundation {
         if doc.syntax.tree(doc.version).is_some()
             || doc.syntax.error.is_some()
             || doc.syntax_snapshot().is_none()
-            || tempest_syntax::language_for_path(&doc.path).is_none()
+            || syntax_language(&doc.path, doc.buffer.as_ref()).is_none()
         {
             return false;
         }
@@ -194,7 +201,7 @@ impl Foundation {
     pub fn active_syntax_ready(&self) -> bool {
         self.documents.active().is_none_or(|doc| {
             !doc.mode.language_features_enabled()
-                || tempest_syntax::language_for_path(&doc.path).is_none()
+                || syntax_language(&doc.path, doc.buffer.as_ref()).is_none()
                 || doc.syntax.ready(doc.version, &doc.syntax.desired())
         })
     }

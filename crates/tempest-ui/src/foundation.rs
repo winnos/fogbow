@@ -232,6 +232,8 @@ pub struct Foundation {
         crate::state::documents::DocumentId,
         crate::state::save_actions::State<crate::save_actions::Run>,
     >,
+    pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
+    pub(crate) json: crate::json::Host,
 }
 
 impl Foundation {
@@ -425,6 +427,8 @@ impl Foundation {
             problems_window: Default::default(),
             code_quality: Default::default(),
             save_actions: Default::default(),
+            breakpoint_popover: None,
+            json: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1260,6 +1264,9 @@ impl Foundation {
         if self.rename.dialog_open() {
             return self.rename.text();
         }
+        if self.breakpoint_popover_focused() {
+            return self.breakpoint_popover.as_ref()?.text();
+        }
         if self.evaluate_focused() {
             return Some(&self.debug.evaluate_panel.input);
         }
@@ -1292,6 +1299,9 @@ impl Foundation {
         }
         if self.rename.dialog_open() {
             return self.rename.text_mut();
+        }
+        if self.breakpoint_popover_focused() {
+            return self.breakpoint_popover.as_mut()?.text_mut();
         }
         if self.evaluate_focused() {
             return Some(&mut self.debug.evaluate_panel.input);
@@ -1611,6 +1621,10 @@ impl Foundation {
                 }),
             server_connected: self.language_server_ready(),
             can_complete: self.completion_server_available(),
+            json_schema: self
+                .documents
+                .active
+                .is_some_and(|id| self.json_schema_for(id).is_some()),
             large_file: self
                 .documents
                 .active()
@@ -1698,6 +1712,10 @@ impl Foundation {
         self.eslint_action_context(&mut context);
         self.reformat_action_context(&mut context);
         self.save_actions_action_context(&mut context);
+        if self.breakpoint_popover_focused() {
+            context.can_toggle_breakpoint = false;
+            context.has_active_tab = self.text_target().is_some();
+        }
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1748,6 +1766,22 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
         )
 }
 
+impl Foundation {
+    /// Changes when editor rows, parked rows, or adapter verification change.
+    pub fn breakpoint_revision(&self) -> u64 {
+        self.documents
+            .tabs
+            .iter()
+            .map(|doc| doc.breakpoints.revision())
+            .chain([
+                self.documents.breakpoints.revision(),
+                self.debug.controller.verification_revision(),
+            ])
+            .max()
+            .unwrap_or_default()
+    }
+}
+
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_pending_git_trust(cx);
@@ -1759,6 +1793,9 @@ impl Render for Foundation {
         self.sync_tests_panel(window, cx);
         self.sync_debug_configuration(cx);
         self.sync_test_debug_availability(cx);
+        let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
+        self.sync_json(cx);
+        self.sync_breakpoints_list();
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2307,6 +2344,26 @@ impl Render for Foundation {
                 },
             )
             .when(
+                ActionId::EditBreakpoint.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::EditBreakpoint, window, cx| {
+                            this.edit_caret_breakpoint(window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::ShowBreakpoints.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::ShowBreakpoints, window, cx| {
+                            this.show_breakpoints(window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
                 ActionId::DebugSelected.spec().enabled(&context, true),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::DebugSelected, window, cx| {
@@ -2591,6 +2648,12 @@ impl Render for Foundation {
                     }
                     return;
                 }
+                if this.breakpoint_popover_focused() {
+                    if this.breakpoint_popover_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if this.hunk_popup_key(event, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
                     cx.stop_propagation();
@@ -2808,6 +2871,9 @@ impl Render for Foundation {
             .children(self.render_intentions(a, window, cx))
             .children(self.render_symbol_rename_error(a, window, cx))
             .children(self.render_hunk_popup(a, window, cx))
+            .children(
+                breakpoint_popover.and_then(|anchor| self.render_breakpoint_popover(anchor, a, cx)),
+            )
             .children(hover_panel)
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))

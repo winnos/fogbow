@@ -3,7 +3,7 @@ use std::{ops::Range, path::Path};
 use tempest_text::Buffer;
 use tree_sitter::Node;
 
-use crate::{SyntaxState, TreeSnapshot, language_for_path};
+use crate::{SyntaxState, TreeSnapshot, is_json_family, language_for_path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UsageKind {
@@ -48,7 +48,7 @@ pub fn usage_kinds(
     ranges: &[Range<usize>],
 ) -> Vec<Option<UsageKind>> {
     let syntax = language_for_path(path)
-        .filter(|language| language.id != "json")
+        .filter(|language| !is_json_family(language.id))
         .and_then(|language| SyntaxState::new(language, buffer).ok());
     let Some(syntax) = syntax else {
         return vec![None; ranges.len()];

@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tempest_dap::protocol::{Breakpoint, Scope, StackFrame, Variable};
+use tempest_dap::protocol::{Breakpoint, Capabilities, Scope, StackFrame, Variable};
 use tempest_dap::{
     DebugState, EndReason, MAX_OUTPUT_ENTRIES, OutputCategory, SessionEvent, SessionId,
 };
@@ -14,6 +14,25 @@ fn child_started() -> SessionEvent {
         parent: ROOT,
         name: "child".into(),
     }
+}
+
+#[test]
+fn a_capabilities_event_is_stored_on_its_session() {
+    let mut state = DebugState::new();
+    state.apply(&child_started());
+    let capabilities = Capabilities {
+        log_points: true,
+        ..Capabilities::default()
+    };
+    state.apply(&SessionEvent::Capabilities {
+        session: CHILD,
+        capabilities: capabilities.clone(),
+    });
+    assert_eq!(state.session(CHILD).unwrap().capabilities, capabilities);
+    assert_eq!(
+        state.session(ROOT).unwrap().capabilities,
+        Capabilities::default()
+    );
 }
 
 fn stopped(session: SessionId) -> SessionEvent {

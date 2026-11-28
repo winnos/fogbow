@@ -975,14 +975,8 @@ fn real_js_debug_hover_context_returns_a_value_without_resuming() {
             cwd: &root,
             stop_on_entry: false,
             path_env: &path,
-            breakpoints: vec![(
-                program.clone(),
-                vec![SourceBreakpoint {
-                    line,
-                    condition: None,
-                    log_message: None,
-                }],
-            )],
+            breakpoints: vec![(program.clone(), vec![SourceBreakpoint::line(line)])],
+            exception_filters: Vec::new(),
         },
         &trust,
     )

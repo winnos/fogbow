@@ -2,15 +2,19 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 use tempest_dap::{
     DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
     SessionId, SessionState,
-    protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable},
+    protocol::{
+        Breakpoint, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint, StackFrame, Thread,
+        Variable,
+    },
 };
 
 use super::{
-    breakpoints::BreakpointRows,
+    breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -134,7 +138,8 @@ pub struct LaunchRequest {
     pub target: LaunchKind,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    pub breakpoints: Vec<(PathBuf, Vec<u32>)>,
+    pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +147,7 @@ pub enum DebugCommand {
     Launch(LaunchRequest),
     SetBreakpoints {
         path: PathBuf,
-        lines: Vec<u32>,
+        breakpoints: Vec<SourceBreakpoint>,
         revision: u64,
     },
     Resume {
@@ -198,6 +203,7 @@ pub enum DebugCommand {
         key: Key,
         reference: i64,
     },
+    SetExceptionFilters(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,6 +255,7 @@ pub enum DebugReply {
         key: Key,
         result: Result<Vec<Variable>, String>,
     },
+    ExceptionFiltersFailed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +269,19 @@ pub enum DebugAction {
     Stop,
 }
 
+static JS_DEBUG_EXCEPTION_FILTERS: LazyLock<[ExceptionFilter; 2]> = LazyLock::new(|| {
+    [
+        ("all", "Caught Exceptions"),
+        ("uncaught", "Uncaught Exceptions"),
+    ]
+    .map(|(filter, label)| ExceptionFilter {
+        filter: filter.into(),
+        label: label.into(),
+        description: None,
+        default: false,
+    })
+});
+
 #[derive(Default)]
 pub struct DebugController {
     pub state: DebugState,
@@ -272,7 +292,7 @@ pub struct DebugController {
     launch_id: u64,
     restart_pending: bool,
     dirty_paths: BTreeSet<PathBuf>,
-    sources: BTreeMap<PathBuf, Vec<u32>>,
+    sources: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
     source_rows: BTreeMap<PathBuf, BreakpointRows>,
     source_revisions: BTreeMap<PathBuf, u64>,
     confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
@@ -286,14 +306,84 @@ pub struct DebugController {
     pub variables: VirtualTree<VariableRow>,
     watches: Vec<Watch>,
     next_watch: u64,
+    verification_revision: u64,
+    reported_exception_filters: Option<Vec<ExceptionFilter>>,
+    live_exception_filters_empty: bool,
+    enabled_exception_filters: BTreeSet<String>,
+    exception_revision: u64,
 }
 
 impl DebugController {
+    pub(crate) fn exception_filters(&self) -> &[ExceptionFilter] {
+        if self.live_exception_filters_empty {
+            return &[];
+        }
+        self.reported_exception_filters
+            .as_deref()
+            .unwrap_or(&*JS_DEBUG_EXCEPTION_FILTERS)
+    }
+
+    pub(crate) fn exception_enabled(&self, filter: &str) -> bool {
+        self.enabled_exception_filters.contains(filter)
+    }
+
+    pub(crate) fn exception_revision(&self) -> u64 {
+        self.exception_revision
+    }
+
+    pub(crate) fn toggle_exception_filter(&mut self, filter: &str) -> Vec<DebugCommand> {
+        if !self
+            .exception_filters()
+            .iter()
+            .any(|entry| entry.filter == filter)
+        {
+            return Vec::new();
+        }
+        if !self.enabled_exception_filters.remove(filter) {
+            self.enabled_exception_filters.insert(filter.to_owned());
+        }
+        if self.live() {
+            vec![DebugCommand::SetExceptionFilters(
+                self.exception_selection(),
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn refresh_exception_filters(&mut self) {
+        let mut seen = BTreeSet::new();
+        let filters: Vec<_> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|session| !session.ended)
+            .flat_map(|session| &session.capabilities.exception_filters)
+            .filter(|filter| seen.insert(filter.filter.as_str()))
+            .cloned()
+            .collect();
+        if filters != self.exception_filters() {
+            self.exception_revision = next_revision();
+        }
+        self.live_exception_filters_empty = filters.is_empty();
+        if !filters.is_empty() {
+            self.reported_exception_filters = Some(filters);
+        }
+    }
+
+    fn exception_selection(&self) -> Vec<String> {
+        self.enabled_exception_filters.iter().cloned().collect()
+    }
+
+    pub fn verification_revision(&self) -> u64 {
+        self.verification_revision
+    }
+
     pub fn launch_id(&self) -> u64 {
         self.launch_id
     }
 
-    pub fn launch(&mut self, request: LaunchRequest) -> Vec<DebugCommand> {
+    pub fn launch(&mut self, mut request: LaunchRequest) -> Vec<DebugCommand> {
         if self.live() {
             return Vec::new();
         }
@@ -311,7 +401,10 @@ impl DebugController {
         self.source_revisions.clear();
         self.source_rows.clear();
         self.confirmed_lines.clear();
+        self.verification_revision = next_revision();
         self.sources = request.breakpoints.iter().cloned().collect();
+        // All launch paths, including debug-a-test and restart, use the current selection.
+        request.exception_filters = self.exception_selection();
         self.launch = Some(request.clone());
         vec![DebugCommand::Launch(request)]
     }
@@ -342,7 +435,7 @@ impl DebugController {
                 .into_iter()
                 .flatten()
                 .enumerate()
-                .map(|(index, line)| (*line, index))
+                .map(|(index, breakpoint)| (breakpoint.line, index))
                 .collect();
             self.confirmed_lines
                 .entry(source.clone())
@@ -351,8 +444,33 @@ impl DebugController {
         }
         let previous_thread = self.active_thread();
         self.state.apply(event);
+        match event {
+            SessionEvent::Capabilities { session, .. }
+                if self
+                    .state
+                    .session(*session)
+                    .is_some_and(|state| !state.ended) =>
+            {
+                self.refresh_exception_filters();
+            }
+            SessionEvent::ChildEnded { .. } => self.refresh_exception_filters(),
+            _ => {}
+        }
+        if reply.is_some()
+            || matches!(
+                event,
+                SessionEvent::BreakpointChanged { .. }
+                    | SessionEvent::ChildEnded { .. }
+                    | SessionEvent::Ended { .. }
+            )
+        {
+            self.verification_revision = next_revision();
+        }
         if let SessionEvent::Ended { reason } = event {
             self.phase = Phase::Idle;
+            if std::mem::take(&mut self.live_exception_filters_empty) {
+                self.exception_revision = next_revision();
+            }
             self.selected = None;
             self.reset_frame();
             self.failure = match reason {
@@ -588,6 +706,9 @@ impl DebugController {
                     }
                 }
             }
+            DebugReply::ExceptionFiltersFailed(message) if self.live() => {
+                self.failure = Some(format!("Exception breakpoints: {message}"));
+            }
             _ => {}
         }
         Vec::new()
@@ -626,46 +747,69 @@ impl DebugController {
     }
 
     pub fn breakpoints_changed(&mut self, path: PathBuf, lines: Vec<u32>) -> Vec<DebugCommand> {
-        self.update_source(path, lines, None);
+        self.update_source(
+            path,
+            lines.into_iter().map(SourceBreakpoint::line).collect(),
+            None,
+        );
         Vec::new()
     }
 
-    fn update_source(&mut self, path: PathBuf, lines: Vec<u32>, rows: Option<BreakpointRows>) {
+    fn update_source(
+        &mut self,
+        path: PathBuf,
+        breakpoints: Vec<SourceBreakpoint>,
+        rows: Option<BreakpointRows>,
+    ) {
+        let previous = self
+            .sources
+            .get(&path)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let tracked = self.source_rows.get(&path).zip(rows.as_ref());
-        if self.live()
-            && (self
-                .sources
-                .get(&path)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                != lines
-                || tracked.is_some_and(|(old, new)| old != new))
+        if self.live() && (previous != breakpoints || tracked.is_some_and(|(old, new)| old != new))
         {
             self.dirty_paths.insert(path.clone());
             *self.source_revisions.entry(path.clone()).or_default() += 1;
             if let Some(confirmed) = self.confirmed_lines.get_mut(&path) {
                 if let Some((old, new)) = tracked {
                     // Keep each adapter's reply index attached to the breakpoint that requested it.
-                    let old_lines: BTreeMap<_, _> =
-                        old.iter().map(|&(line, id)| (id, line)).collect();
+                    let by_id: BTreeMap<_, _> = old
+                        .iter()
+                        .zip(previous)
+                        .map(|(&(_, id), breakpoint)| (id, breakpoint))
+                        .collect();
                     for request in confirmed.values_mut() {
                         *request = new
                             .iter()
-                            .filter_map(|(line, id)| {
-                                Some((*line, *request.get(old_lines.get(id)?)?))
+                            .zip(&breakpoints)
+                            .filter_map(|(&(line, id), breakpoint)| {
+                                let old = by_id.get(&id)?;
+                                if old.condition != breakpoint.condition
+                                    || old.hit_condition != breakpoint.hit_condition
+                                    || old.log_message != breakpoint.log_message
+                                {
+                                    return None;
+                                }
+                                Some((line, *request.get(&old.line)?))
                             })
                             .collect();
                     }
                 } else {
                     for request in confirmed.values_mut() {
-                        request.retain(|line, _| lines.contains(line));
+                        request.retain(|line, _| {
+                            previous
+                                .iter()
+                                .find(|bp| bp.line == *line)
+                                .is_some_and(|bp| breakpoints.contains(bp))
+                        });
                     }
                 }
             }
-            if lines.is_empty() {
+            if breakpoints.is_empty() {
                 self.sources.remove(&path);
             } else {
-                self.sources.insert(path.clone(), lines);
+                self.sources.insert(path.clone(), breakpoints);
             }
         }
         if let Some(rows) = rows {
@@ -675,7 +819,7 @@ impl DebugController {
         }
     }
 
-    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRows)>) {
+    pub(crate) fn sync_breakpoint_sources(&mut self, sources: Vec<(PathBuf, BreakpointRequests)>) {
         // The editor supplies the sources in path order, including parked files.
         let removed: Vec<_> = self
             .sources
@@ -688,11 +832,12 @@ impl DebugController {
             .cloned()
             .collect();
         for path in removed {
-            self.breakpoints_changed(path, Vec::new());
+            self.update_source(path, Vec::new(), None);
         }
         for (path, rows) in sources {
-            let lines = rows.iter().map(|(line, _)| *line).collect();
-            self.update_source(path, lines, Some(rows));
+            let ids = rows.iter().map(|(bp, id)| (bp.line, *id)).collect();
+            let breakpoints = rows.into_iter().map(|(bp, _)| bp).collect();
+            self.update_source(path, breakpoints, Some(ids));
         }
     }
 
@@ -703,11 +848,11 @@ impl DebugController {
         std::mem::take(&mut self.dirty_paths)
             .into_iter()
             .map(|path| {
-                let lines = self.sources.get(&path).cloned().unwrap_or_default();
+                let breakpoints = self.sources.get(&path).cloned().unwrap_or_default();
                 let revision = self.source_revision(&path);
                 DebugCommand::SetBreakpoints {
                     path,
-                    lines,
+                    breakpoints,
                     revision,
                 }
             })
@@ -966,6 +1111,10 @@ impl DebugController {
         self.breakpoint(path, enabled_index)?.line
     }
 
+    pub fn message(&self, path: &Path, enabled_index: usize) -> Option<&str> {
+        self.breakpoint(path, enabled_index)?.message.as_deref()
+    }
+
     pub fn console(&self) -> impl Iterator<Item = &OutputEntry> {
         self.console.iter()
     }
@@ -1085,11 +1234,11 @@ impl DebugController {
         self.source_revisions.get(path).copied().unwrap_or_default()
     }
 
-    fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
+    pub(crate) fn breakpoint(&self, path: &Path, index: usize) -> Option<&Breakpoint> {
         if !self.live() {
             return None;
         }
-        let line = *self.sources.get(path)?.get(index)?;
+        let line = self.sources.get(path)?.get(index)?.line;
         let confirmed = self.confirmed_lines.get(path)?;
         self.state
             .sessions
@@ -1118,9 +1267,13 @@ mod tests {
             target: LaunchKind::Program("/project/app.js".into()),
             args: vec!["arg".into()],
             cwd: "/project".into(),
+            exception_filters: Vec::new(),
             breakpoints: vec![
-                ("/project/app.js".into(), vec![2, 4]),
-                ("/project/lib.js".into(), vec![6]),
+                (
+                    "/project/app.js".into(),
+                    vec![SourceBreakpoint::line(2), SourceBreakpoint::line(4)],
+                ),
+                ("/project/lib.js".into(), vec![SourceBreakpoint::line(6)]),
             ],
         }
     }
@@ -1351,7 +1504,7 @@ mod tests {
         assert_eq!(controller.phase, Phase::Ending);
         controller.breakpoints_changed("/project/lib.js".into(), vec![9]);
         let mut expected = request();
-        expected.breakpoints = vec![("/project/lib.js".into(), vec![9])];
+        expected.breakpoints = vec![("/project/lib.js".into(), vec![SourceBreakpoint::line(9)])];
         assert_eq!(
             controller.event(&end()),
             vec![DebugCommand::Launch(expected)]
@@ -1458,12 +1611,12 @@ mod tests {
             vec![
                 DebugCommand::SetBreakpoints {
                     path,
-                    lines: vec![],
+                    breakpoints: vec![],
                     revision: 2,
                 },
                 DebugCommand::SetBreakpoints {
                     path: "/project/lib.js".into(),
-                    lines: vec![8],
+                    breakpoints: vec![SourceBreakpoint::line(8)],
                     revision: 1,
                 },
             ]
@@ -2020,5 +2173,314 @@ mod tests {
             panic!("the current watch reply applies");
         };
         assert_eq!(row.value, "new");
+    }
+    #[test]
+    fn launch_carries_breakpoint_options() {
+        let mut request = request();
+        let source = request.breakpoints[0].0.clone();
+        let breakpoint = &mut request.breakpoints[0].1[0];
+        breakpoint.condition = Some("ready".into());
+        breakpoint.hit_condition = Some("3".into());
+        breakpoint.log_message = Some("Value: {value}".into());
+        let mut controller = DebugController::default();
+        assert_eq!(
+            controller.launch(request.clone()),
+            [DebugCommand::Launch(request.clone())]
+        );
+
+        // The live snapshot is also the source of truth for a restart.
+        controller.update_source(source, request.breakpoints[0].1.clone(), None);
+        assert!(controller.flush().is_empty());
+        controller.reply(DebugReply::Started);
+        assert!(
+            controller.flush().is_empty(),
+            "the launch options were already sent"
+        );
+        controller.act(DebugAction::Restart);
+        assert_eq!(
+            controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected
+            }),
+            [DebugCommand::Launch(request)]
+        );
+    }
+
+    #[test]
+    fn an_options_only_edit_while_live_resends_that_source_once() {
+        use crate::state::breakpoints::{Lines, Options};
+        let mut controller = running();
+        let path = PathBuf::from("/project/app.js");
+        let other = PathBuf::from("/project/lib.js");
+        let mut lines = Lines::default();
+        lines.toggle(1);
+        lines.toggle(3);
+        let mut other_lines = Lines::default();
+        other_lines.toggle(5);
+        let sync = |controller: &mut DebugController, lines: &Lines| {
+            controller.sync_breakpoint_sources(vec![
+                (path.clone(), lines.enabled_requests().collect()),
+                (other.clone(), other_lines.enabled_requests().collect()),
+            ]);
+        };
+        sync(&mut controller, &lines);
+        assert!(controller.flush().is_empty());
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: path.clone(),
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(true));
+        lines.set_options(
+            1,
+            Options {
+                condition: Some("ready".into()),
+                ..Options::default()
+            },
+        );
+        sync(&mut controller, &lines);
+        lines.set_options(
+            1,
+            Options {
+                hit_condition: Some("2".into()),
+                ..Options::default()
+            },
+        );
+        sync(&mut controller, &lines);
+        let mut hit = SourceBreakpoint::line(2);
+        hit.hit_condition = Some("2".into());
+        assert_eq!(
+            controller.flush(),
+            [DebugCommand::SetBreakpoints {
+                path: path.clone(),
+                breakpoints: vec![hit, SourceBreakpoint::line(4)],
+                revision: 2,
+            }]
+        );
+        sync(&mut controller, &lines);
+        assert!(controller.flush().is_empty());
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: path.clone(),
+            revision: 1,
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), None);
+        assert_eq!(controller.verified(&path, 1), Some(true));
+        controller.event(&SessionEvent::BreakpointsRevision {
+            session: ROOT,
+            source: path.clone(),
+            revision: 2,
+            breakpoints: vec![breakpoint(2, true), breakpoint(4, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(true));
+    }
+    #[test]
+    fn a_padded_unsupported_reply_keeps_request_order_and_exposes_its_message() {
+        use tempest_dap::protocol::UNSUPPORTED_LOG_POINTS;
+
+        let mut request = request();
+        request.breakpoints[0].1[0].log_message = Some("Value: {value}".into());
+        let path = request.breakpoints[0].0.clone();
+        let mut controller = DebugController::default();
+        controller.launch(request);
+        let mut unsupported = breakpoint(2, false);
+        unsupported.id = None;
+        unsupported.message = Some(UNSUPPORTED_LOG_POINTS.into());
+        controller.event(&SessionEvent::Breakpoints {
+            session: ROOT,
+            source: path.clone(),
+            breakpoints: vec![unsupported, breakpoint(7, true)],
+        });
+        assert_eq!(controller.verified(&path, 0), Some(false));
+        assert_eq!(controller.resolved_line(&path, 0), Some(2));
+        assert_eq!(controller.message(&path, 0), Some(UNSUPPORTED_LOG_POINTS));
+        assert_eq!(controller.verified(&path, 1), Some(true));
+        assert_eq!(controller.resolved_line(&path, 1), Some(7));
+        assert_eq!(controller.message(&path, 1), None);
+    }
+
+    fn advertised(session: SessionId, filters: &[(&str, &str)]) -> SessionEvent {
+        SessionEvent::Capabilities {
+            session,
+            capabilities: tempest_dap::protocol::Capabilities {
+                exception_filters: filters
+                    .iter()
+                    .map(|&(filter, label)| ExceptionFilter {
+                        filter: filter.into(),
+                        label: label.into(),
+                        description: Some("Stops when an exception is thrown".into()),
+                        default: true,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn exception_filters_start_from_the_js_debug_defaults_both_off() {
+        let controller = DebugController::default();
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| {
+                (
+                    filter.filter.as_str(),
+                    filter.label.as_str(),
+                    controller.exception_enabled(&filter.filter),
+                )
+            })
+            .collect();
+        assert_eq!(
+            filters,
+            [
+                ("all", "Caught Exceptions", false),
+                ("uncaught", "Uncaught Exceptions", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_adapter_reported_list_replaces_the_defaults_and_outlives_the_session() {
+        let mut controller = running();
+        controller.event(&advertised(ROOT, &[("panic", "Panics")]));
+        assert_eq!(
+            controller
+                .exception_filters()
+                .iter()
+                .map(|filter| filter.filter.as_str())
+                .collect::<Vec<_>>(),
+            ["panic"]
+        );
+        assert!(!controller.exception_enabled("panic"));
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(CHILD, &[("throw", "Throws")]));
+        controller.event(&advertised(ROOT, &[]));
+        controller.event(&end());
+        let filters = controller.exception_filters();
+        assert_eq!(filters.len(), 1);
+        assert_eq!(
+            (filters[0].filter.as_str(), filters[0].label.as_str()),
+            ("throw", "Throws")
+        );
+    }
+
+    #[test]
+    fn live_exception_filters_are_a_root_first_union() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(
+            ROOT,
+            &[("caught", "Caught"), ("shared", "Root label")],
+        ));
+        controller.event(&advertised(
+            CHILD,
+            &[("uncaught", "Uncaught"), ("shared", "Child label")],
+        ));
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| (filter.filter.as_str(), filter.label.as_str()))
+            .collect();
+        assert_eq!(
+            filters,
+            [
+                ("caught", "Caught"),
+                ("shared", "Root label"),
+                ("uncaught", "Uncaught")
+            ]
+        );
+        assert_eq!(
+            controller.toggle_exception_filter("caught"),
+            [DebugCommand::SetExceptionFilters(vec!["caught".into()])]
+        );
+        let revision = controller.exception_revision();
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert!(controller.exception_revision() > revision);
+        assert_eq!(controller.exception_filters().len(), 2);
+        controller.event(&end());
+        assert_eq!(controller.exception_filters()[0].filter, "caught");
+    }
+
+    #[test]
+    fn idle_exception_filters_retain_the_last_nonempty_list_after_child_exit() {
+        let mut controller = running();
+        controller.event(&advertised(ROOT, &[]));
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(
+            CHILD,
+            &[("caught", "Caught"), ("uncaught", "Uncaught")],
+        ));
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert!(controller.exception_filters().is_empty());
+        controller.event(&end());
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| filter.filter.as_str())
+            .collect();
+        assert_eq!(filters, ["caught", "uncaught"]);
+    }
+
+    #[test]
+    fn enabled_filters_are_keyed_by_id_across_a_list_replacement() {
+        let mut controller = running();
+        controller.toggle_exception_filter("uncaught");
+        controller.event(&advertised(ROOT, &[("panic", "Panics")]));
+        controller.toggle_exception_filter("panic");
+        controller.event(&advertised(
+            ROOT,
+            &[("uncaught", "Uncaught throws"), ("all", "All throws")],
+        ));
+        assert!(controller.exception_enabled("uncaught"));
+        assert!(controller.exception_enabled("panic"));
+        assert!(!controller.exception_enabled("all"));
+    }
+
+    #[test]
+    fn toggling_a_filter_while_live_sends_set_exception_filters_once() {
+        let mut controller = running();
+        assert_eq!(
+            controller.toggle_exception_filter("uncaught"),
+            [DebugCommand::SetExceptionFilters(vec!["uncaught".into()])]
+        );
+        assert_eq!(
+            controller.toggle_exception_filter("uncaught"),
+            [DebugCommand::SetExceptionFilters(Vec::new())]
+        );
+    }
+
+    #[test]
+    fn launch_carries_the_enabled_filters() {
+        let mut controller = DebugController::default();
+        assert!(controller.toggle_exception_filter("uncaught").is_empty());
+        let commands = controller.launch(request());
+        let [DebugCommand::Launch(launched)] = commands.as_slice() else {
+            panic!("expected a launch");
+        };
+        assert_eq!(launched.exception_filters, ["uncaught"]);
+        controller.toggle_exception_filter("all");
+        controller.reply(DebugReply::Started);
+        assert_eq!(
+            controller.act(DebugAction::Restart),
+            [DebugCommand::Disconnect]
+        );
+        let commands = controller.event(&end());
+        let [DebugCommand::Launch(restarted)] = commands.as_slice() else {
+            panic!("expected a restart");
+        };
+        assert_eq!(restarted.exception_filters, ["all", "uncaught"]);
     }
 }

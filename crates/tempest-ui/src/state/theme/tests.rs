@@ -897,3 +897,31 @@ fn window_chrome_tokens_match_the_approved_delta() {
     assert_eq!(scales.metric.toolbar_vcs_min_width, 64.);
     assert_eq!(scales.metric.welcome_width, 600.);
 }
+
+#[test]
+fn json_and_breakpoint_tokens_match_the_approved_delta() {
+    assert_eq!(
+        Scales::load().unwrap().metric.breakpoint_popover_width,
+        360.
+    );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            theme
+                .color
+                .entries()
+                .iter()
+                .find(|(key, _)| *key == "status.schema-unavailable")
+                .map(|(_, color)| *color),
+            Some(theme.color.diag_warning),
+        );
+        let disabled_border = match appearance {
+            Appearance::Dark => "#333B49",
+            Appearance::Light => "#E7EBF1",
+        };
+        assert_eq!(
+            theme.color.border_disabled,
+            Color::parse(disabled_border).unwrap()
+        );
+    }
+}

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use tempest_syntax::{LanguageConfig, is_json_family, language_for_path};
 use tree_sitter::{Node, Parser};
 
 use crate::{Modifier, NodeKind, RunnerKind, TestNode};
@@ -11,11 +12,11 @@ pub fn list_tests(path: &Path, source: &str) -> Vec<TestNode> {
 
 /// List JavaScript or TypeScript declarations for the selected runner.
 pub fn list_tests_for(runner: RunnerKind, path: &Path, source: &str) -> Vec<TestNode> {
-    let Some(language) = tempest_syntax::language_for_path(path) else {
+    let Some(language) = discovery_language(path) else {
         return Vec::new();
     };
     let mut parser = Parser::new();
-    if language.id == "json" || parser.set_language(&language.grammar).is_err() {
+    if parser.set_language(&language.grammar).is_err() {
         return Vec::new();
     }
     let Some(tree) = parser.parse(source, None) else {
@@ -24,6 +25,10 @@ pub fn list_tests_for(runner: RunnerKind, path: &Path, source: &str) -> Vec<Test
     let mut tests = Vec::new();
     walk(tree.root_node(), source, runner, &mut tests);
     tests
+}
+
+fn discovery_language(path: &Path) -> Option<&'static LanguageConfig> {
+    language_for_path(path).filter(|language| !is_json_family(language.id))
 }
 
 fn walk(node: Node<'_>, source: &str, runner: RunnerKind, tests: &mut Vec<TestNode>) {
@@ -234,4 +239,22 @@ pub(crate) fn string_name(node: Node<'_>, source: &str) -> Option<String> {
 
 fn read_hex(input: &mut impl Iterator<Item = char>, digits: usize) -> Option<u32> {
     (0..digits).try_fold(0, |value, _| Some(value * 16 + input.next()?.to_digit(16)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jsonc_config_is_not_a_test_file() {
+        for (name, id) in [("tsconfig.json", "jsonc"), (".babelrc", "json5")] {
+            let path = Path::new(name);
+            assert_eq!(
+                language_for_path(path).map(|language| language.id),
+                Some(id)
+            );
+            assert!(discovery_language(path).is_none());
+            assert!(list_tests(path, r#"test("example", () => {});"#).is_empty());
+        }
+    }
 }

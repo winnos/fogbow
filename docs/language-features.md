@@ -265,3 +265,37 @@ TypeScript editor with a ready language server. Tempest asks the server to
 remove unused imports, then sort and merge the remaining imports. With a
 server that only offers sorting and merging, Tempest runs that pass alone.
 The command edits the active file and one Undo restores the original imports.
+
+## JSON diagnostics and schemas
+
+The editor validates JSON, JSONC and JSON5 in the background after a short
+pause in typing. Syntax and schema diagnostics use the same editor marks,
+problem counts and navigation as TypeScript diagnostics. Restarting the
+language server clears the diagnostic store and revalidates open JSON files.
+
+The last file-status segment shows the schema name and its source on hover.
+A file without an associated schema shows **No schema**. An unbundled remote
+`$schema` shows **(offline)** with an informational diagnostic. Schema
+resolution uses the local catalog and local files. In an untrusted project,
+a document's local `$schema` and its local references must stay within the
+canonical project root.
+
+Above 2 MiB, validation runs syntax checks only. Each JSON producer batch
+publishes at most 1,000 diagnostics, with syntax errors taking precedence.
+Large-file mode and invalid UTF-8 disable JSON validation. See the
+[dialect table](json.md#analyze-one-document-snapshot) for file associations.
+
+A document's `$schema` takes precedence over ordered `json.schemas` mappings
+in user settings and the built-in associations. Map a file glob to an
+absolute path, a `~/` path, an HTTP(S) URL or a catalogue short name. Tempest's
+own settings and keymap paths have schemas generated from their registries.
+See [editor schema associations](json.md#editor-schema-associations).
+
+With a resolved schema, the editor suggests keys and values such as enums and
+booleans. Type `"`, `:` or a space immediately after `:` to trigger suggestions.
+Press Ctrl+Space to request the list at the caret. The documentation panel
+shows the schema description, and the list marks deprecated suggestions.
+
+Hover over a key or value, or press F1 with the caret on it, to read its schema
+description. Completion and hover work offline with the resolved schema in
+JSON, JSONC and JSON5 files up to 2 MiB.

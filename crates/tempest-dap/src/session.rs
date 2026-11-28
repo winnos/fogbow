@@ -1,8 +1,13 @@
 use crate::connection::{Connection, Incoming};
-use crate::protocol::{EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread, Variable};
+use crate::js_logpoint;
+use crate::protocol::{
+    Breakpoint, Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint,
+    StackFrame, Thread, Variable, unsupported_reason,
+};
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
@@ -22,6 +27,11 @@ type Breakpoints = BTreeMap<PathBuf, BreakpointList>;
 struct BreakpointList {
     rows: Vec<SourceBreakpoint>,
     revision: Option<u64>,
+}
+
+struct Configuration {
+    breakpoints: Breakpoints,
+    exception_filters: Vec<String>,
 }
 
 /// The UI surface making a DAP `evaluate` request.
@@ -86,12 +96,14 @@ pub(crate) struct Transport {
     pub connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
     pub process: Option<Running>,
     pub socket_dir: Option<tempfile::TempDir>,
+    pub js_debug: bool,
 }
 
 pub(crate) struct Start {
     pub request: &'static str,
     pub arguments: Value,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
     pub project_root: PathBuf,
     pub trust_directory: PathBuf,
 }
@@ -112,21 +124,32 @@ impl Emitter {
             let _ = sender.send(SessionEvent::Ended { reason });
         }
     }
+
+    fn capabilities(&self, session: SessionId, capabilities: &Capabilities) {
+        self.emit(SessionEvent::Capabilities {
+            session,
+            capabilities: capabilities.clone(),
+        });
+    }
 }
 
 struct SessionConnection {
     connection: Arc<Connection>,
     parent: Option<SessionId>,
     started: bool,
+    capabilities: Option<Capabilities>,
+    pending_capabilities: Vec<CapabilitiesUpdate>,
 }
 
 struct Shared {
     connections: Mutex<BTreeMap<SessionId, SessionConnection>>,
-    breakpoints: Mutex<Breakpoints>,
+    configuration: Mutex<Configuration>,
+    incoming: mpsc::Sender<Incoming>,
     project_root: PathBuf,
     trust_directory: PathBuf,
     emitter: Emitter,
     disconnecting: AtomicBool,
+    js_debug: bool,
 }
 
 impl Shared {
@@ -142,11 +165,108 @@ impl Shared {
             .map(|entry| Arc::clone(&entry.connection))
     }
 
+    fn started_connections(&self) -> Vec<(SessionId, Arc<Connection>)> {
+        self.connections
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| entry.started)
+            .map(|(&id, entry)| (id, Arc::clone(&entry.connection)))
+            .collect()
+    }
+
     fn close_connections(&self) {
         let connections = std::mem::take(&mut *self.connections.lock().unwrap());
         for entry in connections.into_values() {
             entry.connection.close();
         }
+    }
+
+    fn capabilities(&self, id: SessionId) -> Capabilities {
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|entry| entry.capabilities.clone())
+            .unwrap_or_default()
+    }
+
+    fn initialize_capabilities(&self, id: SessionId, mut capabilities: Capabilities) {
+        let mut connections = self.connections.lock().unwrap();
+        let Some(entry) = connections.get_mut(&id) else {
+            return;
+        };
+        self.emitter.capabilities(id, &capabilities);
+        // The supervisor can receive an event before the handshake handles the initialize reply.
+        for update in entry.pending_capabilities.drain(..) {
+            update.apply(&mut capabilities);
+            self.emitter.capabilities(id, &capabilities);
+        }
+        entry.capabilities = Some(capabilities);
+    }
+
+    fn update_capabilities(self: &Arc<Self>, id: SessionId, update: CapabilitiesUpdate) {
+        {
+            let mut connections = self.connections.lock().unwrap();
+            let Some(entry) = connections.get_mut(&id) else {
+                return;
+            };
+            let Some(capabilities) = &mut entry.capabilities else {
+                entry.pending_capabilities.push(update);
+                return;
+            };
+            let previous = capabilities.clone();
+            update.apply(capabilities);
+            self.emitter.capabilities(id, capabilities);
+            if *capabilities == previous || !entry.started {
+                return;
+            }
+        }
+
+        // Serialize with the handshake and live edits without blocking the supervisor.
+        let shared = Arc::clone(self);
+        if let Err(error) = thread::Builder::new().spawn(move || shared.replay_configuration(id)) {
+            self.report_replay_error(error);
+        }
+    }
+
+    fn replay_configuration(&self, id: SessionId) {
+        let configuration = self.configuration.lock().unwrap();
+        let Some(connection) = self.connection(id) else {
+            return;
+        };
+        let capabilities = self.capabilities(id);
+        for (source, list) in &configuration.breakpoints {
+            match send_breakpoints(
+                &connection,
+                &capabilities,
+                self.js_debug,
+                source,
+                &list.rows,
+                |pending| pending.wait(REQUEST_TIMEOUT),
+            ) {
+                Ok(breakpoints) => {
+                    emit_breakpoints(&self.emitter, id, source, list.revision, breakpoints);
+                }
+                Err(error) => self.report_replay_error(error),
+            }
+        }
+        if let Err(error) = exception_breakpoints_request(
+            &connection,
+            &capabilities,
+            &configuration.exception_filters,
+        )
+        .wait(REQUEST_TIMEOUT)
+        {
+            self.report_replay_error(error);
+        }
+    }
+
+    fn report_replay_error(&self, error: impl fmt::Display) {
+        self.emitter.emit(SessionEvent::AdapterLog {
+            stderr: true,
+            text: format!("Could not replay breakpoints after a capabilities update: {error}"),
+        });
     }
 }
 
@@ -227,11 +347,13 @@ impl Session {
                 SessionConnection {
                     connection: Arc::clone(&root),
                     parent: None,
-                    started: true,
+                    started: false,
+                    capabilities: None,
+                    pending_capabilities: Vec::new(),
                 },
             )])),
-            breakpoints: Mutex::new(
-                start
+            configuration: Mutex::new(Configuration {
+                breakpoints: start
                     .breakpoints
                     .into_iter()
                     .map(|(source, rows)| {
@@ -244,20 +366,22 @@ impl Session {
                         )
                     })
                     .collect(),
-            ),
+                exception_filters: start.exception_filters,
+            }),
+            incoming: incoming.clone(),
             project_root: start.project_root,
             trust_directory: start.trust_directory,
             emitter: Emitter {
                 sender: Mutex::new(Some(sender)),
             },
             disconnecting: AtomicBool::new(false),
+            js_debug: transport.js_debug,
         });
         let supervisor = Supervisor {
             shared: Arc::clone(&shared),
             connect: transport.connect,
             killer: killer.clone(),
             socket_dir: transport.socket_dir,
-            incoming: incoming.clone(),
             next_child: 1,
         };
         let supervisor = thread::Builder::new().spawn(move || supervisor.run(receiver));
@@ -277,7 +401,7 @@ impl Session {
             SessionId::ROOT,
             start.request,
             start.arguments,
-            &shared.breakpoints.lock().unwrap(),
+            &shared.configuration.lock().unwrap(),
             &shared,
             cancelled,
         )
@@ -330,11 +454,11 @@ impl Session {
         rows: Vec<SourceBreakpoint>,
         revision: Option<u64>,
     ) -> Result<(), RequestError> {
-        let mut stored = self.shared.breakpoints.lock().unwrap();
+        let mut configuration = self.shared.configuration.lock().unwrap();
         if rows.is_empty() {
-            stored.remove(source);
+            configuration.breakpoints.remove(source);
         } else {
-            stored.insert(
+            configuration.breakpoints.insert(
                 source.to_owned(),
                 BreakpointList {
                     rows: rows.clone(),
@@ -343,22 +467,36 @@ impl Session {
             );
         }
 
-        let connections: Vec<_> = self
-            .shared
-            .connections
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, entry)| entry.started)
-            .map(|(&id, entry)| (id, Arc::clone(&entry.connection)))
-            .collect();
         let mut result = Ok(());
-        for (id, connection) in connections {
-            let sent = breakpoint_request(&connection, source, &rows)
-                .wait(REQUEST_TIMEOUT)
-                .map(|breakpoints| {
-                    emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
-                });
+        for (id, connection) in self.shared.started_connections() {
+            let sent = send_breakpoints(
+                &connection,
+                &self.shared.capabilities(id),
+                self.shared.js_debug,
+                source,
+                &rows,
+                |pending| pending.wait(REQUEST_TIMEOUT),
+            )
+            .map(|breakpoints| {
+                emit_breakpoints(&self.shared.emitter, id, source, revision, breakpoints);
+            });
+            result = result.and(sent);
+        }
+        result
+    }
+
+    /// Replace the selected exception filters on live connections and future children.
+    pub fn set_exception_filters(&self, filters: Vec<String>) -> Result<(), RequestError> {
+        let mut configuration = self.shared.configuration.lock().unwrap();
+        configuration.exception_filters = filters;
+        let mut result = Ok(());
+        for (id, connection) in self.shared.started_connections() {
+            let sent = exception_breakpoints_request(
+                &connection,
+                &self.shared.capabilities(id),
+                &configuration.exception_filters,
+            )
+            .wait(REQUEST_TIMEOUT);
             result = result.and(sent);
         }
         result
@@ -500,7 +638,6 @@ struct Supervisor {
     connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
     killer: Option<Killer>,
     socket_dir: Option<tempfile::TempDir>,
-    incoming: mpsc::Sender<Incoming>,
     next_child: u32,
 }
 
@@ -526,6 +663,9 @@ impl Supervisor {
     fn handle(&mut self, incoming: Incoming) -> Option<EndReason> {
         match incoming {
             Incoming::End(reason) => return Some(reason),
+            Incoming::StartupBarrier(ready) => {
+                let _ = ready.send(Ok(Value::Null));
+            }
             Incoming::Event {
                 session,
                 event,
@@ -537,6 +677,10 @@ impl Supervisor {
                         return Some(self.disconnect_reason(EndReason::Terminated));
                     }
                     self.end_child(session);
+                } else if event == "capabilities" {
+                    if let Ok(update) = decode_field(body, "capabilities") {
+                        self.shared.update_capabilities(session, update);
+                    }
                 } else if let Some(event) = session_event(session, &event, &body) {
                     self.shared.emitter.emit(event);
                 }
@@ -618,7 +762,7 @@ impl Supervisor {
         let id = SessionId(self.next_child);
         self.next_child += 1;
         let connection = (self.connect)()
-            .and_then(|stream| Connection::start(id, stream, self.incoming.clone()));
+            .and_then(|stream| Connection::start(id, stream, self.shared.incoming.clone()));
         match connection {
             Ok(connection) => {
                 {
@@ -632,6 +776,8 @@ impl Supervisor {
                             connection: Arc::clone(&connection),
                             parent: Some(parent),
                             started: false,
+                            capabilities: None,
+                            pending_capabilities: Vec::new(),
                         },
                     );
                 }
@@ -641,16 +787,15 @@ impl Supervisor {
                     "attach"
                 };
                 let shared = Arc::clone(&self.shared);
-                let incoming = self.incoming.clone();
+                let incoming = self.shared.incoming.clone();
                 let worker = thread::Builder::new().spawn(move || {
                     // Keep replay and live edits serialized without blocking the supervisor.
-                    let breakpoints = shared.breakpoints.lock().unwrap();
+                    let stored = shared.configuration.lock().unwrap();
                     {
-                        let mut connections = shared.connections.lock().unwrap();
-                        let Some(entry) = connections.get_mut(&id) else {
+                        let connections = shared.connections.lock().unwrap();
+                        if !connections.contains_key(&id) {
                             return;
-                        };
-                        entry.started = true;
+                        }
                         shared.emitter.emit(SessionEvent::ChildStarted {
                             session: id,
                             parent,
@@ -665,7 +810,7 @@ impl Supervisor {
                         id,
                         request,
                         configuration,
-                        &breakpoints,
+                        &stored,
                         &shared,
                         None,
                     ) {
@@ -719,40 +864,86 @@ fn handshake(
     id: SessionId,
     request: &str,
     arguments: Value,
-    breakpoints: &Breakpoints,
+    configuration: &Configuration,
     shared: &Shared,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(), SessionError> {
     let check = || cancelled.map_or(Ok(()), check_cancelled);
-    let wait = |pending: Pending<Value>| wait_for_startup(pending, cancelled);
     check()?;
-    wait(connection.request(
-        "initialize",
-        json!({
-            "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
-            "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
-            "supportsStartDebuggingRequest": true,
-        }),
-        Ok,
-    ))?;
-    for (source, list) in breakpoints {
+    let capabilities = wait_for_startup(
+        connection.request(
+            "initialize",
+            json!({
+                "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
+                "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
+                "supportsStartDebuggingRequest": true,
+            }),
+            |body| {
+                if body.is_null() {
+                    Ok(Capabilities::default())
+                } else {
+                    decode_value(body)
+                }
+            },
+        ),
+        cancelled,
+    )?;
+    shared.initialize_capabilities(id, capabilities);
+    let mut configured = None;
+    let mut configuration_done = false;
+    loop {
         check()?;
-        let breakpoints = wait_for_startup(
-            breakpoint_request(connection, source, &list.rows),
-            cancelled,
-        )?;
-        emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
+        let capabilities = shared.capabilities(id);
+        if configured.as_ref() != Some(&capabilities) {
+            for (source, list) in &configuration.breakpoints {
+                check()?;
+                let breakpoints = send_breakpoints(
+                    connection,
+                    &capabilities,
+                    shared.js_debug,
+                    source,
+                    &list.rows,
+                    |pending| wait_for_startup(pending, cancelled),
+                )?;
+                emit_breakpoints(&shared.emitter, id, source, list.revision, breakpoints);
+            }
+            check()?;
+            wait_for_startup(
+                exception_breakpoints_request(
+                    connection,
+                    &capabilities,
+                    &configuration.exception_filters,
+                ),
+                cancelled,
+            )?;
+            configured = Some(capabilities);
+            wait_for_startup(Pending::startup_barrier(&shared.incoming), cancelled)?;
+        } else {
+            if configuration_done && !shared.is_trusted() {
+                return Err(SessionError::Untrusted);
+            }
+            check()?;
+            let mut connections = shared.connections.lock().unwrap();
+            let entry = connections
+                .get_mut(&id)
+                .ok_or(SessionError::Request(RequestError::Closed))?;
+            if entry.capabilities != configured {
+                continue;
+            }
+            if !configuration_done {
+                let pending = connection.request("configurationDone", Value::Null, Ok);
+                drop(connections);
+                wait_for_startup(pending, cancelled)?;
+                configuration_done = true;
+                wait_for_startup(Pending::startup_barrier(&shared.incoming), cancelled)?;
+                continue;
+            }
+            // Once the startup configuration is current, later updates use live replay.
+            connection.request_forwarded(request, arguments);
+            entry.started = true;
+            return Ok(());
+        }
     }
-    check()?;
-    wait(connection.request("setExceptionBreakpoints", json!({"filters": []}), Ok))?;
-    check()?;
-    wait(connection.request("configurationDone", Value::Null, Ok))?;
-    if !shared.is_trusted() {
-        return Err(SessionError::Untrusted);
-    }
-    check()?;
-    connection.request_forwarded(request, arguments);
-    Ok(())
 }
 
 fn wait_for_startup<T>(
@@ -765,16 +956,78 @@ fn wait_for_startup<T>(
     }
 }
 
-fn breakpoint_request(
+fn exception_breakpoints_request(
     connection: &Connection,
+    capabilities: &Capabilities,
+    selected: &[String],
+) -> Pending<()> {
+    let filters: Vec<_> = selected
+        .iter()
+        .filter(|id| {
+            capabilities
+                .exception_filters
+                .iter()
+                .any(|filter| &filter.filter == *id)
+        })
+        .collect();
+    connection.request(
+        "setExceptionBreakpoints",
+        json!({"filters": filters}),
+        |_| Ok(()),
+    )
+}
+
+fn send_breakpoints<E>(
+    connection: &Connection,
+    capabilities: &Capabilities,
+    js_debug: bool,
     source: &Path,
     breakpoints: &[SourceBreakpoint],
-) -> Pending<Vec<crate::protocol::Breakpoint>> {
+    wait: impl FnOnce(Pending<Vec<Breakpoint>>) -> Result<Vec<Breakpoint>, E>,
+) -> Result<Vec<Breakpoint>, E> {
+    let mut supported = Vec::new();
+    let slots: Vec<_> = breakpoints
+        .iter()
+        .map(|breakpoint| {
+            let reason = unsupported_reason(breakpoint, capabilities);
+            if reason.is_none() {
+                supported.push(if js_debug {
+                    js_logpoint::encode(breakpoint)
+                } else {
+                    Cow::Borrowed(breakpoint)
+                });
+            }
+            reason
+        })
+        .collect();
     let source_path = source.to_string_lossy();
-    let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
-    connection.request("setBreakpoints", arguments, |body| {
+    let arguments = json!({"source": {"path": source_path}, "breakpoints": supported});
+    let request = connection.request("setBreakpoints", arguments, |body| {
         decode_field(body, "breakpoints")
-    })
+    });
+    let mut replies = wait(request)?.into_iter();
+    Ok(breakpoints
+        .iter()
+        .zip(slots)
+        .map(|(breakpoint, reason)| {
+            if reason.is_none()
+                && let Some(reply) = replies.next()
+            {
+                return reply;
+            }
+            Breakpoint {
+                id: None,
+                verified: false,
+                message: Some(
+                    reason
+                        .unwrap_or("Debug adapter did not return a breakpoint")
+                        .into(),
+                ),
+                source: None,
+                line: Some(breakpoint.line),
+            }
+        })
+        .collect())
 }
 
 fn emit_breakpoints(
@@ -782,7 +1035,7 @@ fn emit_breakpoints(
     session: SessionId,
     source: &Path,
     revision: Option<u64>,
-    breakpoints: Vec<crate::protocol::Breakpoint>,
+    breakpoints: Vec<Breakpoint>,
 ) {
     let source = source.to_owned();
     emitter.emit(match revision {
@@ -898,16 +1151,29 @@ mod tests {
             breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
             process: Option<Running>,
         ) -> (Session, mpsc::Receiver<SessionEvent>) {
+            self.start_with_exception_filters(connect, request, breakpoints, process, Vec::new())
+        }
+
+        fn start_with_exception_filters(
+            &self,
+            connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
+            request: &'static str,
+            breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+            process: Option<Running>,
+            exception_filters: Vec<String>,
+        ) -> (Session, mpsc::Receiver<SessionEvent>) {
             Session::start(
                 Transport {
                     connect,
                     process,
                     socket_dir: None,
+                    js_debug: false,
                 },
                 Start {
                     request,
                     arguments: json!({"name": "Tempest"}),
                     breakpoints,
+                    exception_filters,
                     project_root: self.root.path().canonicalize().unwrap(),
                     trust_directory: self.support.path().to_owned(),
                 },
@@ -917,18 +1183,21 @@ mod tests {
     }
 
     fn launch() -> (Project, FakeAdapter, Session, mpsc::Receiver<SessionEvent>) {
+        launch_with(|_| {})
+    }
+
+    fn launch_with(
+        configure: impl FnOnce(&FakeAdapter),
+    ) -> (Project, FakeAdapter, Session, mpsc::Receiver<SessionEvent>) {
         let project = Project::trusted();
         let (fake, connect) = FakeAdapter::new();
+        configure(&fake);
         let (session, events) = project.start(connect, "launch", Vec::new(), None);
         (project, fake, session, events)
     }
 
     fn line_breakpoint(line: u32) -> SourceBreakpoint {
-        SourceBreakpoint {
-            line,
-            condition: None,
-            log_message: None,
-        }
+        SourceBreakpoint::line(line)
     }
 
     fn child_configuration() -> Value {
@@ -944,7 +1213,12 @@ mod tests {
     }
 
     fn event(events: &mpsc::Receiver<SessionEvent>) -> SessionEvent {
-        events.recv_timeout(WAIT).unwrap()
+        loop {
+            let event = events.recv_timeout(WAIT).unwrap();
+            if !matches!(event, SessionEvent::Capabilities { .. }) {
+                return event;
+            }
+        }
     }
 
     fn end_reason(events: &mpsc::Receiver<SessionEvent>) -> EndReason {
@@ -964,6 +1238,220 @@ mod tests {
             events.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn initialize_capabilities_are_emitted_for_the_root_and_each_child() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsConditionalBreakpoints": true}));
+            fake.set_capabilities(1, json!({"supportsHitConditionalBreakpoints": true}));
+            fake.set_capabilities(2, json!({"supportsLogPoints": true}));
+        });
+        assert_eq!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities {
+                session: ROOT,
+                capabilities: Capabilities {
+                    conditional: true,
+                    ..Capabilities::default()
+                },
+            })
+        );
+
+        for (index, capabilities) in [
+            (
+                1,
+                Capabilities {
+                    hit_conditional: true,
+                    ..Capabilities::default()
+                },
+            ),
+            (
+                2,
+                Capabilities {
+                    log_points: true,
+                    ..Capabilities::default()
+                },
+            ),
+        ] {
+            let id = SessionId(index as u32);
+            start_child(&fake.connection(0));
+            assert!(matches!(
+                events.recv_timeout(WAIT),
+                Ok(SessionEvent::ChildStarted { session, parent: ROOT, .. }) if session == id
+            ));
+            assert_eq!(
+                events.recv_timeout(WAIT),
+                Ok(SessionEvent::Capabilities {
+                    session: id,
+                    capabilities
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_capabilities_event_updates_the_connection_and_is_emitted() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(
+                0,
+                json!({
+                    "supportsConditionalBreakpoints": true,
+                    "supportsLogPoints": true,
+                    "exceptionBreakpointFilters": [{"filter": "all", "label": "Caught"}],
+                }),
+            );
+        });
+        // Discard the initialization snapshot to inspect the next update.
+        assert!(matches!(
+            events.try_recv(),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        fake.connection(0).send_event(
+            "capabilities",
+            json!({
+                "capabilities": {
+                    "supportsLogPoints": false,
+                    "supportsHitConditionalBreakpoints": true,
+                    "exceptionBreakpointFilters": [],
+                },
+            }),
+        );
+        assert_eq!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities {
+                session: ROOT,
+                capabilities: Capabilities {
+                    conditional: true,
+                    hit_conditional: true,
+                    ..Capabilities::default()
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn startup_replays_capability_changes_before_launch() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let (_session, events) = project.start_with_exception_filters(
+            connect,
+            "launch",
+            vec![(
+                PathBuf::from(SOURCE),
+                vec![SourceBreakpoint {
+                    condition: Some("ready".into()),
+                    ..line_breakpoint(3)
+                }],
+            )],
+            None,
+            vec!["caught".into()],
+        );
+        let configuration_done = fake.hold(1, "configurationDone");
+        let launch = fake.hold(1, "launch");
+        start_child(&fake.connection(0));
+        configuration_done.wait_for_request();
+        let child = fake.connection(1);
+        assert_eq!(
+            child.received("setBreakpoints"),
+            [json!({"source": {"path": SOURCE}, "breakpoints": []})]
+        );
+        assert_eq!(
+            child.received("setExceptionBreakpoints"),
+            [json!({"filters": []})]
+        );
+        child.send_event(
+            "capabilities",
+            json!({"capabilities": {
+                "supportsConditionalBreakpoints": true,
+                "exceptionBreakpointFilters": [{"filter": "caught", "label": "Caught"}],
+            }}),
+        );
+        while !matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            SessionEvent::Capabilities { session: CHILD, capabilities }
+                if capabilities.conditional
+        ) {}
+        configuration_done.release();
+        launch.wait_for_request();
+        assert_eq!(
+            child.received("setBreakpoints").last(),
+            Some(&json!({"source": {"path": SOURCE}, "breakpoints": [
+                {"line": 3, "condition": "ready"}
+            ]}))
+        );
+        assert_eq!(
+            child.received("setExceptionBreakpoints").last(),
+            Some(&json!({"filters": ["caught"]}))
+        );
+        launch.release();
+    }
+
+    #[test]
+    fn capabilities_updates_replay_breakpoints_and_exception_filters_without_edits() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let (_session, events) = project.start_with_exception_filters(
+            connect,
+            "launch",
+            vec![(
+                PathBuf::from(SOURCE),
+                vec![SourceBreakpoint {
+                    condition: Some("ready".into()),
+                    ..line_breakpoint(3)
+                }],
+            )],
+            None,
+            vec!["caught".into()],
+        );
+        let root = fake.connection(0);
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { .. })
+        ));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Breakpoints { breakpoints, .. }
+                if breakpoints.len() == 1 && !breakpoints[0].verified
+        ));
+        assert_eq!(
+            root.received("setBreakpoints"),
+            [json!({"source": {"path": SOURCE}, "breakpoints": []})]
+        );
+        assert_eq!(
+            root.received("setExceptionBreakpoints"),
+            [json!({"filters": []})]
+        );
+
+        let exception_replay = fake.hold(0, "setExceptionBreakpoints");
+        root.send_event(
+            "capabilities",
+            json!({"capabilities": {
+                "supportsConditionalBreakpoints": true,
+                "exceptionBreakpointFilters": [{"filter": "caught", "label": "Caught"}],
+            }}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { .. })
+        ));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Breakpoints { breakpoints, .. }
+                if breakpoints.len() == 1 && breakpoints[0].id == Some(1)
+        ));
+        exception_replay.wait_for_request();
+        assert_eq!(
+            root.received("setBreakpoints").last(),
+            Some(
+                &json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 3, "condition": "ready"}]})
+            )
+        );
+        assert_eq!(
+            root.received("setExceptionBreakpoints").last(),
+            Some(&json!({"filters": ["caught"]}))
+        );
+        exception_replay.release();
     }
 
     #[test]
@@ -1324,11 +1812,13 @@ mod tests {
                     connect,
                     process: None,
                     socket_dir: None,
+                    js_debug: false,
                 },
                 Start {
                     request: "launch",
                     arguments: json!({}),
                     breakpoints: Vec::new(),
+                    exception_filters: Vec::new(),
                     project_root: project.root.path().canonicalize().unwrap(),
                     trust_directory: project.support.path().to_owned(),
                 },
@@ -1359,11 +1849,13 @@ mod tests {
                         connect,
                         process: None,
                         socket_dir: None,
+                        js_debug: false,
                     },
                     Start {
                         request: "attach",
                         arguments: json!({}),
                         breakpoints: Vec::new(),
+                        exception_filters: Vec::new(),
                         project_root: project.root.path().canonicalize().unwrap(),
                         trust_directory: project.support.path().to_owned(),
                     },
@@ -1460,7 +1952,16 @@ mod tests {
 
     #[test]
     fn line_conditional_and_logpoint_breakpoints_serialise_their_fields() {
-        let (_project, fake, session, _events) = launch();
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            fake.set_capabilities(
+                0,
+                json!({
+                    "supportsConditionalBreakpoints": true,
+                    "supportsHitConditionalBreakpoints": true,
+                    "supportsLogPoints": true,
+                }),
+            );
+        });
         session
             .set_breakpoints(
                 Path::new(SOURCE),
@@ -1483,6 +1984,272 @@ mod tests {
                 "source": {"path": SOURCE},
                 "breakpoints": [{"line": 2}, {"line": 3, "condition": "x > 2"}, {"line": 4, "logMessage": "x = {x}"}]
             })]
+        );
+    }
+
+    #[test]
+    fn unsupported_breakpoints_are_not_sent_and_their_replies_are_padded_in_order() {
+        use crate::protocol::{
+            UNSUPPORTED_CONDITIONAL_BREAKPOINTS, UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS,
+        };
+
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        fake.set_capabilities(0, json!({"supportsLogPoints": true}));
+        let rows = vec![
+            line_breakpoint(2),
+            SourceBreakpoint {
+                condition: Some("x > 2".into()),
+                ..line_breakpoint(3)
+            },
+            SourceBreakpoint {
+                log_message: Some("x = {x}".into()),
+                ..line_breakpoint(4)
+            },
+            SourceBreakpoint {
+                hit_condition: Some("2".into()),
+                ..line_breakpoint(5)
+            },
+        ];
+        let (session, events) =
+            project.start(connect, "launch", vec![(SOURCE.into(), rows.clone())], None);
+        session
+            .set_breakpoints_revisioned(Path::new(SOURCE), rows, 7)
+            .unwrap();
+        let request = json!({
+            "source": {"path": SOURCE},
+            "breakpoints": [{"line": 2}, {"line": 4, "logMessage": "x = {x}"}],
+        });
+        assert_eq!(
+            fake.connection(0).received("setBreakpoints"),
+            [request.clone(), request]
+        );
+
+        let SessionEvent::Breakpoints {
+            session: ROOT,
+            source,
+            breakpoints,
+        } = event(&events)
+        else {
+            panic!("expected startup breakpoint reply");
+        };
+        assert_eq!(source, Path::new(SOURCE));
+        assert_eq!(
+            breakpoints
+                .iter()
+                .map(|row| (row.line, row.id))
+                .collect::<Vec<_>>(),
+            [
+                (Some(2), Some(1)),
+                (Some(3), None),
+                (Some(4), Some(2)),
+                (Some(5), None)
+            ]
+        );
+        assert!(!breakpoints[1].verified);
+        assert_eq!(
+            breakpoints[1].message.as_deref(),
+            Some(UNSUPPORTED_CONDITIONAL_BREAKPOINTS)
+        );
+        assert!(!breakpoints[3].verified);
+        assert_eq!(
+            breakpoints[3].message.as_deref(),
+            Some(UNSUPPORTED_HIT_CONDITIONAL_BREAKPOINTS)
+        );
+        assert_eq!(
+            event(&events),
+            SessionEvent::BreakpointsRevision {
+                session: ROOT,
+                source,
+                revision: 7,
+                breakpoints,
+            }
+        );
+    }
+
+    #[test]
+    fn a_source_with_only_unsupported_breakpoints_still_sends_an_empty_list() {
+        let (_project, fake, session, _events) = launch();
+        let source = Path::new(SOURCE);
+        session
+            .set_breakpoints(source, vec![line_breakpoint(2)])
+            .unwrap();
+        let row = SourceBreakpoint {
+            log_message: Some("x = {x}".into()),
+            ..line_breakpoint(2)
+        };
+        session.set_breakpoints(source, vec![row]).unwrap();
+        assert_eq!(
+            fake.connection(0).received("setBreakpoints"),
+            [
+                json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 2}]}),
+                json!({"source": {"path": SOURCE}, "breakpoints": []}),
+            ]
+        );
+        start_child(&fake.connection(0));
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert_eq!(
+            child.received("setBreakpoints"),
+            [json!({"source": {"path": SOURCE}, "breakpoints": []})]
+        );
+    }
+
+    #[test]
+    fn gating_is_decided_per_connection() {
+        let (_project, fake, session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsConditionalBreakpoints": true}));
+            fake.set_capabilities(1, json!({"supportsLogPoints": true}));
+        });
+        let root = fake.connection(0);
+        start_child(&root);
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::ChildStarted { session: CHILD, .. })
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: CHILD, .. })
+        ));
+
+        let rows = vec![
+            SourceBreakpoint {
+                condition: Some("x > 2".into()),
+                ..line_breakpoint(3)
+            },
+            SourceBreakpoint {
+                log_message: Some("x = {x}".into()),
+                ..line_breakpoint(4)
+            },
+        ];
+        session.set_breakpoints(Path::new(SOURCE), rows).unwrap();
+        let expected = [
+            json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 3, "condition": "x > 2"}]}),
+            json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 4, "logMessage": "x = {x}"}]}),
+        ];
+        assert_eq!(root.received("setBreakpoints"), [expected[0].clone()]);
+        assert_eq!(child.received("setBreakpoints"), [expected[1].clone()]);
+        for id in [ROOT, CHILD] {
+            assert!(
+                matches!(event(&events), SessionEvent::Breakpoints { session, .. } if session == id)
+            );
+        }
+
+        root.send_event(
+            "capabilities",
+            json!({"capabilities": {
+                "supportsConditionalBreakpoints": false, "supportsLogPoints": true,
+            }}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, .. })
+        ));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Breakpoints { session: ROOT, .. }
+        ));
+        assert_eq!(root.received("setBreakpoints"), expected);
+        assert_eq!(child.received("setBreakpoints"), [expected[1].clone()]);
+    }
+
+    #[test]
+    fn the_handshake_sends_the_stored_exception_filters_the_connection_advertises() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        fake.set_capabilities(
+            0,
+            json!({"exceptionBreakpointFilters": [
+                {"filter": "uncaught", "label": "Uncaught"},
+                {"filter": "all", "label": "Caught", "default": true},
+            ]}),
+        );
+        let (_session, _events) = project.start_with_exception_filters(
+            connect,
+            "launch",
+            Vec::new(),
+            None,
+            vec!["uncaught".into(), "unknown".into()],
+        );
+        assert_eq!(
+            fake.connection(0).received("setExceptionBreakpoints"),
+            [json!({"filters": ["uncaught"]})]
+        );
+    }
+
+    #[test]
+    fn set_exception_filters_reaches_live_connections_and_is_replayed_to_a_new_child() {
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            for (index, filter) in [(0, "uncaught"), (1, "all"), (2, "uncaught")] {
+                fake.set_capabilities(
+                    index,
+                    json!({
+                        "exceptionBreakpointFilters": [{"filter": filter, "label": filter}],
+                    }),
+                );
+            }
+        });
+        let root = fake.connection(0);
+        start_child(&root);
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        session
+            .set_exception_filters(vec!["all".into(), "uncaught".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": ["uncaught"]})]
+        );
+        assert_eq!(
+            child.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": ["all"]})]
+        );
+        start_child(&root);
+        let later_child = fake.connection(2);
+        later_child.wait_for("launch");
+        assert_eq!(
+            later_child.received("setExceptionBreakpoints"),
+            [json!({"filters": ["uncaught"]})]
+        );
+        session.set_exception_filters(Vec::new()).unwrap();
+        for connection in [&root, &child, &later_child] {
+            assert_eq!(
+                connection.received("setExceptionBreakpoints").last(),
+                Some(&json!({"filters": []}))
+            );
+        }
+    }
+
+    #[test]
+    fn an_unadvertised_exception_filter_is_never_sent() {
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            fake.set_capabilities(
+                0,
+                json!({"exceptionBreakpointFilters": [
+                    {"filter": "all", "label": "Caught"}
+                ]}),
+            );
+        });
+        let root = fake.connection(0);
+        session
+            .set_exception_filters(vec!["unknown".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints"),
+            [json!({"filters": []}), json!({"filters": []})]
+        );
+        session
+            .set_exception_filters(vec!["all".into(), "unknown".into()])
+            .unwrap();
+        assert_eq!(
+            root.received("setExceptionBreakpoints").last(),
+            Some(&json!({"filters": ["all"]}))
         );
     }
 
@@ -1523,7 +2290,7 @@ mod tests {
         start_child(&fake.connection(0));
         hold.wait_for_request();
         assert!(matches!(
-            session.shared.breakpoints.try_lock(),
+            session.shared.configuration.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         ));
         thread::scope(|scope| {

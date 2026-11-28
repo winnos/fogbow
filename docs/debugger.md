@@ -13,6 +13,31 @@ breakpoint. Undo restores the text and leaves its breakpoint removed. If you joi
 two lines and then undo the join, a breakpoint from the second line stays on the
 first line.
 
+| Kind | Gutter glyph | Behavior |
+| --- | --- | --- |
+| Line breakpoint | Circle | Pauses when execution reaches the line. |
+| Conditional breakpoint | Circle with an equals mark | Pauses based on an expression, a hit count, or both. |
+| Logpoint | Diamond | Writes its message when the breakpoint is hit and continues execution. A condition or hit count can limit when it logs. |
+
+The fill shows whether the breakpoint is verified, unverified, or disabled.
+Breakpoint options stay with their rows when the file closes and reopens.
+Hover a breakpoint to read its adapter message, including whether the
+adapter supports its options.
+
+Right-click or Control-click a breakpoint disc, or run **Edit Breakpoint…**
+with the caret on its line. The popover shows Enabled, Suspend, Condition,
+Hit count and Log message. Turn off Suspend to enter a log message with
+`{expr}` substitutions. Shift-click in the line-number gutter of a debuggable
+file to add a logpoint and focus Log message. Shift-click on an existing
+breakpoint opens it for editing. Option-click still toggles Enabled.
+
+Tab and Shift-Tab move between controls. Enter activates the focused checkbox
+or button, and pressing Enter on Remove deletes the breakpoint. Enter in a
+text field, Escape and clicking outside apply the draft and close the popover.
+With Suspend off and an empty Log message, the logpoint uses
+`Breakpoint reached: <path>:<line>`. While composing marked text, Enter and Tab
+commit the mark and Escape cancels the mark. The popover stays open.
+
 ## Locating js-debug
 
 `locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,
@@ -91,10 +116,23 @@ reports the end reason, including a rejected launch or attach and revoked trust.
 ## Breakpoints, stepping and inspection
 
 `set_breakpoints` replaces the breakpoint list for a source on every live
-session and stores it for future children. `SourceBreakpoint` supports plain
-line breakpoints, conditions and log messages. A breakpoint can start
-unverified and become verified through a `BreakpointChanged` event when
-js-debug resolves it.
+session and stores it for future children. `SourceBreakpoint` supports line
+breakpoints, conditions, hit counts and log messages. Each connection receives
+only the breakpoint features it advertises. Unsupported entries keep their
+place in the reply as unverified and show the first applicable message below.
+
+- Debug adapter does not support logpoints
+- Debug adapter does not support conditional breakpoints
+- Debug adapter does not support breakpoint hit counts
+
+An adapter can verify a previously unverified breakpoint by sending a
+`BreakpointChanged` event once it resolves the breakpoint.
+
+`LaunchConfig` and `AttachConfig` accept the initially selected exception
+filter IDs. `Session::set_exception_filters` replaces that selection on every
+live connection and stores it for future children. Each connection receives
+the selected IDs that appear in its advertised exception filters. An empty
+selection clears exception breakpoints.
 
 `continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
 `scopes`, `variables`, `evaluate`, `evaluate_in` and `terminate` each return a `Pending`.
@@ -138,7 +176,7 @@ cargo test -p tempest-dap --test dap real
 
 ## Out of scope
 
-Browser debugging, inline values, exception-breakpoint UI, terminal auto-attach
+Browser debugging, inline values, terminal auto-attach
 and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
@@ -171,11 +209,12 @@ A stop opens the source file, unfolds the line if needed and scrolls it into
 view. A full-width band and a gutter arrow mark the paused line. Continuing
 execution clears the marker.
 
-Enabled breakpoints are rings until a live adapter verifies them. Verification
-can come from a child session. If the adapter resolves a breakpoint to a
-different line, hover its gutter row to see the resolved line. Tempest resends
-enabled breakpoint rows after edits. Unsaved changes can shift the editor rows
-away from the source lines the running program uses on disk.
+Enabled breakpoints appear as outlines until a live adapter verifies them.
+Verification can come from a child session. If the adapter resolves a
+breakpoint to a different line, hover its gutter row to see the resolved line.
+Tempest resends enabled breakpoints for a source after row or option changes.
+Unsaved changes can shift the editor rows away from the source lines the
+running program uses on disk.
 
 ### Frames and variables
 
@@ -240,3 +279,35 @@ Choose Debug from the gutter's test icon menu or select a result in the Tests
 window and click Debug. Tempest opens the Debug window and reveals the source
 line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
 workers. A long pause may still reach Vitest's worker communication timeout.
+
+### Breakpoints tab
+
+Open **Breakpoints** in the Debug tool window, press ⇧⌘F8, or choose **View
+Breakpoints** from the command palette. The list is available between debug
+sessions. Files are grouped by project-relative path, including files with
+closed editor tabs. Each row shows its line number, enabled state and any
+condition, hit count or log message. An unverified row shows the adapter's
+message when available.
+
+| Input | Result |
+|---|---|
+| ↑ / ↓ | Move the selection. |
+| ← / → or click a chevron | Collapse or expand a group. |
+| Space or click the checkbox | Disable or re-enable the breakpoint. |
+| Delete / Backspace | Remove the selected breakpoint. |
+| Enter / F4 / double-click | Jump to the selected line and open its file if needed. |
+
+### Exception breakpoints
+
+**Exception Breakpoints** appears above the file groups, including when the
+list has no line breakpoints. Before the first session, the list offers
+js-debug's **Caught Exceptions** and **Uncaught Exceptions**, both off. Use
+Space on a selected filter or click its row to toggle it. Caught Exceptions
+includes throws handled by the program. Uncaught Exceptions stops at throws
+that escape handling.
+
+The last non-empty list reported by an adapter supplies the labels and
+descriptions. Tempest keeps that list and the selected filter IDs in memory
+between sessions. Changes apply to the running debugger, including child
+sessions. Each adapter connection receives only the selected filters it
+advertises, when it starts and when the selection changes.

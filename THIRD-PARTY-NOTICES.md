@@ -86,7 +86,7 @@ See the [MIT licence](crates/tempest-json/tests/suite/LICENSE) and
 ## Bundled JSON schemas
 
 The offline catalogue distributes package.json, tsconfig.json, jsconfig.json,
-eslintrc.json, prettierrc.json and partial-eslint-plugins.json from
+eslintrc.json, prettierrc.json, partial-eslint-plugins.json and babelrc.json from
 [SchemaStore/schemastore](https://github.com/SchemaStore/schemastore) at commit
 `d4e0bf0bc80630e48840338fa808edab91ae7537`. The files are licensed under Apache-2.0.
 See the [upstream Apache-2.0 licence and NOTICE](docs/licenses/Apache-2.0.md)

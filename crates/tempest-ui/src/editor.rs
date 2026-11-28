@@ -10,7 +10,7 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
-        breakpoints::{BreakpointLook, breakpoint_look},
+        breakpoints::{BreakpointKind, BreakpointLook, breakpoint_look},
         diagnostics::{Diagnostics, Severity, hidden_severity},
         documents::{Document, DocumentId},
         editor::{GutterLanes, GutterMetrics, Viewport, visible_lines},
@@ -241,8 +241,8 @@ struct DisplayRow {
     hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
     change: Option<changes::RowChange>,
-    breakpoint: Option<BreakpointLook>,
-    breakpoint_resolved_line: Option<u32>,
+    breakpoint: Option<(BreakpointLook, BreakpointKind)>,
+    breakpoint_tooltip: Option<String>,
     paused: bool,
     test_status: Option<tempest_test::Status>,
 }
@@ -1688,13 +1688,13 @@ impl Element for EditorElement {
                     .zip(requested_line)
                     .and_then(|((key, lines), line)| {
                         let enabled_index = lines.binary_search(&line).ok()?;
+                        let reply = controller.breakpoint(key.path(), enabled_index);
                         Some((
-                            controller
-                                .verified(key.path(), enabled_index)
-                                .unwrap_or(false),
-                            controller
-                                .resolved_line(key.path(), enabled_index)
+                            reply.is_some_and(|bp| bp.verified),
+                            reply
+                                .and_then(|bp| bp.line)
                                 .filter(|resolved| *resolved != line),
+                            reply.and_then(|bp| bp.message.as_deref()),
                         ))
                     });
                 DisplayRow {
@@ -1708,9 +1708,25 @@ impl Element for EditorElement {
                         Some(tests.gutter_status(file, test))
                     }),
                     breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
-                        breakpoint_look(line.enabled, verification.map(|(verified, _)| verified))
+                        (
+                            breakpoint_look(
+                                line.enabled,
+                                verification.map(|(verified, _, _)| verified),
+                            ),
+                            line.options.kind(),
+                        )
                     }),
-                    breakpoint_resolved_line: verification.and_then(|(_, resolved)| resolved),
+                    breakpoint_tooltip: verification.and_then(|(_, resolved, message)| {
+                        match (resolved, message) {
+                            (Some(line), Some(message)) => {
+                                Some(format!("{message} (Breakpoint resolved to line {line})"))
+                            }
+                            (Some(line), None) => {
+                                Some(format!("Breakpoint resolved to line {line}"))
+                            }
+                            (None, message) => message.map(str::to_owned),
+                        }
+                    }),
                     paused: paused_row == Some(index),
                     change: change_markers.and_then(|markers| {
                         let mut change = changes::row_change(
@@ -2285,7 +2301,7 @@ impl Element for EditorElement {
                             )
                             .expect("gutter paint");
                     }
-                    if let Some(look) = row.breakpoint {
+                    if let Some((look, kind)) = row.breakpoint {
                         let current = !multi_line
                             && v.visible.contains(&layout.caret_display)
                             && row.display == layout.caret_display;
@@ -2298,23 +2314,24 @@ impl Element for EditorElement {
                         });
                         breakpoints::paint_breakpoint(
                             look,
+                            kind,
                             number_bounds,
                             background,
                             a,
                             window,
                             row.index,
                         );
-                        if let Some(resolved) = row.breakpoint_resolved_line {
+                        if let Some(message) = &row.breakpoint_tooltip {
                             breakpoint_tooltips.push((
                                 row.index,
-                                resolved,
+                                message.clone(),
                                 number_bounds.intersect(&bounds),
                             ));
                         }
                     }
                     if row.paused {
                         breakpoints::paint_paused_arrow(
-                            row.breakpoint,
+                            row.breakpoint.map(|(look, _)| look),
                             number_bounds,
                             a,
                             window,
@@ -2421,12 +2438,10 @@ impl Element for EditorElement {
         self.owner.update(cx, |this, _| {
             this.input.bounds = Some((self.document, bounds));
             this.diagnostic_targets = diagnostic_targets;
-            for (row, line, bounds) in breakpoint_tooltips {
+            for (row, message, bounds) in breakpoint_tooltips {
                 this.tooltips.anchor_bounds(
                     format!("breakpoint-row-{row}"),
-                    crate::state::tooltip::Content::Text(format!(
-                        "Breakpoint resolved to line {line}"
-                    )),
+                    crate::state::tooltip::Content::Text(message),
                     bounds,
                 );
             }
@@ -2549,6 +2564,16 @@ impl Element for EditorElement {
                         .hits(!event.modifiers.alt && row.change.is_some())
                         .breakpoint
                         .contains(&gutter_x));
+            let edit_breakpoint_target = hits_breakpoint_disc
+                && (event.button == MouseButton::Right || event.modifiers.control);
+            let logpoint_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::shift()
+                && within_row
+                && (hits_breakpoint_disc
+                    || lanes
+                        .hits(row.change.is_some())
+                        .breakpoint
+                        .contains(&gutter_x));
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
@@ -2590,6 +2615,17 @@ impl Element for EditorElement {
                         cx,
                     );
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if edit_breakpoint_target {
+                    this.edit_breakpoint_press_at(event.position, bounds, false, window, cx);
+                    return;
+                }
+                if logpoint_target
+                    && this.can_toggle_breakpoint()
+                    && this.supports_logpoint_gesture()
+                {
+                    this.edit_breakpoint_press_at(event.position, bounds, true, window, cx);
                     return;
                 }
                 let version = this.documents.active().unwrap().version;

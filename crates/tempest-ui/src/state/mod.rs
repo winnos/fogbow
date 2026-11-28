@@ -109,7 +109,9 @@ pub mod test_runs;
 pub mod test_subject;
 
 pub mod breakpoints;
+pub mod breakpoints_list;
 pub mod dock_layout;
+pub mod json;
 pub mod welcome;
 
 pub mod refactor;

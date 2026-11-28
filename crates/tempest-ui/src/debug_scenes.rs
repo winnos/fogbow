@@ -166,7 +166,8 @@ impl Foundation {
                 target: LaunchKind::Program(path.clone()),
                 args: Vec::new(),
                 cwd: root.to_owned(),
-                breakpoints: self.breakpoint_sources(),
+                breakpoints: self.breakpoint_requests(),
+                exception_filters: Vec::new(),
             });
             let launch = self.debug.controller.launch_id();
             let paused_session = if test_paused {

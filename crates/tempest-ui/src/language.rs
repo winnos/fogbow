@@ -85,6 +85,7 @@ impl Foundation {
         })
         .detach();
         self.sync_language_server(cx);
+        self.revalidate_json_documents(cx);
         cx.notify();
         true
     }

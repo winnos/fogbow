@@ -1900,6 +1900,88 @@ class ProblemsTreeTests(unittest.TestCase):
         ])
 
 
+class JsonValidateTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'json_validate': {
+            'complete': True, 'lines': 5005, 'large_bytes': 2 * 1024 * 1024 + 1024,
+            'normal': [{'elapsed_ms': i * 4, 'ui_ms': i} for i in range(1, 21)],
+            'large': [{'elapsed_ms': i * 8, 'ui_ms': i * 2} for i in range(1, 21)],
+        }}
+
+    def test_json_validate_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'json', 'perf-json-validate']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-json-validate'])
+        self.assertNotIn('perf-json-validate', perf.SCENARIOS)
+
+    def test_records_both_paths_and_ui_cost_as_informational_rows(self):
+        values = perf.json_validate_readings(self.record())
+        self.assertEqual(values, {'json_validate_p95': 76, 'json_validate_large_p95': 152,
+                                  'json_validate_ui_p95': 19, 'json_validate_large_ui_p95': 38})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertTrue(any(row.startswith('json_validate_large_p95 | informational | 152.000 ms')
+                            and 'above report threshold 50 ms' in row for row in rows))
+        empty, missed = perf.compare({}, perf.json_validate_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(sum(row.startswith('json_validate_') and row.endswith('NOT MEASURED')
+                             for row in empty), 4)
+
+    def test_requires_both_fixture_sizes_and_all_edits(self):
+        for key, value in [('complete', False), ('lines', 100), ('large_bytes', 2 * 1024 * 1024),
+                           ('normal', []), ('large', [{}] * 20)]:
+            with self.subTest(key=key):
+                record = self.record()
+                record['json_validate'][key] = value
+                with self.assertRaises(RuntimeError):
+                    perf.json_validate_readings(record)
+        record = self.record()
+        record['json_validate']['large'][0]['ui_ms'] = float('inf')
+        with self.assertRaises(RuntimeError):
+            perf.json_validate_readings(record)
+
+
+class DebugBreakpointsTests(unittest.TestCase):
+    def record(self):
+        return {'scroll_samples': [9999] * 300, 'debug_breakpoints': {
+            'complete': True, 'breakpoint_count': 5000, 'file_count': 200,
+            'scroll_ms': list(range(1, 301)), 'toggle_ms': list(range(1, 21)),
+        }}
+
+    def test_debug_breakpoints_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-breakpoints']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-breakpoints'])
+
+    def test_parse_and_report_both_informational_rows(self):
+        values = perf.debug_breakpoints_readings(self.record())
+        self.assertEqual(values, {
+            'debug_breakpoints_scroll_frame_p95': 285,
+            'debug_breakpoints_toggle_p95': 19,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_breakpoints_')], [
+            'debug_breakpoints_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'debug_breakpoints_toggle_p95 | informational | 19.000 ms | informational; above report threshold 16 ms',
+        ])
+
+    def test_rejects_incomplete_and_invalid_workloads(self):
+        for field, value in [('complete', False), ('breakpoint_count', 4999), ('file_count', 199),
+                             ('scroll_ms', [2] * 299), ('toggle_ms', [2] * 19),
+                             ('toggle_ms', [2] * 19 + [float('nan')])]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_breakpoints'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_breakpoints_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

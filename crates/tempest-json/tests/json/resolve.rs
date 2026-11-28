@@ -9,6 +9,8 @@ use tempest_json::{Mapping, Mappings, Mode, Resolver, SchemaSource, Severity, pa
 const CUSTOM: &str = "https://tempest.test/schema.json";
 const PACKAGE: &str = "https://json.schemastore.org/package.json";
 const CONFIG: &str = "https://json.schemastore.org/tsconfig";
+const BABEL: &str = "https://json.schemastore.org/babelrc.json";
+const VSCODE_LAUNCH: &str = "tempest://schemas/vscode-launch.json";
 const ROOT: &str = "/project";
 
 fn mapping(pattern: &str, schema: &str) -> Mapping {
@@ -174,14 +176,27 @@ fn catalogue_matches_each_filename_once() {
             ".prettierrc.json",
             "https://www.schemastore.org/prettierrc.json",
         ),
+        (".babelrc", BABEL),
+        (".babelrc.json", BABEL),
+        ("babel.config.json", BABEL),
+        (".vscode/launch.json", VSCODE_LAUNCH),
+        (".vscode/tasks.json", "tempest://schemas/vscode-tasks.json"),
+        (
+            ".vscode/extensions.json",
+            "tempest://schemas/vscode-extensions.json",
+        ),
     ] {
         let bundle_matches: Vec<_> = tempest_json::bundled()
             .iter()
             .filter(|schema| {
-                schema
-                    .file_patterns
-                    .iter()
-                    .any(|pattern| Glob::new(pattern).unwrap().compile_matcher().is_match(file))
+                schema.file_patterns.iter().any(|pattern| {
+                    let name = if pattern.contains('/') {
+                        file
+                    } else {
+                        Path::new(file).file_name().unwrap().to_str().unwrap()
+                    };
+                    Glob::new(pattern).unwrap().compile_matcher().is_match(name)
+                })
             })
             .map(|schema| schema.uri)
             .collect();
@@ -516,4 +531,140 @@ fn local_reference_loading_stops_at_the_file_limit() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].severity, Severity::Info);
     assert!(diagnostics[0].message.ends_with("/33.json"));
+}
+
+#[test]
+fn a_vscode_pattern_matches_only_inside_the_vscode_directory() {
+    let mut resolver = Resolver::new();
+    let document = parse("{}", Mode::Jsonc);
+    for (path, uri) in [
+        (".vscode/launch.json", Some(VSCODE_LAUNCH)),
+        ("/project/.vscode/launch.json", Some(VSCODE_LAUNCH)),
+        ("/other/.vscode/launch.json", None),
+        ("launch.json", None),
+        (".vscode/settings.json", None),
+        (".vscode/other/launch.json", None),
+    ] {
+        let result = resolver.resolve(
+            Path::new(path),
+            Path::new(ROOT),
+            &document,
+            &Mappings::default(),
+        );
+        assert_eq!(result.uri.as_deref(), uri, "{path}");
+        assert_eq!(result.schema.is_some(), uri.is_some(), "{path}");
+        assert!(result.diagnostics.is_empty(), "{result:?}");
+    }
+}
+
+#[test]
+fn a_bundled_target_resolves_from_every_tier() {
+    let mut resolver = Resolver::new();
+    let path = Path::new(".vscode/launch.json");
+    let root = Path::new(ROOT);
+    let plain = parse("{}", Mode::Jsonc);
+    let explicit = parse(r#"{"$schema":"vscode://schemas/launch"}"#, Mode::Jsonc);
+    let target = mapping("launch.json", VSCODE_LAUNCH);
+    let catalogue = resolver.resolve(path, root, &plain, &Mappings::default());
+    let id = catalogue.schema.expect("launch catalogue schema");
+    for (document, mappings, source) in [
+        (&plain, Mappings::default(), SchemaSource::Catalogue),
+        (&explicit, Mappings::default(), SchemaSource::Document),
+        (
+            &plain,
+            Mappings {
+                project: vec![target.clone()],
+                user: vec![],
+            },
+            SchemaSource::ProjectMapping,
+        ),
+        (
+            &plain,
+            Mappings {
+                project: vec![],
+                user: vec![target],
+            },
+            SchemaSource::UserMapping,
+        ),
+    ] {
+        let result = resolver.resolve(path, root, document, &mappings);
+        assert_eq!(result.source, Some(source));
+        assert_eq!(result.schema, Some(id));
+        assert!(result.diagnostics.is_empty(), "{result:?}");
+    }
+}
+
+#[test]
+fn restricted_document_schemas_refuse_local_targets_outside_the_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let outside = directory.path().join("outside.json");
+    fs::write(&outside, r#"{"type":"number"}"#).unwrap();
+    fs::write(root.join("inside.json"), "{}").unwrap();
+    fs::write(
+        root.join("schema.json"),
+        r#"{"allOf":[{"$ref":"inside.json"},{"$ref":"../outside.json"}]}"#,
+    )
+    .unwrap();
+    let mut resolver = Resolver::new();
+    resolver.restrict_document_schemas(Some(root.clone()));
+    let path = Path::new("file.json");
+    let mappings = Mappings {
+        user: vec![mapping("file.json", outside.to_str().unwrap())],
+        ..Mappings::default()
+    };
+    let resolve = |resolver: &mut Resolver, source: &str| {
+        resolver.resolve(path, &root, &parse(source, Mode::Json), &mappings)
+    };
+    assert!(resolve(&mut resolver, "{}").schema.is_some());
+
+    let mut refused_paths = vec!["../outside.json"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
+        refused_paths.push("link.json");
+    }
+    for target in refused_paths {
+        let source = format!(r#"{{"$schema":"{target}"}}"#);
+        let result = resolve(&mut resolver, &source);
+        assert_eq!(result.source, Some(SchemaSource::Document));
+        assert!(result.schema.is_none(), "{result:?}");
+        assert_eq!(result.diagnostics.len(), 1, "{result:?}");
+        assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+        assert_eq!(
+            &source[result.diagnostics[0].range.clone()],
+            format!("\"{target}\"")
+        );
+        assert!(result.diagnostics[0].message.contains("outside"));
+    }
+
+    let source = r#"{"$schema":"schema.json"}"#;
+    let result = resolve(&mut resolver, source);
+    let schema = result.schema.expect("in-project root schema");
+    assert_eq!(result.diagnostics.len(), 1, "{result:?}");
+    assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+    assert!(result.diagnostics[0].message.contains("outside.json"));
+    let diagnostics = validate(resolver.schemas(), schema, &parse(source, Mode::Json));
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != Severity::Error),
+        "{diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("schema reference"))
+            .count(),
+        1,
+        "{diagnostics:?}"
+    );
+
+    resolver.restrict_document_schemas(None);
+    assert!(
+        resolve(&mut resolver, r#"{"$schema":"../outside.json"}"#)
+            .schema
+            .is_some()
+    );
 }

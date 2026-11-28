@@ -19,7 +19,7 @@ use futures::{
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
     EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent,
-    SessionShutdown, locate, protocol::SourceBreakpoint,
+    SessionShutdown, locate,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -79,6 +79,7 @@ pub(crate) struct Host {
     pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
     evaluate_sequence: u64,
     pub(crate) value_hover: Option<crate::hover::ValueHover>,
+    pub(crate) breakpoints: crate::breakpoints_list::Host,
 }
 
 enum Work {
@@ -277,7 +278,8 @@ impl Foundation {
                             target,
                             args,
                             cwd,
-                            breakpoints: this.breakpoint_sources(),
+                            breakpoints: this.breakpoint_requests(),
+                            exception_filters: Vec::new(),
                         };
                         this.start_debug(request, window, cx);
                     }
@@ -659,6 +661,7 @@ impl Host {
             evaluate_panel: Default::default(),
             evaluate_sequence: 0,
             value_hover: None,
+            breakpoints: crate::breakpoints_list::Host::new(cx),
         }
     }
 
@@ -752,27 +755,13 @@ fn launch_session(
             cwd: &request.cwd,
             stop_on_entry: false,
             path_env: &path_env,
-            breakpoints: request
-                .breakpoints
-                .into_iter()
-                .map(|(path, lines)| (path, source_breakpoints(lines)))
-                .collect(),
+            breakpoints: request.breakpoints.into_iter().collect(),
+            exception_filters: request.exception_filters,
         },
         &trust,
         cancelled,
     )
     .map_err(|error| error.to_string())
-}
-
-fn source_breakpoints(lines: Vec<u32>) -> Vec<SourceBreakpoint> {
-    lines
-        .into_iter()
-        .map(|line| SourceBreakpoint {
-            line,
-            condition: None,
-            log_message: None,
-        })
-        .collect()
 }
 
 fn run_session(
@@ -812,12 +801,10 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
     let (ticket, thread, action, pending) = match command {
         SetBreakpoints {
             path,
-            lines,
+            breakpoints,
             revision,
         } => {
-            if let Err(error) =
-                session.set_breakpoints_revisioned(&path, source_breakpoints(lines), revision)
-            {
+            if let Err(error) = session.set_breakpoints_revisioned(&path, breakpoints, revision) {
                 updates.reply(DebugReply::BreakpointsFailed {
                     path,
                     revision,
@@ -938,6 +925,12 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             DebugAction::StepOut,
             session.step_out(ticket.session, thread),
         ),
+        SetExceptionFilters(filters) => {
+            if let Err(error) = session.set_exception_filters(filters) {
+                updates.reply(DebugReply::ExceptionFiltersFailed(error.to_string()));
+            }
+            return;
+        }
         Launch(_) | Disconnect => unreachable!("launch and disconnect are handled by the worker"),
     };
     updates.wait(pending, move |result| DebugReply::Control {

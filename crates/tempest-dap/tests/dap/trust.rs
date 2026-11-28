@@ -45,6 +45,7 @@ impl Project {
                 stop_on_entry: false,
                 path_env: self.support.path().as_os_str(),
                 breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
             },
             trust,
         ) {
@@ -88,6 +89,7 @@ fn attach_refuses_an_untrusted_project() {
             port: DEFAULT_ATTACH_PORT,
             path_env: OsStr::new(""),
             breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
         },
         &trust,
     );
@@ -118,6 +120,7 @@ fn launch_reports_node_missing_from_the_supplied_path() {
             stop_on_entry: false,
             path_env: empty_bin.path().as_os_str(),
             breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
         },
         &trust,
     );
@@ -166,6 +169,7 @@ impl Project {
                 stop_on_entry: false,
                 path_env: node.path_env(),
                 breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
             },
             trust,
         )
@@ -181,6 +185,7 @@ impl Project {
                 port: DEFAULT_ATTACH_PORT,
                 path_env: node.path_env(),
                 breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
             },
             trust,
         )

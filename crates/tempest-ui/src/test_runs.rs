@@ -708,7 +708,7 @@ impl Foundation {
                     && this.debug_start_disabled_reason().is_none()
                     && let Ok(mut request) = result
                 {
-                    request.breakpoints = this.breakpoint_sources();
+                    request.breakpoints = this.breakpoint_requests();
                     this.start_debug(request, window, cx);
                 }
                 cx.notify();
@@ -771,5 +771,6 @@ fn debug_test_target(
         args,
         cwd: runner.package_dir,
         breakpoints: Vec::new(),
+        exception_filters: Vec::new(),
     })
 }

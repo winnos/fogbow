@@ -177,6 +177,26 @@ pub fn start(
         };
         let mut quality_ready_frame = None;
         let prettier_live = scene.steps.contains(&Step::PrettierLive);
+        let breakpoint_scene = breakpoint_kind(scene);
+        let breakpoint_fixture = if let Some(kind) = breakpoint_scene {
+            Some(executor.spawn(async move { crate::breakpoint_fixture::build(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: breakpoint fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut breakpoint_ready_frame = None;
+        let json_scene = json_kind(scene);
+        let json_fixture = if let Some(kind) = json_scene {
+            Some(executor.spawn(async move { crate::json_fixture::build(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: JSON fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut json_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -525,6 +545,50 @@ pub fn start(
                 let view = view.read(cx);
                 view.documents_ready() && view.active_syntax_ready()
             }).unwrap_or(false));
+            let breakpoint_ready = breakpoint_scene.zip(breakpoint_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.breakpoint_scene_ready(kind) {
+                        view.arrange_breakpoint_scene(kind, root, window, cx);
+                    }
+                    view.breakpoint_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    breakpoint_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *breakpoint_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && breakpoint_ready;
+            let json_ready = json_scene.zip(json_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.json_scene_ready(kind) {
+                        view.arrange_json_scene(kind, root, window, cx);
+                    }
+                    view.json_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    json_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *json_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && json_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -539,7 +603,7 @@ pub fn start(
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
                 }
-                let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture]
+                let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture, breakpoint_fixture, json_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
                 if project_fixtures.iter().any(Option::is_some)
                     && cx.update(|_, cx| {
@@ -683,6 +747,8 @@ fn arrange(
             Step::Refactor(_) => {}
             Step::Quality(_) => {}
             Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
+            Step::Breakpoints(_) => {}
+            Step::Json(_) => {}
         }
     }
 }
@@ -957,6 +1023,20 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
         step,
         Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
     )
+}
+
+fn breakpoint_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::BreakpointScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Breakpoints(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn json_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::JsonScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Json(kind) => Some(*kind),
+        _ => None,
+    })
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -1979,5 +2059,38 @@ mod tests {
             "(refactor, documents, syntax, tree) readiness never settled:\n{}",
             stuck.join("\n")
         );
+    }
+
+    #[test]
+    fn breakpoint_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{
+            breakpoint_scenes::{KINDS_FILE, KINDS_SOURCE},
+            state::scenes::BreakpointScene,
+        };
+        let scene = tempest_ui::state::scenes::find("gutter-breakpoint-kinds").unwrap();
+        let kind = breakpoint_kind(scene).expect("scene driver recognizes the breakpoint step");
+        assert_eq!(kind, BreakpointScene::GutterKinds);
+        let (_temporary, root) = crate::breakpoint_fixture::build(kind).unwrap();
+        let source = std::fs::read_to_string(root.join(KINDS_FILE)).unwrap();
+        assert_eq!(source, KINDS_SOURCE);
+        assert!(source.lines().count() >= 9);
+    }
+    #[test]
+    fn json_surfaces_use_the_driver_fixture() {
+        use tempest_ui::{json_scenes::fixture, state::scenes::JsonScene};
+        for (name, expected) in [
+            ("json-diagnostics", JsonScene::Diagnostics),
+            ("json-strict-comment", JsonScene::StrictComment),
+            ("jsonc-comments", JsonScene::JsoncComments),
+            ("json5-highlight", JsonScene::Json5Highlight),
+            ("json-schema-offline", JsonScene::Offline),
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let kind = json_kind(scene).unwrap();
+            assert_eq!(kind, expected);
+            let (file, source) = fixture(kind);
+            let (_temp, root) = crate::json_fixture::build(kind).unwrap();
+            assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
+        }
     }
 }

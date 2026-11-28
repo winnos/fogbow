@@ -1,4 +1,4 @@
-use crate::protocol::Breakpoint;
+use crate::protocol::{Breakpoint, Capabilities};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -91,5 +91,9 @@ pub enum SessionEvent {
     },
     Ended {
         reason: EndReason,
+    },
+    Capabilities {
+        session: SessionId,
+        capabilities: Capabilities,
     },
 }
