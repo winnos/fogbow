@@ -276,7 +276,15 @@ impl Foundation {
     }
 
     /// The selected schema and its references can be read without contacting the resolver.
-    pub fn json_schema_for(&self, id: DocumentId) -> Option<SchemaSnapshot> {
+    pub fn json_schema_for(
+        &self,
+        id: DocumentId,
+    ) -> Option<(tempest_json::SchemaId, Arc<tempest_json::SchemaSet>)> {
+        let schema = self.json_schema_snapshot(id)?;
+        Some((schema.id, Arc::clone(&schema.set)))
+    }
+
+    fn json_schema_snapshot(&self, id: DocumentId) -> Option<&SchemaSnapshot> {
         let doc = self.documents.get(id)?;
         let path = eligible_path(doc)?;
         let entry = self.json.documents.get(&id)?;
@@ -289,7 +297,7 @@ impl Foundation {
         {
             return None;
         }
-        entry.schema.clone()
+        entry.schema.as_ref()
     }
 
     pub(crate) fn json_dialect_for(&self, id: DocumentId) -> Option<JsonDialect> {
@@ -299,7 +307,7 @@ impl Foundation {
 
     pub(crate) fn json_schema_query(&self, id: DocumentId) -> Option<SchemaQuery> {
         Some(SchemaQuery {
-            schema: self.json_schema_for(id)?,
+            schema: self.json_schema_snapshot(id)?.clone(),
             dialect: self.json_dialect_for(id)?,
             text: self.documents.get(id)?.server_snapshot()?,
         })

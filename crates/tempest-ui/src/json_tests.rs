@@ -990,3 +990,54 @@ fn a_syntax_error_is_reported_in_every_dialect_chosen_by_file_name(cx: &mut Test
         );
     }
 }
+
+#[gpui::test]
+fn changing_the_document_schema_hides_stale_completion_and_hover(cx: &mut TestAppContext) {
+    let source_a = r#"{"$schema":"schema.json", "mode": "fast", "|"}"#;
+    let source_b = r#"{"$schema":"other.json", "mode": "fast", ""}"#;
+    let (temp, owner, mut visual) = schema_editor(cx, "config.json", source_a);
+    std::fs::write(
+        temp.path().join("other.json"),
+        r#"{"properties":{"replacement":{"type":"boolean"}}}"#,
+    )
+    .unwrap();
+    let query = |visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            view.json_schema_query(doc.id).unwrap()
+        })
+    };
+    let labels = |visual: &VisualTestContext, offset| {
+        query(visual)
+            .complete(offset, 0)
+            .items
+            .into_iter()
+            .map(|item| item.payload.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&visual, source_a.find('|').unwrap()), ["enabled"]);
+    assert!(
+        query(&visual)
+            .hover(source_a.find("mode").unwrap())
+            .is_some()
+    );
+
+    let (release, gate) = futures::channel::oneshot::channel();
+    owner.update(&mut visual, |view, _| view.json.test_gate = Some(gate));
+    replace_source(&owner, &mut visual, source_b);
+    settle(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(!view.json_validation_ready(view.documents.active().unwrap().id));
+    });
+    let offset = source_b.rfind('"').unwrap();
+    assert!(labels(&visual, offset).is_empty());
+    assert!(
+        query(&visual)
+            .hover(source_b.find("mode").unwrap())
+            .is_none()
+    );
+
+    release.send(()).unwrap();
+    visual.run_until_parked();
+    assert_eq!(labels(&visual, offset), ["replacement"]);
+}

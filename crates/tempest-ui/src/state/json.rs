@@ -159,7 +159,19 @@ pub(crate) struct Request {
     pub configuration: Arc<Configuration>,
 }
 
-pub(crate) type SchemaSnapshot = (SchemaId, Arc<SchemaSet>);
+#[derive(Clone)]
+pub(crate) struct SchemaSnapshot {
+    pub(crate) id: SchemaId,
+    pub(crate) set: Arc<SchemaSet>,
+    document_schema: Option<Arc<str>>,
+}
+
+impl SchemaSnapshot {
+    fn matches_document(&self, document: &tempest_json::Document<'_>) -> bool {
+        let reference = tempest_json::document_schema_reference(document);
+        reference.as_ref().map(|(uri, _)| uri.as_ref()) == self.document_schema.as_deref()
+    }
+}
 
 pub(crate) struct SchemaQuery {
     pub text: tempest_text::Buffer,
@@ -171,8 +183,11 @@ impl SchemaQuery {
     pub fn complete(self, offset: usize, version: u64) -> CompletionAnswer {
         let source = self.text.to_string();
         let document = tempest_json::parse(&source, parse_mode(self.dialect));
-        let (id, set) = self.schema;
-        let mut items = tempest_json::complete(&set, id, &document, offset);
+        let mut items = if self.schema.matches_document(&document) {
+            tempest_json::complete(&self.schema.set, self.schema.id, &document, offset)
+        } else {
+            Vec::new()
+        };
         let truncated = items.len() > CompletionAnswer::LIMIT;
         items.truncate(CompletionAnswer::LIMIT);
         let raw = Arc::new(serde_json::Value::Null);
@@ -222,8 +237,10 @@ impl SchemaQuery {
     pub fn hover(self, offset: usize) -> Option<HoverAnswer> {
         let source = self.text.to_string();
         let document = tempest_json::parse(&source, parse_mode(self.dialect));
-        let (id, set) = self.schema;
-        let hover = tempest_json::hover(&set, id, &document, offset)?;
+        if !self.schema.matches_document(&document) {
+            return None;
+        }
+        let hover = tempest_json::hover(&self.schema.set, self.schema.id, &document, offset)?;
         Some(HoverAnswer {
             contents: vec![Markup {
                 kind: MarkupKind::Markdown,
@@ -304,19 +321,22 @@ impl Request {
                     resolved.source = Some(SchemaSource::Catalogue);
                     resolved.uri = Some(config.uri().into());
                 }
-                schema = resolved
-                    .schema
-                    .map(|id| (id, Arc::new(worker.resolver.schemas().snapshot())));
+                schema = resolved.schema.map(|id| SchemaSnapshot {
+                    id,
+                    set: Arc::new(worker.resolver.schemas().snapshot()),
+                    document_schema: tempest_json::document_schema_reference(&document)
+                        .map(|(uri, _)| Arc::from(uri.as_ref())),
+                });
                 resolved
             };
             status = SchemaStatus::from_resolution(&resolved);
             extend_diagnostics(&mut diagnostics, resolved.diagnostics);
-            if let Some((id, set)) = &schema
+            if let Some(schema) = &schema
                 && diagnostics.len() < DIAGNOSTIC_LIMIT
             {
                 extend_diagnostics(
                     &mut diagnostics,
-                    tempest_json::validate(set, *id, &document),
+                    tempest_json::validate(&schema.set, schema.id, &document),
                 );
             }
         }

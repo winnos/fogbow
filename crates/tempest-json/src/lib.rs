@@ -13,7 +13,7 @@ pub use catalog::{BundledSchema, bundled, bundled_by_name, bundled_for_uri};
 pub use complete::{CompletionItem, CompletionKind, Documentation, complete};
 pub use diagnostic::{Diagnostic, Severity};
 pub use hover::{Hover, hover};
-pub use resolve::{Mapping, Mappings, Resolved, Resolver, SchemaSource};
+pub use resolve::{Mapping, Mappings, Resolved, Resolver, SchemaSource, document_schema_reference};
 pub use schema::{Draft, SchemaError, SchemaId, SchemaSet};
 pub use syntax::{
     Document, LineIndex, Mode, Node, NodeKind, Position, Property, Token, TokenKind, Value, parse,

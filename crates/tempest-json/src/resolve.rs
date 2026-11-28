@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     fmt::Write as _,
     fs::{File, Metadata},
@@ -13,9 +14,21 @@ use globset::{GlobBuilder, GlobMatcher};
 
 use crate::schema::{decode_uri_path, is_meta_schema, without_userinfo};
 use crate::{
-    BundledSchema, Diagnostic, Document, Property, SchemaError, SchemaId, SchemaSet, Severity,
-    bundled, bundled_for_uri,
+    BundledSchema, Diagnostic, Document, SchemaError, SchemaId, SchemaSet, Severity, bundled,
+    bundled_for_uri,
 };
+
+/// The effective string value and source range of the document's root `$schema`.
+pub fn document_schema_reference<'doc>(
+    document: &'doc Document<'_>,
+) -> Option<(Cow<'doc, str>, Range<usize>)> {
+    let property = document.root()?.get("$schema")?;
+    if !property.has_complete_name() {
+        return None;
+    }
+    let node = property.value();
+    Some((node.string()?, node.range()))
+}
 
 const MAX_LOCAL_SCHEMA_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LOCAL_REFERENCE_FILES: usize = 32;
@@ -105,14 +118,8 @@ impl Resolver {
     ) -> Resolved {
         let path = project_root.join(path);
         let mut resolved = Resolved::default();
-        let explicit = document
-            .root()
-            .and_then(|root| root.get("$schema"))
-            .filter(Property::has_complete_name)
-            .and_then(|property| {
-                let node = property.value();
-                Some((node.string()?.into_owned(), node.range()))
-            });
+        let explicit =
+            document_schema_reference(document).map(|(uri, range)| (uri.into_owned(), range));
         let name = path.file_name().map(Path::new);
         let relative = path.strip_prefix(project_root).ok();
         let (uri, source, range) = if let Some((uri, range)) = explicit {
