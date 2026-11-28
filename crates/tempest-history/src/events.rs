@@ -1,0 +1,438 @@
+use crate::{
+    HistoryError, HistoryStore, Retention, Revision,
+    store::{Entry, MAX_FILE_BYTES, create_durable_dir, read_index, valid_hash, write_index},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, hash_map},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+    time::SystemTime,
+};
+use tempest_project::path_key;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Save,
+    Baseline,
+    External,
+    Refactor,
+    Vcs,
+    Revert,
+    Label,
+    Delete,
+    Rename,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Event {
+    pub id: u64,
+    pub at_ms: u64,
+    pub kind: EventKind,
+    pub group: u64,
+    pub path: Option<PathBuf>,
+    pub index: Option<String>,
+    pub object: Option<String>,
+    pub len: u64,
+    pub label: Option<String>,
+    pub from: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Capture<'a> {
+    Content { path: &'a Path, bytes: &'a [u8] },
+    Baseline { path: &'a Path, bytes: &'a [u8] },
+    Deleted { path: &'a Path },
+    Renamed { from: &'a Path, to: &'a Path },
+}
+
+/// A project log backed by the shared per-user index and object store.
+pub struct ProjectHistory {
+    store: HistoryStore,
+    root: PathBuf,
+    log: PathBuf,
+}
+
+struct PendingIndex {
+    entries: Vec<Entry>,
+    changed: bool,
+}
+
+impl ProjectHistory {
+    pub fn open(
+        app_support: &Path,
+        canonical_root: &Path,
+        retention: Retention,
+    ) -> Result<Self, HistoryError> {
+        Self::open_with_clock(app_support, canonical_root, retention, SystemTime::now)
+    }
+
+    pub fn open_with_clock(
+        app_support: &Path,
+        canonical_root: &Path,
+        retention: Retention,
+        clock: fn() -> SystemTime,
+    ) -> Result<Self, HistoryError> {
+        let root = canonical_root.canonicalize()?;
+        let store = HistoryStore::open_with_clock(app_support, retention, clock)?;
+        let log = store
+            .root
+            .join("projects")
+            .join(path_key(&root))
+            .join("events.jsonl");
+        Ok(Self { store, root, log })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn storable(bytes: &[u8]) -> bool {
+        Self::storable_len(bytes.len() as u64)
+            && !bytes.contains(&0)
+            && std::str::from_utf8(bytes).is_ok()
+    }
+
+    pub fn storable_len(len: u64) -> bool {
+        len <= MAX_FILE_BYTES
+    }
+
+    pub fn record(
+        &self,
+        kind: EventKind,
+        label: Option<&str>,
+        captures: &[Capture<'_>],
+    ) -> Result<Option<u64>, HistoryError> {
+        let lock = self.store.lock_file()?;
+        lock.lock()?;
+        let group = self.store.next_id(self.store.last_id()?)?;
+        let at_ms = self.store.now_ms();
+        let mut last = group;
+        let mut events = Vec::new();
+        let mut indexes = HashMap::new();
+
+        if captures.is_empty() && kind == EventKind::Label && label.is_some() {
+            events.push(Event::new(group, at_ms, kind, label));
+        }
+
+        for capture in captures {
+            let (path, bytes, kind) = match *capture {
+                Capture::Content { path, bytes } => (path, Some(bytes), kind),
+                Capture::Baseline { path, bytes } => (path, Some(bytes), EventKind::Baseline),
+                Capture::Deleted { path } => (path, None, EventKind::Delete),
+                Capture::Renamed { from, to } => {
+                    let mut event = Event::new(group, at_ms, EventKind::Rename, label);
+                    event.from = Some(checked_path(from)?);
+                    event.path = Some(checked_path(to)?);
+                    events.push(event);
+                    continue;
+                }
+            };
+            if bytes.is_some_and(|bytes| !Self::storable(bytes)) {
+                continue;
+            }
+            let path = checked_path(path)?;
+            let index = self.file_index(&path)?;
+            let pending = match indexes.entry(index.clone()) {
+                hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                hash_map::Entry::Vacant(slot) => {
+                    let entries = self.store.index_for_record(&index)?;
+                    slot.insert(PendingIndex {
+                        entries,
+                        changed: false,
+                    })
+                }
+            };
+            if let Some(bytes) = bytes {
+                let object = self.store.store_blob(bytes)?;
+                if pending
+                    .entries
+                    .first()
+                    .is_some_and(|entry| entry.object == object)
+                {
+                    if !matches!(
+                        kind,
+                        EventKind::External
+                            | EventKind::Refactor
+                            | EventKind::Vcs
+                            | EventKind::Revert
+                    ) {
+                        continue;
+                    }
+                } else {
+                    last = self.store.next_id(last)?;
+                    let revision = Revision {
+                        id: last,
+                        saved_at_ms: at_ms,
+                        len: bytes.len() as u64,
+                    };
+                    pending.entries.insert(0, Entry { revision, object });
+                    pending.changed = true;
+                }
+            }
+            if let Some(entry) = pending.entries.first() {
+                let mut event = Event::new(group, at_ms, kind, label);
+                event.attach(path, &index, entry);
+                events.push(event);
+            }
+        }
+
+        if events.is_empty() {
+            return Ok(None);
+        }
+        // Publish indexes before the log so each appended line points to a durable revision.
+        self.store.reserve_through(last)?;
+        for (path, index) in indexes {
+            if index.changed {
+                write_index(&path, &index.entries)?;
+            }
+        }
+        self.append_locked(&events)?;
+        self.store.prune_if_due_locked()?;
+        Ok(Some(group))
+    }
+
+    pub fn tag_newest(
+        &self,
+        kind: EventKind,
+        label: &str,
+        path: &Path,
+    ) -> Result<bool, HistoryError> {
+        let path = checked_path(path)?;
+        let lock = self.store.lock_file()?;
+        lock.lock()?;
+        let index = self.file_index(&path)?;
+        let entries = read_index(&index)?.unwrap_or_default();
+        let Some(entry) = entries.first() else {
+            return Ok(false);
+        };
+        let group = self.store.next_id(self.store.last_id()?)?;
+        let mut event = Event::new(group, self.store.now_ms(), kind, Some(label));
+        event.attach(path, &index, entry);
+        self.store.reserve_through(group)?;
+        self.append_locked(&[event])?;
+        self.store.prune_if_due_locked()?;
+        Ok(true)
+    }
+
+    /// List events in order of recording.
+    pub fn events(&self) -> Result<Vec<Event>, HistoryError> {
+        let lock = self.store.lock_file()?;
+        lock.lock_shared()?;
+        self.events_locked()
+    }
+
+    fn events_locked(&self) -> Result<Vec<Event>, HistoryError> {
+        let bytes = match fs::read(&self.log) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut events = Vec::new();
+        let mut indexes = HashMap::new();
+        for event in bytes
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Event>(line).ok())
+            .filter(Event::valid)
+        {
+            if let (Some(index), Some(object)) = (&event.index, &event.object) {
+                let entries = match indexes.entry(index.clone()) {
+                    hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                    hash_map::Entry::Vacant(slot) => {
+                        let entries = match read_index(&self.store.index_path_for_key(index)) {
+                            Ok(entries) => entries.unwrap_or_default(),
+                            Err(HistoryError::Corrupt(_)) => Vec::new(),
+                            Err(error) => return Err(error),
+                        };
+                        slot.insert(entries)
+                    }
+                };
+                let Some(entry) = entries
+                    .binary_search_by(|entry| event.id.cmp(&entry.revision.id))
+                    .ok()
+                    .map(|position| &entries[position])
+                else {
+                    continue;
+                };
+                if entry.object != *object || entry.revision.len != event.len {
+                    continue;
+                }
+            }
+            events.push(event);
+        }
+        Ok(events)
+    }
+
+    pub fn prune(&self) -> Result<(), HistoryError> {
+        self.store.prune()
+    }
+
+    fn file_index(&self, path: &Path) -> io::Result<PathBuf> {
+        let absolute = self.root.join(path);
+        match self.store.index_path(&absolute) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(self.store.index_path_for_key(&path_key(&absolute)))
+            }
+            result => result,
+        }
+    }
+
+    fn append_locked(&self, events: &[Event]) -> io::Result<()> {
+        let parent = self.log.parent().expect("log has a project directory");
+        if !parent.is_dir() {
+            create_durable_dir(parent, 0o700)?;
+        }
+        let new_log = !self.log.exists();
+        let mut log = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.log)?;
+        let mut bytes = Vec::new();
+        if log.metadata()?.len() != 0 {
+            log.seek(SeekFrom::End(-1))?;
+            let mut tail = [0];
+            log.read_exact(&mut tail)?;
+            if tail[0] != b'\n' {
+                bytes.push(b'\n');
+            }
+        }
+        for event in events {
+            serde_json::to_writer(&mut bytes, event)?;
+            bytes.push(b'\n');
+        }
+        log.write_all(&bytes)?;
+        log.sync_all()?;
+        if new_log {
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+impl Event {
+    fn new(group: u64, at_ms: u64, kind: EventKind, label: Option<&str>) -> Self {
+        Self {
+            id: 0,
+            at_ms,
+            kind,
+            group,
+            path: None,
+            index: None,
+            object: None,
+            len: 0,
+            label: label.map(str::to_owned),
+            from: None,
+        }
+    }
+
+    fn attach(&mut self, path: PathBuf, index: &Path, entry: &Entry) {
+        self.id = entry.revision.id;
+        self.path = Some(path);
+        self.index = index
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
+        self.object = Some(entry.object.clone());
+        self.len = entry.revision.len;
+    }
+
+    fn valid(&self) -> bool {
+        if self.group == 0
+            || self.path.as_deref().is_some_and(|path| !relative(path))
+            || self.from.as_deref().is_some_and(|path| !relative(path))
+        {
+            return false;
+        }
+        if self.id != 0 {
+            return self.path.is_some()
+                && self.from.is_none()
+                && self.index.as_deref().is_some_and(valid_hash)
+                && self.object.as_deref().is_some_and(valid_hash);
+        }
+        self.len == 0
+            && self.index.is_none()
+            && self.object.is_none()
+            && match self.kind {
+                EventKind::Label => self.path.is_none() && self.from.is_none(),
+                EventKind::Rename => self.path.is_some() && self.from.is_some(),
+                EventKind::External => self.path.is_some() && self.from.is_none(),
+                _ => false,
+            }
+    }
+}
+
+fn relative(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|text| !text.is_empty() && !text.contains('\0'))
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+fn checked_path(path: &Path) -> io::Result<PathBuf> {
+    if relative(path) {
+        Ok(path.components().collect())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a project-relative history path",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_atomic_writes;
+
+    #[test]
+    fn grouped_capture_writes_the_counter_once_and_each_index_and_blob_once() {
+        let app_support = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let history =
+            ProjectHistory::open(app_support.path(), project.path(), Retention::default()).unwrap();
+
+        let writes = test_atomic_writes(|| {
+            history
+                .record(
+                    EventKind::Refactor,
+                    None,
+                    &[
+                        Capture::Baseline {
+                            path: Path::new("a.ts"),
+                            bytes: b"shared",
+                        },
+                        Capture::Content {
+                            path: Path::new("a.ts"),
+                            bytes: b"changed",
+                        },
+                        Capture::Content {
+                            path: Path::new("b.ts"),
+                            bytes: b"shared",
+                        },
+                    ],
+                )
+                .unwrap()
+                .unwrap();
+        });
+
+        assert_eq!(writes.len(), 5);
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|path| path.ends_with("last-id"))
+                .count(),
+            1
+        );
+        let indexes: Vec<_> = writes
+            .iter()
+            .filter(|path| path.parent().unwrap().ends_with("files"))
+            .collect();
+        assert_eq!(indexes.len(), 2);
+        assert_ne!(indexes[0], indexes[1]);
+        assert_eq!(history.events().unwrap().len(), 3);
+    }
+}

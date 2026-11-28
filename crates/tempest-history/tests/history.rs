@@ -5,3 +5,6 @@ mod retention;
 #[path = "history/store.rs"]
 mod store;
 mod support;
+
+#[path = "history/events.rs"]
+mod events;

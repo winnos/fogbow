@@ -3,7 +3,11 @@
 mod retention;
 mod store;
 
+mod events;
+
 pub use store::HistoryStore;
+
+pub use events::{Capture, Event, EventKind, ProjectHistory};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, io};
