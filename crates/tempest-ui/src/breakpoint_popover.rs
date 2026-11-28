@@ -285,13 +285,13 @@ impl Foundation {
         match event.keystroke.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
-            "enter" | "escape" => self.finish_breakpoint_popover(false, cx),
             "tab" => {
                 self.focus_breakpoint_control(popup.next_focus(event.keystroke.modifiers.shift))
             }
-            "space" if popup.focused_field().is_none() => {
+            "enter" | "space" if popup.focused_field().is_none() => {
                 self.activate_breakpoint_control(popup.focus, cx)
             }
+            "enter" | "escape" => self.finish_breakpoint_popover(false, cx),
             _ if event.keystroke.modifiers.platform || popup.focused_field().is_none() => {
                 return false;
             }

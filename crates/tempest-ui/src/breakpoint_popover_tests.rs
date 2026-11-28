@@ -358,6 +358,27 @@ fn remove_deletes_the_breakpoint_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_activates_remove_and_discards_the_draft(cx: &mut TestAppContext) {
+    let (_tmp, owner, mut v) = edit(cx);
+    v.simulate_input("draft");
+    v.simulate_keystrokes("tab tab enter");
+    draw(&mut v);
+    assert!(lines(&owner, &v).is_empty());
+    assert!(v.debug_bounds(PANEL).is_none());
+}
+
+#[gpui::test]
+fn enter_toggles_the_focused_checkbox_without_closing(cx: &mut TestAppContext) {
+    let (_tmp, owner, mut v) = edit(cx);
+    v.simulate_keystrokes("shift-tab shift-tab enter");
+    draw(&mut v);
+    assert!(v.debug_bounds(PANEL).is_some());
+    assert!(lines(&owner, &v)[0].enabled);
+    v.simulate_keystrokes("escape");
+    assert!(!lines(&owner, &v)[0].enabled);
+}
+
+#[gpui::test]
 fn the_popover_flips_above_near_the_bottom_edge(cx: &mut TestAppContext) {
     let source = "const value = 1;\n".repeat(100);
     let (_tmp, owner, mut v) = setup(cx, source.as_bytes());
