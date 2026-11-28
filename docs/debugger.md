@@ -202,8 +202,7 @@ cargo test -p tempest-dap --test dap real
 
 ## Out of scope
 
-Browser debugging, inline values, terminal auto-attach
-and Windows support are outside this core.
+Browser debugging, inline values and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
 Click in the line-number gutter to add or remove a line breakpoint, or press
@@ -385,3 +384,18 @@ attached process and leaves it running. Restart detaches and reconnects to
 the same inspector address. Quitting Tempest or switching or closing the
 project also detaches and reaps the debug adapter. Stopping before the
 adapter is ready cancels startup.
+
+### Terminal auto-attach
+
+When Node prints its inspector banner in Tempest's integrated terminal,
+choose **Attach Debugger** above the terminal grid to connect. The
+**Attach to Node.js/Chrome…** picker also lists terminal offers immediately
+after the typed-address row.
+
+Terminal offers accept local loopback and wildcard addresses. Wildcard
+addresses connect over loopback. For other addresses, enter the address
+in the attach picker.
+
+Dismiss an offer with ×. A fresh banner in that terminal brings it back.
+An offer disappears when its terminal session exits or an attach to its
+address fails.

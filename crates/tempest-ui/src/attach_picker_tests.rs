@@ -558,3 +558,107 @@ fn the_attach_picker_paints_in_both_themes(cx: &mut TestAppContext) {
         visual.simulate_keystrokes("escape");
     }
 }
+
+fn seed_terminal_offers(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    use crate::{state::terminal::Emulator, terminal::Session};
+
+    visual.update(|_, app| {
+        owner.update(app, |view, cx| {
+            view.terminal_panel(cx).update(cx, |panel, cx| {
+                panel.sessions = vec![
+                    Session::scene_with_output(
+                        "zsh",
+                        Emulator::new(10, 108, false),
+                        b"Debugger listening on ws://127.0.0.1:9333/inspector\r\n",
+                    ),
+                    Session::scene_with_output(
+                        "zsh 2",
+                        Emulator::new(10, 108, false),
+                        b"Debugger listening on ws://[::1]:9444/inspector\r\n",
+                    ),
+                ];
+                cx.notify();
+            });
+        });
+    });
+}
+
+#[gpui::test]
+fn terminal_offers_are_listed_after_the_typed_row(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    seed_terminal_offers(&owner, &mut visual);
+    open_with(
+        &owner,
+        &mut visual,
+        vec![process(42, "node third.js", Some(9555))],
+    );
+    owner.read_with(&visual, |view, _| {
+        let state = &view.popup.as_ref().unwrap().state;
+        let labels: Vec<_> = state
+            .filtered
+            .iter()
+            .map(|row| state.items[row.index].text.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Attach to 127.0.0.1:9229",
+                "zsh · 127.0.0.1:9333",
+                "zsh 2 · [::1]:9444",
+                "node third.js",
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn accepting_a_terminal_offer_attaches_to_it(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    seed_terminal_offers(&owner, &mut visual);
+    open(&owner, &mut visual);
+    visual.simulate_keystrokes("down enter");
+    assert_attach(&owner, &visual, 9333);
+}
+
+#[gpui::test]
+fn a_terminal_offer_hides_the_duplicate_process_row(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    seed_terminal_offers(&owner, &mut visual);
+    dispatch_attach(&mut visual);
+    owner.update(&mut visual, |view, cx| {
+        let generation = view.popup_generation;
+        view.apply_attach_scan(
+            generation,
+            vec![
+                process(42, "node duplicate.js", Some(9333)),
+                process(43, "node other.js", Some(9444)),
+            ],
+            cx,
+        );
+        let items = &view.popup.as_ref().unwrap().state.items;
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[1].text, "zsh · 127.0.0.1:9333");
+        assert_eq!(items[3].text, "node other.js");
+
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            panel.sessions[0].inject_pty_event(tempest_process::pty::Event::Exited(
+                tempest_process::ExitStatus::Code(0),
+            ));
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let items = &view.popup.as_ref().unwrap().state.items;
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[1].text, "zsh 2 · [::1]:9444");
+        assert_eq!(items[2].text, "node duplicate.js");
+        assert_eq!(items[3].text, "node other.js");
+    });
+}

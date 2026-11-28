@@ -11,6 +11,21 @@ pub(crate) struct InspectorOffer {
     pub(crate) port: u16,
 }
 
+impl InspectorOffer {
+    pub(crate) fn endpoint(&self) -> (&str, u16) {
+        (&self.host, self.port)
+    }
+
+    pub(crate) fn address(&self) -> String {
+        let (host, port) = self.endpoint();
+        if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 enum Escape {
     #[default]

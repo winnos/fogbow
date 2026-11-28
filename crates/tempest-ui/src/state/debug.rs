@@ -963,7 +963,7 @@ impl DebugController {
         self.phase != Phase::Idle
     }
 
-    fn attach_target(&self) -> Option<(&str, u16)> {
+    pub(crate) fn attach_target(&self) -> Option<(&str, u16)> {
         match &self.launch.as_ref()?.target {
             LaunchKind::Attach { host, port } => Some((host, *port)),
             _ => None,

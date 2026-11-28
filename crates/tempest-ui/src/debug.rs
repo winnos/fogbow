@@ -417,6 +417,17 @@ impl Foundation {
         if update.launch != self.debug.controller.launch_id() {
             return;
         }
+        if matches!(
+            &update.payload,
+            Payload::Event(SessionEvent::Ended {
+                reason: EndReason::StartFailed(_),
+            }) | Payload::Reply(DebugReply::StartFailed(_))
+        ) && self.debug.controller.live()
+            && let Some((host, port)) = self.debug.controller.attach_target()
+        {
+            self.clear_terminal_inspector_offers(host, port, cx);
+            self.refresh_terminal_attach_offers(cx);
+        }
         let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {

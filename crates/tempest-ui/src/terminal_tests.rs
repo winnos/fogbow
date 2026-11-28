@@ -584,3 +584,238 @@ fn ctrl_alt_arrows_reach_the_shell_inside_terminal(cx: &mut TestAppContext) {
     assert_eq!(extent(cx), height);
     f.quit(cx);
 }
+
+const INSPECTOR_BANNER: &[u8] = b"Debugger listening on ws://127.0.0.1:9333/inspector\r\n";
+const SECOND_INSPECTOR_BANNER: &[u8] = b"Debugger listening on ws://127.0.0.1:9444/inspector\r\n";
+const OFFER_STRIP: &str = "terminal-debugger-offer";
+const ATTACH_BUTTON: &str = "terminal-attach-debugger";
+const DISMISS_BUTTON: &str = "terminal-debugger-offer-dismiss";
+
+#[test]
+fn a_new_offer_reports_a_change_even_when_the_terminal_grid_is_dirty() {
+    use crate::{state::terminal::Emulator, terminal::Session};
+    use tempest_process::pty::Event;
+
+    let session = Session::scene("zsh", Emulator::new(10, 108, false));
+    assert!(session.grid.dirty.mark());
+    assert!(!session.inject_pty_event(Event::Output(b"ordinary output\r\n".to_vec())));
+    assert!(session.inject_pty_event(Event::Output(INSPECTOR_BANNER.to_vec())));
+    assert!(!session.inject_pty_event(Event::Output(INSPECTOR_BANNER.to_vec())));
+    assert!(!session.grid.dirty.mark());
+}
+
+fn synthetic_terminal(f: &Fixture, transcripts: &[&[u8]], cx: &mut TestAppContext) {
+    let owner = f.view(cx);
+    owner.update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            panel.sessions = transcripts
+                .iter()
+                .enumerate()
+                .map(|(index, bytes)| {
+                    crate::terminal::Session::scene_with_output(
+                        &format!("zsh {}", index + 1),
+                        crate::state::terminal::Emulator::new(10, 108, false),
+                        bytes,
+                    )
+                })
+                .collect();
+            panel.active = 0;
+            cx.notify();
+        });
+    });
+    show_terminal(f, cx);
+}
+
+fn show_terminal(f: &Fixture, cx: &mut TestAppContext) {
+    let owner = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            owner.update(cx, |view, cx| {
+                view.show_tool_window(ToolWindowId::Terminal, window, cx);
+            });
+        })
+        .unwrap();
+    f.draw(cx);
+}
+
+fn has_terminal_selector(f: &Fixture, selector: &'static str, cx: &mut TestAppContext) -> bool {
+    f.draw(cx);
+    VisualTestContext::from_window(f.window.into(), cx)
+        .debug_bounds(selector)
+        .is_some()
+}
+
+fn inject_pty_event(f: &Fixture, event: tempest_process::pty::Event, cx: &mut TestAppContext) {
+    f.view(cx).update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            panel.sessions[panel.active].inject_pty_event(event);
+            cx.notify();
+        });
+    });
+}
+
+fn start_synthetic_attach(f: &Fixture, port: u16, cx: &mut TestAppContext) {
+    let owner = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            owner.update(cx, |view, cx| {
+                view.start_attach("127.0.0.1".into(), port, window, cx)
+                    .unwrap();
+            });
+        })
+        .unwrap();
+    show_terminal(f, cx);
+}
+
+#[gpui::test]
+fn a_banner_in_terminal_output_shows_the_attach_strip(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+    assert!(has_terminal_selector(&f, ATTACH_BUTTON, cx));
+    assert!(has_terminal_selector(&f, DISMISS_BUTTON, cx));
+}
+
+#[gpui::test]
+fn clicking_attach_debugger_starts_an_attach_to_the_banner_port(cx: &mut TestAppContext) {
+    use crate::state::debug::{DebugCommand, LaunchKind};
+
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    f.click(ATTACH_BUTTON, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debugger attach");
+        };
+        assert_eq!(
+            request.target,
+            LaunchKind::Attach {
+                host: "127.0.0.1".into(),
+                port: 9333,
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn the_strip_follows_the_active_terminal_session(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER, b"ordinary output\r\n"], cx);
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+    f.click("terminal-tab-1", cx);
+    assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+    f.click("terminal-tab-0", cx);
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+}
+
+#[gpui::test]
+fn dismissing_hides_the_strip_until_a_new_banner(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    f.click(DISMISS_BUTTON, cx);
+    assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+    inject_pty_event(
+        &f,
+        tempest_process::pty::Event::Output(b"log\r\n".to_vec()),
+        cx,
+    );
+    assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+    inject_pty_event(
+        &f,
+        tempest_process::pty::Event::Output(SECOND_INSPECTOR_BANNER.to_vec()),
+        cx,
+    );
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+}
+
+#[gpui::test]
+fn the_attach_button_is_disabled_while_a_session_is_live(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    start_synthetic_attach(&f, 9444, cx);
+    f.click(ATTACH_BUTTON, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.debug_commands().len(), 1);
+        assert!(view.debug.controller.failure.is_none());
+    });
+}
+
+#[gpui::test]
+fn the_strip_hides_while_attached_to_its_target(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+    start_synthetic_attach(&f, 9333, cx);
+    assert!(has_terminal_selector(&f, "terminal-grid", cx));
+    assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+    f.view(cx).update(cx, |view, cx| {
+        view.debug_inject(
+            tempest_dap::SessionEvent::Ended {
+                reason: tempest_dap::EndReason::Disconnected,
+            },
+            cx,
+        );
+    });
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+}
+
+#[gpui::test]
+fn the_strip_paints_in_both_themes(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        cx.update(|cx| cx.set_global(ThemeAdapter::new(appearance)));
+        f.draw(cx);
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        let tabs = visual.debug_bounds("terminal-tab-0").unwrap();
+        let strip = visual.debug_bounds(OFFER_STRIP).unwrap();
+        let grid = visual.debug_bounds("terminal-grid").unwrap();
+        assert!(tabs.bottom() <= strip.top());
+        assert!(strip.bottom() <= grid.top());
+        assert!(visual.debug_bounds(ATTACH_BUTTON).is_some());
+        assert!(visual.debug_bounds(DISMISS_BUTTON).is_some());
+    }
+}
+
+#[gpui::test]
+fn the_offer_clears_when_the_terminal_process_exits(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[INSPECTOR_BANNER], cx);
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+    inject_pty_event(
+        &f,
+        tempest_process::pty::Event::Exited(tempest_process::ExitStatus::Code(0)),
+        cx,
+    );
+    assert!(has_terminal_selector(&f, "terminal-grid", cx));
+    assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+}
+
+#[gpui::test]
+fn a_failed_attach_clears_its_offer(cx: &mut TestAppContext) {
+    use crate::state::debug::DebugReply;
+    use tempest_dap::{EndReason, SessionEvent};
+
+    let f = Fixture::new(cx, true);
+    for worker_setup_failed in [false, true] {
+        synthetic_terminal(&f, &[INSPECTOR_BANNER, SECOND_INSPECTOR_BANNER], cx);
+        assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+        start_synthetic_attach(&f, 9333, cx);
+        f.view(cx).update(cx, |view, cx| {
+            if worker_setup_failed {
+                view.debug_reply(DebugReply::StartFailed("adapter missing".into()), cx);
+            } else {
+                view.debug_inject(
+                    SessionEvent::Ended {
+                        reason: EndReason::StartFailed("connection refused".into()),
+                    },
+                    cx,
+                );
+            }
+        });
+        assert!(has_terminal_selector(&f, "terminal-grid", cx));
+        assert!(!has_terminal_selector(&f, OFFER_STRIP, cx));
+        f.click("terminal-tab-1", cx);
+        assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+    }
+}

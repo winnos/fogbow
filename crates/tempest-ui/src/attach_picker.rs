@@ -1,6 +1,6 @@
-use std::{cmp::Reverse, path::Path};
+use std::{cmp::Reverse, collections::HashSet, path::Path};
 
-use gpui::{Context, Div, KeyDownEvent, ScrollStrategy, Window, div, prelude::*};
+use gpui::{App, Context, Div, KeyDownEvent, ScrollStrategy, Window, div, prelude::*};
 use tempest_dap::{InspectorPort, InspectorProcess};
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     popup::Session,
     state::{
         fuzzy::{Match, RankedMatch, rank},
+        inspector_offer::InspectorOffer,
         popup::{Item, Popup},
     },
     theme_adapter::{ThemeAdapter, color},
@@ -16,6 +17,8 @@ use crate::{
 pub(crate) struct AttachPicker {
     generation: u64,
     rows: Vec<AttachRow>,
+    terminal_rows: Vec<AttachRow>,
+    scan_rows: Vec<AttachRow>,
     #[cfg(test)]
     rendered_rows: std::cell::Cell<usize>,
 }
@@ -27,9 +30,14 @@ impl AttachPicker {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum AttachRow {
     Typed {
         target: Option<(String, u16)>,
+    },
+    Offer {
+        title: String,
+        target: InspectorOffer,
     },
     Process {
         pid: u32,
@@ -64,6 +72,10 @@ impl AttachRow {
                 },
                 enabled: target.is_some(),
             },
+            Self::Offer { title, target } => Item {
+                text: format!("{title} · {}", target.address()),
+                enabled: true,
+            },
             Self::Process { command, port, .. } => Item {
                 text: command.clone(),
                 enabled: port.is_some(),
@@ -78,10 +90,31 @@ impl AttachRow {
     fn target(&self) -> Option<(String, u16)> {
         match self {
             Self::Typed { target } => target.clone(),
+            Self::Offer { target, .. } => Some((target.host.clone(), target.port)),
             Self::Process { host, port, .. } => port.map(|port| (host.clone(), port)),
             Self::Note(_) => None,
         }
     }
+}
+
+fn combined_rows(terminal: &[AttachRow], scan: &[AttachRow]) -> Vec<AttachRow> {
+    let rows = terminal.iter().chain(scan);
+    let offered: HashSet<_> = rows
+        .clone()
+        .filter_map(|row| match row {
+            AttachRow::Offer { target, .. } => Some(target.endpoint()),
+            _ => None,
+        })
+        .collect();
+    rows.filter(|row| {
+        !matches!(
+            row,
+            AttachRow::Process { host, port: Some(port), .. }
+                if offered.contains(&(host.as_str(), *port))
+        )
+    })
+    .cloned()
+    .collect()
 }
 
 pub(crate) fn process_rows(scan: Vec<InspectorProcess>, project_root: &Path) -> Vec<AttachRow> {
@@ -165,7 +198,8 @@ pub(crate) fn ranked(rows: &[AttachRow], query: &str) -> Vec<RankedMatch> {
             row => row.item().text,
         })
         .collect();
-    let matches = rank(query, labels.iter().map(String::as_str));
+    let mut matches = rank(query, labels.iter().map(String::as_str));
+    matches.sort_by_key(|matched| !matches!(rows[matched.index], AttachRow::Offer { .. }));
     std::iter::once(RankedMatch {
         index: 0,
         matched: Match {
@@ -248,7 +282,10 @@ impl Foundation {
         }
         self.begin_popup(true, window, cx);
         let scan = rows.is_none();
-        let rows = rows.unwrap_or_else(|| vec![AttachRow::Note("Looking for Node.js processes…")]);
+        let scan_rows =
+            rows.unwrap_or_else(|| vec![AttachRow::Note("Looking for Node.js processes…")]);
+        let terminal_rows = self.terminal_offer_rows(cx);
+        let rows = combined_rows(&terminal_rows, &scan_rows);
         let generation = self.popup_generation;
         let max_rows = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(Session {
@@ -258,6 +295,8 @@ impl Foundation {
         self.debug.attach_picker = Some(AttachPicker {
             generation,
             rows,
+            terminal_rows,
+            scan_rows,
             #[cfg(test)]
             rendered_rows: Default::default(),
         });
@@ -290,9 +329,33 @@ impl Foundation {
         let picker = self.debug.attach_picker.as_mut().unwrap();
         let popup = self.popup.as_mut().unwrap();
         let query = self.line_input.as_ref().unwrap().text();
-        picker.rows = rows;
+        picker.scan_rows = rows;
+        picker.rows = combined_rows(&picker.terminal_rows, &picker.scan_rows);
         refresh_rows(popup, &picker.rows, &query);
         cx.notify();
+    }
+
+    fn terminal_offer_rows(&self, cx: &App) -> Vec<AttachRow> {
+        self.terminal_inspector_offers(cx)
+            .into_iter()
+            .map(|(title, target)| AttachRow::Offer { title, target })
+            .collect()
+    }
+
+    pub(crate) fn refresh_terminal_attach_offers(&mut self, cx: &App) {
+        if !self.attach_picker_live() {
+            return;
+        }
+        let terminal_rows = self.terminal_offer_rows(cx);
+        let picker = self.debug.attach_picker.as_mut().unwrap();
+        if picker.terminal_rows == terminal_rows {
+            return;
+        }
+        picker.terminal_rows = terminal_rows;
+        picker.rows = combined_rows(&picker.terminal_rows, &picker.scan_rows);
+        let popup = self.popup.as_mut().unwrap();
+        let query = self.line_input.as_ref().unwrap().text();
+        refresh_rows(popup, &picker.rows, &query);
     }
 
     pub(crate) fn attach_picker_live(&self) -> bool {
@@ -370,6 +433,13 @@ impl Foundation {
     ) {
         let picker = self.debug.attach_picker.as_ref().unwrap();
         let target = if let Some(index) = index.checked_sub(1) {
+            if index < picker.terminal_rows.len()
+                && !self.terminal_offer_rows(cx).contains(&picker.rows[index])
+            {
+                self.refresh_terminal_attach_offers(cx);
+                cx.notify();
+                return;
+            }
             picker.rows.get(index).and_then(AttachRow::target)
         } else {
             let query = self.popup.as_ref().unwrap().state.query();
@@ -383,7 +453,7 @@ impl Foundation {
         }
     }
 
-    fn show_attach_refusal(&mut self, reason: &str, cx: &mut Context<Self>) {
+    pub(crate) fn show_attach_refusal(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.debug.controller.failure = Some(reason.into());
         cx.notify();
     }

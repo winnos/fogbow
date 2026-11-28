@@ -579,6 +579,8 @@ and leave the process running.
 
 Choose **Attach to Node.js/Chrome…** from the command palette to attach to a
 Node.js inspector. Type the address or press Enter for `127.0.0.1:9229`.
+Use **Attach Debugger** above the integrated terminal when Node prints a
+local inspector address, or select the terminal offer from the attach picker.
 
 ## Welcome screen and project layout
 
