@@ -158,7 +158,7 @@ impl Foundation {
             )
             .child(match self.debug.tab {
                 DebugTab::Debugger => self.debugger_view(a, cx),
-                DebugTab::Console => self.debug_console_view(a),
+                DebugTab::Console => self.debug_console_view(a, cx),
                 DebugTab::Breakpoints => self.breakpoints_view(a, cx),
             })
             .into_any_element()
@@ -911,37 +911,6 @@ impl Foundation {
                     cx.stop_propagation();
                 }),
             )
-    }
-
-    fn debug_console_view(&self, a: &ThemeAdapter) -> AnyElement {
-        use crate::state::debug_console::RowView;
-
-        let controller = &self.debug.controller;
-        if controller.console().is_empty() && !controller.live() {
-            return empty_panel(ToolWindowId::Debug, a);
-        }
-        let output = (0..controller.console().len())
-            .filter_map(|index| controller.console_row(index))
-            .map(|row| match row {
-                RowView::Text { text, .. } | RowView::Input { text, .. } => text,
-                RowView::Error(text) | RowView::Value { value: text, .. } => text.into(),
-                RowView::Pending => "…".into(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        div()
-            .id("debug-console")
-            .debug_selector(|| "debug-console".into())
-            .flex_1()
-            .min_h(length(a.scales.space.step_0))
-            .overflow_y_scroll()
-            .bg(color(a.theme.color.surface_editor))
-            .text_color(color(a.theme.color.text_primary))
-            .px(length(a.scales.metric.dock_tab_padding_x))
-            .py(length(a.scales.space.step_2))
-            .font_family(a.code_family())
-            .child(output)
-            .into_any_element()
     }
 }
 

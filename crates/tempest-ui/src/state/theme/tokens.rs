@@ -120,6 +120,9 @@ tokens!(Colors {
     intention_bulb_error: Color => "intention.bulb-error",
     status_schema_unavailable: Color => "status.schema-unavailable",
     border_disabled: Color => "border.disabled",
+    debug_console_input: Color => "debug.console-input",
+    debug_console_stderr: Color => "debug.console-stderr",
+    debug_console_error: Color => "debug.console-error",
 });
 
 tokens!(Syntax {
@@ -463,7 +466,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 80] {
+    pub fn entries(&self) -> [(&'static str, Color); 83] {
         [
             (
                 "editor.snippet-placeholder",
@@ -575,6 +578,9 @@ impl Colors {
             ("intention.bulb-error", self.intention_bulb_error),
             ("status.schema-unavailable", self.status_schema_unavailable),
             ("border.disabled", self.border_disabled),
+            ("debug.console-input", self.debug_console_input),
+            ("debug.console-stderr", self.debug_console_stderr),
+            ("debug.console-error", self.debug_console_error),
         ]
     }
 }
@@ -590,7 +596,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                80,
+                83,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

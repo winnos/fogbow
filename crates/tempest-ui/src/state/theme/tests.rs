@@ -925,3 +925,21 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn debug_console_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#82BDF7", "#F4B970", "#FF9B9B"]),
+        (Appearance::Light, ["#215A94", "#82510B", "#A52638"]),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            [
+                theme.color.debug_console_input,
+                theme.color.debug_console_stderr,
+                theme.color.debug_console_error,
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}

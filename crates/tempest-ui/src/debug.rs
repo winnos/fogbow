@@ -1,5 +1,6 @@
 //! The workbench owns the debug controller. The worker owns the DAP session.
 use std::{
+    cell::Cell,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -80,6 +81,11 @@ pub(crate) struct Host {
     evaluate_sequence: u64,
     pub(crate) value_hover: Option<crate::hover::ValueHover>,
     pub(crate) breakpoints: crate::breakpoints_list::Host,
+    pub(crate) console_scroll: UniformListScrollHandle,
+    pub(crate) console_pinned: Cell<bool>,
+    pub(crate) console_selected: Option<(u64, crate::state::virtual_tree::Key)>,
+    #[cfg(test)]
+    pub(crate) console_rows_built: Cell<usize>,
 }
 
 enum Work {
@@ -536,6 +542,9 @@ impl Foundation {
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
+                    self.debug.console_scroll = UniformListScrollHandle::new();
+                    self.debug.console_pinned.set(true);
+                    self.debug.console_selected = None;
                     let sources = self.breakpoint_source_rows();
                     self.debug.controller.sync_breakpoint_sources(sources);
                     #[cfg(test)]
@@ -671,6 +680,11 @@ impl Host {
             evaluate_sequence: 0,
             value_hover: None,
             breakpoints: crate::breakpoints_list::Host::new(cx),
+            console_scroll: UniformListScrollHandle::new(),
+            console_pinned: Cell::new(true),
+            console_selected: None,
+            #[cfg(test)]
+            console_rows_built: Cell::new(0),
         }
     }
 

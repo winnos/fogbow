@@ -287,3 +287,6 @@ mod json_tests;
 mod breakpoints_list;
 #[cfg(test)]
 mod breakpoints_list_tests;
+mod debug_console;
+#[cfg(test)]
+mod debug_console_tests;
