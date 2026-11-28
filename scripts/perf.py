@@ -802,6 +802,9 @@ JSON_VALIDATE_INFORMATIONAL_ROWS = {
 DEBUG_CONSOLE_INFORMATIONAL_ROWS = {
     'debug_console_stream_frame_p95': 10, 'debug_console_scroll_frame_p95': 10,
 }
+DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS = {
+    'debug_attach_picker_open_ms': 100, 'debug_attach_picker_filter_p95': 16,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1028,6 +1031,27 @@ def debug_console_readings(record):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
+
+
+def debug_attach_picker_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS)
+    workload = record.get('debug_attach_picker') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-debug-attach-picker requires a completed workload record')
+    count = workload.get('row_count')
+    if type(count) is not int or count < 5_000:
+        raise RuntimeError('perf-debug-attach-picker requires at least 5000 process rows')
+    opened = workload.get('open_ms')
+    samples = workload.get('filter_ms')
+    if not isinstance(samples, list) or len(samples) < 20:
+        raise RuntimeError('perf-debug-attach-picker requires at least 20 filter samples')
+    if not search_timing(opened) or not all(map(search_timing, samples)):
+        raise RuntimeError('perf-debug-attach-picker has invalid timings')
+    return {
+        'debug_attach_picker_open_ms': opened,
+        'debug_attach_picker_filter_p95': sorted(samples)[(len(samples) * 95 + 99) // 100 - 1],
+    }
 
 
 def test_tree_readings(record):
@@ -1435,7 +1459,8 @@ def compare(limits, values, snippet=None):
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
-                            *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items()]:
+                            *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1450,7 +1475,8 @@ def compare(limits, values, snippet=None):
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
-              or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS) and name in values:
+              or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
+              or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1511,7 +1537,8 @@ def arguments():
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
-                                      'perf-debug-breakpoints', 'perf-debug-console'}:
+                                      'perf-debug-breakpoints', 'perf-debug-console',
+                                      'perf-debug-attach-picker'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1653,7 +1680,7 @@ def run_set(destination, scenarios, identity, window, options):
     debug_vars = test_tree = problems_tree = None
     refactor = None
     json_validate = debug_breakpoints = None
-    debug_console = None
+    debug_console = debug_attach_picker = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1704,6 +1731,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 elif scenario == 'perf-debug-console': debug_console = result
+                elif scenario == 'perf-debug-attach-picker': debug_attach_picker = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1724,6 +1752,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
+    values.update(debug_attach_picker_readings(debug_attach_picker))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

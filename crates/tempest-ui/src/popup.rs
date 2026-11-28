@@ -1066,6 +1066,7 @@ impl Foundation {
             .when(self.attach_picker_live(), |el| {
                 el.children(self.attach_picker_detail(matched.index, a))
             })
+            .children(self.attach_picker_perf_paint(matched.index))
             .when(item.enabled, |el| {
                 el.on_hover(cx.listener(move |this, hovered, _, cx| {
                     if *hovered {

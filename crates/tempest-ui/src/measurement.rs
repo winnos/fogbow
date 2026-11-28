@@ -2611,3 +2611,189 @@ fn debug_console_workload_streams_and_scrolls_the_painted_console(cx: &mut gpui:
         assert!(view.finish_perf_debug_console().is_err())
     });
 }
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_attach_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::{attach_picker::AttachRow, state::measurement::DebugAttachPickerReadings};
+
+        let rows = (0..DebugAttachPickerReadings::PROCESS_ROWS)
+            .map(|index| {
+                let index = u16::try_from(index).unwrap();
+                let port = 10_000 + index;
+                let script = if index.is_multiple_of(2) {
+                    "worker"
+                } else {
+                    "api"
+                };
+                AttachRow::Process {
+                    pid: 20_000 + u32::from(index),
+                    command: format!("node --inspect={port} apps/{script}-{index:04}.js"),
+                    host: "127.0.0.1".into(),
+                    port: Some(port),
+                }
+            })
+            .collect();
+        let requested = now();
+        record(|m| {
+            let mut readings = DebugAttachPickerReadings::default();
+            readings.request(0, requested);
+            m.debug_attach_picker = Some(readings);
+        })?;
+        self.open_attach_picker_with(Some(rows), window, cx);
+        Some(())
+    }
+
+    pub fn type_perf_debug_attach_picker(
+        &mut self,
+        typed: usize,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::DebugAttachPickerReadings;
+        use gpui::EntityInputHandler as _;
+
+        let requested = now();
+        record(|m| {
+            m.debug_attach_picker
+                .as_mut()
+                .unwrap()
+                .request(typed, requested)
+        });
+        self.replace_text_in_range(
+            None,
+            &DebugAttachPickerReadings::FILTER[typed - 1..typed],
+            window,
+            cx,
+        );
+    }
+
+    pub fn clear_perf_debug_attach_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::DebugAttachPickerReadings;
+        use gpui::EntityInputHandler as _;
+        self.replace_text_in_range(
+            Some(0..DebugAttachPickerReadings::FILTER.len()),
+            "",
+            window,
+            cx,
+        );
+    }
+
+    pub fn finish_perf_debug_attach_picker(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugAttachPickerReadings as Readings;
+        record(|m| {
+            let readings = m
+                .debug_attach_picker
+                .as_mut()
+                .ok_or("missing attach picker measurements")?;
+            if readings.row_count < Readings::PROCESS_ROWS
+                || readings.open_ms.is_none()
+                || readings.filter_ms.len() != Readings::FILTER_SAMPLES
+                || !readings.filter_cleared()
+            {
+                return Err("incomplete attach picker workload");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub(crate) fn attach_picker_perf_paint(&self, index: usize) -> Option<impl IntoElement> {
+        use gpui::prelude::*;
+
+        if index != 0
+            || !self.attach_picker_live()
+            || !record(|m| m.debug_attach_picker.is_some()).unwrap_or(false)
+        {
+            return None;
+        }
+        let state = &self.popup.as_ref()?.state;
+        let rows = state.items.len().saturating_sub(1);
+        let query_len = state.query().len();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let painted = now();
+                    record(|m| {
+                        if let Some(readings) = &mut m.debug_attach_picker {
+                            readings.painted(rows, query_len, painted);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn debug_attach_picker_workload_opens_and_filters_the_painted_picker(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::state::measurement::DebugAttachPickerReadings as Readings;
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = gpui::VisualTestContext::from_window(fixture.window.into(), cx);
+    let _session = tests::SessionGuard::new();
+    let mut frame = |update: &mut dyn FnMut(
+        &mut crate::foundation::Foundation,
+        &mut Window,
+        &mut gpui::Context<crate::foundation::Foundation>,
+    )| {
+        let started = now();
+        visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+        visual.run_until_parked();
+        record(|m| m.submitted(started, now(), None, None));
+        owner.read_with(&visual, |view, _| {
+            let popup = &view.popup.as_ref().unwrap().state;
+            (
+                popup.query().to_owned(),
+                popup.filtered[0].index,
+                popup.filtered.len(),
+            )
+        })
+    };
+    frame(&mut |view, window, cx| view.begin_perf_debug_attach_picker(window, cx).unwrap());
+    assert_eq!(
+        record(|m| {
+            let run = m.debug_attach_picker.as_ref().unwrap();
+            (run.row_count, run.open_ms.is_some(), run.filter_ms.len())
+        }),
+        Some((5_000, true, 0))
+    );
+    for pass in 0..Readings::FILTER_PASSES {
+        for typed in 1..=Readings::FILTER.len() {
+            let (query, pinned, rows) = frame(&mut |view, window, cx| {
+                view.type_perf_debug_attach_picker(typed, window, cx)
+            });
+            assert_eq!(query, &Readings::FILTER[..typed]);
+            assert_eq!((pinned, rows), (0, 2_501));
+            assert_eq!(
+                record(|m| m.debug_attach_picker.as_ref().unwrap().filter_ms.len()),
+                Some(pass * Readings::FILTER.len() + typed)
+            );
+        }
+        let (query, pinned, rows) =
+            frame(&mut |view, window, cx| view.clear_perf_debug_attach_picker(window, cx));
+        assert!(query.is_empty());
+        assert_eq!((pinned, rows), (0, 5_001));
+    }
+    owner.read_with(&visual, |view, _| {
+        view.finish_perf_debug_attach_picker().unwrap()
+    });
+    assert_eq!(
+        record(|m| m.debug_attach_picker.as_ref().unwrap().complete),
+        Some(true)
+    );
+}

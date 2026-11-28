@@ -2267,6 +2267,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "perf-debug-attach-picker",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2778,6 +2784,13 @@ mod tests {
     #[test]
     fn perf_debug_console_is_registered() {
         let scene = find("perf-debug-console").expect("console perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn perf_debug_attach_picker_is_registered() {
+        let scene = find("perf-debug-attach-picker").expect("attach picker perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }

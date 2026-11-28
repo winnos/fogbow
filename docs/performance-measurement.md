@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1527,5 +1527,21 @@ then alternates between the top and bottom of the Console list.
 A valid record has at least 10,000 retained rows, 50 object entries, 200
 streaming samples and 300 scrolling samples. Streaming permits at most one
 index rebuild per object entry. Both readings are informational.
+
+## Debug attach picker
+
+Run `scripts/perf.sh <label> perf-debug-attach-picker` with the frozen binary.
+The driver opens the picker with 5,000 synthetic Node inspector rows supplied
+in memory. It types `work` one character per frame, then clears the query
+and waits for the unfiltered list to paint. Five passes yield 20 filter samples.
+Each sample requires the pinned typed target row to paint in the submitted frame.
+
+| Reading | What it measures | Informational threshold |
+|---|---|---|
+| `debug_attach_picker_open_ms` | Picker open request to first submitted paint with all 5,000 process rows available | Report above 100 ms |
+| `debug_attach_picker_filter_p95` | Character insertion to submitted paint with the updated query | Report above 16 ms |
+
+A valid record has at least 5,000 process rows, one open timing, and 20
+filter timings. Both readings are informational.
 
 Both readings are informational.

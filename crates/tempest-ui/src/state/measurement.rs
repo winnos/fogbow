@@ -1898,6 +1898,8 @@ pub struct Measurement {
     pub debug_breakpoints: Option<DebugBreakpointsReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_console: Option<DebugConsoleReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug_attach_picker: Option<DebugAttachPickerReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2349,6 +2351,9 @@ impl Measurement {
         }
         if let Some(debug_console) = &mut self.debug_console {
             debug_console.submitted(draw_start, submitted);
+        }
+        if let Some(debug_attach_picker) = &mut self.debug_attach_picker {
+            debug_attach_picker.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
@@ -3594,4 +3599,106 @@ fn debug_console_samples_require_the_workload_paint_in_the_submitted_frame() {
     readings.painted(10_000, 0., 14.);
     measurement.submitted(13., 16., None, None);
     assert_eq!(measurement.debug_console.as_ref().unwrap().scroll_ms, [3.]);
+}
+
+/// Readings from the pinned row of the virtualized attach picker.
+#[derive(Debug, Default, Serialize)]
+pub struct DebugAttachPickerReadings {
+    pub complete: bool,
+    pub row_count: usize,
+    pub open_ms: Option<f64>,
+    pub filter_ms: Vec<f64>,
+    #[serde(skip)]
+    requested: Option<(f64, usize)>,
+    #[serde(skip)]
+    painted: Option<(f64, usize, usize)>,
+    #[serde(skip)]
+    submitted_query_len: usize,
+}
+
+impl DebugAttachPickerReadings {
+    pub const PROCESS_ROWS: usize = 5_000;
+    pub const FILTER: &str = "work";
+    pub const FILTER_PASSES: usize = 5;
+    pub const FILTER_SAMPLES: usize = Self::FILTER.len() * Self::FILTER_PASSES;
+
+    pub(crate) fn request(&mut self, query_len: usize, at: f64) {
+        self.requested = Some((at, query_len));
+    }
+
+    pub(crate) fn painted(&mut self, rows: usize, query_len: usize, at: f64) {
+        self.painted = Some((at, rows, query_len));
+    }
+
+    pub fn filter_cleared(&self) -> bool {
+        self.submitted_query_len == 0
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some((painted, rows, query_len)) = self.painted else {
+            return;
+        };
+        if painted > submitted {
+            return;
+        }
+        self.painted = None;
+        if painted < started || rows < Self::PROCESS_ROWS {
+            return;
+        }
+        self.submitted_query_len = query_len;
+        let Some((requested, expected_query_len)) = self.requested else {
+            return;
+        };
+        if painted < requested || query_len != expected_query_len {
+            return;
+        }
+        if query_len == 0 {
+            self.row_count = rows;
+            self.open_ms = Some(submitted - requested);
+        } else {
+            self.filter_ms.push(submitted - requested);
+        }
+        self.requested = None;
+    }
+}
+
+#[test]
+fn debug_attach_picker_samples_require_the_workload_paint_in_the_submitted_frame() {
+    let mut measurement = Measurement {
+        debug_attach_picker: Some(DebugAttachPickerReadings::default()),
+        ..Default::default()
+    };
+    let readings = measurement.debug_attach_picker.as_mut().unwrap();
+    readings.request(0, 1.);
+    readings.painted(5_000, 0, 2.);
+    measurement.submitted(3., 4., None, None);
+    assert_eq!(
+        measurement.debug_attach_picker.as_ref().unwrap().open_ms,
+        None
+    );
+    measurement
+        .debug_attach_picker
+        .as_mut()
+        .unwrap()
+        .painted(5_000, 0, 6.);
+    measurement.submitted(4., 5., None, None);
+    assert_eq!(
+        measurement.debug_attach_picker.as_ref().unwrap().open_ms,
+        None
+    );
+    measurement.submitted(5., 8., None, None);
+    let readings = measurement.debug_attach_picker.as_mut().unwrap();
+    assert_eq!(readings.open_ms, Some(7.));
+    readings.request(2, 9.);
+    readings.painted(5_000, 1, 11.);
+    measurement.submitted(10., 12., None, None);
+    let readings = measurement.debug_attach_picker.as_mut().unwrap();
+    assert!(readings.filter_ms.is_empty());
+    readings.painted(5_000, 2, 14.);
+    measurement.submitted(13., 16., None, None);
+    measurement.submitted(17., 18., None, None);
+    assert_eq!(
+        measurement.debug_attach_picker.as_ref().unwrap().filter_ms,
+        [7.]
+    );
 }

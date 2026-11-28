@@ -2043,6 +2043,65 @@ class DebugConsoleTests(unittest.TestCase):
         ])
 
 
+class DebugAttachPickerTests(unittest.TestCase):
+    def record(self):
+        return {'debug_attach_picker': {
+            'complete': True, 'row_count': 5_000, 'open_ms': 120,
+            'filter_ms': list(range(1, 21)),
+        }}
+
+    def test_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-debug-attach-picker', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-attach-picker']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-attach-picker'])
+
+    def test_open_and_filter_rows(self):
+        self.assertEqual(perf.debug_attach_picker_readings(self.record()), {
+            'debug_attach_picker_open_ms': 120, 'debug_attach_picker_filter_p95': 19,
+        })
+
+    def test_incomplete_or_small_workload_is_invalid(self):
+        for field, value in [('complete', False), ('row_count', 4_999)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_attach_picker'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_attach_picker_readings(record)
+
+    def test_too_few_filter_samples_are_invalid(self):
+        record = self.record()
+        record['debug_attach_picker']['filter_ms'].pop()
+        with self.assertRaises(RuntimeError):
+            perf.debug_attach_picker_readings(record)
+
+    def test_non_finite_timings_are_invalid(self):
+        for field, value in [('open_ms', float('inf')), ('filter_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['debug_attach_picker'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_attach_picker_readings(record)
+
+    def test_threshold_is_informational(self):
+        rows, missed = perf.compare({}, perf.debug_attach_picker_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_attach_picker_')], [
+            'debug_attach_picker_open_ms | informational | 120.000 ms | informational; above report threshold 100 ms',
+            'debug_attach_picker_filter_p95 | informational | 19.000 ms | informational; above report threshold 16 ms',
+        ])
+
+    def test_missing_reads_are_not_measured(self):
+        rows, missed = perf.compare({}, perf.debug_attach_picker_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_attach_picker_')], [
+            'debug_attach_picker_open_ms | informational | n/a | NOT MEASURED',
+            'debug_attach_picker_filter_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+
 if __name__ == '__main__':
     import sys
 
