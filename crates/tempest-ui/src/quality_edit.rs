@@ -12,10 +12,19 @@ use crate::{
 
 impl Foundation {
     pub(crate) fn quality_edit_version(&self, id: DocumentId) -> Option<EditVersion> {
+        let document = self.documents.get(id)?;
         Some(EditVersion {
-            document: self.documents.get(id)?.version,
-            composition: self.input.composition_generation,
+            document: document.version,
+            composition: document.composition_generation,
         })
+    }
+
+    pub(crate) fn note_quality_composition(&mut self, identity: InputIdentity) {
+        if let InputIdentity::Document(id) = identity
+            && let Some(document) = self.documents.get_mut(id)
+        {
+            document.composition_generation += 1;
+        }
     }
 
     pub(crate) fn apply_quality_edit(

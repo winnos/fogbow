@@ -73,6 +73,7 @@ pub struct Document {
     pub changes: super::git_markers::Markers,
     pub view: Option<super::git_view::GitView>,
     pub breakpoints: super::breakpoints::Lines,
+    pub(crate) composition_generation: u64,
 }
 pub struct Indentation {
     pub size: usize,
@@ -511,6 +512,7 @@ impl Documents {
             changes: Default::default(),
             view,
             breakpoints: Default::default(),
+            composition_generation: 0,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

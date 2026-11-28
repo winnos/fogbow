@@ -1215,3 +1215,32 @@ fn with_the_server_down_optimize_imports_is_skipped_and_the_file_still_saves(
 
 #[path = "save_actions_status_tests.rs"]
 mod save_actions_status;
+
+#[gpui::test]
+fn a_find_telex_mark_during_reformat_keeps_the_save_running(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
+    let hold = test.held("format");
+    test.save();
+    test.wait_for_request("format");
+
+    test.work.keys("cmd-f");
+    test.work.mark("tiếng");
+    test.work.read(|view, _| {
+        let mark = view.input_composition().unwrap();
+        assert_eq!(mark.identity, crate::state::input::InputIdentity::LineInput);
+        assert_eq!(mark.text, "tiếng");
+    });
+
+    fs::remove_file(hold).unwrap();
+    test.work.until("the save pipeline did not finish", |work| {
+        work.read(|view, _| !view.saving_with_actions(test.id))
+    });
+    test.reports(|reports| {
+        assert_eq!(reports[0].outcome, Outcome::Applied);
+        assert_eq!(reports[1].step, Step::Cleanup);
+        assert_eq!(reports[1].outcome, Outcome::Applied);
+    });
+    test.saved("import { zed, unused, alpha } from './values.js';\nconst flag = zed == alpha;\n");
+    test.work
+        .read(|view, _| assert_eq!(view.input_composition().unwrap().text, "tiếng"));
+}
