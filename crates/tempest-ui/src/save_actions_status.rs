@@ -79,12 +79,17 @@ impl Warning {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self) -> gpui::SharedString {
         match self {
-            Self::Failed => "An action on save failed",
-            Self::Skipped => "An action on save was skipped",
-            Self::Stopped(StopReason::Cancelled) => "Actions on save stopped",
-            Self::Stopped(StopReason::FileChanged) => "Actions on save stopped: the file changed",
+            Self::Failed => "An action on save failed".into(),
+            Self::Skipped => "An action on save was skipped".into(),
+            Self::Stopped(StopReason::Cancelled) => "Actions on save stopped".into(),
+            Self::Stopped(StopReason::FileChanged) => {
+                "Actions on save stopped: the file changed".into()
+            }
+            Self::Stopped(StopReason::Interrupted(reason)) => {
+                format!("Actions on save stopped: {reason}").into()
+            }
         }
     }
 }
@@ -195,6 +200,9 @@ impl Foundation {
                     Outcome::Failed(reason) => format!("Failed: {reason}"),
                     Outcome::Stopped(StopReason::Cancelled) => "Stopped: cancelled".into(),
                     Outcome::Stopped(StopReason::FileChanged) => "Stopped: the file changed".into(),
+                    Outcome::Stopped(StopReason::Interrupted(reason)) => {
+                        format!("Stopped: {reason}")
+                    }
                 };
                 format!(
                     "{} — {} ({} ms)",

@@ -1244,3 +1244,40 @@ fn a_find_telex_mark_during_reformat_keeps_the_save_running(cx: &mut TestAppCont
     test.work
         .read(|view, _| assert_eq!(view.input_composition().unwrap().text, "tiếng"));
 }
+
+#[gpui::test]
+fn a_close_prompt_reports_why_the_pending_save_stopped(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
+    test.type_at_end();
+    let hold = test.held("format");
+    test.save();
+    test.wait_for_request("format");
+
+    test.work.keys("cmd-w");
+    assert!(test.work.read(|view, _| view.dialog.is_some()));
+    test.work.keys("escape");
+    test.work.until("the close prompt did not close", |work| {
+        work.read(|view, _| view.dialog.is_none())
+    });
+    fs::remove_file(hold).unwrap();
+    assert_eq!(test.disk(), RAW);
+    assert_eq!(test.work.text(test.id), format!("{RAW}{TYPED}"));
+    assert!(
+        test.work
+            .read(|view, _| view.documents.get(test.id).unwrap().dirty)
+    );
+
+    test.work
+        .update(|view, _, cx| view.open_save_actions_report(cx));
+    test.work.read(|view, _| {
+        let report = view
+            .dialog
+            .as_ref()
+            .expect("the stopped save should leave a report");
+        assert!(
+            report.body.contains("an unsaved changes dialog opened"),
+            "{}",
+            report.body
+        );
+    });
+}

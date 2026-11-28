@@ -91,7 +91,7 @@ impl Foundation {
             .documents
             .get(id)
             .and_then(Document::key)
-            .filter(|key| self.save_actions_allowed(id, key))
+            .filter(|key| self.save_actions_blocker(id, key).is_none())
             .cloned()
         else {
             return false;
@@ -140,37 +140,53 @@ impl Foundation {
         matches!(self.save_actions.get(&id), Some(State::Running { .. }))
     }
 
-    fn save_actions_allowed(&self, id: DocumentId, key: &DocumentKey) -> bool {
-        !self.code_quality.is_shutting_down()
-            && !self.quit_started
-            && self.pending_project.is_none()
-            && self.save_batch.is_none()
-            && !self.dialog.as_ref().is_some_and(|dialog| {
-                dialog.document == Some(id)
-                    || dialog.is_unsaved()
-                        && self
-                            .close_targets
-                            .as_ref()
-                            .is_none_or(|ids| ids.contains(&id))
-            })
-            && !self.rename.holds(id)
-            && !self.refactor_path_busy(key.path())
-            && self.documents.get(id).is_some_and(|doc| {
-                doc.key() == Some(key)
-                    && doc.file.is_some()
-                    && doc.read_only_reason.is_none()
-                    && doc.view.is_none()
-            })
+    fn save_actions_blocker(&self, id: DocumentId, key: &DocumentKey) -> Option<&'static str> {
+        if self.code_quality.is_shutting_down() || self.quit_started {
+            Some("the workbench is shutting down")
+        } else if self.pending_project.is_some() {
+            Some("the project is changing")
+        } else if self.save_batch.is_some() {
+            Some("another save is in progress")
+        } else if self.dialog.as_ref().is_some_and(|dialog| {
+            dialog.document == Some(id)
+                || dialog.is_unsaved()
+                    && self
+                        .close_targets
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&id))
+        }) {
+            Some("an unsaved changes dialog opened")
+        } else if self.rename.holds(id) {
+            Some("an inline rename is in progress")
+        } else if self.refactor_path_busy(key.path()) {
+            Some("a refactor is in progress")
+        } else {
+            match self.documents.get(id) {
+                Some(doc) if doc.key() != Some(key) => Some("the file path changed"),
+                Some(doc) if doc.file.is_none() => {
+                    Some("the file is unavailable or already saving")
+                }
+                Some(doc) if doc.read_only_reason.is_some() || doc.view.is_some() => {
+                    Some("the file is no longer writable in this tab")
+                }
+                Some(_) => None,
+                None => Some("the file closed"),
+            }
+        }
     }
 
     fn keep_save_actions(&mut self, id: DocumentId, cx: &mut Context<Self>) -> bool {
         let Some(State::Running { run, .. }) = self.save_actions.get(&id) else {
             return false;
         };
-        if self.save_actions_allowed(id, &run.key) {
+        let Some(reason) = self.save_actions_blocker(id, &run.key) else {
             return true;
-        }
-        self.abandon_save_actions(id);
+        };
+        stop_interrupted_save(
+            self.save_actions.get_mut(&id).unwrap(),
+            reason,
+            cx.background_executor().now(),
+        );
         cx.notify();
         false
     }
@@ -186,9 +202,16 @@ impl Foundation {
             return;
         }
         let mut actions = std::mem::take(&mut self.save_actions);
-        actions.retain(|&id, state| match state {
-            State::Running { run, .. } => self.save_actions_allowed(id, &run.key),
-            State::Done { .. } => self.documents.get(id).is_some(),
+        actions.retain(|&id, state| {
+            if self.documents.get(id).is_none() {
+                return false;
+            }
+            if let State::Running { run, .. } = state
+                && let Some(reason) = self.save_actions_blocker(id, &run.key)
+            {
+                stop_interrupted_save(state, reason, Instant::now());
+            }
+            true
         });
         self.save_actions = actions;
     }
@@ -251,7 +274,7 @@ impl Foundation {
                     cx,
                     move |view| {
                         permit.upgrade().is_some_and(|active| active.get())
-                            && view.save_actions_allowed(id, &key)
+                            && view.save_actions_blocker(id, &key).is_none()
                     },
                     move |view, group| view.record_save_edit(id, Some(group)),
                 );
@@ -394,6 +417,19 @@ impl Foundation {
         self.write_save_actions(id, snapshot.buffer, snapshot.history_version, cx);
         cx.notify();
     }
+}
+
+fn stop_interrupted_save(state: &mut State<Run>, reason: &'static str, now: Instant) {
+    let State::Running { step, run } = state else {
+        return;
+    };
+    let mut reports = std::mem::take(&mut run.reports);
+    reports.push(StepReport {
+        step: *step,
+        outcome: Outcome::Stopped(StopReason::Interrupted(reason)),
+        duration: now.saturating_duration_since(run.started),
+    });
+    *state = State::Done { reports };
 }
 
 fn failure(error: StepFailure) -> Outcome {

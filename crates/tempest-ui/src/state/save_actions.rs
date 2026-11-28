@@ -42,6 +42,7 @@ pub(crate) enum Outcome {
 pub(crate) enum StopReason {
     Cancelled,
     FileChanged,
+    Interrupted(&'static str),
 }
 
 #[derive(Debug)]
