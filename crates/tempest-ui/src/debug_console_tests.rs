@@ -903,6 +903,79 @@ fn the_running_placeholder_names_the_global_scope(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_draft_stays_visible_and_editable_while_the_stack_loads(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    visual.simulate_keystrokes("shift-enter");
+    visual.simulate_input("foo");
+    visual.simulate_keystrokes("shift-left shift-left shift-left");
+    paint(&mut visual);
+    let before = visual.debug_bounds("debug-console-input").unwrap();
+    let has_painted_selection =
+        |visual: &mut VisualTestContext, field: gpui::Bounds<gpui::Pixels>| {
+            visual.update(|window, app| {
+                let a = app.global::<ThemeAdapter>();
+                let ink = crate::theme_adapter::color(a.theme.color.editor_selection);
+                let field = field.scale(window.scale_factor());
+                window.painted_quads().iter().any(|quad| {
+                    quad.background == ink.into() && field.contains(&quad.bounds.center())
+                })
+            })
+        };
+    assert!(has_painted_selection(&mut visual, before));
+
+    view.update(&mut visual, |view, cx| stopped(view, cx));
+    paint(&mut visual);
+    let loading = visual.debug_bounds("debug-console-input").unwrap();
+    assert!(
+        has_painted_selection(&mut visual, loading),
+        "the selection over foo disappeared while the stack loaded"
+    );
+    assert_eq!(loading.size.height, before.size.height);
+    assert_console_text(&view, &visual, "\nfoo");
+    visual.simulate_keystrokes("right");
+    visual.simulate_input("x");
+    visual.simulate_keystrokes("enter");
+    assert_console_text(&view, &visual, "\nfoox");
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug.controller.console().is_empty());
+        assert!(
+            !view
+                .debug_commands()
+                .iter()
+                .any(|command| { matches!(command, DebugCommand::ConsoleEvaluate { .. }) })
+        );
+    });
+
+    let ticket = view.read_with(&visual, |view, _| {
+        let controller = &view.debug.controller;
+        controller.ticket(controller.selected_session().unwrap())
+    });
+    reply(
+        &view,
+        &mut visual,
+        DebugReply::Frames {
+            ticket,
+            thread: 7,
+            result: Ok(vec![StackFrame {
+                id: 41,
+                name: "paused".into(),
+                line: 1,
+                column: 1,
+                source: None,
+            }]),
+        },
+    );
+    visual.simulate_keystrokes("enter");
+    view.read_with(&visual, |view, _| {
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::ConsoleEvaluate { ticket: target, frame: Some(frame), expression, .. })
+                if *target == ticket && frame.id == 41 && expression == "foox"
+        ));
+    });
+}
+
+#[gpui::test]
 fn result_error_and_pending_rows_paint_in_both_themes(cx: &mut TestAppContext) {
     let (_fixture, view, mut visual) = running_input(cx);
     for (expression, outcome) in [("one", Ok("42")), ("two", Err("ReferenceError"))] {
@@ -973,6 +1046,44 @@ fn the_console_input_shows_telex_marked_text(cx: &mut TestAppContext) {
         assert_eq!(input.composition().unwrap().text, "tiếng");
         assert_eq!(input.text(), "tiếng");
         assert!(input.buffer.is_empty());
+    });
+}
+
+#[gpui::test]
+fn blurring_the_console_while_the_stack_loads_commits_the_telex_mark(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    mark_console(&view, &mut visual);
+    view.update(&mut visual, |view, cx| stopped(view, cx));
+    paint(&mut visual);
+    blur_console_and_assert_committed(&view, &mut visual);
+}
+
+#[gpui::test]
+fn blurring_the_console_after_the_session_ends_commits_the_telex_mark(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    mark_console(&view, &mut visual);
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        },
+    );
+    assert!(!view.read_with(&visual, |view, _| view.debug_console_focused()));
+    blur_console_and_assert_committed(&view, &mut visual);
+}
+
+fn blur_console_and_assert_committed(view: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.focus_region(crate::state::focus::FocusRegion::Editor, window, cx);
+        });
+    });
+    view.read_with(visual, |view, _| {
+        let input = &view.debug.console_input.input;
+        assert_eq!(input.buffer.serialize(), "tiếng");
+        assert!(input.composition().is_none());
+        assert!(!view.debug_console_focused());
     });
 }
 

@@ -350,10 +350,11 @@ entries whole as needed. It clears when a new debug session starts.
 
 Click the input below the output and press Enter to evaluate a JavaScript
 expression. While paused, the expression uses the selected stack frame.
-While running, it uses global scope. The input becomes available when the
-program or the paused stack is ready. Use Shift+Enter to add a line and
-submit the entire expression with Enter. Output produced during evaluation
-is shown as it arrives, and the reply appears as a value or an error.
+While running, it uses global scope. You can edit a draft while the paused
+stack loads, and evaluation becomes available when the frame is ready.
+Use Shift+Enter to add a line and submit the entire expression with Enter.
+Output produced during evaluation is shown as it arrives, and the reply
+appears as a value or an error.
 Click a chevron to inspect an object result while its scope is available.
 
 When the adapter supports completions, press Tab or Ctrl+Space to request

@@ -318,16 +318,22 @@ impl Foundation {
     }
 
     pub(crate) fn blur_console_input(&mut self) {
-        if self.debug_console_focused() {
-            self.commit_composition();
+        if !self.debug.console_input.focused {
+            return;
         }
-        let console = &mut self.debug.console_input;
-        if console.focused {
-            self.debug.console_completion = None;
-            console.focused = false;
-            console.input.composition = None;
-            self.input.line_bounds = None;
+        let start = self.input_started();
+        let now = self.input_now();
+        let input = &mut self.debug.console_input.input;
+        let transaction = input.composition().map(|mark| mark.transaction());
+        if input.composition.take().is_some() {
+            self.input.composition_generation += 1;
+            if transaction.is_some_and(|tx| input.apply(&tx, EditKind::Isolated, now)) {
+                self.record_edit(start);
+            }
         }
+        self.debug.console_completion = None;
+        self.debug.console_input.focused = false;
+        self.input.line_bounds = None;
     }
 
     fn console_input_enabled(&self) -> bool {
@@ -339,7 +345,9 @@ impl Foundation {
 
     pub(crate) fn console_input_placeholder(&self) -> SharedString {
         match self.debug.controller.console_input_state() {
-            ConsoleInputState::Disabled(reason) => reason.into(),
+            ConsoleInputState::Disabled(reason) | ConsoleInputState::LoadingStack(reason) => {
+                reason.into()
+            }
             ConsoleInputState::Paused => "Evaluate an expression".into(),
             ConsoleInputState::Running => {
                 "Running — expressions evaluate in the global scope".into()

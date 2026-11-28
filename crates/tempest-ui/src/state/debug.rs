@@ -316,6 +316,7 @@ pub enum DebugAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConsoleInputState<'a> {
     Disabled(&'static str),
+    LoadingStack(&'static str),
     Paused,
     Running,
     Connecting { host: &'a str, port: u16 },
@@ -1253,6 +1254,7 @@ impl DebugController {
         match self.console_target() {
             Ok((_, Some(_))) => ConsoleInputState::Paused,
             Ok((_, None)) => ConsoleInputState::Running,
+            Err(reason) if self.phase == Phase::Stopped => ConsoleInputState::LoadingStack(reason),
             Err(_) if self.phase == Phase::Running => match self.attach_target() {
                 Some((host, port)) => ConsoleInputState::Connecting { host, port },
                 None => ConsoleInputState::Disabled("Waiting for the program to start"),
@@ -2375,7 +2377,7 @@ mod tests {
         let ticket = stop(&mut controller, ROOT);
         assert_eq!(
             controller.console_input_state(),
-            ConsoleInputState::Disabled("Loading the stack…")
+            ConsoleInputState::LoadingStack("Loading the stack…")
         );
         assert!(controller.console_submit("x").is_empty());
         assert!(controller.console().is_empty());
