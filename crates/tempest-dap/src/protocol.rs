@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -81,6 +82,7 @@ pub struct Capabilities {
     pub hit_conditional: bool,
     pub log_points: bool,
     pub exception_filters: Vec<ExceptionFilter>,
+    pub completions: bool,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +95,8 @@ pub(crate) struct CapabilitiesUpdate {
     log_points: Option<bool>,
     #[serde(rename = "exceptionBreakpointFilters")]
     exception_filters: Option<Vec<ExceptionFilter>>,
+    #[serde(rename = "supportsCompletionsRequest")]
+    completions: Option<bool>,
 }
 
 impl CapabilitiesUpdate {
@@ -103,6 +107,7 @@ impl CapabilitiesUpdate {
         if let Some(filters) = self.exception_filters {
             capabilities.exception_filters = filters;
         }
+        capabilities.completions = self.completions.unwrap_or(capabilities.completions);
     }
 }
 
@@ -198,6 +203,35 @@ pub struct EvaluateResult {
     pub type_name: Option<String>,
     #[serde(rename = "variablesReference")]
     pub variables_reference: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CompletionItem {
+    pub label: String,
+    pub text: Option<String>,
+    #[serde(rename = "sortText")]
+    pub sort_text: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub start: Option<u32>,
+    pub length: Option<u32>,
+}
+
+/// Map an adapter's absolute UTF-16 replacement range to a UTF-8 byte range.
+pub fn completion_range(text: &str, item: &CompletionItem) -> Option<Range<usize>> {
+    let start = item.start?;
+    let end = start.checked_add(item.length.unwrap_or_default())?;
+    Some(utf16_offset_to_byte(text, start)?..utf16_offset_to_byte(text, end)?)
+}
+
+fn utf16_offset_to_byte(text: &str, mut offset: u32) -> Option<usize> {
+    for (byte, character) in text.char_indices() {
+        if offset == 0 {
+            return Some(byte);
+        }
+        offset = offset.checked_sub(character.len_utf16() as u32)?;
+    }
+    (offset == 0).then_some(text.len())
 }
 
 impl Response {

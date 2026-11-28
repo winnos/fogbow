@@ -1,8 +1,8 @@
 use crate::connection::{Connection, Incoming};
 use crate::js_logpoint;
 use crate::protocol::{
-    Breakpoint, Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint,
-    StackFrame, Thread, Variable, unsupported_reason,
+    Breakpoint, Capabilities, CapabilitiesUpdate, CompletionItem, EvaluateResult, Scope,
+    SourceBreakpoint, StackFrame, Thread, Variable, unsupported_reason,
 };
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
@@ -582,6 +582,37 @@ impl Session {
             arguments["frameId"] = json!(frame_id);
         }
         self.request(session, "evaluate", arguments, decode_value)
+    }
+
+    /// Request completions for a UTF-8 byte offset in the full input text.
+    /// Call this when the selected session advertises completion support.
+    pub fn completions(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        text: &str,
+        caret: usize,
+    ) -> Pending<Vec<CompletionItem>> {
+        let decode = |body| decode_field(body, "targets");
+        let Some(prefix) = text.get(..caret) else {
+            return Pending::failed(
+                RequestError::Decode("completion caret is not a character boundary".into()),
+                decode,
+            );
+        };
+        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count()
+            + 1;
+        let mut arguments = json!({"text": text, "line": line, "column": column});
+        if let Some(frame_id) = frame_id {
+            arguments["frameId"] = json!(frame_id);
+        }
+        self.request(session, "completions", arguments, decode)
     }
 
     pub fn terminate(&self) -> Pending<()> {
@@ -1244,6 +1275,39 @@ mod tests {
             events.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn initialize_reports_the_completions_capability() {
+        let (_project, _fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsCompletionsRequest": true}));
+        });
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if capabilities.completions
+        ));
+    }
+
+    #[test]
+    fn a_capabilities_event_can_turn_completions_on() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsLogPoints": true}));
+        });
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if !capabilities.completions
+        ));
+        fake.connection(0).send_event(
+            "capabilities",
+            json!({"capabilities": {"supportsCompletionsRequest": true}}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if capabilities.completions && capabilities.log_points
+        ));
     }
 
     #[test]
@@ -2524,6 +2588,64 @@ mod tests {
                 command: "evaluate".into(),
                 message: "Uncaught ReferenceError".into(),
             })
+        );
+    }
+
+    #[test]
+    fn completions_sends_text_line_and_a_utf16_column() {
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsCompletionsRequest": true}));
+        });
+        let text = "const tiếng = 1;\n😀.na";
+        session
+            .completions(ROOT, Some(4), text, text.len())
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("completions"),
+            [json!({"text": text, "line": 2, "column": 6, "frameId": 4})]
+        );
+    }
+
+    #[test]
+    fn completions_omits_frame_id_when_none() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .completions(ROOT, None, "pro", 2)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("completions"),
+            [json!({"text": "pro", "line": 1, "column": 3})]
+        );
+    }
+
+    #[test]
+    fn completions_decode_label_type_sort_text_and_range() {
+        let (_project, _fake, session, _events) = launch();
+        assert_eq!(
+            session
+                .completions(ROOT, None, "o.na", 4)
+                .wait(WAIT)
+                .unwrap(),
+            [
+                crate::protocol::CompletionItem {
+                    label: "name".into(),
+                    text: Some("name".into()),
+                    sort_text: None,
+                    kind: Some("property".into()),
+                    start: Some(2),
+                    length: Some(2),
+                },
+                crate::protocol::CompletionItem {
+                    label: "namespace".into(),
+                    text: None,
+                    sort_text: Some("z".into()),
+                    kind: None,
+                    start: None,
+                    length: None,
+                }
+            ]
         );
     }
 

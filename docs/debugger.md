@@ -142,6 +142,11 @@ Call `Pending::wait(timeout)` for the result.
 `EvaluateContext::Watch` for a watch expression or `EvaluateContext::Hover`
 for a hover preview. These contexts let the adapter apply its evaluation
 rules for each surface.
+
+Use `completions` when the session advertises `supportsCompletionsRequest`.
+It sends the full input and a one-based line and UTF-16 column. Use
+`completion_range` to convert js-debug's absolute UTF-16 replacement offsets
+to byte offsets in the input.
 [Session requests](../crates/tempest-dap/src/session.rs)
 
 ## State model

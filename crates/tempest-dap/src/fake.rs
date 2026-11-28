@@ -280,6 +280,10 @@ impl FakeConnection {
                 json!({"error": {"format": "Uncaught ReferenceError"}})
             }
             "evaluate" => json!({"result": "1", "type": "number", "variablesReference": 0}),
+            "completions" => json!({"targets": [
+                {"label": "name", "text": "name", "type": "property", "start": 2, "length": 2},
+                {"label": "namespace", "sortText": "z"},
+            ]}),
             command => panic!("unexpected client command: {command}"),
         };
         let initialized = request.command == "initialize";
