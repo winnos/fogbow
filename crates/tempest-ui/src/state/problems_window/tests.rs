@@ -608,3 +608,23 @@ fn a_compiler_refresh_keeps_the_selected_diagnostic() {
     };
     assert_eq!(actual, &selected);
 }
+
+#[test]
+fn switching_editor_tabs_does_not_rebuild_project_errors() {
+    let entries = [diagnostic(1, Severity::Error)];
+    let documents = [
+        document(1, "/project/a.ts", &entries),
+        document(2, "/project/b.ts", &entries),
+    ];
+    let mut model = project_model();
+    let mut input = inputs(&documents);
+    model.rebuild(&input);
+    assert_eq!(model.tree().len(), 4);
+    let rebuilds = model.tree().rebuilds();
+
+    input.active = Some(2);
+    let rebuilt = model.rebuild(&input);
+    assert_eq!(model.tree().len(), 4);
+    assert_eq!(model.tree().rebuilds(), rebuilds);
+    assert!(!rebuilt);
+}

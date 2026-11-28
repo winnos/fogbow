@@ -221,11 +221,16 @@ impl Model {
 
     pub fn rebuild(&mut self, inputs: &Inputs<'_>) -> bool {
         let root = inputs.canonical_root;
+        let active = if self.tab == Tab::File {
+            inputs.active
+        } else {
+            None
+        };
         let project_revision = (self.tab == Tab::Project).then_some(inputs.project.revision);
         if self.stamp.as_ref().is_some_and(|stamp| {
             stamp.tab == self.tab
                 && stamp.filters == self.filters
-                && stamp.active == inputs.active
+                && stamp.active == active
                 && stamp.root.as_deref() == root
                 && stamp.project_revision == project_revision
                 && stamp
@@ -257,7 +262,7 @@ impl Model {
         self.stamp = Some(Stamp {
             tab: self.tab,
             filters: self.filters,
-            active: inputs.active,
+            active,
             root: root.map(Path::to_owned),
             project_revision,
             documents: inputs
