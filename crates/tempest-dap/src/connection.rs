@@ -39,7 +39,10 @@ type WaitResult = Result<Value, RequestError>;
 type Waiters = Arc<Mutex<Option<HashMap<i64, Waiter>>>>;
 
 enum Waiter {
-    Pending(mpsc::Sender<WaitResult>),
+    Pending {
+        sender: mpsc::Sender<WaitResult>,
+        console_entry: Option<u64>,
+    },
     Forward,
 }
 
@@ -119,6 +122,10 @@ impl Pending<()> {
 pub(crate) enum Incoming {
     End(crate::EndReason),
     StartupBarrier(mpsc::Sender<WaitResult>),
+    ConsoleEvaluation {
+        entry: u64,
+        result: WaitResult,
+    },
     Process(tempest_process::Event),
     Event {
         session: SessionId,
@@ -175,9 +182,30 @@ impl Connection {
         arguments: Value,
         decode: fn(Value) -> Result<T, String>,
     ) -> Pending<T> {
+        self.pending_request(command, arguments, decode, None)
+    }
+
+    pub(crate) fn request_console_evaluation(&self, arguments: Value, entry: u64) -> Pending<()> {
+        self.pending_request("evaluate", arguments, |_| Ok(()), Some(entry))
+    }
+
+    fn pending_request<T>(
+        &self,
+        command: &str,
+        arguments: Value,
+        decode: fn(Value) -> Result<T, String>,
+        console_entry: Option<u64>,
+    ) -> Pending<T> {
         let (sender, result) = mpsc::channel();
         let registration = self
-            .send_request(command, arguments, Waiter::Pending(sender))
+            .send_request(
+                command,
+                arguments,
+                Waiter::Pending {
+                    sender,
+                    console_entry,
+                },
+            )
             .map(|seq| (Arc::clone(&self.waiters), seq));
         Pending {
             result,
@@ -202,7 +230,7 @@ impl Connection {
         });
         if let Err(error) = self.write(&message) {
             if let Some(entries) = self.waiters.lock().unwrap().as_mut()
-                && let Some(Waiter::Pending(sender)) = entries.remove(&seq)
+                && let Some(Waiter::Pending { sender, .. }) = entries.remove(&seq)
             {
                 let failure = match error.kind() {
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => RequestError::Timeout,
@@ -275,7 +303,10 @@ fn read_messages(
                     .as_mut()
                     .and_then(|entries| entries.remove(&response.request_seq));
                 match waiter {
-                    Some(Waiter::Pending(sender)) => {
+                    Some(Waiter::Pending {
+                        sender,
+                        console_entry,
+                    }) => {
                         let result = if response.success {
                             Ok(response.body)
                         } else {
@@ -285,8 +316,17 @@ fn read_messages(
                                 message,
                             })
                         };
-                        let _ = sender.send(result);
-                        continue;
+                        if let Some(entry) = console_entry {
+                            // Acknowledge receipt to the timeout waiter. The actual
+                            // reply goes through the same queue as adapter output.
+                            if sender.send(Ok(Value::Null)).is_err() {
+                                continue;
+                            }
+                            Incoming::ConsoleEvaluation { entry, result }
+                        } else {
+                            let _ = sender.send(result);
+                            continue;
+                        }
                     }
                     Some(Waiter::Forward) => {
                         let result = if response.success {
@@ -321,7 +361,7 @@ fn read_messages(
     }
     if let Some(entries) = waiters.lock().unwrap().take() {
         for waiter in entries.into_values() {
-            if let Waiter::Pending(sender) = waiter {
+            if let Waiter::Pending { sender, .. } = waiter {
                 let _ = sender.send(Err(RequestError::Closed));
             }
         }

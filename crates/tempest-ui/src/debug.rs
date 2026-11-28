@@ -1,6 +1,7 @@
 //! The workbench owns the debug controller. The worker owns the DAP session.
 use std::{
     cell::Cell,
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -19,8 +20,8 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    AttachConfig, EndReason, EvaluateContext, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending,
-    Session, SessionEvent, SessionShutdown, locate,
+    AttachConfig, EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
+    SessionEvent, SessionShutdown, locate, protocol::EvaluateResult,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -31,8 +32,8 @@ use crate::{
     state::{
         actions::ActionId,
         debug::{
-            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose, LaunchKind,
-            LaunchRequest,
+            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose,
+            FrameSelection, LaunchKind, LaunchRequest, Ticket,
         },
         debug_console::Completion,
         dock::ToolWindowId,
@@ -45,6 +46,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <program> [args]";
 
 type Exit = Shared<BoxFuture<'static, ()>>;
+type ConsoleSubmissions = HashMap<u64, (Ticket, Option<FrameSelection>)>;
 
 pub(crate) struct Availability<K> {
     pub(crate) key: K,
@@ -144,6 +146,7 @@ pub(crate) enum Payload {
 struct Updates {
     launch: u64,
     send: mpsc::UnboundedSender<Update>,
+    console_evaluations: Arc<Mutex<ConsoleSubmissions>>,
     #[cfg(test)]
     wake: worker_channel::Sender<()>,
 }
@@ -160,6 +163,19 @@ impl Updates {
 
     fn reply(&self, reply: DebugReply) {
         self.post(Payload::Reply(reply));
+    }
+
+    fn console_evaluated(&self, entry: u64, result: Result<EvaluateResult, String>) {
+        // Claim the request once even if a reply arrives as its timeout expires.
+        let submission = self.console_evaluations.lock().unwrap().remove(&entry);
+        if let Some((ticket, frame)) = submission {
+            self.reply(DebugReply::ConsoleEvaluate {
+                ticket,
+                entry,
+                frame,
+                result,
+            });
+        }
     }
 
     fn wait<T: Send + 'static>(
@@ -680,6 +696,7 @@ impl Foundation {
         let outgoing = Updates {
             launch,
             send,
+            console_evaluations: Arc::default(),
             #[cfg(test)]
             wake,
         };
@@ -936,11 +953,16 @@ fn run_session(
         thread::spawn(move || {
             let mut reason = EndReason::ConnectionClosed;
             for event in events {
-                if let SessionEvent::Ended { reason: end } = event {
-                    reason = end;
-                    break;
+                match event {
+                    SessionEvent::Ended { reason: end } => {
+                        reason = end;
+                        break;
+                    }
+                    SessionEvent::ConsoleEvaluation { entry, result } => {
+                        updates.console_evaluated(entry, result);
+                    }
+                    event => updates.post(Payload::Event(event)),
                 }
-                updates.post(Payload::Event(event));
             }
             let _ = commands.send(Work::Ended);
             reason
@@ -1071,20 +1093,23 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             frame,
             expression,
         } => {
-            updates.wait(
-                session.evaluate_in(
-                    ticket.session,
-                    frame.map(|frame| frame.id),
-                    &expression,
-                    EvaluateContext::Repl,
-                ),
-                move |result| DebugReply::ConsoleEvaluate {
-                    ticket,
-                    entry,
-                    frame,
-                    result,
-                },
+            updates
+                .console_evaluations
+                .lock()
+                .unwrap()
+                .insert(entry, (ticket, frame));
+            let pending = session.evaluate_console(
+                ticket.session,
+                frame.map(|frame| frame.id),
+                &expression,
+                entry,
             );
+            let updates = updates.clone();
+            thread::spawn(move || {
+                if let Err(error) = pending.wait(REQUEST_TIMEOUT) {
+                    updates.console_evaluated(entry, Err(error.to_string()));
+                }
+            });
             return;
         }
         Completions {

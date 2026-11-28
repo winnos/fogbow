@@ -170,7 +170,7 @@ impl DebugState {
                 }
                 return;
             }
-            AdapterLog { .. } => return,
+            AdapterLog { .. } | ConsoleEvaluation { .. } => return,
             ChildEnded { session }
             | Thread { session, .. }
             | Stopped { session, .. }
@@ -285,7 +285,7 @@ impl DebugState {
             }
             Exited { exit_code, .. } => state.exit_code = Some(*exit_code),
             Capabilities { capabilities, .. } => state.capabilities = capabilities.clone(),
-            ChildStarted { .. } | Ended { .. } | AdapterLog { .. } => {}
+            ChildStarted { .. } | Ended { .. } | AdapterLog { .. } | ConsoleEvaluation { .. } => {}
         }
     }
 

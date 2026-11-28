@@ -27,6 +27,7 @@ use crate::{
     state::{
         actions::ActionId,
         debug::{DebugAction, DebugCommand, DebugReply, LaunchKind, Phase},
+        debug_console::RowView,
         theme::Appearance,
     },
     theme_adapter::ThemeAdapter,
@@ -333,10 +334,12 @@ const fs = require('node:fs');
 const net = require('node:net');
 let seq = 0;
 const server = net.createServer(socket => {
-  function send(message) {
+  function frame(message) {
     const body = JSON.stringify({seq: ++seq, ...message});
-    socket.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+    return 'Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
   }
+  const send = message => socket.write(frame(message));
+  /* setup */
   let input = Buffer.alloc(0);
   socket.on('data', bytes => {
     input = Buffer.concat([input, bytes]);
@@ -349,6 +352,7 @@ const server = net.createServer(socket => {
       const request = JSON.parse(input.subarray(end + 4, next));
       input = input.subarray(next);
       if (request.type !== 'request') continue;
+      /* request */
       if (request.command === 'attach') {
         fs.writeFileSync('adapter.pid', String(process.pid));
         fs.writeFileSync('attach.json', JSON.stringify(request.arguments));
@@ -432,6 +436,119 @@ fn wait_for_output(fixture: &Fixture, cx: &mut TestAppContext, message: &str) {
         },
         READY_TIMEOUT,
     );
+}
+
+fn start_console_adapter(cx: &mut TestAppContext, request: &str) -> (Fixture, Adapter) {
+    let fixture = node_fixture(cx, true);
+    let script = ADAPTER
+        .replace(
+            "/* setup */",
+            "const evaluated = request => frame({type: 'response', request_seq: request.seq,
+              success: true, command: 'evaluate', body: {result: request.arguments.expression,
+              variablesReference: 0}}); let firstEvaluation;",
+        )
+        .replace("/* request */", request);
+    install_adapter(&fixture, cx, &script);
+    start_attach(&fixture, cx, PORT).unwrap();
+    wait_for_output(&fixture, cx, "attach received");
+    let adapter = Adapter::pid(&fixture.project);
+    (fixture, adapter)
+}
+
+fn submit_console(fixture: &Fixture, expressions: &[&str], cx: &mut TestAppContext) {
+    fixture.view(cx).update(cx, |view, cx| {
+        for expression in expressions {
+            let commands = view.debug.controller.console_submit(expression);
+            assert!(matches!(
+                commands.as_slice(),
+                [DebugCommand::ConsoleEvaluate { .. }]
+            ));
+            view.send_debug_commands(commands, cx);
+        }
+    });
+}
+
+#[gpui::test]
+fn console_evaluate_posts_a_result_after_all_preceding_output(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_console_adapter(
+        cx,
+        r#"
+      if (request.command === 'evaluate') {
+        const frames = Array.from({length: 2000}, (_, i) => frame({
+          type: 'event', event: 'output', body: {category: 'stdout', output: 'log ' + i + '\n'}
+        }));
+        frames.push(evaluated(request));
+        socket.write(frames.join(''));
+        continue;
+      }
+    "#,
+    );
+    submit_console(&fixture, &["42"], cx);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| {
+            let rows = || (0..debug.console().len()).filter_map(|index| debug.console_row(index));
+            rows().any(|row| matches!(row, RowView::Value { value: "42", .. }))
+                && rows().any(|row| matches!(row, RowView::Text { text, .. } if text == "log 1999"))
+        },
+        READY_TIMEOUT,
+    );
+    view.read_with(cx, |view, _| {
+        let debug = &view.debug.controller;
+        let mut log_index = 0;
+        for index in 0..debug.console().len() {
+            match debug.console_row(index).unwrap() {
+                RowView::Text { text, .. } if text.starts_with("log ") => {
+                    assert_eq!(text, format!("log {log_index}"));
+                    log_index += 1;
+                }
+                RowView::Value { value: "42", .. } => {
+                    assert_eq!(log_index, 2000, "result overtook adapter output");
+                    assert_eq!(index + 1, debug.console().len());
+                }
+                _ => {}
+            }
+        }
+    });
+    let started = stop_stub(&fixture, cx);
+    adapter.assert_reaped(started);
+}
+
+#[gpui::test]
+fn console_evaluate_posts_results_in_adapter_reply_order(cx: &mut TestAppContext) {
+    let (fixture, adapter) = start_console_adapter(
+        cx,
+        r#"
+      if (request.command === 'evaluate') {
+        if (!firstEvaluation) {
+          firstEvaluation = request;
+        } else {
+          socket.write(evaluated(request) + evaluated(firstEvaluation));
+        }
+        continue;
+      }
+    "#,
+    );
+    submit_console(&fixture, &["submitted first", "submitted second"], cx);
+    let results = |debug: &crate::state::debug::DebugController| {
+        (0..debug.console().len())
+            .filter_map(|index| match debug.console_row(index) {
+                Some(RowView::Value { value, .. }) => Some(value.to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(&view, cx, |debug| results(debug).len() == 2, READY_TIMEOUT);
+    assert_eq!(
+        view.read_with(cx, |view, _| results(&view.debug.controller)),
+        ["submitted second", "submitted first"],
+        "results diverged from wire order"
+    );
+    let started = stop_stub(&fixture, cx);
+    adapter.assert_reaped(started);
 }
 
 #[gpui::test]

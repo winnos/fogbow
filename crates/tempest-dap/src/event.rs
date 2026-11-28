@@ -1,4 +1,4 @@
-use crate::protocol::{Breakpoint, Capabilities};
+use crate::protocol::{Breakpoint, Capabilities, EvaluateResult};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -96,5 +96,10 @@ pub enum SessionEvent {
     Capabilities {
         session: SessionId,
         capabilities: Capabilities,
+    },
+    /// A console evaluation reply, delivered alongside output in reader order.
+    ConsoleEvaluation {
+        entry: u64,
+        result: Result<EvaluateResult, String>,
     },
 }

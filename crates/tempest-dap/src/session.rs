@@ -599,11 +599,26 @@ impl Session {
             EvaluateContext::Watch => "watch",
             EvaluateContext::Hover => "hover",
         };
-        let mut arguments = json!({"expression": expression, "context": context});
-        if let Some(frame_id) = frame_id {
-            arguments["frameId"] = json!(frame_id);
-        }
+        let arguments = evaluate_arguments(frame_id, expression, context);
         self.request(session, "evaluate", arguments, decode_value)
+    }
+
+    /// Deliver the console result as a session event. The pending handle reports
+    /// whether a reply arrived, or a transport error if the request could not complete.
+    pub fn evaluate_console(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        expression: &str,
+        entry: u64,
+    ) -> Pending<()> {
+        match self.shared.connection(session) {
+            Some(connection) => connection.request_console_evaluation(
+                evaluate_arguments(frame_id, expression, "repl"),
+                entry,
+            ),
+            None => Pending::failed(RequestError::UnknownSession, |_| Ok(())),
+        }
     }
 
     /// Request completions for a UTF-8 byte offset in the full input text.
@@ -718,6 +733,14 @@ impl Supervisor {
             Incoming::End(reason) => return Some(reason),
             Incoming::StartupBarrier(ready) => {
                 let _ = ready.send(Ok(Value::Null));
+            }
+            Incoming::ConsoleEvaluation { entry, result } => {
+                let result = result
+                    .and_then(|body| decode_value(body).map_err(RequestError::Decode))
+                    .map_err(|error| error.to_string());
+                self.shared
+                    .emitter
+                    .emit(SessionEvent::ConsoleEvaluation { entry, result });
             }
             Incoming::Event {
                 session,
@@ -1116,6 +1139,14 @@ fn decode_field<T: DeserializeOwned>(mut body: Value, field: &str) -> Result<T, 
 
 fn decode_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+fn evaluate_arguments(frame_id: Option<i64>, expression: &str, context: &str) -> Value {
+    let mut arguments = json!({"expression": expression, "context": context});
+    if let Some(frame_id) = frame_id {
+        arguments["frameId"] = json!(frame_id);
+    }
+    arguments
 }
 
 fn session_event(session: SessionId, event: &str, body: &Value) -> Option<SessionEvent> {
