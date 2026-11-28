@@ -250,7 +250,7 @@ fn start_adapter(
             cancelled,
         )
     })();
-    if result.is_err() && cancelled.is_some_and(|cancelled| cancelled()) {
+    if result.is_err() && cancelled.is_some() {
         killer.kill_now_and_wait(Duration::from_secs(1));
     }
     result

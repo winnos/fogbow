@@ -664,6 +664,67 @@ impl Drop for Adapter {
     }
 }
 
+fn assert_rejected_start_reaps_adapter(cx: &mut TestAppContext, rejected: &str) {
+    let fixture = node_fixture(cx, true);
+    let mut target = Target::stub(&fixture.project);
+    let script = format!("process.on('SIGTERM', () => {{}});\n{ADAPTER}").replace(
+        "/* request */",
+        &format!(
+            r#"
+      if (request.command === '{rejected}') {{
+        fs.writeFileSync('adapter.pid', String(process.pid));
+        send({{type: 'response', request_seq: request.seq, command: request.command,
+              success: false, message: 'rejected by stub adapter'}});
+        continue;
+      }}
+            "#
+        ),
+    );
+    install_adapter(&fixture, cx, &script);
+    start_attach(&fixture, cx, PORT).unwrap();
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| {
+            debug.phase == Phase::Idle
+                && debug
+                    .failure
+                    .as_deref()
+                    .is_some_and(|message| message.contains("rejected by stub adapter"))
+        },
+        READY_TIMEOUT,
+    );
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(visual.debug_bounds("debug-status").is_some());
+    let mut adapter = Adapter::pid(&fixture.project);
+    if let Some(exit) = view.update(cx, |view, _| view.shutdown_debug()) {
+        futures::executor::block_on(exit);
+    }
+    target.assert_survived();
+    assert_eq!(
+        unsafe { libc::kill(-adapter.0, 0) },
+        -1,
+        "adapter process group {} survived Cmd-Q after rejected {rejected}",
+        adapter.0
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    adapter.0 = 0;
+}
+
+#[gpui::test]
+fn rejected_attach_start_reaps_the_adapter_before_quit(cx: &mut TestAppContext) {
+    assert_rejected_start_reaps_adapter(cx, "attach");
+}
+
+#[gpui::test]
+fn rejected_initialize_start_reaps_the_adapter_before_quit(cx: &mut TestAppContext) {
+    assert_rejected_start_reaps_adapter(cx, "initialize");
+}
+
 fn start_stub(cx: &mut TestAppContext, hold: Option<&str>) -> (Fixture, Target, Adapter) {
     let fixture = node_fixture(cx, true);
     let target = Target::stub(&fixture.project);
