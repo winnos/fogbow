@@ -40,7 +40,7 @@ pub enum ProjectEvent {
 }
 
 enum Message {
-    Event(Instant, notify::Result<Event>),
+    Event(notify::Result<Event>),
     Stop,
 }
 
@@ -73,22 +73,21 @@ impl ProjectWatcher {
                 let setup = (|| -> notify::Result<_> {
                     let root = root.canonicalize()?;
                     let mut watcher = notify::recommended_watcher(move |result| {
-                        let _ = events.send(Message::Event(Instant::now(), result));
+                        let _ = events.send(Message::Event(result));
                     })?;
                     watcher.watch(&root, RecursiveMode::Recursive)?;
-                    let startup_until = Instant::now() + DEBOUNCE;
                     let matcher = IgnoreMatcher::new(&root, false)?;
-                    Ok((root, watcher, matcher, startup_until))
+                    Ok((root, watcher, matcher))
                 })();
                 match setup {
-                    Ok((root, _watcher, matcher, startup_until)) => {
+                    Ok((root, _watcher, matcher)) => {
                         publish(Ok(ProjectEvent::Changes(Vec::new())));
                         receive(
                             &root,
                             matcher,
                             receiver,
                             &worker_stopped,
-                            (started_at, startup_until),
+                            started_at,
                             publish,
                         );
                     }
@@ -111,10 +110,9 @@ fn receive(
     mut matcher: IgnoreMatcher,
     receiver: Receiver<Message>,
     stopped: &AtomicBool,
-    startup: (SystemTime, Instant),
+    started_at: SystemTime,
     mut publish: impl FnMut(notify::Result<ProjectEvent>),
 ) {
-    let (started_at, startup_until) = startup;
     let mut batch = Batch::default();
     let mut deadline: Option<Instant> = None;
     let mut batch_started: Option<Instant> = None;
@@ -126,31 +124,15 @@ fn receive(
             None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match message {
-            Ok(Message::Event(received_at, Ok(mut event))) => {
-                // Native backends can replay writes from just before registration.
-                if received_at <= startup_until
-                    && matches!(
-                        event.kind,
-                        EventKind::Create(_)
-                            | EventKind::Modify(
-                                ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)
-                            )
-                    )
-                {
-                    event.paths.retain(|path| {
-                        !fs::symlink_metadata(path).is_ok_and(|metadata| {
-                            metadata.is_file()
-                                && metadata.modified().is_ok_and(|mtime| mtime < started_at)
-                        })
-                    });
-                }
+            Ok(Message::Event(Ok(mut event))) => {
+                filter_startup_replays(&mut event, started_at);
                 if batch.add(root, &matcher, event) {
                     let now = Instant::now();
                     let started = *batch_started.get_or_insert(now);
                     deadline = Some((now + DEBOUNCE).min(started + MAX_LATENCY));
                 }
             }
-            Ok(Message::Event(_, Err(error))) => publish(Err(error)),
+            Ok(Message::Event(Err(error))) => publish(Err(error)),
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 std::mem::take(&mut batch).flush(root, &mut matcher, &mut publish);
@@ -159,6 +141,39 @@ fn receive(
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn filter_startup_replays(event: &mut Event, started_at: SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+
+    if !matches!(
+        event.kind,
+        EventKind::Create(_)
+            | EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_))
+    ) {
+        return;
+    }
+    let Ok(started_at) = started_at.duration_since(SystemTime::UNIX_EPOCH) else {
+        return;
+    };
+
+    // A replay can arrive arbitrarily late. Copies can preserve mtime, but
+    // creating or updating the inode changes its ctime.
+    event.paths.retain(|path| {
+        !fs::symlink_metadata(path).is_ok_and(|metadata| {
+            metadata.is_file()
+                && u64::try_from(metadata.ctime()).ok().is_none_or(|seconds| {
+                    (seconds, metadata.ctime_nsec())
+                        < (started_at.as_secs(), i64::from(started_at.subsec_nanos()))
+                })
+        })
+    });
+}
+
+#[cfg(not(unix))]
+fn filter_startup_replays(_: &mut Event, _: SystemTime) {
+    // Preserve events when inode change time is unavailable.
 }
 
 #[derive(Default)]
@@ -343,55 +358,408 @@ fn path_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::{DataChange, RenameMode};
 
+    fn event(root: &Path, relative: &str, kind: EventKind) -> Event {
+        Event::new(kind).add_path(root.join(relative))
+    }
+
+    fn flush(
+        root: &Path,
+        matcher: &mut IgnoreMatcher,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Vec<ProjectEvent> {
+        let mut batch = Batch::default();
+        for event in events {
+            batch.add(root, matcher, event);
+        }
+        let mut published = Vec::new();
+        batch.flush(root, matcher, &mut |event| published.push(event.unwrap()));
+        published
+    }
+
+    fn assert_change(event: &ProjectEvent, path: &str, kind: ChangeKind) {
+        let ProjectEvent::Changes(changes) = event else {
+            panic!("expected a change batch for {path}, got {event:?}");
+        };
+        assert_eq!(
+            changes,
+            &[ProjectChange {
+                path: path.into(),
+                kind,
+            }]
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn receive_delivers_a_batch_during_continuous_events() {
+    fn replayed_pre_start_write_after_the_startup_window_is_not_reported() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let path = root.join("continuous.txt");
-        fs::write(&path, b"contents").unwrap();
-        let matcher = IgnoreMatcher::new(root, false).unwrap();
-        let (send, receiver) = mpsc::channel();
-        let (publish, events) = mpsc::channel();
-        let cadence = Duration::from_millis(50);
-        let bound = MAX_LATENCY + Duration::from_millis(600);
+        let before = root.join("before.ts");
+        fs::write(&before, "written before start").unwrap();
+        let old_mtime = before.metadata().unwrap().modified().unwrap();
+        let started_at = SystemTime::now();
+        let copied = root.join("copied.ts");
+        fs::copy(&before, &copied).unwrap();
+        fs::File::open(&copied)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+        assert_eq!(copied.metadata().unwrap().modified().unwrap(), old_mtime);
 
-        let (start, first) = thread::scope(|scope| {
-            let startup = (SystemTime::now(), Instant::now());
+        let matcher = IgnoreMatcher::new(root, false).unwrap();
+        let (publish, events) = mpsc::channel();
+        thread::scope(|scope| {
+            let (send, receiver) = mpsc::channel();
             scope.spawn(move || {
                 receive(
                     root,
                     matcher,
                     receiver,
                     &AtomicBool::new(false),
-                    startup,
-                    |event| publish.send((Instant::now(), event)).unwrap(),
+                    started_at,
+                    |event| publish.send(event).unwrap(),
+                );
+            });
+
+            let replay = Event::new(EventKind::Create(CreateKind::File))
+                .add_path(before)
+                .add_path(copied);
+            send.send(Message::Event(Ok(replay))).unwrap();
+            let published = events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_change(&published, "copied.ts", ChangeKind::Changed);
+        });
+    }
+
+    #[test]
+    fn create_modify_and_delete_across_windows_are_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let matcher = IgnoreMatcher::new(root, false).unwrap();
+        let started_at = SystemTime::now();
+        let (publish, events) = mpsc::channel();
+        thread::scope(|scope| {
+            let (send, receiver) = mpsc::channel();
+            scope.spawn(move || {
+                receive(
+                    root,
+                    matcher,
+                    receiver,
+                    &AtomicBool::new(false),
+                    started_at,
+                    |event| publish.send(event).unwrap(),
+                );
+            });
+
+            let relative = "transient.ts";
+            let path = root.join(relative);
+            fs::write(&path, "temporary").unwrap();
+            send.send(Message::Event(Ok(event(
+                root,
+                relative,
+                EventKind::Create(CreateKind::File),
+            ))))
+            .unwrap();
+            let published = events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_change(&published, relative, ChangeKind::Changed);
+
+            fs::write(&path, "new contents").unwrap();
+            send.send(Message::Event(Ok(event(
+                root,
+                relative,
+                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            ))))
+            .unwrap();
+            let published = events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_change(&published, relative, ChangeKind::Changed);
+
+            fs::remove_file(path).unwrap();
+            send.send(Message::Event(Ok(event(
+                root,
+                relative,
+                EventKind::Remove(RemoveKind::File),
+            ))))
+            .unwrap();
+            let published = events
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_change(&published, relative, ChangeKind::Removed);
+        });
+    }
+
+    #[test]
+    fn rapid_writes_to_one_file_collapse_into_one_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(root.join("burst.ts"), "contents").unwrap();
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+        let published = flush(
+            root,
+            &mut matcher,
+            (0..20).map(|_| event(root, "burst.ts", EventKind::Modify(ModifyKind::Any))),
+        );
+        let [change] = published.as_slice() else {
+            panic!("expected one batch, got {published:?}");
+        };
+        assert_change(change, "burst.ts", ChangeKind::Changed);
+    }
+
+    #[test]
+    fn changes_under_node_modules_and_git_are_not_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let parents = [".git", "node_modules", "src/.git", "src/node_modules"];
+        for parent in parents {
+            fs::create_dir_all(root.join(parent)).unwrap();
+        }
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+        let mut changed = Vec::new();
+        for parent in parents {
+            let path = root.join(parent).join("excluded.ts");
+            fs::write(&path, "excluded").unwrap();
+            changed.push(Event::new(EventKind::Create(CreateKind::File)).add_path(path));
+        }
+        assert!(flush(root, &mut matcher, changed).is_empty());
+    }
+
+    #[test]
+    fn gitignored_file_is_not_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+        fs::write(root.join("ignored.tmp"), "ignored").unwrap();
+        assert!(
+            flush(
+                root,
+                &mut matcher,
+                [event(
+                    root,
+                    "ignored.tmp",
+                    EventKind::Create(CreateKind::File)
+                )],
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn editing_gitignore_emits_rescan_and_applies_the_new_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let ignore = root.join(".gitignore");
+        fs::write(&ignore, ".gitignore\nold.ts\n").unwrap();
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+        fs::write(&ignore, ".gitignore\nnew.ts\n").unwrap();
+        fs::write(root.join("new.ts"), "newly ignored").unwrap();
+        fs::write(root.join("saved.ts"), "included in the rescan batch").unwrap();
+
+        let modify = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+        let create = EventKind::Create(CreateKind::File);
+        let published = flush(
+            root,
+            &mut matcher,
+            [
+                event(root, ".gitignore", modify),
+                event(root, "new.ts", create),
+                event(root, "saved.ts", create),
+            ],
+        );
+        let [ProjectEvent::Rescan, change] = published.as_slice() else {
+            panic!("expected a rescan followed by changes, got {published:?}");
+        };
+        assert_change(change, "saved.ts", ChangeKind::Changed);
+
+        fs::write(root.join("old.ts"), "now visible").unwrap();
+        let published = flush(
+            root,
+            &mut matcher,
+            [event(root, "new.ts", modify), event(root, "old.ts", create)],
+        );
+        let [change] = published.as_slice() else {
+            panic!("expected one batch after rescan, got {published:?}");
+        };
+        assert_change(change, "old.ts", ChangeKind::Changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_files_and_descendants_are_not_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let target = external.path().join("source.ts");
+        fs::write(&target, "outside project").unwrap();
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+
+        let file_link = root.join("file-link.ts");
+        let dir_link = root.join("dir-link");
+        std::os::unix::fs::symlink(&target, &file_link).unwrap();
+        std::os::unix::fs::symlink(external.path(), &dir_link).unwrap();
+        fs::write(file_link, "linked file").unwrap();
+        fs::write(dir_link.join("new.ts"), "linked directory").unwrap();
+        let kind = EventKind::Modify(ModifyKind::Any);
+        assert!(
+            flush(
+                root,
+                &mut matcher,
+                [
+                    event(root, "file-link.ts", kind),
+                    event(root, "dir-link/new.ts", kind),
+                ],
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn nested_directory_changes_are_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        let mut matcher = IgnoreMatcher::new(root, false).unwrap();
+        fs::write(root.join("src/deep/file.ts"), "nested").unwrap();
+        let published = flush(
+            root,
+            &mut matcher,
+            [event(
+                root,
+                "src/deep/file.ts",
+                EventKind::Create(CreateKind::File),
+            )],
+        );
+        let [change] = published.as_slice() else {
+            panic!("expected one nested change batch, got {published:?}");
+        };
+        assert_change(change, "src/deep/file.ts", ChangeKind::Changed);
+    }
+
+    #[test]
+    fn moving_in_a_directory_reports_only_included_descendants() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(outside.join("ignored")).unwrap();
+        fs::write(outside.join("included.ts"), "").unwrap();
+        fs::write(outside.join("ignored/excluded.ts"), "").unwrap();
+        let mut matcher = IgnoreMatcher::new(&root, false).unwrap();
+        let moved = root.join("lib");
+
+        for _ in 0..2 {
+            fs::rename(&outside, &moved).unwrap();
+            let published = flush(
+                &root,
+                &mut matcher,
+                [event(
+                    &root,
+                    "lib",
+                    EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                )],
+            );
+            let [ProjectEvent::Rescan, change] = published.as_slice() else {
+                panic!("expected a rescan and included descendants, got {published:?}");
+            };
+            assert_change(change, "lib/included.ts", ChangeKind::Changed);
+
+            fs::rename(&moved, &outside).unwrap();
+            let published = flush(
+                &root,
+                &mut matcher,
+                [event(
+                    &root,
+                    "lib",
+                    EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                )],
+            );
+            let [ProjectEvent::Rescan, change] = published.as_slice() else {
+                panic!("expected a rescan and subtree removal, got {published:?}");
+            };
+            assert_change(change, "lib", ChangeKind::Removed);
+        }
+    }
+
+    #[test]
+    fn dropping_the_watcher_stops_callbacks() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let matcher = IgnoreMatcher::new(root, false).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let watcher = ProjectWatcher {
+            sender,
+            stopped: Arc::clone(&stopped),
+        };
+        watcher
+            .sender
+            .send(Message::Event(Err(WatchError::generic("late callback"))))
+            .unwrap();
+        drop(watcher);
+
+        receive(
+            root,
+            matcher,
+            receiver,
+            &stopped,
+            SystemTime::now(),
+            |event| {
+                panic!("unexpected callback after drop: {event:?}");
+            },
+        );
+    }
+
+    #[test]
+    fn receive_delivers_repeated_batches_during_continuous_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join("continuous.txt");
+        let matcher = IgnoreMatcher::new(root, false).unwrap();
+        let started_at = SystemTime::now();
+        fs::write(&path, b"contents").unwrap();
+
+        let cadence = Duration::from_millis(50);
+        let bound = MAX_LATENCY * 2 + Duration::from_millis(600);
+        let (publish, events) = mpsc::channel();
+        let published: Vec<_> = thread::scope(|scope| {
+            let (send, receiver) = mpsc::channel();
+            scope.spawn(move || {
+                receive(
+                    root,
+                    matcher,
+                    receiver,
+                    &AtomicBool::new(false),
+                    started_at,
+                    |event| publish.send(event.unwrap()).unwrap(),
                 );
             });
 
             let start = Instant::now();
             while start.elapsed() < bound {
                 let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.clone());
-                send.send(Message::Event(Instant::now(), Ok(event)))
-                    .unwrap();
+                send.send(Message::Event(Ok(event))).unwrap();
                 thread::sleep(cadence);
             }
-            let first = events.try_recv();
-            send.send(Message::Stop).unwrap();
-            (start, first)
+            events.try_iter().collect()
         });
 
-        let (published_at, event) = first.expect("no batch published during the event stream");
-        assert!(published_at.duration_since(start) <= bound);
-        let ProjectEvent::Changes(changes) = event.unwrap() else {
-            panic!("expected a change batch");
-        };
-        assert_eq!(
-            changes,
-            [ProjectChange {
-                path: "continuous.txt".into(),
-                kind: ChangeKind::Changed,
-            }]
+        assert!(
+            published.len() >= 2,
+            "expected repeated batches during the event stream, got {published:?}"
         );
+        for change in published {
+            assert_change(&change, "continuous.txt", ChangeKind::Changed);
+        }
     }
 }
