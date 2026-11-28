@@ -276,6 +276,8 @@
     "intentions.preview.width": 420,
     "breadcrumbs.height": 24,
     "breadcrumbs.crumb.max-width": 180,
+    "recent-locations.width": 680,
+    "recent-locations.snippet.lines": 4,
     "breakpoint-popover.width": 360
   }
 }

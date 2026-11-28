@@ -1,15 +1,17 @@
 //! A picker over the workbench's in-memory navigation history.
 use crate::{
-    actions,
+    actions, code_preview,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        navigation::Recent,
+        navigation::{Location, Recent},
         popup::{Effect, Item},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 use gpui::{prelude::*, *};
+use std::{collections::HashMap, ops::Range, path::Path};
+use tempest_text::Buffer;
 
 pub(crate) fn register(
     el: Stateful<Div>,
@@ -32,11 +34,87 @@ pub(crate) struct Session {
     pub entries: Vec<Entry>,
     pub shown: Vec<usize>,
     generation: u64,
+    load: Option<Task<()>>,
 }
 
 pub(crate) struct Entry {
+    pub index: usize,
     pub recent: Recent,
     pub path: String,
+    pub crumb: String,
+    pub snippet: Snippet,
+}
+
+#[derive(Clone)]
+pub(crate) enum Snippet {
+    Pending,
+    Lines {
+        buffer: Buffer,
+        lines: Range<usize>,
+        caret_line: usize,
+    },
+    Missing,
+    Unavailable,
+}
+
+impl Snippet {
+    fn from_buffer(buffer: &Buffer, byte: usize, line_count: usize) -> Self {
+        let caret_line = buffer.byte_to_line(byte);
+        let start = caret_line
+            .saturating_sub((line_count - 1) / 2)
+            .min(buffer.line_count().saturating_sub(line_count));
+        Self::Lines {
+            buffer: buffer.snapshot(),
+            lines: start..(start + line_count).min(buffer.line_count()),
+            caret_line,
+        }
+    }
+}
+
+fn snippet_line_count(a: &ThemeAdapter) -> usize {
+    (a.scales.metric.recent_locations_snippet_lines as usize).max(1)
+}
+
+fn row_height(a: &ThemeAdapter) -> Pixels {
+    length(
+        a.scales.metric.picker_row_height
+            + a.scales.typography.code_md.line * snippet_line_count(a) as f32
+            + a.scales.space.step_1,
+    )
+}
+
+fn read_snippets(
+    root: &Path,
+    locations: Vec<(usize, Location)>,
+    lines: usize,
+) -> Vec<(usize, Snippet)> {
+    let mut sources = HashMap::new();
+    locations
+        .into_iter()
+        .map(|(index, location)| {
+            let path = location.key.path();
+            let source = sources.entry(location.key.clone()).or_insert_with(|| {
+                crate::find_preview::read_source(root, path, None, true).map_err(|_| {
+                    if matches!(path.try_exists(), Ok(false)) {
+                        Snippet::Missing
+                    } else {
+                        Snippet::Unavailable
+                    }
+                })
+            });
+            let snippet = match source {
+                Ok(buffer) => Snippet::from_buffer(buffer, location.byte, lines),
+                Err(unavailable) => unavailable.clone(),
+            };
+            (index, snippet)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READ_GATE: std::cell::RefCell<Option<tokio::sync::oneshot::Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Session {
@@ -59,21 +137,44 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.sync_navigation_history();
+        let lines = snippet_line_count(cx.global::<ThemeAdapter>());
         let entries: Vec<_> = self
             .history
             .recent()
             .iter()
+            .enumerate()
             .rev()
-            .map(|recent| {
+            .map(|(index, recent)| {
                 let path = recent.location.key.path();
                 let relative = self
                     .canonical_file_operation_root
                     .as_ref()
                     .and_then(|root| path.strip_prefix(root).ok())
                     .unwrap_or(path);
+                let location = &recent.location;
+                let open = self
+                    .documents
+                    .tabs
+                    .iter()
+                    .find(|doc| doc.key() == Some(&location.key));
+                let snippet = open
+                    .and_then(|doc| doc.buffer.as_ref())
+                    .map_or(Snippet::Pending, |buffer| {
+                        Snippet::from_buffer(buffer, location.byte, lines)
+                    });
+                let crumb = self
+                    .outline_for(&location.key)
+                    .map_or_else(String::new, |outline| {
+                        outline
+                            .data
+                            .crumb_text(outline.snapshot_byte(location.byte))
+                    });
                 Entry {
+                    index,
                     recent: recent.clone(),
                     path: relative.display().to_string(),
+                    crumb,
+                    snippet,
                 }
             })
             .collect();
@@ -97,8 +198,51 @@ impl Foundation {
             shown: (0..entries.len()).collect(),
             entries,
             generation: self.popup_generation,
+            load: None,
         });
+        self.load_recent_snippets(lines, cx);
         cx.notify();
+    }
+
+    fn load_recent_snippets(&mut self, lines: usize, cx: &mut Context<Self>) {
+        let session = self.recent_locations.as_mut().unwrap();
+        let pending: Vec<_> = session
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry.snippet, Snippet::Pending))
+            .map(|(index, entry)| (index, entry.recent.location.clone()))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .unwrap_or_default();
+        let generation = session.generation;
+        #[cfg(test)]
+        let gate = READ_GATE.with(|gate| gate.borrow_mut().take());
+        session.load = Some(cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            let snippets = cx
+                .background_executor()
+                .spawn(async move { read_snippets(&root, pending, lines) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.popup_generation != generation || this.recent_locations().is_none() {
+                    return;
+                }
+                let session = this.recent_locations.as_mut().unwrap();
+                for (index, snippet) in snippets {
+                    session.entries[index].snippet = snippet;
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub(crate) fn recent_locations_key(
@@ -156,10 +300,12 @@ impl Foundation {
         let c = &a.theme.color;
         let path_selector = format!("recent-locations-path-{}", entry.path);
         div()
-            .id(("recent-locations-row", row))
+            .id(("recent-locations-row", entry.index))
             .debug_selector(move || format!("recent-locations-row-{row}"))
-            .h(length(s.metric.picker_row_height))
+            .h(row_height(a))
             .w_full()
+            .flex()
+            .flex_col()
             .rounded(length(s.radius.sm))
             .hover(|el| el.bg(color(c.fill_hover)))
             .when(popup.state.selected == Some(row), |el| {
@@ -177,15 +323,87 @@ impl Foundation {
             )
             .child(
                 div()
-                    .debug_selector(move || path_selector.clone())
                     .h(length(s.metric.picker_row_height))
+                    .flex_shrink_0()
                     .px(length(s.metric.menu_row_padding_x))
                     .flex()
                     .items_center()
-                    .truncate()
-                    .child(entry.path.clone()),
+                    .gap(length(s.space.step_2))
+                    .child(
+                        div()
+                            .debug_selector(move || path_selector.clone())
+                            .truncate()
+                            .child(entry.path.clone()),
+                    )
+                    .when(!entry.crumb.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .debug_selector(move || format!("recent-locations-crumb-{row}"))
+                                .text_color(color(c.text_secondary))
+                                .truncate()
+                                .child(entry.crumb.clone()),
+                        )
+                    }),
             )
+            .child(self.recent_location_snippet(entry, row, a))
             .into_any_element()
+    }
+
+    fn recent_location_snippet(&self, entry: &Entry, row: usize, a: &ThemeAdapter) -> Div {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let label = match &entry.snippet {
+            Snippet::Lines {
+                buffer,
+                lines,
+                caret_line,
+            } => {
+                let path = &entry.recent.location.key;
+                let tab_width = self
+                    .documents
+                    .tabs
+                    .iter()
+                    .find(|doc| doc.key() == Some(path))
+                    .map_or(self.settings.tab_size as usize, |doc| {
+                        doc.indentation(&self.settings).tab_width
+                    });
+                let style = code_preview::Style {
+                    a,
+                    line_height: length(s.typography.code_md.line),
+                    tab_width,
+                    skip: 0,
+                    bytes: (s.metric.recent_locations_width / s.typography.code_md.size) as usize
+                        * char::MAX.len_utf8(),
+                };
+                let digits = lines.end.ilog10() as usize + 1;
+                return div().children(lines.clone().map(|line| {
+                    let marked = line == *caret_line;
+                    let selector = if marked { "marked" } else { "line" };
+                    code_preview::row(
+                        ("recent-locations-snippet-line", line).into(),
+                        format!("recent-locations-{selector}-{row}-{line}"),
+                        Some((line + 1, digits)),
+                        code_preview::line(buffer, line, &style),
+                        code_preview::Marks {
+                            highlights: vec![],
+                            runs: None,
+                            change: None,
+                        },
+                        &style,
+                    )
+                    .when(marked, |el| el.bg(color(c.editor_current_line)))
+                }));
+            }
+            Snippet::Pending => "Loading preview…",
+            Snippet::Missing => "File no longer exists",
+            Snippet::Unavailable => "Preview unavailable",
+        };
+        div()
+            .debug_selector(move || label.into())
+            .h(length(s.typography.code_md.line))
+            .px(length(s.metric.menu_row_padding_x))
+            .text_color(color(c.text_muted))
+            .child(label)
     }
 
     pub(crate) fn render_recent_locations(
@@ -201,8 +419,9 @@ impl Foundation {
         let c = &a.theme.color;
         let ring = a.theme.shadow.popover.ring.width;
         let inset = length(s.metric.menu_inset - ring);
-        let row_height = length(s.metric.picker_row_height);
-        let width = length(s.metric.picker_width).min(size.width);
+        let row_height = row_height(a);
+        let margin = length(s.space.step_2);
+        let width = length(s.metric.recent_locations_width).min(size.width - margin * 2.);
         let top = length((f32::from(size.height) * s.metric.picker_top_fraction).round());
         let fit = ((size.height - top - inset * 2.) / row_height) as usize;
         let count = session.shown.len();
