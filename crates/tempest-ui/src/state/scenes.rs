@@ -240,6 +240,8 @@ pub enum NavScene {
     StructureFilter,
     StructureFilterTelex,
     StructureSorted,
+    BreadcrumbsBottom,
+    BreadcrumbsTop,
 }
 
 #[derive(Debug)]
@@ -2268,6 +2270,30 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::Nav(NavScene::StructureSorted),
+        ],
+    },
+    Scene {
+        name: "breadcrumbs-bottom",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::BreadcrumbsBottom),
+        ],
+    },
+    Scene {
+        name: "breadcrumbs-top",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::BreadcrumbsTop),
         ],
     },
 ];

@@ -112,6 +112,29 @@ impl Foundation {
         self.breadcrumbs.builds
     }
 
+    pub(crate) fn breadcrumb_path_ready(&self, method: &str) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        self.active_outline().1.is_some_and(|outline| {
+            self.breadcrumbs.path.as_ref().is_some_and(|path| {
+                outline.version == doc.version
+                    && path.snapshot
+                        == (Snapshot {
+                            document: doc.id,
+                            version: outline.version,
+                            generation: outline.generation,
+                        })
+                    && path.caret == (doc.version, doc.selections.selections[0].head)
+                    && path.nodes.len() > 1
+                    && path
+                        .nodes
+                        .last()
+                        .is_some_and(|&node| outline.data.nodes[node as usize].name == method)
+            })
+        })
+    }
+
     fn navigate_crumb(
         &mut self,
         snapshot: Snapshot,

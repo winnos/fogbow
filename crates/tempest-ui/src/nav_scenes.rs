@@ -3,6 +3,7 @@ use std::path::Path;
 use gpui::{Context, EntityInputHandler, Window};
 
 use crate::{
+    breadcrumbs::Placement,
     foundation::Foundation,
     state::{dock::ToolWindowId, outline::Status, scenes::NavScene, structure::Options},
 };
@@ -25,6 +26,15 @@ pub fn fixture(kind: NavScene) -> &'static str {
         | NavScene::StructureFilterTelex
         | NavScene::StructureSorted => OUTLINE_FILE,
         NavScene::StructureEmpty => "README.md",
+        NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop => OUTLINE_FILE,
+    }
+}
+
+fn breadcrumb_placement(kind: NavScene) -> Option<Placement> {
+    match kind {
+        NavScene::BreadcrumbsBottom => Some(Placement::Bottom),
+        NavScene::BreadcrumbsTop => Some(Placement::Top),
+        _ => None,
     }
 }
 
@@ -42,6 +52,10 @@ impl Foundation {
             return;
         };
         if doc.buffer.is_none() {
+            return;
+        }
+        if let Some(placement) = breadcrumb_placement(kind) {
+            self.arrange_breadcrumb_scene(placement, cx);
             return;
         }
         if !self.dock.showing(ToolWindowId::Structure) {
@@ -76,7 +90,9 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return false;
         };
-        if !doc.path.ends_with(fixture(kind)) || !self.dock.showing(ToolWindowId::Structure) {
+        if !doc.path.ends_with(fixture(kind))
+            || (breadcrumb_placement(kind).is_none() && !self.dock.showing(ToolWindowId::Structure))
+        {
             return false;
         }
         let (status, outline) = self.active_outline();
@@ -124,7 +140,40 @@ impl Foundation {
                     && self.structure.model.options == SORTED_OPTIONS
                     && !tree.is_empty()
             }
+            NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop => {
+                self.language_server_settled()
+                    && self.breadcrumbs_visible()
+                    && breadcrumb_placement(kind) == Some(self.settings.breadcrumbs_placement)
+                    && self.breadcrumb_path_ready(METHOD)
+            }
         }
+    }
+
+    fn arrange_breadcrumb_scene(&mut self, placement: Placement, cx: &mut Context<Self>) {
+        if placement == Placement::Top && self.settings.breadcrumbs_placement != placement {
+            let directory = self
+                .config_directory
+                .as_ref()
+                .expect("scene config directory");
+            std::fs::write(
+                directory.join("settings.json"),
+                r#"{"editor.breadcrumbs.placement": "top"}"#,
+            )
+            .expect("scene settings file");
+            self.apply_settings(crate::foundation::read_settings(directory), cx);
+        }
+
+        let doc = self.documents.active().unwrap();
+        if let Some(outline) = self
+            .active_outline()
+            .1
+            .filter(|outline| outline.version == doc.version)
+            && let Some(method) = outline.data.nodes.iter().find(|node| node.name == METHOD)
+            && doc.selections.selections[0].head != method.selection.start
+        {
+            self.select_at(method.selection.start, false, false, cx);
+        }
+        self.hold_scene_caret(cx);
     }
 
     fn arrange_structure_filter(
@@ -252,6 +301,83 @@ mod tests {
                     _ => unreachable!(),
                 }
             });
+            h.close();
+        }
+    }
+
+    #[gpui::test]
+    fn the_breadcrumb_scenes_wait_for_the_method_path_and_settled_server(cx: &mut TestAppContext) {
+        for (kind, placement, selector) in [
+            (
+                NavScene::BreadcrumbsBottom,
+                Placement::Bottom,
+                "breadcrumbs-bottom",
+            ),
+            (NavScene::BreadcrumbsTop, Placement::Top, "breadcrumbs-top"),
+        ] {
+            let mut h = Harness::with_default_settings(cx);
+            let root = std::fs::canonicalize(&h.fixture.root).unwrap();
+            let path = root.join(OUTLINE_FILE);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                include_str!("../../../fixtures/ts-sample/src/navigation/outline.ts"),
+            )
+            .unwrap();
+            h.answer(
+                ".answer",
+                json!([symbol(
+                    "NavigationLedger",
+                    5,
+                    0,
+                    9,
+                    vec![symbol(METHOD, 6, 7, 8, vec![])],
+                )]),
+            );
+            h.owner.update(&mut h.visual, |view, cx| {
+                let mut settings = view.settings.clone();
+                settings.breadcrumbs_placement = placement;
+                view.apply_settings(Ok(settings), cx);
+            });
+            let arrange = |h: &mut Harness| {
+                h.visual.update(|window, app| {
+                    h.owner.update(app, |view, cx| {
+                        view.arrange_nav_scene(kind, &root, window, cx);
+                        assert!(!view.nav_scene_ready(kind));
+                    });
+                });
+            };
+            arrange(&mut h);
+            h.until(|view| {
+                view.documents.active().is_some_and(|doc| doc.path == path)
+                    && view.active_outline().0 == Status::Ready
+                    && view.lsp_status.has_progress()
+            });
+            arrange(&mut h);
+            h.until(|view| view.breadcrumb_path_ready(METHOD));
+            h.owner.update(&mut h.visual, |view, cx| {
+                assert!(!view.nav_scene_ready(kind));
+                view.receive_language_event(
+                    view.lsp_epoch,
+                    Event::Progress(Progress {
+                        server: view.lsp_status.server.unwrap(),
+                        token: Token::String("load".into()),
+                        title: "Loading project".into(),
+                        message: None,
+                        percentage: None,
+                        done: true,
+                    }),
+                    cx,
+                );
+                assert!(view.nav_scene_ready(kind));
+                view.select_at(0, false, false, cx);
+                assert!(!view.nav_scene_ready(kind));
+            });
+            h.until(|view| !view.breadcrumb_path_ready(METHOD));
+            arrange(&mut h);
+            h.until(|view| view.nav_scene_ready(kind));
+            assert!(h.visual.debug_bounds(selector).is_some());
+            assert!(h.visual.debug_bounds("breadcrumb-currentBalance").is_some());
             h.close();
         }
     }

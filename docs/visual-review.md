@@ -1436,3 +1436,10 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `structure-filter` | pending-manager | pending-manager | The filter shows `ret`. Matching letters are highlighted and parent rows remain visible. |
 | `structure-filter-telex` | pending-manager | pending-manager | The focused filter shows an underlined `tiế` composition. The tree reflects the provisional query. |
 | `structure-sorted` | pending-manager | pending-manager | Sort A–Z is on, Fields is off, siblings are alphabetized and properties are hidden. |
+
+### Breadcrumb scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `breadcrumbs-bottom` | pending-manager | pending-manager | The default strip sits below the editor and shows `NavigationLedger › currentBalance` with class and method glyphs. |
+| `breadcrumbs-top` | pending-manager | pending-manager | The same path sits above the editor. The gutter and text keep their horizontal alignment. |
