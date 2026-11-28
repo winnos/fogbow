@@ -251,6 +251,7 @@ fn native_watcher_refreshes_the_tree_and_stops_when_it_is_dropped(cx: &mut TestA
 }
 
 #[gpui::test]
+#[ignore = "waits for real FSEvents delivery, which has no latency bound on a loaded host; run scripts/test-native-watch.sh"]
 fn dropping_the_tree_stops_its_watcher(cx: &mut TestAppContext) {
     let fixture = tempfile::tempdir().unwrap();
     let (tree, probe) = watched_tree(fixture.path(), cx);

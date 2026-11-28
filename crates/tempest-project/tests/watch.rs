@@ -5,6 +5,7 @@ const FILES: [ConfigFile; 2] = [ConfigFile::Settings, ConfigFile::Keymap];
 const WATCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[test]
+#[ignore = "waits for native watcher registration, which can stall on a loaded host; run scripts/test-native-watch.sh"]
 fn native_watcher_creates_the_directory_and_reloads() {
     let parent = tempfile::tempdir().unwrap();
     let directory = parent.path().join("Application Support/Tempest");

@@ -106,6 +106,7 @@ fn apply_keymap_from_disk(directory: &Path, owner: &Entity<Foundation>, v: &mut 
 }
 
 #[gpui::test]
+#[ignore = "waits for native watcher registration, which can stall on a loaded host; run scripts/test-native-watch.sh"]
 fn user_binding_runs_its_action(cx: &mut TestAppContext) {
     let (directory, owner, mut v) = setup_window(
         cx,

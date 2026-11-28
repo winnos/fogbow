@@ -17,7 +17,7 @@ use tempest_project::TrustStore;
 use crate::{
     foundation::Foundation,
     git::GitSession,
-    git_test_support::{Fixture, WAIT},
+    git_test_support::{Fixture, WAIT, WATCH_SETUP_TIMEOUT},
     state::{
         dialog::Choice,
         git::{Off, Repo},
@@ -42,7 +42,7 @@ fn window(cx: &mut TestAppContext) -> Entity<Foundation> {
 fn mount(fixture: &Fixture, cx: &mut TestAppContext) -> Entity<Foundation> {
     let owner = window(cx);
     let git_dir = discover(&fixture.root).unwrap().git_dir;
-    let started = GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap();
+    let started = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
     owner.update(cx, |view, cx| view.install_git_session(started, cx));
     drain(&owner, cx);
     owner.read_with(cx, |view, _| {
@@ -373,11 +373,21 @@ fn a_held_index_lock_reports_a_clear_message(cx: &mut TestAppContext) {
 }
 
 fn open_project(fixture: &Fixture, root: &Path, cx: &mut TestAppContext) -> Entity<Foundation> {
+    open_project_with_watch(fixture, root, cx, false)
+}
+
+fn open_project_with_watch(
+    fixture: &Fixture,
+    root: &Path,
+    cx: &mut TestAppContext,
+    watch_native: bool,
+) -> Entity<Foundation> {
     let owner = window(cx);
     owner.update(cx, |view, cx| {
         view.lsp_environment.path = fixture.path_env.clone();
         view.open_project(root.to_owned(), cx);
         view.begin_folder_trust(fixture.support.clone(), cx);
+        view.git.watch_native = watch_native;
     });
     cx.run_until_parked();
     owner
@@ -393,7 +403,10 @@ fn await_ready(owner: &Entity<Foundation>, cx: &mut TestAppContext) {
 fn await_worktree_watcher(owner: &Entity<Foundation>, cx: &mut TestAppContext) {
     owner.read_with(cx, |view, _| {
         let session = view.git.session.as_ref().expect("Git session");
-        session.watch_ready.recv_timeout(NATIVE_TIMEOUT).unwrap();
+        session
+            .watch_ready
+            .recv_timeout(WATCH_SETUP_TIMEOUT)
+            .unwrap();
     });
     await_ready(owner, cx);
 }
@@ -614,8 +627,6 @@ fn saving_a_file_lists_it_as_unstaged(cx: &mut TestAppContext) {
     use tempest_text::{Change as Edit, EditKind, SelectionSet, Transaction};
     let fixture = Fixture::new();
     fixture.commit_file("file.txt", "before");
-    // An ignore rule keeps the file out of project watcher events.
-    fixture.commit_file(".gitignore", "file.txt\n");
     fixture.trust(&fixture.root);
     let owner = open_project(&fixture, &fixture.root, cx);
     await_worktree_watcher(&owner, cx);
@@ -663,7 +674,7 @@ fn saving_a_file_lists_it_as_unstaged(cx: &mut TestAppContext) {
 fn a_file_created_in_the_dock_terminal_appears_as_unversioned(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     fixture.trust(&fixture.root);
-    let owner = open_project(&fixture, &fixture.root, cx);
+    let owner = open_project_with_watch(&fixture, &fixture.root, cx, true);
     await_worktree_watcher(&owner, cx);
     // The dock's shell reaches the Git session through these same filesystem events.
     assert!(
@@ -812,7 +823,7 @@ fn close_project_waits_for_a_held_git_write_to_exit(cx: &mut TestAppContext) {
     owner.update(cx, |view, cx| {
         view.open_project(fixture.root.clone(), cx);
         let git_dir = discover(&fixture.root).unwrap().git_dir;
-        let session = GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap();
+        let session = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
         view.install_git_session(session, cx);
     });
     let (send, exited) = mpsc::channel();

@@ -60,6 +60,8 @@ pub(crate) struct Host {
     pub(crate) marker_selection:
         Option<(crate::state::documents::DocumentId, std::ops::Range<usize>)>,
     pub(crate) perf_marker_document: Option<crate::state::documents::DocumentId>,
+    #[cfg(test)]
+    pub(crate) watch_native: bool,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -131,8 +133,7 @@ pub(crate) struct GitSession {
     control: Arc<Mutex<Control>>,
     writes_finished: Arc<AtomicU64>,
     exited: Option<oneshot::Receiver<()>>,
-    _git_watcher: GitWatcher,
-    _project_watcher: ProjectWatcher,
+    _watchers: Option<(GitWatcher, ProjectWatcher)>,
     #[cfg(test)]
     pub(crate) watch_ready: Receiver<()>,
     #[cfg(test)]
@@ -149,6 +150,7 @@ impl GitSession {
         repo: Repository,
         git_dir: &Path,
         app_support: &Path,
+        watch_native: bool,
     ) -> Result<Started, Off> {
         let repo = Arc::new(repo);
         let history = HistoryStore::open(app_support, Retention::default())
@@ -162,24 +164,31 @@ impl GitSession {
             commands,
             queued: Arc::new(AtomicBool::new(false)),
         };
-        let git_refresh = refresh.clone();
-        let git_watcher = GitWatcher::new(git_dir, move |_| git_refresh.request())?;
-        let project_refresh = refresh.clone();
         #[cfg(test)]
         let (ready, watch_ready) = mpsc::channel();
-        let project_watcher = ProjectWatcher::new(repo.worktree(), move |event| {
-            match event {
-                Ok(_event) => {
-                    project_refresh.request();
-                    #[cfg(test)]
-                    if matches!(_event, tempest_project::ProjectEvent::Changes(changes) if changes.is_empty()) {
-                        let _ = ready.send(());
+        let watchers = if watch_native {
+            let git_refresh = refresh.clone();
+            let git_watcher = GitWatcher::new(git_dir, move |_| git_refresh.request())?;
+            let project_refresh = refresh.clone();
+            let project_watcher = ProjectWatcher::new(repo.worktree(), move |event| {
+                match event {
+                    Ok(_event) => {
+                        project_refresh.request();
+                        #[cfg(test)]
+                        if matches!(_event, tempest_project::ProjectEvent::Changes(changes) if changes.is_empty()) {
+                            let _ = ready.send(());
+                        }
                     }
+                    Err(error) => log::warn!("Could not watch the Git worktree: {error}"),
                 }
-                Err(error) => log::warn!("Could not watch the Git worktree: {error}"),
-            }
-        })
-        .map_err(|error| Off::Failed(error.to_string()))?;
+            })
+            .map_err(|error| Off::Failed(error.to_string()))?;
+            Some((git_watcher, project_watcher))
+        } else {
+            #[cfg(test)]
+            let _ = ready.send(());
+            None
+        };
 
         #[cfg(test)]
         let (snapshot_probe, snapshots) = mpsc::channel();
@@ -208,8 +217,7 @@ impl GitSession {
                 control,
                 writes_finished,
                 exited: Some(exited),
-                _git_watcher: git_watcher,
-                _project_watcher: project_watcher,
+                _watchers: watchers,
                 #[cfg(test)]
                 watch_ready,
                 #[cfg(test)]
@@ -418,11 +426,16 @@ impl Foundation {
         self.git.marker_root = Some(found.worktree.clone());
         self.git.state.repo = Repo::Opening;
         let path_env = self.lsp_environment.path.clone();
+        #[cfg(test)]
+        let watch_native = self.git.watch_native;
+        // Integration tests link the regular library build.
+        #[cfg(not(test))]
+        let watch_native = !cx.is_test();
         let task = cx.background_executor().spawn(async move {
             let git_dir = found.git_dir.clone();
             let trust = TrustStore::load(&directory);
             let repo = Repository::open(found, &root, &trust, &path_env)?;
-            GitSession::start(repo, &git_dir, &directory)
+            GitSession::start(repo, &git_dir, &directory, watch_native)
         });
         self.git.opening_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;

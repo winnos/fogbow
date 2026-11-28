@@ -302,6 +302,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "waits for native watcher registration, which can stall on a loaded host; run scripts/test-native-watch.sh"]
     fn initial_snapshot_resolves_retarget_after_registration() {
         let directory = tempfile::tempdir().unwrap();
         let first = tempfile::tempdir().unwrap();

@@ -10,7 +10,7 @@ use crate::{
     actions,
     git::GitSession,
     git_gutter_tests::click,
-    git_test_support::{Fixture, WAIT},
+    git_test_support::{Fixture, WATCH_SETUP_TIMEOUT},
     state::{
         dialog::Choice,
         documents::Document,
@@ -59,7 +59,7 @@ impl Harness {
             app.bind_keys(crate::actions::key_bindings(app));
         });
         let git_dir = tempest_git::discover(&fixture.root).unwrap().git_dir;
-        let started = GitSession::start(fixture.open(), &git_dir, &fixture.support).unwrap();
+        let started = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
         let window = cx.add_window(|window, cx| {
             let mut view = Foundation::new(window, cx);
             view.install_git_session(started, cx);
@@ -74,7 +74,7 @@ impl Harness {
                 .as_ref()
                 .unwrap()
                 .watch_ready
-                .recv_timeout(WAIT)
+                .recv_timeout(WATCH_SETUP_TIMEOUT)
                 .unwrap();
         });
         let mut harness = Self {
