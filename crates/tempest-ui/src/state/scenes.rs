@@ -242,6 +242,7 @@ pub enum NavScene {
     StructureSorted,
     BreadcrumbsBottom,
     BreadcrumbsTop,
+    BreadcrumbsSiblings,
 }
 
 #[derive(Debug)]
@@ -2294,6 +2295,18 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::Nav(NavScene::BreadcrumbsTop),
+        ],
+    },
+    Scene {
+        name: "breadcrumbs-siblings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::BreadcrumbsSiblings),
         ],
     },
 ];

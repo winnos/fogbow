@@ -1443,3 +1443,4 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 |---|---|---|---|
 | `breadcrumbs-bottom` | pending-manager | pending-manager | The default strip sits below the editor and shows `NavigationLedger › currentBalance` with class and method glyphs. |
 | `breadcrumbs-top` | pending-manager | pending-manager | The same path sits above the editor. The gutter and text keep their horizontal alignment. |
+| `breadcrumbs-siblings` | pending-manager | pending-manager | The sibling picker opens below `currentBalance`. It shows the ledger members in source order and highlights the clicked method. |

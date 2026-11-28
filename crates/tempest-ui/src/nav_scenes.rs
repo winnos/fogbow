@@ -26,14 +26,16 @@ pub fn fixture(kind: NavScene) -> &'static str {
         | NavScene::StructureFilterTelex
         | NavScene::StructureSorted => OUTLINE_FILE,
         NavScene::StructureEmpty => "README.md",
-        NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop => OUTLINE_FILE,
+        NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop | NavScene::BreadcrumbsSiblings => {
+            OUTLINE_FILE
+        }
     }
 }
 
 fn breadcrumb_placement(kind: NavScene) -> Option<Placement> {
     match kind {
         NavScene::BreadcrumbsBottom => Some(Placement::Bottom),
-        NavScene::BreadcrumbsTop => Some(Placement::Top),
+        NavScene::BreadcrumbsTop | NavScene::BreadcrumbsSiblings => Some(Placement::Top),
         _ => None,
     }
 }
@@ -56,6 +58,13 @@ impl Foundation {
         }
         if let Some(placement) = breadcrumb_placement(kind) {
             self.arrange_breadcrumb_scene(placement, cx);
+            if kind == NavScene::BreadcrumbsSiblings
+                && self.language_server_settled()
+                && self.breadcrumb_path_ready(METHOD)
+                && self.sibling_anchor().is_none()
+            {
+                self.open_innermost_crumb_siblings(window, cx);
+            }
             return;
         }
         if !self.dock.showing(ToolWindowId::Structure) {
@@ -140,11 +149,14 @@ impl Foundation {
                     && self.structure.model.options == SORTED_OPTIONS
                     && !tree.is_empty()
             }
-            NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop => {
+            NavScene::BreadcrumbsBottom
+            | NavScene::BreadcrumbsTop
+            | NavScene::BreadcrumbsSiblings => {
                 self.language_server_settled()
                     && self.breadcrumbs_visible()
                     && breadcrumb_placement(kind) == Some(self.settings.breadcrumbs_placement)
                     && self.breadcrumb_path_ready(METHOD)
+                    && (kind != NavScene::BreadcrumbsSiblings || self.sibling_anchor().is_some())
             }
         }
     }
@@ -380,5 +392,86 @@ mod tests {
             assert!(h.visual.debug_bounds("breadcrumb-currentBalance").is_some());
             h.close();
         }
+    }
+
+    #[gpui::test]
+    fn the_sibling_scene_waits_for_a_painted_crumb_and_an_open_picker(cx: &mut TestAppContext) {
+        let kind = NavScene::BreadcrumbsSiblings;
+        let mut h = Harness::with_default_settings(cx);
+        let root = h.fixture.root.canonicalize().unwrap();
+        let path = root.join(OUTLINE_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            include_str!("../../../fixtures/ts-sample/src/navigation/outline.ts"),
+        )
+        .unwrap();
+        h.answer(
+            ".answer",
+            json!([symbol(
+                "NavigationLedger",
+                5,
+                0,
+                9,
+                vec![
+                    symbol("ledgerBalance", 7, 1, 1, vec![]),
+                    symbol("creditLedger", 6, 3, 5, vec![]),
+                    symbol(METHOD, 6, 7, 8, vec![]),
+                ],
+            )]),
+        );
+        h.owner.update(&mut h.visual, |view, cx| {
+            let mut settings = view.settings.clone();
+            settings.breadcrumbs_placement = Placement::Top;
+            view.apply_settings(Ok(settings), cx);
+        });
+        let arrange = |h: &mut Harness| {
+            h.visual.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    view.arrange_nav_scene(kind, &root, window, cx);
+                    view.nav_scene_ready(kind)
+                })
+            })
+        };
+        assert!(!arrange(&mut h));
+        h.until(|view| {
+            view.documents.active().is_some_and(|doc| doc.path == path)
+                && view.active_outline().0 == Status::Ready
+                && view.lsp_status.has_progress()
+        });
+        assert!(!arrange(&mut h));
+        h.until(|view| view.breadcrumb_path_ready(METHOD));
+        assert!(!arrange(&mut h));
+        h.owner.update(&mut h.visual, |view, cx| {
+            assert!(view.popup.is_none());
+            view.receive_language_event(
+                view.lsp_epoch,
+                Event::Progress(Progress {
+                    server: view.lsp_status.server.unwrap(),
+                    token: Token::String("load".into()),
+                    title: "Loading project".into(),
+                    message: None,
+                    percentage: None,
+                    done: true,
+                }),
+                cx,
+            );
+            assert!(!view.nav_scene_ready(kind));
+        });
+        assert!(arrange(&mut h));
+        h.until(|view| view.nav_scene_ready(kind));
+        h.owner.read_with(&h.visual, |view, _| {
+            let popup = view.popup.as_ref().unwrap();
+            assert_eq!(popup.state.selected, Some(2));
+            assert_eq!(popup.symbols.as_ref().unwrap().rows[2].name, METHOD);
+        });
+        h.visual.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        let crumb = h.visual.debug_bounds("breadcrumb-currentBalance").unwrap();
+        let picker = h.visual.debug_bounds("picker-panel").unwrap();
+        assert_eq!(picker.top(), crumb.bottom());
+        h.close();
     }
 }
