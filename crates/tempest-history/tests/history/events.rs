@@ -382,3 +382,125 @@ fn the_injected_clock_stamps_event_time() {
     save(&history, "a.ts", b"clock");
     assert_eq!(history.events().unwrap()[0].at_ms, 12_345);
 }
+
+#[test]
+fn file_revisions_are_newest_first_and_include_untagged_core_revisions() {
+    let sandbox = Sandbox::new();
+    let history = open(&sandbox);
+    let path = Path::new("a.ts");
+    save(&history, "a.ts", b"first");
+    let core = sandbox.open(Retention::default());
+    let middle = core
+        .record(&sandbox.project.join(path), b"middle")
+        .unwrap()
+        .unwrap();
+    let group = history
+        .record(
+            EventKind::Vcs,
+            Some("Before Checkout"),
+            &[content("a.ts", b"third")],
+        )
+        .unwrap();
+    let revisions = history.revisions(path).unwrap();
+    assert_eq!(revisions.len(), 3);
+    assert!(
+        revisions
+            .windows(2)
+            .all(|pair| pair[0].revision.id > pair[1].revision.id)
+    );
+    assert_eq!(revisions[0].group, group);
+    assert_eq!(revisions[0].label.as_deref(), Some("Before Checkout"));
+    assert_eq!(revisions[1].revision, middle);
+    assert_eq!(revisions[1].kind, None);
+    assert_eq!(revisions[2].kind, Some(EventKind::Save));
+    let unlogged = Path::new("unlogged.ts");
+    let revision = core
+        .record(&sandbox.project.join(unlogged), b"unlogged")
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.revisions(unlogged).unwrap()[0].revision, revision);
+}
+
+#[test]
+fn file_rename_follows_multiple_hops_without_including_later_reuse_of_the_old_path() {
+    let sandbox = Sandbox::new();
+    let history = open(&sandbox);
+    save(&history, "old.ts", b"old");
+    rename(&history, "old.ts", "middle.ts");
+    save(&history, "middle.ts", b"middle");
+    rename(&history, "middle.ts", "new.ts");
+    save(&history, "old.ts", b"unrelated");
+    save(&history, "new.ts", b"new");
+    let revisions = history.revisions(Path::new("new.ts")).unwrap();
+    assert_eq!(
+        revisions
+            .iter()
+            .map(|r| r.path.as_path())
+            .collect::<Vec<_>>(),
+        [
+            Path::new("new.ts"),
+            Path::new("middle.ts"),
+            Path::new("old.ts")
+        ]
+    );
+    assert_eq!(
+        history
+            .content(&revisions[2].object, revisions[2].revision.len)
+            .unwrap(),
+        b"old"
+    );
+}
+
+#[test]
+fn folder_rename_maps_the_prefix_of_a_nested_file() {
+    let sandbox = Sandbox::new();
+    let history = open(&sandbox);
+    let old = sandbox.project.join("old/sub");
+    fs::create_dir_all(&old).unwrap();
+    save(&history, "old/sub/a.ts", b"before");
+    fs::rename(sandbox.project.join("old"), sandbox.project.join("new")).unwrap();
+    rename(&history, "old", "new");
+    let revisions = history.revisions(Path::new("new/sub/a.ts")).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].path, Path::new("old/sub/a.ts"));
+}
+
+#[test]
+fn missing_file_and_parent_do_not_prevent_listing_revisions_or_loading_content() {
+    let sandbox = Sandbox::new();
+    let history = open(&sandbox);
+    let folder = sandbox.project.join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.ts"), b"before").unwrap();
+    save(&history, "src/a.ts", b"before");
+    fs::remove_dir_all(&folder).unwrap();
+    let path = Path::new("src/a.ts");
+    history
+        .record(EventKind::Delete, None, &[Capture::Deleted { path }])
+        .unwrap()
+        .unwrap();
+    let revisions = history.revisions(path).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].path, path);
+    assert_eq!(
+        history
+            .content(&revisions[0].object, revisions[0].revision.len)
+            .unwrap(),
+        b"before"
+    );
+    assert!(history.content("too short", 6).is_err());
+}
+
+fn rename(history: &ProjectHistory, from: &str, to: &str) {
+    history
+        .record(
+            EventKind::Rename,
+            None,
+            &[Capture::Renamed {
+                from: Path::new(from),
+                to: Path::new(to),
+            }],
+        )
+        .unwrap()
+        .unwrap();
+}

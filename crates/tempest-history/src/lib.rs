@@ -7,7 +7,7 @@ mod events;
 
 pub use store::HistoryStore;
 
-pub use events::{Capture, Event, EventKind, ProjectHistory};
+pub use events::{Capture, Event, EventKind, FileRevision, ProjectHistory};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, io};

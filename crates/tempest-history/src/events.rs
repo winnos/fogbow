@@ -40,6 +40,16 @@ pub struct Event {
     pub from: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileRevision {
+    pub revision: Revision,
+    pub object: String,
+    pub path: PathBuf,
+    pub kind: Option<EventKind>,
+    pub label: Option<String>,
+    pub group: Option<u64>,
+}
+
 #[derive(Clone, Copy)]
 pub enum Capture<'a> {
     Content { path: &'a Path, bytes: &'a [u8] },
@@ -265,6 +275,88 @@ impl ProjectHistory {
         Ok(events)
     }
 
+    /// List newest revisions first, following each recorded rename back in time.
+    pub fn revisions(&self, path: &Path) -> Result<Vec<FileRevision>, HistoryError> {
+        let mut path = checked_path(path)?;
+        let lock = self.store.lock_file()?;
+        lock.lock_shared()?;
+        let events = self.events_locked()?;
+        let mut earlier = events.as_slice();
+        let mut through_id = u64::MAX;
+        let mut revisions = Vec::new();
+
+        loop {
+            let mut tags = HashMap::new();
+            let mut key = None;
+            for event in earlier
+                .iter()
+                .filter(|event| event.path.as_deref() == Some(&path))
+            {
+                if let Some(index) = event.index.as_deref() {
+                    key = Some(index);
+                    tags.insert(event.id, event);
+                }
+            }
+            let index = match key {
+                Some(key) => self.store.index_path_for_key(key),
+                None => self.file_index(&path)?,
+            };
+            if let Some(entries) = read_index(&index)? {
+                revisions.extend(
+                    entries
+                        .into_iter()
+                        .filter(|entry| entry.revision.id <= through_id)
+                        .map(|entry| {
+                            let event = tags.get(&entry.revision.id);
+                            FileRevision {
+                                revision: entry.revision,
+                                object: entry.object,
+                                path: path.clone(),
+                                kind: event.map(|event| event.kind),
+                                label: event.and_then(|event| event.label.clone()),
+                                group: event.map(|event| event.group),
+                            }
+                        }),
+                );
+            }
+            let Some((position, from)) =
+                earlier
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(position, event)| {
+                        event.renamed_from(&path).map(|from| (position, from))
+                    })
+            else {
+                break;
+            };
+            let group = earlier[position].group;
+            earlier = &earlier[..position];
+            // Captures before the rename in its own group can have IDs beyond the group ID.
+            through_id = earlier
+                .iter()
+                .rev()
+                .take_while(|event| event.group == group)
+                .fold(group, |last, event| last.max(event.id));
+            path = from;
+        }
+
+        revisions.sort_by_key(|file| std::cmp::Reverse(file.revision.id));
+        revisions.dedup_by_key(|file| file.revision.id);
+        Ok(revisions)
+    }
+
+    pub fn content(&self, object: &str, len: u64) -> Result<Vec<u8>, HistoryError> {
+        if !valid_hash(object) || !Self::storable_len(len) {
+            return Err(HistoryError::Corrupt(
+                "invalid object key or length".to_owned(),
+            ));
+        }
+        let lock = self.store.lock_file()?;
+        lock.lock_shared()?;
+        self.store.read_blob(object, len)
+    }
+
     pub fn prune(&self) -> Result<(), HistoryError> {
         self.store.prune()
     }
@@ -361,6 +453,11 @@ impl Event {
                 EventKind::External => self.path.is_some() && self.from.is_none(),
                 _ => false,
             }
+    }
+
+    fn renamed_from(&self, path: &Path) -> Option<PathBuf> {
+        let suffix = path.strip_prefix(self.path.as_deref()?).ok()?;
+        Some(self.from.as_deref()?.join(suffix))
     }
 }
 
