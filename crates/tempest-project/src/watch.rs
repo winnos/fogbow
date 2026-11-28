@@ -2,6 +2,8 @@
 //! keymap snapshots, including symlink targets. Unchanged snapshots are skipped.
 pub use notify::Error as WatchError;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -160,6 +162,10 @@ struct Target {
     target: PathBuf,
     modified: Option<SystemTime>,
     size: Option<u64>,
+    #[cfg(unix)]
+    changed: Option<(i64, i64)>,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
     missing_directory: bool,
 }
 
@@ -178,6 +184,14 @@ fn snapshots(directory: &Path) -> [Target; 2] {
                 .as_ref()
                 .and_then(|metadata| metadata.modified().ok()),
             size: metadata.as_ref().map(|metadata| metadata.len()),
+            #[cfg(unix)]
+            changed: metadata
+                .as_ref()
+                .map(|metadata| (metadata.ctime(), metadata.ctime_nsec())),
+            #[cfg(unix)]
+            identity: metadata
+                .as_ref()
+                .map(|metadata| (metadata.dev(), metadata.ino())),
             missing_directory,
         }
     })
@@ -298,6 +312,65 @@ mod tests {
             reloads.recv_timeout(Duration::from_millis(600)),
             Err(RecvTimeoutError::Timeout),
             "a late event must not republish the snapshot"
+        );
+    }
+
+    fn length_and_mtime(path: &Path) -> (u64, SystemTime) {
+        let metadata = fs::metadata(path).unwrap();
+        (metadata.len(), metadata.modified().unwrap())
+    }
+
+    #[test]
+    fn native_event_reloads_a_same_length_write_with_the_old_mtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        let (watcher, reloads) = settings_reloads(directory.path());
+        let before = length_and_mtime(&settings);
+
+        let mut file = fs::OpenOptions::new().write(true).open(&settings).unwrap();
+        file.write_all(b"[]").unwrap();
+        file.set_modified(before.1).unwrap();
+        assert_eq!(length_and_mtime(&settings), before);
+        watcher.sender.send(Message::Changed).unwrap();
+        assert_eq!(reloads.recv_timeout(RELOAD_TIMEOUT), Ok("[]".into()));
+    }
+
+    #[test]
+    fn native_event_reloads_a_same_length_replacement_with_the_old_mtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        let (watcher, reloads) = settings_reloads(directory.path());
+        let before = length_and_mtime(&settings);
+
+        let stage = directory.path().join("stage");
+        let mut file = fs::File::create(&stage).unwrap();
+        file.write_all(b"[]").unwrap();
+        file.set_modified(before.1).unwrap();
+        fs::rename(stage, &settings).unwrap();
+        assert_eq!(length_and_mtime(&settings), before);
+        watcher.sender.send(Message::Changed).unwrap();
+        assert_eq!(reloads.recv_timeout(RELOAD_TIMEOUT), Ok("[]".into()));
+    }
+
+    #[test]
+    fn native_event_reloads_after_settings_become_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o000)).unwrap();
+        let (watcher, reloads) = watch(directory.path());
+        let before = length_and_mtime(&settings);
+
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(length_and_mtime(&settings), before);
+        watcher.sender.send(Message::Changed).unwrap();
+        assert_eq!(
+            reloads.recv_timeout(RELOAD_TIMEOUT),
+            Ok((FILES.to_vec(), Some("{}".into())))
         );
     }
 
