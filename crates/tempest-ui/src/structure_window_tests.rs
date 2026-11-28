@@ -1,12 +1,24 @@
 use crate::{
-    outline_tests::Harness,
+    foundation::Foundation,
+    outline_tests::{Harness, symbol},
     state::{
         actions::ActionId,
         dock::{Side, ToolWindowId},
         menus::{Heading, MENUS, Row},
+        symbols::glyph,
     },
+    structure_window::{BUILD_GATE, ROWS_RENDERED},
 };
 use gpui::{Modifiers, MouseButton, TestAppContext};
+use serde_json::json;
+
+fn names(view: &Foundation) -> Vec<String> {
+    let tree = view.structure.model.visible();
+    tree.rows()
+        .iter()
+        .map(|row| tree.get(&row.key).unwrap().name.clone())
+        .collect()
+}
 
 fn click(h: &mut Harness, selector: &'static str) {
     let center = h.visual.debug_bounds(selector).unwrap().center();
@@ -68,6 +80,185 @@ fn the_stripe_and_view_tool_windows_offer_structure(cx: &mut TestAppContext) {
     h.visual.run_until_parked();
     h.owner.read_with(&h.visual, |view, _| {
         assert!(!view.dock.showing(ToolWindowId::Structure))
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn paints_the_hierarchy_with_the_same_kind_glyphs_as_symbol_search(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    assert_eq!(
+        [glyph(5).0, glyph(6).0, glyph(13).0],
+        [
+            "icons/symbol-class.svg",
+            "icons/symbol-method.svg",
+            "icons/symbol-variable.svg"
+        ]
+    );
+    let class = h
+        .visual
+        .debug_bounds("structure-glyph-0-icons/symbol-class.svg")
+        .unwrap();
+    let method = h
+        .visual
+        .debug_bounds("structure-glyph-1-icons/symbol-method.svg")
+        .unwrap();
+    let variable = h
+        .visual
+        .debug_bounds("structure-glyph-2-icons/symbol-variable.svg")
+        .unwrap();
+    assert!(method.origin.x > class.origin.x);
+    assert_eq!(class.origin.x, variable.origin.x);
+    h.close();
+}
+
+#[gpui::test]
+fn flat_symbol_information_renders_as_leaves(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let uri = tempest_lsp::sync::path_to_uri(h.fixture.root.join("a.ts")).unwrap();
+    h.answer(
+        ".answer",
+        json!([{
+            "name": "flat", "kind": 12, "containerName": "Outer",
+            "location": {"uri": uri.as_str(), "range": {
+                "start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 7}
+            }}
+        }]),
+    );
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["flat"]);
+    assert!(h.visual.debug_bounds("structure-disclosure-0").is_none());
+    assert!(
+        h.visual
+            .debug_bounds("structure-glyph-0-icons/symbol-function.svg")
+            .is_some()
+    );
+    h.close();
+}
+
+#[gpui::test]
+fn switching_back_builds_the_cached_tree_without_another_request(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let first = h.document();
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    h.open("b.ts");
+    h.until(|view| names(view) == ["Second"]);
+    h.switch(first);
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    assert_eq!(
+        h.fixture
+            .messages()
+            .iter()
+            .filter(|msg| msg["method"] == "textDocument/documentSymbol")
+            .count(),
+        2
+    );
+    h.close();
+}
+
+#[gpui::test]
+fn a_pending_tree_never_paints_or_selects_a_row_from_the_previous_document(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx);
+    let first = h.document();
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    let second = h.open("b.ts");
+    h.until(|view| names(view) == ["Second"]);
+    let bounds = h.visual.debug_bounds("structure-row-0").unwrap();
+    let (stamp, key) = h.owner.read_with(&h.visual, |view, _| {
+        (
+            view.structure.adopted.unwrap(),
+            view.structure.model.visible().rows()[0].key.clone(),
+        )
+    });
+    let (release, gate) = tokio::sync::oneshot::channel();
+    BUILD_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    h.switch(first);
+    assert!(h.visual.debug_bounds("structure-row-0").is_none());
+    assert!(h.visual.debug_bounds("structure-status").is_none());
+    h.visual
+        .simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+    h.visual
+        .simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+    let owner = h.owner.clone();
+    h.visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert_eq!(stamp.document, second);
+            assert!(!view.select_structure_row(stamp, &key, window, cx));
+            assert!(view.structure.model.visible().selected().is_none());
+        })
+    });
+    release.send(()).unwrap();
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    h.close();
+}
+
+#[gpui::test]
+fn fifty_thousand_symbols_paint_only_the_visible_rows(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.answer(
+        ".answer",
+        json!(
+            (0..50_000)
+                .map(|i| symbol(&format!("item{i}"), 13, 3, 3, vec![]))
+                .collect::<Vec<_>>()
+        ),
+    );
+    ROWS_RENDERED.set(0);
+    h.press("cmd-7");
+    h.until(|view| view.structure.model.visible().len() == 50_000);
+    let painted = ROWS_RENDERED.get();
+    assert!((1..200).contains(&painted), "{painted} rows were built");
+    assert!(h.visual.debug_bounds("structure-row-0").is_some());
+    assert!(h.visual.debug_bounds("structure-row-49999").is_none());
+    h.close();
+}
+
+#[gpui::test]
+fn arrow_keys_move_selection_and_expand_or_collapse_branches(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    h.press("down left");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(names(view), ["Outer", "leaf"])
+    });
+    h.press("right down");
+    assert!(h.visual.debug_bounds("structure-selected-row-1").is_some());
+    h.press("up");
+    assert!(h.visual.debug_bounds("structure-selected-row-0").is_some());
+    h.close();
+}
+
+#[gpui::test]
+fn edits_at_a_methods_end_still_resolve_to_its_structure_row(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    h.owner.update(&mut h.visual, |view, cx| {
+        let method = &view.active_outline().1.unwrap().data.nodes[1];
+        view.select_at(method.range.end, false, false, cx);
+    });
+    h.write(".mode", b"timeout");
+    h.edit("a");
+    h.edit("b");
+    h.edit("c");
+    h.owner.update(&mut h.visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let outline = view.active_outline().1.unwrap();
+        let head = doc.selections.selections[0].head;
+        let node = outline
+            .data
+            .innermost_at(outline.snapshot_byte(head))
+            .unwrap();
+        view.structure.model.reveal(node);
+        let tree = view.structure.model.visible();
+        assert_eq!(tree.get(tree.selected().unwrap()).unwrap().name, "run");
     });
     h.close();
 }

@@ -87,7 +87,7 @@ pub(crate) fn panel(
             .into_any_element(),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
         ToolWindowId::Problems => view.problems_window_view(a, cx),
-        ToolWindowId::Structure => empty_panel(id, a),
+        ToolWindowId::Structure => view.structure_view(a, cx),
     }
 }
 
