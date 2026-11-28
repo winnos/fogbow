@@ -69,6 +69,24 @@ fn the_last_flag_wins() {
 }
 
 #[test]
+fn the_last_inspector_activation_flag_wins() {
+    assert_eq!(
+        [
+            inspect(&["--inspect", "--no-inspect"], None),
+            inspect(&["--no-inspect"], Some("--inspect")),
+            inspect(&["--no-inspect", "--inspect"], None),
+            inspect(&["--inspect-brk", "--no-inspect-brk"], None),
+        ],
+        [
+            None,
+            None,
+            fixed("127.0.0.1", 9229),
+            fixed("127.0.0.1", 9229),
+        ]
+    );
+}
+
+#[test]
 fn flags_after_the_script_belong_to_the_program() {
     assert_eq!(inspect(&["app.js", "--inspect"], None), None);
     assert_eq!(inspect(&["-", "--inspect"], None), None);

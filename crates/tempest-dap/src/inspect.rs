@@ -108,6 +108,7 @@ fn apply_flags(
                     apply_address(address, value)?;
                 }
             }
+            "--no-inspect" => *active = false,
             "--inspect-port" | "--debug-port" => match value {
                 Some(value) => apply_address(address, value)?,
                 None => apply_address(address, options.next()?.1.as_ref())?,
