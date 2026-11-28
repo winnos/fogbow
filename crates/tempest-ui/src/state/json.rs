@@ -483,7 +483,13 @@ mod config_schemas {
                 SettingType::Object => json!({
                     "type": "object",
                     "propertyNames": {"minLength": 1},
-                    "additionalProperties": {"type": "string", "minLength": 1},
+                    "additionalProperties": {
+                        "type": "string",
+                        "anyOf": [
+                            {"pattern": "^(/|~/|https?://)"},
+                            {"enum": catalogue_targets()},
+                        ],
+                    },
                 }),
             };
             property["default"] = (spec.default)();
@@ -501,6 +507,13 @@ mod config_schemas {
             "properties": properties,
             "additionalProperties": false,
         })
+    }
+
+    fn catalogue_targets() -> Vec<String> {
+        tempest_json::bundled()
+            .iter()
+            .flat_map(|schema| [schema.name.to_owned(), format!("{}.json", schema.name)])
+            .collect()
     }
 
     pub(super) fn keymap() -> Value {
@@ -521,7 +534,7 @@ mod config_schemas {
                 "required": ["key", "action"],
                 "additionalProperties": false,
                 "properties": {
-                    "key": {"type": "string", "minLength": 1},
+                    "key": {"type": "string", "pattern": r"\S"},
                     "action": {
                         "type": ["string", "null"],
                         "enum": identifiers,
@@ -866,6 +879,44 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn settings_schema_rejects_relative_schema_targets_and_accepts_supported_targets() {
+        use super::super::settings;
+
+        let schema = config_schemas::settings();
+        let relative = r#"{"json.schemas":{"*.json":"schema.json"}}"#;
+        assert!(settings::load(&Default::default(), Some(relative)).is_err());
+        assert!(!schema_errors(schema.clone(), relative).is_empty());
+        for target in [
+            "/schema.json",
+            "~/schema.json",
+            "http://example.org/schema",
+            "https://example.org/schema",
+            "package",
+            "package.json",
+        ] {
+            let source = serde_json::json!({"json.schemas": {"*.json": target}}).to_string();
+            assert!(settings::load(&Default::default(), Some(&source)).is_ok());
+            assert!(
+                schema_errors(schema.clone(), &source).is_empty(),
+                "{target}"
+            );
+        }
+        assert!(schema_errors(schema, &settings::default_file()).is_empty());
+    }
+
+    #[test]
+    fn keymap_schema_rejects_whitespace_only_chords() {
+        use super::super::keymap;
+
+        let source = r#"[{"key":" \t\u2003","action":"GoToFile"}]"#;
+        let schema = config_schemas::keymap();
+        assert!(keymap::load(&Default::default(), Some(source)).is_err());
+        assert!(!schema_errors(schema.clone(), source).is_empty());
+        assert!(keymap::load(&Default::default(), Some("[]")).is_ok());
+        assert!(schema_errors(schema, "[]").is_empty());
     }
 
     #[test]
