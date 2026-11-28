@@ -82,6 +82,22 @@ fn checked_project_item(root: Option<&Path>, path: &Path) -> io::Result<PathBuf>
 
 type DeferredOpen = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
 
+#[derive(Clone)]
+pub(crate) struct TreeRename {
+    pub old: PathBuf,
+    pub new: PathBuf,
+    pub canonical_old: PathBuf,
+    pub canonical_new: PathBuf,
+    warn_imports: bool,
+}
+
+type RenameResult = (
+    Option<crate::state::refactor::CompletedRename>,
+    Result<(), String>,
+);
+type RenameReply = futures::channel::oneshot::Sender<RenameResult>;
+type RefactorRename = (crate::state::refactor::RenameBaseline, RenameReply);
+
 pub(crate) struct RenameDestination {
     path: PathBuf,
     canonical: Option<PathBuf>,
@@ -391,7 +407,7 @@ impl Foundation {
                         }
                         let target = parent.join(name);
                         if let Some(original) = original {
-                            this.prepare_rename(original, target, cx);
+                            this.request_tree_rename(original, target, false, false, cx);
                         } else {
                             this.create_tree_item(target, kind == EditKind::NewFolder, cx);
                         }
@@ -470,34 +486,49 @@ impl Foundation {
         }
     }
 
+    #[cfg(test)]
     fn prepare_rename(&mut self, old: PathBuf, new: PathBuf, cx: &mut Context<Self>) {
+        self.prepare_plain_rename(old, new, false, cx);
+    }
+
+    fn prepare_plain_rename(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        warn_imports: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.file_operation {
             return;
         }
         self.file_operation = true;
-        self.rename_destination = Some(RenameDestination {
-            path: new.clone(),
-            canonical: None,
-            opens: Vec::new(),
-        });
-        let path = old.clone();
+        self.reserve_rename_destination(&new);
+        let root = self.canonical_file_operation_root.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { fs::canonicalize(path.parent().expect("tree item has a parent")) });
+            .spawn(async move { TreeRename::new(root.as_deref(), old, new) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(parent) => this.rename_tree_item(old, new, parent, cx),
-                Err(error) => {
-                    this.file_operation = false;
-                    this.release_rename_destination(cx);
-                    this.file_operation_notice("Could not rename item", error.to_string(), cx);
+                Ok(mut rename) => {
+                    rename.warn_imports = warn_imports;
+                    this.rename_tree_item_to(rename, None, cx);
                 }
+                Err(error) => this.complete_tree_rename(None, Err(error.to_string()), false, cx),
             });
         })
         .detach();
     }
 
+    fn reserve_rename_destination(&mut self, new: &Path) {
+        self.rename_destination = Some(RenameDestination {
+            path: new.to_owned(),
+            canonical: None,
+            opens: Vec::new(),
+        });
+    }
+
+    #[cfg(test)]
     fn rename_tree_item(
         &mut self,
         old: PathBuf,
@@ -507,15 +538,40 @@ impl Foundation {
     ) {
         let canonical_old = parent.join(old.file_name().unwrap());
         let canonical_new = parent.join(new.file_name().unwrap());
+        self.rename_tree_item_to(
+            TreeRename {
+                old,
+                new,
+                canonical_old,
+                canonical_new,
+                warn_imports: false,
+            },
+            None,
+            cx,
+        );
+    }
+
+    fn rename_tree_item_to(
+        &mut self,
+        rename: TreeRename,
+        refactor: Option<RefactorRename>,
+        cx: &mut Context<Self>,
+    ) {
+        let TreeRename {
+            old,
+            new,
+            canonical_old,
+            canonical_new,
+            warn_imports,
+        } = rename;
+        let (rename_baseline, reply) = refactor.unzip();
         if let Some(destination) = &mut self.rename_destination {
             destination.canonical = Some(canonical_new.clone());
         }
         let ids = match self.prepare_file_operation(&old, &canonical_old, cx) {
             Ok(ids) => ids,
             Err(error) => {
-                self.file_operation = false;
-                self.release_rename_destination(cx);
-                self.file_operation_notice("Could not rename item", error, cx);
+                self.complete_tree_rename(reply, Err(error), false, cx);
                 return;
             }
         };
@@ -533,11 +589,10 @@ impl Foundation {
                 && (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
                 && !ids.contains(&doc.id)
         }) {
-            self.file_operation = false;
-            self.release_rename_destination(cx);
-            self.file_operation_notice(
-                "Could not rename item",
-                "The destination is already open".into(),
+            self.complete_tree_rename(
+                reply,
+                Err("The destination is already open".into()),
+                false,
                 cx,
             );
             return;
@@ -553,6 +608,8 @@ impl Foundation {
             .collect();
         let root = self.project_root.clone();
         let mutation_root = self.canonical_file_operation_root.clone();
+        #[cfg(test)]
+        let before_tree_rename = self.test_before_tree_rename.take();
         #[cfg(test)]
         let after_rename = self.test_after_rename.take();
         #[cfg(test)]
@@ -589,6 +646,15 @@ impl Foundation {
                 if source != canonical_old || destination != canonical_new {
                     return Err("The rename parent changed while preparing the operation".into());
                 }
+                let completed = rename_baseline
+                    .as_ref()
+                    .map(|baseline| baseline.check())
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
+                #[cfg(test)]
+                if let Some(before_tree_rename) = before_tree_rename {
+                    before_tree_rename(&new);
+                }
                 file_ops::exclusive_rename(&source, &destination).map_err(|e| e.to_string())?;
                 #[cfg(test)]
                 if let Some(after_rename) = after_rename {
@@ -622,29 +688,26 @@ impl Foundation {
                         (id, result)
                     })
                     .collect::<Vec<_>>();
-                Ok((aliases, reopened, canonical_old, canonical_new))
+                Ok((aliases, reopened, canonical_old, canonical_new, completed))
             }
             .await;
-            (locked, new, result)
+            (locked, old, new, result)
         });
         cx.spawn(async move |this, cx| {
-            let (locked, new, result) = task.await;
+            let (locked, old_path, new, result) = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.file_operation = false;
                 this.restore_locked_files(locked);
-                match result {
-                    Ok((aliases, reopened, old, target)) => {
-                        this.documents.breakpoints.rekey(&old, &target);
-                        this.finish_rename(aliases, reopened, cx);
-                        this.refresh_file_parent(&new, Some((new.clone(), false)), cx);
-                        this.release_rename_destination(cx);
-                        this.navigation.invalidate();
+                let result = result.map(|(aliases, reopened, old, target, completed)| {
+                    this.documents.breakpoints.rekey(&old, &target);
+                    let retargeted = this.finish_rename(aliases, reopened, reply.is_some(), cx);
+                    if old_path.parent() != new.parent() {
+                        this.refresh_file_parent(&old_path, None, cx);
                     }
-                    Err(error) => {
-                        this.release_rename_destination(cx);
-                        this.file_operation_notice("Could not rename item", error, cx);
-                    }
-                }
+                    let directory = target.is_dir();
+                    this.refresh_file_parent(&new, Some((new.clone(), directory)), cx);
+                    (completed, retargeted)
+                });
+                this.complete_tree_rename(reply, result, warn_imports, cx);
             });
         })
         .detach();
@@ -654,8 +717,9 @@ impl Foundation {
         &mut self,
         mut aliases: HashMap<DocumentKey, DocumentKey>,
         reopened: Vec<(DocumentId, ReopenedFile)>,
+        rollback_on_error: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         self.sync_navigation_history();
         let mut errors = Vec::new();
         let mut conflict = None;
@@ -671,17 +735,10 @@ impl Foundation {
             };
             let new = disk.key().clone();
             let Some(old) = self.documents.retarget(id, disk) else {
-                if self
-                    .documents
-                    .tabs
-                    .iter()
-                    .any(|doc| doc.id != id && doc.key() == Some(&new))
-                {
-                    errors.push(format!(
-                        "{}: The destination is already open",
-                        new.path().display()
-                    ));
-                }
+                errors.push(format!(
+                    "{}: Could not retarget the document",
+                    new.path().display()
+                ));
                 continue;
             };
             if changed_on_disk {
@@ -705,8 +762,10 @@ impl Foundation {
             }
             aliases.insert(old, new);
         }
-        self.documents.recent.rekey(|key| aliases.get(key).cloned());
-        self.history.rekey(|key| aliases.get(key).cloned());
+        if errors.is_empty() || !rollback_on_error {
+            self.documents.recent.rekey(|key| aliases.get(key).cloned());
+            self.history.rekey(|key| aliases.get(key).cloned());
+        }
         self.sync_language_server(cx);
         if self.dialog.is_none()
             && self.save_batch.is_none()
@@ -714,15 +773,10 @@ impl Foundation {
         {
             self.show_save_conflict(id, false);
         }
-        if !errors.is_empty() {
-            self.file_operation_notice(
-                "Renamed on disk but could not retarget open files",
-                errors.join(
-                    "
-",
-                ),
-                cx,
-            );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
         }
     }
 
@@ -1037,6 +1091,297 @@ impl Foundation {
     fn file_operation_notice(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
         self.replace_dialog(Some(Dialog::notice(title.into(), error)));
         cx.notify();
+    }
+}
+
+impl TreeRename {
+    fn new(root: Option<&Path>, old: PathBuf, new: PathBuf) -> io::Result<Self> {
+        let canonical_old = checked_project_item(root, &old)?;
+        let canonical_new = checked_project_item(root, &new)?;
+        Ok(Self {
+            old,
+            new,
+            canonical_old,
+            canonical_new,
+            warn_imports: false,
+        })
+    }
+}
+
+impl Foundation {
+    pub(crate) fn request_tree_rename(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        moving: bool,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::move_dialog::Transfer;
+
+        let transfer = if moving {
+            Transfer::Move
+        } else {
+            Transfer::Rename
+        };
+        self.request_tree_transfer(old, new, transfer, preview, cx);
+    }
+
+    pub(crate) fn request_tree_transfer(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        transfer: crate::state::move_dialog::Transfer,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::{
+            lsp::{Answer, Command, Query},
+            move_dialog::Transfer,
+            refactor::{EditPlan, resolve},
+        };
+        use tempest_lsp::{
+            capabilities::FileOperationKind, code_action::EditSource, file_ops::FileRename,
+            workspace_edit::Operation,
+        };
+
+        let folder = old.is_dir();
+        let script = |path: &Path| {
+            tempest_syntax::language_for_path(path).is_some_and(|language| {
+                language
+                    .servers
+                    .iter()
+                    .any(|server| server.id == "typescript-language-server")
+            })
+        };
+        let update_imports = folder || script(&old) || script(&new);
+        let kind = if folder {
+            FileOperationKind::Folder
+        } else {
+            FileOperationKind::File
+        };
+        let supported = self.lsp_status.connection.as_ref().filter(|connection| {
+            connection.capabilities.will_rename.iter().any(|filter| {
+                filter
+                    .scheme
+                    .as_deref()
+                    .is_none_or(|scheme| scheme == "file")
+                    && filter
+                        .pattern
+                        .matches
+                        .as_ref()
+                        .is_none_or(|matches| *matches == kind)
+            })
+        });
+        let ready =
+            self.server_trust() == Some(true) && self.lsp_session.is_some() && !old.is_symlink();
+        let generation = supported
+            .filter(|_| update_imports && ready)
+            .map(|c| c.generation);
+        let copying = transfer == Transfer::Copy;
+        if !copying && generation.is_none() && !preview {
+            if self.file_operation {
+                self.refactor_busy_notice(cx);
+            } else {
+                self.prepare_plain_rename(old, new, update_imports, cx);
+            }
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let name = old.file_name().unwrap_or_default().to_string_lossy();
+        let mut origin = crate::refactor::Origin::new(format!("{} '{name}'", transfer.verb()));
+        origin.preview = preview;
+        origin.warn_copy_imports = copying && update_imports && generation.is_none();
+        if !self.start_tree_rename_request(&mut origin, cx) {
+            return;
+        }
+        if generation.is_some() {
+            self.sync_language_server(cx);
+        }
+        let epoch = self.lsp_epoch;
+        let project = self.project.clone();
+        let executor = cx.background_executor().clone();
+        let validated = executor.spawn(async move {
+            let mut rename =
+                TreeRename::new(Some(&root), old, new).map_err(|error| error.to_string())?;
+            rename.warn_imports = update_imports && generation.is_none();
+            let mut plan = EditPlan::empty("", EditSource::Inline, &root)
+                .map_err(|error| error.to_string())?;
+            let from = rename.canonical_old.clone();
+            let to = rename.canonical_new.clone();
+            if copying {
+                plan.push_tree_copy(from, to)
+            } else {
+                plan.push_tree_rename(from, to)
+            }
+            .map_err(|conflict| conflict.reason)?;
+            Ok::<_, String>((rename, plan, root))
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let (rename, mut plan, root) = validated.await?;
+                let request = generation
+                    .map(|generation| {
+                        let request = FileRename {
+                            old_uri: file_ops::rename_uri(&rename.canonical_old)
+                                .map_err(|error| error.to_string())?,
+                            new_uri: file_ops::rename_uri(&rename.canonical_new)
+                                .map_err(|error| error.to_string())?,
+                        };
+                        Ok::<_, String>((generation, request))
+                    })
+                    .transpose()?;
+                if !copying {
+                    origin.tree_rename = Some(rename);
+                }
+                let Some((generation, request)) = request else {
+                    return Ok(plan);
+                };
+                let (reply, versions) = this
+                    .update(cx, |this, _| {
+                        let versions = this.refactor_sources().versions();
+                        let (send, reply) = tokio::sync::oneshot::channel();
+                        if let Some(session) = &this.lsp_session {
+                            session.send(Command::Request {
+                                key: None,
+                                version: 0,
+                                generation,
+                                query: Query::WillRenameFiles {
+                                    renames: vec![request],
+                                },
+                                reply: send,
+                            });
+                        }
+                        (reply, versions)
+                    })
+                    .map_err(|error| error.to_string())?;
+                let answer = reply
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                let Answer::WorkspaceEdit { edit, encoding } = answer else {
+                    return Err("The TypeScript server changed while updating imports".into());
+                };
+                if let Some(edit) = edit {
+                    let sources = this
+                        .update(cx, |this, _| {
+                            this.refactor_sources().at_request(&versions, None)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    if !copying
+                        && edit
+                            .operations
+                            .iter()
+                            .any(|operation| !matches!(operation, Operation::Edit { .. }))
+                    {
+                        return Err(
+                            "The TypeScript server returned unexpected file operations".into()
+                        );
+                    }
+                    let edits = executor
+                        .spawn(async move {
+                            if copying {
+                                plan.resolve_copy_edits(edit, encoding, &sources)?;
+                            } else {
+                                let edits = resolve(&edit, encoding, &sources, &root)
+                                    .map_err(|error| error.to_string())?;
+                                plan.files = edits.files;
+                                plan.conflicts = edits.conflicts;
+                            }
+                            Ok::<_, String>(plan)
+                        })
+                        .await?;
+                    return Ok(edits);
+                }
+                Ok(plan)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                let current = this.project == project
+                    && generation.is_none_or(|generation| {
+                        this.lsp_epoch == epoch
+                            && this
+                                .lsp_status
+                                .connection
+                                .as_ref()
+                                .is_some_and(|c| c.generation == generation)
+                    });
+                let result = if current {
+                    result
+                } else {
+                    Err("The TypeScript server or project changed while updating imports".into())
+                };
+                this.finish_tree_rename_request(result, origin, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn complete_tree_rename(
+        &mut self,
+        reply: Option<RenameReply>,
+        result: Result<RenameResult, String>,
+        warn_imports: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if reply.is_none() {
+            self.file_operation = false;
+        }
+        self.release_rename_destination(cx);
+        let renamed_on_disk = result.is_ok();
+        let (completed, result) = result.unwrap_or_else(|error| (None, Err(error)));
+        if result.is_ok() {
+            self.navigation.invalidate();
+            if warn_imports {
+                self.show_tree_import_notice(cx);
+            }
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send((completed, result));
+        } else if let Err(error) = result {
+            let title = if renamed_on_disk {
+                "Renamed on disk but could not retarget open files"
+            } else {
+                "Could not rename item"
+            };
+            self.file_operation_notice(title, error, cx);
+        }
+    }
+
+    pub(crate) fn show_tree_import_notice(&mut self, cx: &mut Context<Self>) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(4));
+        self.tree_import_notice = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tree_import_notice = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn tree_import_status(&self) -> Option<&'static str> {
+        self.tree_import_notice
+            .as_ref()
+            .map(|_| "Imports were not updated: TypeScript server not ready")
+    }
+
+    pub(crate) fn rename_after_import_updates(
+        &mut self,
+        rename: TreeRename,
+        baseline: crate::state::refactor::RenameBaseline,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<RenameResult> {
+        debug_assert!(self.file_operation);
+        self.reserve_rename_destination(&rename.new);
+        let (reply, done) = futures::channel::oneshot::channel();
+        self.rename_tree_item_to(rename, Some((baseline, reply)), cx);
+        done
     }
 }
 

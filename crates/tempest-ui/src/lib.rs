@@ -223,3 +223,20 @@ mod welcome;
 mod welcome_tests;
 
 pub mod chrome_scenes;
+
+mod refactor;
+mod refactor_preview;
+mod refactor_scenes;
+#[cfg(test)]
+mod refactor_test_support;
+
+mod intentions;
+#[cfg(test)]
+mod intentions_tests;
+
+mod intention_bulb;
+mod rename;
+
+mod eslint_actions;
+mod move_dialog;
+pub(crate) mod refactor_popup;

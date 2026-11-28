@@ -207,3 +207,108 @@ fn real_eslint_without_a_config_file_is_a_failure_not_a_clean_report() {
         "{result:?}"
     );
 }
+
+#[test]
+fn fixes_and_suggestions_use_normalized_bytes_after_bom_unicode_and_crlf() {
+    let (root, path) = stub_project();
+    fs::write(
+        root.path().join("eslint-fixes-output.json"),
+        include_bytes!("fixtures/eslint-fixes-output.json"),
+    )
+    .unwrap();
+    stub_tool(root.path(), "eslint", "/bin/cat eslint-fixes-output.json");
+    let source = "\u{feff}\"🚀\";x\r\nlet tiếng = 1;\r\n";
+    let report = lint(
+        root.path(),
+        "test.js",
+        source,
+        true,
+        Some(path.as_os_str()),
+        REAL_TOOL_TIMEOUT,
+    )
+    .unwrap();
+    let [bom, name, constant] = report.diagnostics.as_slice() else {
+        panic!("expected BOM, name and constant diagnostics");
+    };
+    let normalized = source.replace("\r\n", "\n");
+    let bom_fix = bom.fix.as_ref().unwrap();
+    assert_eq!(&normalized[bom_fix.range.clone()], "\u{feff}");
+    assert_eq!(bom_fix.text, "");
+    assert_eq!(&normalized[name.range.clone()], "x");
+    let [replace, delete] = name.suggestions.as_slice() else {
+        panic!("expected two suggestions");
+    };
+    assert_eq!(replace.description, "Replace x with y");
+    assert_eq!(replace.fix.range, name.range);
+    assert_eq!(replace.fix.text, "y");
+    assert_eq!(delete.description, "Delete x");
+    assert_eq!(delete.fix.range, name.range);
+    assert_eq!(delete.fix.text, "");
+    let const_fix = constant.fix.as_ref().unwrap();
+    assert_eq!(&normalized[constant.range.clone()], "tiếng");
+    assert_eq!(&normalized[const_fix.range.clone()], "let");
+    assert_eq!(const_fix.text, "const");
+}
+
+#[test]
+fn real_eslint_prefer_arrow_callback_fix_preserves_a_bom() {
+    fn copy_fixture(source: &Path, destination: &Path) {
+        for entry in fs::read_dir(source).unwrap().map(Result::unwrap) {
+            if matches!(
+                entry.file_name().to_str(),
+                Some("node_modules" | "perf" | "stress")
+            ) {
+                continue;
+            }
+            let target = destination.join(entry.file_name());
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                fs::create_dir(&target).unwrap();
+                copy_fixture(&entry.path(), &target);
+            } else if kind.is_file() {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    let root = support::project();
+    copy_fixture(&sample, root.path());
+    let modules = sample.join("node_modules");
+    assert!(modules.is_dir(), "Run fixtures/ts-sample/prepare.sh first");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(modules.join("eslint/package.json")).unwrap()).unwrap();
+    assert_eq!(manifest["version"], "10.14.0");
+    std::os::unix::fs::symlink(
+        modules.canonicalize().unwrap(),
+        root.path().join("node_modules"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("eslint.config.js"),
+        r#"module.exports = [{ rules: { "prefer-arrow-callback": "error" } }];"#,
+    )
+    .unwrap();
+
+    let source = "\u{feff}const label = \"tiếng 🚀\";\n[1].map(function (n) { return n + 1; });\n";
+    let expected = "\u{feff}const label = \"tiếng 🚀\";\n[1].map((n) => { return n + 1; });\n";
+    let report = lint(
+        root.path(),
+        "util.js",
+        source,
+        true,
+        None,
+        REAL_TOOL_TIMEOUT,
+    )
+    .unwrap();
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!("expected one prefer-arrow-callback diagnostic");
+    };
+    assert_eq!(diagnostic.rule.as_deref(), Some("prefer-arrow-callback"));
+    let autofix = diagnostic.fix.as_ref().unwrap();
+    assert_eq!(autofix.text, "(n) =>");
+    let mut applied = source.to_owned();
+    applied.replace_range(autofix.range.clone(), &autofix.text);
+    assert_eq!(applied, expected);
+    assert_eq!(fix(root.path(), "util.js", source).formatted.text, expected);
+}

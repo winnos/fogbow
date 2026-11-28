@@ -1413,6 +1413,13 @@ impl Foundation {
 
 pub(crate) fn find_toggle_tooltip(id: ActionId, keymap: &crate::state::keymap::Keymap) -> String {
     let mut text = id.spec().effective_tooltip_lines(keymap).join("\n");
+    if keymap.effective_shortcut(id).is_none()
+        && let Some((_, shortcut, _)) = crate::state::keymap::CONTEXT_DEFAULTS
+            .iter()
+            .find(|(action, _, context)| *action == id && *context == "Find")
+    {
+        text = format!("{} ({})", id.spec().title, shortcut.text());
+    }
     if id == ActionId::ToggleFindRegex {
         text.push_str("\nNo look-around or backreferences");
     }

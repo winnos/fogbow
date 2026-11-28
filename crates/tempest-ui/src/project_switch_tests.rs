@@ -365,13 +365,13 @@ fn the_open_recent_binding_selects_the_first_inline_row(cx: &mut TestAppContext)
     let workbench = Workbench::new(cx);
     cx.update(|app| {
         app.bind_keys([gpui::KeyBinding::new(
-            "f6",
+            "f19",
             actions::OpenRecent,
             Some("Tempest"),
         )]);
     });
     workbench.draw(cx);
-    cx.simulate_keystrokes(workbench.window.into(), "f6");
+    cx.simulate_keystrokes(workbench.window.into(), "f19");
     cx.run_until_parked();
     workbench.foundation(cx).read_with(cx, |view, _| {
         let menu = view

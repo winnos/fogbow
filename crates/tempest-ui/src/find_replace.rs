@@ -383,6 +383,9 @@ impl Foundation {
         replacement: &Replacement,
         cx: &mut Context<Self>,
     ) -> Result<AppliedFile, FileOutcome> {
+        if self.refactor_document_busy(id) {
+            return Err(FileOutcome::ReadOnly);
+        }
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let doc = self.documents.get_mut(id).ok_or(FileOutcome::Stale)?;
@@ -680,6 +683,45 @@ pub(crate) fn outcome_text(outcome: &ReplaceOutcome) -> String {
 mod tests {
     use super::*;
     use crate::state::find_results::{FindWindow, GroupKind, Source, Summary};
+
+    #[gpui::test]
+    fn project_replace_respects_the_refactor_reservation(cx: &mut gpui::TestAppContext) {
+        use crate::refactor::Origin;
+        use crate::refactor_test_support::{Workbench, edit_file};
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut work = Workbench::new(temp.path(), cx);
+        let path = work.write("open.ts", "old");
+        let id = work.open(&path);
+        let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+        work.update(|view, _, cx| {
+            view.start_refactor(plan, Origin::new("Rename"), cx);
+            assert!(view.refactor_document_busy(id));
+            let version = view.documents.get(id).unwrap().version;
+            let file = ReplaceFile {
+                path: Arc::from(Path::new("open.ts")),
+                ranges: std::iter::once(0..3).collect(),
+                read_only: false,
+                fingerprint: None,
+                overlay_version: Some((id, version)),
+                unavailable_open: None,
+            };
+            let replacement = Replacement::from_query(&TextQuery {
+                pattern: "new".into(),
+                replace: Some("replacement".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let result = view.replace_open_file(id, file, &replacement, cx);
+            assert!(matches!(result, Err(FileOutcome::ReadOnly)));
+        });
+        work.until("refactor did not finish", |work| {
+            !work.read(|view, _| view.file_operation)
+        });
+        assert_eq!(work.text(id), "new");
+        assert_eq!(fs::read(path).unwrap(), b"new");
+    }
 
     #[test]
     fn closed_selection_records_the_revision_before_the_write() {

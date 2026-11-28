@@ -216,6 +216,16 @@ pub struct Foundation {
     pub(crate) tests_panel: crate::tests_panel::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
+    pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
+    pub(crate) refactor: crate::refactor::RefactorState,
+    pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
+    pub(crate) intentions_eslint: crate::intentions::IntentionsEslint,
+    pub(crate) intention_bulb: crate::intention_bulb::IntentionBulb,
+    pub(crate) rename: crate::rename::Rename,
+    pub(crate) move_dialog: Option<crate::move_dialog::Form>,
+    pub(crate) tree_import_notice: Option<Task<()>>,
+    #[cfg(test)]
+    pub(crate) test_before_tree_rename: Option<fn(&std::path::Path)>,
 }
 
 impl Foundation {
@@ -223,12 +233,14 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
+            this.cancel_symbol_rename(cx);
             this.deactivate_dock_panel(window, cx);
             this.commit_run_dialog_mark(window, cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
             }
@@ -394,6 +406,16 @@ impl Foundation {
             tests_panel: crate::tests_panel::Panel::new(cx),
             test_subject_notice: None,
             welcome: None,
+            workspace_history: Default::default(),
+            refactor: Default::default(),
+            intentions: None,
+            intentions_eslint: Default::default(),
+            intention_bulb: Default::default(),
+            rename: Default::default(),
+            move_dialog: None,
+            tree_import_notice: None,
+            #[cfg(test)]
+            test_before_tree_rename: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -409,7 +431,10 @@ impl Foundation {
             {
                 return false;
             }
-            let _ = weak.update(cx, |this, cx| this.request_quit(cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.cancel_symbol_rename(cx);
+                this.quit_when_refactor_idle(cx)
+            });
             false
         });
         shell.show_shell(cx);
@@ -688,6 +713,9 @@ impl Foundation {
     ) {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
+        if region != FocusRegion::Editor {
+            self.cancel_symbol_rename(cx);
+        }
         self.blur_tests_search();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
@@ -715,6 +743,11 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.cancel_tree_edit(cx);
+        self.move_dialog = None;
+        self.tree_import_notice = None;
+        self.refactor.cancel_pending_preview();
+        self.close_intentions(cx);
+        self.cancel_symbol_rename(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_dock_layout(cx);
         self.load_run_configurations(root.clone(), cx);
@@ -1211,6 +1244,12 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if self.move_dialog.is_some() {
+            return self.move_text();
+        }
+        if self.rename.dialog_open() {
+            return self.rename.text();
+        }
         if self.evaluate_focused() {
             return Some(&self.debug.evaluate_panel.input);
         }
@@ -1232,9 +1271,18 @@ impl Foundation {
         if self.welcome_search_focused() {
             return self.welcome.as_ref().map(|welcome| &welcome.state.query);
         }
+        if self.intentions_input_focused() {
+            return self.intentions.as_ref().map(|popup| &popup.input);
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.move_dialog.is_some() {
+            return self.move_text_mut();
+        }
+        if self.rename.dialog_open() {
+            return self.rename.text_mut();
+        }
         if self.evaluate_focused() {
             return Some(&mut self.debug.evaluate_panel.input);
         }
@@ -1255,6 +1303,9 @@ impl Foundation {
             return self.find_window_text_mut();
         }
         let welcome_search_focused = self.welcome_search_focused();
+        if self.intentions_input_focused() {
+            return self.intentions.as_mut().map(|popup| &mut popup.input);
+        }
         if let Some(form) = &mut self.clone_dialog {
             return (self.dialog.is_none() && !self.project_prompt_open)
                 .then(|| form.model.focused_mut())
@@ -1338,6 +1389,9 @@ impl Foundation {
     }
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
+            && !self.rename.dialog_open()
+            && self.move_dialog.is_none()
+            && self.intentions.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
             && !self.project_switch_waiting
@@ -1491,6 +1545,8 @@ impl Foundation {
                 || self.run_dialog.is_some()
                 || self.clone_dialog.is_some()
                 || self.save_batch.is_some()
+                || self.rename.dialog_open()
+                || self.move_dialog.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
                 && self.dialog.is_none()
@@ -1503,6 +1559,7 @@ impl Foundation {
                     .active()
                     .is_some_and(|d| d.read_only_reason.is_some()),
             document_writable: !trash_locked
+                && !self.active_refactor_document_busy()
                 && self
                     .documents
                     .active()
@@ -1555,6 +1612,7 @@ impl Foundation {
             dock_focused: self.dock_focused(),
             ..Default::default()
         };
+        context.popup_open |= self.intentions.is_some();
         if let Some(connection) = &self.lsp_status.connection {
             let capabilities = &connection.capabilities;
             context.can_hover = capabilities.hover;
@@ -1564,6 +1622,8 @@ impl Foundation {
             context.can_references = capabilities.references;
             context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
+            context.can_code_action =
+                capabilities.code_action.is_some() && self.server_trust() == Some(true);
         }
         context.has_problems = self
             .documents
@@ -1603,6 +1663,27 @@ impl Foundation {
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         self.dock_action_context(&mut context);
         context.can_close_project = self.project_root.is_some() && self.project_switch_idle();
+        self.refactor_action_context(&mut context);
+        self.refactor_menu_context(&mut context);
+        context.can_rename_symbol = self.rename_target().is_some();
+        context.rename_dialog_text = self.rename.text().is_some();
+        context.move_dialog_text = self.move_text().is_some();
+        context.tree_item_selected = self.menu_target.is_some();
+        context.symbol_rename_active = self
+            .documents
+            .active
+            .is_some_and(|id| self.rename.holds(id));
+        if context.symbol_rename_active {
+            context.can_complete = false;
+            context.can_signature = false;
+            context.can_code_action = false;
+            if !self.rename.dialog_open() {
+                context.can_undo = false;
+                context.can_redo = false;
+                context.workspace_can_undo = false;
+                context.workspace_can_redo = false;
+            }
+        }
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1684,7 +1765,14 @@ impl Render for Foundation {
         self.restart_for_pending_tsdk(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
-        self.sync_language_features(window, cx);
+        self.sync_symbol_rename(cx);
+        if !self
+            .documents
+            .active
+            .is_some_and(|id| self.rename.holds(id))
+        {
+            self.sync_language_features(window, cx);
+        }
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }
@@ -1705,6 +1793,9 @@ impl Render for Foundation {
         self.sync_commit_preview(cx);
         self.sync_find_window(cx);
         self.sync_find_preview(window.viewport_size().width, cx);
+        self.sync_refactor_preview_dock(window, cx);
+        self.sync_intentions(cx);
+        self.sync_intention_bulb(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -1729,6 +1820,7 @@ impl Render for Foundation {
             return specimen::render(a).into_any_element();
         }
         let mut context = self.action_context();
+        context.tree_item_selected |= self.selected_move_source(cx).is_some();
         self.terminal_action_context(&mut context, cx);
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
@@ -1771,6 +1863,10 @@ impl Render for Foundation {
             "Tempest Evaluate"
         } else if context.dock_focused {
             "Tempest Dock"
+        } else if self.find_focused() {
+            "Tempest Find"
+        } else if self.focus.owns(FocusRegion::Tree) && !context.dialog_open {
+            "Tempest ProjectTree"
         } else {
             "Tempest"
         };
@@ -1798,7 +1894,11 @@ impl Render for Foundation {
             .map(|el| crate::usages_popup::register(el, &context, cx))
             .map(|el| crate::search_everywhere::register(el, &context, cx))
             .map(|el| crate::clone_dialog::register(el, &context, cx))
+            .map(|el| crate::move_dialog::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .map(|el| crate::intentions::register(el, &context, cx))
+            .map(|el| crate::rename::register(el, &context, cx))
+            .map(|el| crate::refactor_popup::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .when(
@@ -1898,7 +1998,10 @@ impl Render for Foundation {
                 },
             )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
+                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
+                    this.cancel_symbol_rename(cx);
+                    this.quit_when_refactor_idle(cx)
+                }))
             })
             .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
@@ -1916,12 +2019,14 @@ impl Render for Foundation {
                 }))
             })
             .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &actions::CloseWindow, _, cx| this.request_quit(cx)),
-                )
+                el.on_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
+                    this.cancel_symbol_rename(cx);
+                    this.quit_when_refactor_idle(cx)
+                }))
             })
             .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     if !this
                         .documents
                         .active
@@ -1933,6 +2038,7 @@ impl Render for Foundation {
             })
             .when(ActionId::Save.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     if let Some(id) = this.documents.active {
                         this.save_document(id, cx);
                     }
@@ -1940,16 +2046,19 @@ impl Render for Foundation {
             })
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_tab_action(cx);
                 }))
             })
             .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_group_action(true, cx)
                 }))
             })
             .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
+                    this.cancel_symbol_rename(cx);
                     this.close_group_action(false, cx)
                 }))
             })
@@ -2041,7 +2150,7 @@ impl Render for Foundation {
                 self.project.is_some() && ActionId::NewFile.spec().enabled(&context, true),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::NewFile, window, cx| {
-                        this.run_menu_action(ActionId::NewFile, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::NewFile, window, cx)
                     }))
                 },
             )
@@ -2055,13 +2164,13 @@ impl Render for Foundation {
                         this.run_menu_action(ActionId::New, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::NewFolder, window, cx| {
-                        this.run_menu_action(ActionId::NewFolder, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::NewFolder, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::Rename, window, cx| {
-                        this.run_menu_action(ActionId::Rename, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::Rename, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::MoveToTrash, window, cx| {
-                        this.run_menu_action(ActionId::MoveToTrash, window, cx)
+                        this.run_refactor_gated_tree_action(ActionId::MoveToTrash, window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &actions::Expand, window, cx| {
                         this.run_menu_action(ActionId::Expand, window, cx)
@@ -2246,6 +2355,16 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(
+                ActionId::RefactorPreview.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::RefactorPreview, window, cx| {
+                            this.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                        }),
+                    )
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2302,6 +2421,9 @@ impl Render for Foundation {
                 }),
             )
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if !this.rename.dialog_open() {
+                    this.cancel_symbol_rename(cx);
+                }
                 if this.tree_edit.as_ref().is_some_and(|edit| {
                     !edit
                         .bounds
@@ -2364,6 +2486,7 @@ impl Render for Foundation {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dismiss_intentions_at(event, cx);
                     this.tooltips.hide_on_input();
                     if !this
                         .diagnostic_card_bounds
@@ -2378,6 +2501,7 @@ impl Render for Foundation {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.dismiss_intentions_at(event, cx);
                     this.tooltips.hide_on_input();
                     if !this
                         .diagnostic_card_bounds
@@ -2495,6 +2619,11 @@ impl Render for Foundation {
                     || this.services_key(event, cx)
                     || this.commit_key(event, window, cx)
                     || this.find_window_key(event, window, cx)
+                    || this.refactor_preview_key(event, window, cx)
+                    || this.intentions_key(event, window, cx)
+                    || this.unavailable_refactor_key(event, window, cx)
+                    || this.symbol_rename_key(event, window, cx)
+                    || this.move_dialog_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2594,6 +2723,13 @@ impl Render for Foundation {
                                     .child("Stopped at 1000 selections")
                             }))
                             .children(self.configuration_error(a))
+                            .children(self.tree_import_status().map(|message| {
+                                div()
+                                    .debug_selector(|| "tree-import-notice".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(message)
+                            }))
                             .children(self.test_subject_status().map(|text| {
                                 div()
                                     .debug_selector(|| "test-subject-status".into())
@@ -2644,6 +2780,8 @@ impl Render for Foundation {
                 |el| el.child(self.line_input_element(cx)),
             )
             .children(caret_panels)
+            .children(self.render_intentions(a, window, cx))
+            .children(self.render_symbol_rename_error(a, window, cx))
             .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
             .children(self.render_evaluate_panel(a, cx))
@@ -2670,6 +2808,8 @@ impl Render for Foundation {
                 ))
             })
             .children(self.render_clone_dialog(a, cx))
+            .children(self.render_symbol_rename_dialog(a, cx))
+            .children(self.render_move_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

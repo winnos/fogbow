@@ -46,5 +46,39 @@ fn the_pinned_server_advertises_every_capability_the_features_need() {
             let completion = capabilities.completion.as_ref().unwrap();
             assert!(completion.trigger.contains(&'.'));
             assert!(completion.resolve);
+            assert!(capabilities.code_action.as_ref().unwrap().resolve);
+            assert!(capabilities.rename.as_ref().unwrap().prepare);
+            assert!(
+                capabilities
+                    .execute_commands
+                    .iter()
+                    .any(|command| command == "_typescript.applyRefactoring")
+            );
+            assert!(
+                capabilities
+                    .execute_commands
+                    .iter()
+                    .any(|command| command == "typescript.tsserverRequest")
+            );
+            let filters = &capabilities.will_rename;
+            assert_eq!(filters.len(), 2);
+            assert!(
+                filters
+                    .iter()
+                    .all(|filter| filter.scheme.as_deref() == Some("file"))
+            );
+            assert_eq!(
+                filters[0].pattern.matches,
+                Some(tempest_lsp::capabilities::FileOperationKind::File)
+            );
+            assert_eq!(
+                filters[0].pattern.glob,
+                "**/*.{ts,js,jsx,tsx,mjs,mts,cjs,cts}"
+            );
+            assert_eq!(
+                filters[1].pattern.matches,
+                Some(tempest_lsp::capabilities::FileOperationKind::Folder)
+            );
+            assert_eq!(filters[1].pattern.glob, "**");
         });
 }

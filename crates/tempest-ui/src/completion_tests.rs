@@ -2022,6 +2022,46 @@ fn accepting_a_plain_item_replaces_the_typed_word(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn completion_accept_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+    use crate::refactor::Origin;
+    use crate::refactor_test_support::uri;
+    use crate::state::refactor::{Sources, resolve};
+    use tempest_lsp::{lifecycle::Encoding, workspace_edit};
+
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.open();
+    assert!(h.shown());
+    let old = h.fixture.root.join("a.ts");
+    let new = h.fixture.root.join("b.ts");
+    let edit = workspace_edit::parse(&serde_json::json!({"documentChanges": [{
+        "kind": "rename", "oldUri": uri(&old), "newUri": uri(&new),
+    }]}))
+    .unwrap();
+    let accepted = h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let plan = resolve(
+                &edit,
+                Encoding::Utf16,
+                &Sources::capture(&view.documents, |_| None),
+                &h.fixture.root,
+            )
+            .unwrap();
+            let id = view.documents.active.unwrap();
+            view.start_refactor(plan, Origin::new("Rename"), cx);
+            assert!(view.refactor_document_busy(id));
+            view.accept_completion(window, cx)
+        })
+    });
+    h.until(|view| !view.file_operation);
+    let text = h.text();
+    h.shutdown();
+    assert!(!accepted);
+    assert_eq!(text, "a");
+    assert_eq!(std::fs::read(new).unwrap(), b"a");
+}
+
+#[gpui::test]
 fn accept_is_one_undo_step(cx: &mut TestAppContext) {
     let mut h = Harness::plain(cx);
     h.undo();

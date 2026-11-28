@@ -1755,6 +1755,7 @@ impl ReferencePeer {
                                 Some(buffer.snapshot()),
                                 query,
                                 version,
+                                &[],
                             );
                             tokio::spawn(async move {
                                 let result =

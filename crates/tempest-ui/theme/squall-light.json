@@ -105,7 +105,9 @@
     "test.skipped": "#5D6578",
     "test.running": "#1F64B8",
     "test.idle": "#434B5C",
-    "test.duration": "#4F5B70"
+    "test.duration": "#4F5B70",
+    "intention.bulb": "#995400",
+    "intention.bulb-error": "#C8303F"
   },
   "syntax": {
     "keyword": {

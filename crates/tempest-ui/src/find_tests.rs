@@ -1470,7 +1470,7 @@ fn toggle_by_key_and_by_click_agree(cx: &mut TestAppContext) {
     }
 }
 #[gpui::test]
-fn toggles_work_with_focus_in_the_editor_while_the_bar_is_open(cx: &mut TestAppContext) {
+fn only_the_case_chord_requires_find_focus_while_the_bar_is_open(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"word Word words");
     open(&mut v);
     v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
@@ -1479,10 +1479,10 @@ fn toggles_work_with_focus_in_the_editor_while_the_bar_is_open(cx: &mut TestAppC
     v.run_until_parked();
     o.read_with(&v, |s, _| {
         let options = s.find.as_ref().unwrap().options;
-        assert!(options.case_sensitive && options.whole_word && options.regex);
+        assert!(!options.case_sensitive && options.whole_word && options.regex);
         assert!(s.editor_focused());
     });
-    assert_eq!(matches(&o, &v), [0..4]);
+    assert_eq!(matches(&o, &v), [0..4, 5..9]);
 }
 #[gpui::test]
 fn toggles_are_disabled_with_the_bar_closed(cx: &mut TestAppContext) {
@@ -1645,23 +1645,25 @@ fn toggle_state_survives_closing_and_reopening_the_bar(cx: &mut TestAppContext) 
 #[gpui::test]
 fn toggle_tooltip_shows_the_effective_shortcut(cx: &mut TestAppContext) {
     use crate::state::{
-        actions::{ActionId, CMD, Shortcut},
-        keymap::Keymap,
+        keymap::{Keymap, load},
         tooltip::Content,
     };
     let (_t, o, mut v) = setup(cx, b"word");
-    let mut keymap = Keymap::default();
-    let binding = keymap
-        .bindings
-        .iter_mut()
-        .find(|b| b.action == ActionId::ToggleFindCaseSensitive)
-        .unwrap();
-    binding.keystrokes = vec![Shortcut {
-        key: "j".into(),
-        modifiers: CMD,
-    }];
-    v.update(|_, cx| crate::actions::install_keymap(Ok(keymap), |_| {}, cx));
     open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.tooltips.content_for("find-case"),
+            Some(Content::Text("Match Case (⌥⌘C)".into()))
+        )
+    });
+    let keymap = load(
+        &Keymap::default(),
+        Some(r#"[{"key":"cmd-j","action":"ToggleFindCaseSensitive"}]"#),
+    )
+    .unwrap();
+    v.update(|_, cx| crate::actions::install_keymap(Ok(keymap), |_| {}, cx));
+    o.update(&mut v, |_, cx| cx.notify());
+    v.run_until_parked();
     o.read_with(&v, |s, _| {
         assert_eq!(
             s.tooltips.content_for("find-case"),

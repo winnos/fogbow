@@ -231,6 +231,16 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         TerminalSelectAll,
         NextDockTab,
         PreviousDockTab,
+        ExtractVariable,
+        ExtractConstant,
+        ExtractFunction,
+        ExtractTypeAlias,
+        ExtractInterface,
+        InlineSymbol,
+        ConvertExport,
+        ConvertParametersToObject,
+        MoveFile,
+        CopyFile,
     ]
     .into_iter()
     .collect();
@@ -982,6 +992,48 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([CloseProject]).collect(),
         ),
+        (
+            ActionContext {
+                refactor_preview_open: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RefactorPreview]).collect(),
+        ),
+        (
+            ActionContext {
+                can_code_action: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    ShowContextActions,
+                    RefactorThis,
+                    ExtractVariable,
+                    ExtractConstant,
+                    ExtractFunction,
+                    ExtractTypeAlias,
+                    ExtractInterface,
+                    InlineSymbol,
+                    ConvertExport,
+                    ConvertParametersToObject,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                can_rename_symbol: true,
+                ..ready()
+            },
+            live.iter().copied().chain([RenameSymbol]).collect(),
+        ),
+        (
+            ActionContext {
+                tree_item_selected: true,
+                ..ready()
+            },
+            live.iter().copied().chain([MoveFile, CopyFile]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1065,6 +1117,20 @@ fn enabled_rule_table() {
             ResizeToolWindowUp,
             ResizeToolWindowDown,
             CloseProject,
+            RefactorPreview,
+            ShowContextActions,
+            RenameSymbol,
+            RefactorThis,
+            ExtractVariable,
+            ExtractConstant,
+            ExtractFunction,
+            ExtractTypeAlias,
+            ExtractInterface,
+            InlineSymbol,
+            ConvertExport,
+            ConvertParametersToObject,
+            MoveFile,
+            CopyFile,
         ]))
         .copied()
         .collect()
@@ -1357,6 +1423,20 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ResizeToolWindowUp,
         ResizeToolWindowDown,
         CloseProject,
+        RefactorPreview,
+        ShowContextActions,
+        RenameSymbol,
+        RefactorThis,
+        ExtractVariable,
+        ExtractConstant,
+        ExtractFunction,
+        ExtractTypeAlias,
+        ExtractInterface,
+        InlineSymbol,
+        ConvertExport,
+        ConvertParametersToObject,
+        MoveFile,
+        CopyFile,
     ]
     .into_iter()
     .collect();

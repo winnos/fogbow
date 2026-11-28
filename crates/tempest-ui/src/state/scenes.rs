@@ -76,6 +76,7 @@ pub enum Step {
     Debug(DebugScene),
     Tests(TestScene),
     Chrome(ChromeScene),
+    Refactor(super::refactor_scenes::RefactorScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -1607,6 +1608,255 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::Chrome(ChromeScene::DockMaximized)],
     },
+    Scene {
+        name: "refactor-undo-conflict",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::UndoConflict),
+        ],
+    },
+    Scene {
+        name: "refactor-preview",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::Preview),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-conflicts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewConflicts),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-stale",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewStale),
+        ],
+    },
+    Scene {
+        name: "intentions-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::Intentions),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsTelex),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-multi-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsMultiFile),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-no-preview",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsUnavailable),
+        ],
+    },
+    Scene {
+        name: "intention-bulb",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulb),
+        ],
+    },
+    Scene {
+        name: "intention-bulb-error",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulbError),
+        ],
+    },
+    Scene {
+        name: "intention-bulb-clamped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionBulbClamped),
+        ],
+    },
+    Scene {
+        name: "rename-in-place",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameInPlace),
+        ],
+    },
+    Scene {
+        name: "rename-in-place-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameInPlaceTelex),
+        ],
+    },
+    Scene {
+        name: "rename-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameDialog),
+        ],
+    },
+    Scene {
+        name: "rename-dialog-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameDialogTelex),
+        ],
+    },
+    Scene {
+        name: "rename-unavailable",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RenameUnavailable),
+        ],
+    },
+    Scene {
+        name: "refactor-this",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThis),
+        ],
+    },
+    Scene {
+        name: "refactor-this-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThisTelex),
+        ],
+    },
+    Scene {
+        name: "refactor-scope-chooser",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorScopeChooser),
+        ],
+    },
+    Scene {
+        name: "refactor-unavailable",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorUnavailable),
+        ],
+    },
+    Scene {
+        name: "tree-move-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialog),
+        ],
+    },
+    Scene {
+        name: "tree-move-dialog-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialogTelex),
+        ],
+    },
+    Scene {
+        name: "tree-move-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveError),
+        ],
+    },
+    Scene {
+        name: "tree-copy-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::TreeCopyDialog),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-eslint",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslint),
+        ],
+    },
+    Scene {
+        name: "intentions-popup-eslint-loading",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslintLoading),
+        ],
+    },
+    Scene {
+        name: "perf-refactor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1899,5 +2149,13 @@ mod tests {
         ] {
             assert_eq!(find(name).unwrap().steps, &[Step::Chrome(kind)]);
         }
+    }
+
+    #[test]
+    fn perf_refactor_is_registered() {
+        let scene = find("perf-refactor").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(scene.tree_required);
+        assert!(!scene.tooltip_required);
     }
 }

@@ -68,11 +68,11 @@ macro_rules! action_table {
             Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, Some(find), true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, Some(find), true;
             FindPrevious, "FindPrevious", "Find Previous", None, key("g", SHIFT | CMD), 2, Some(find), true;
-            ToggleFindCaseSensitive, "ToggleFindCaseSensitive", "Match Case", None, key("c", ALT | CMD), 2, Some(find_command), true;
+            ToggleFindCaseSensitive, "ToggleFindCaseSensitive", "Match Case", None, None, 2, Some(find_command), true;
             ToggleFindWholeWord, "ToggleFindWholeWord", "Match Whole Word", None, key("w", ALT | CMD), 2, Some(find_command), true;
             ToggleFindRegex, "ToggleFindRegex", "Use Regular Expression", None, key("r", ALT | CMD), 2, Some(find_command), true;
             ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, key("l", ALT | CMD), 2, Some(find_scope), true;
-            SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("enter", ALT), 2, Some(find_command), true;
+            SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("g", CTRL | CMD), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, Some(find), true;
             ReplaceOne, "ReplaceOne", "Replace", None, None, 2, Some(replace_command), true;
             ReplaceAll, "ReplaceAll", "Replace All", None, key("enter", ALT | CMD), 2, Some(replace_command), true;
@@ -210,6 +210,20 @@ macro_rules! action_table {
             ResizeToolWindowUp, "ResizeToolWindowUp", "Resize Tool Window Up", None, None, 4, Some(bottom_dock_focused), true;
             ResizeToolWindowDown, "ResizeToolWindowDown", "Resize Tool Window Down", None, None, 4, Some(bottom_dock_focused), true;
             CloseProject, "CloseProject", "Close Project", None, None, 4, Some(can_close_project), true;
+            RefactorPreview, "RefactorPreview", "Refactor Preview", None, None, 3, Some(refactor_preview_open), true;
+            ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(code_action), true;
+            RenameSymbol, "RenameSymbol", "Rename Symbol…", None, key("f6", SHIFT), 3, Some(rename_symbol), true;
+            RefactorThis, "RefactorThis", "Refactor This…", None, key("t", CTRL), 3, Some(refactor_this), true;
+            ExtractVariable, "ExtractVariable", "Extract Variable…", None, key("v", ALT | CMD), 3, Some(extract_variable), false;
+            ExtractConstant, "ExtractConstant", "Extract Constant…", None, key("c", ALT | CMD), 3, Some(extract_constant), false;
+            ExtractFunction, "ExtractFunction", "Extract Function…", None, key("m", ALT | CMD), 3, Some(extract_function), false;
+            ExtractTypeAlias, "ExtractTypeAlias", "Extract Type Alias…", None, None, 3, Some(extract_type_alias), false;
+            ExtractInterface, "ExtractInterface", "Extract Interface…", None, None, 3, Some(extract_interface), false;
+            InlineSymbol, "InlineSymbol", "Inline…", None, key("n", ALT | CMD), 3, Some(inline_symbol), false;
+            ConvertExport, "ConvertExport", "Convert Default or Named Export", None, None, 3, Some(convert_export), false;
+            ConvertParametersToObject, "ConvertParametersToObject", "Convert Parameters to Destructured Object", None, None, 3, Some(convert_parameters), false;
+            MoveFile, "MoveFile", "Move…", None, None, 3, Some(tree_item_selected), false;
+            CopyFile, "CopyFile", "Copy…", None, None, 3, Some(tree_item_selected), false;
         }
     };
 }

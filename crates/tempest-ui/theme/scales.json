@@ -271,6 +271,8 @@
     "dock.resize.step": 24,
     "toolbar.project.min-width": 72,
     "toolbar.vcs.min-width": 64,
-    "welcome.width": 600
+    "welcome.width": 600,
+    "intentions.width": 336,
+    "intentions.preview.width": 420
   }
 }

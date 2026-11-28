@@ -1437,3 +1437,29 @@ the updated result tree is painted and submitted.
 
 The harness requires a complete record with at least 5,000 tests, 200 files,
 300 scroll samples and 50 apply samples. Both readings are informational.
+
+## Refactoring and intentions
+
+Run `scripts/perf.sh <label> perf-refactor` on the frozen release. The driver
+opens the fixture README for the editor anchor, loads 5,000 synthetic actions
+into the context actions popup, and presents Refactor Preview with 10,000 edit
+rows across 500 in-memory file snapshots. The scene runs without a language
+server. The open readings include building the UI models from the supplied
+fixtures, and the preview reading excludes disk loading and edit resolution.
+
+The driver alternates typing `p` and Backspace for 100 filter keystrokes. It
+then measures 300 submitted frames with a changed scroll position in each list.
+Open and filter samples end at the first submitted frame with the expected
+rows. The harness rejects incomplete records and verifies workload and sample
+counts before reporting readings.
+
+| Reading | Measurement | Report above |
+|---|---|---|
+| `code_action_open_ms` | Popup request to the first submitted action rows | 100 ms |
+| `code_action_filter_keystroke_p95` | Filter keystroke to submitted matching rows, p95 | 10 ms |
+| `code_action_scroll_frame_p95` | Draw start to submission while scrolling actions, p95 | 10 ms |
+| `refactor_preview_open_ms` | Preview request to the first submitted edit rows | 500 ms |
+| `refactor_preview_scroll_frame_p95` | Draw start to submission while scrolling preview edits, p95 | 10 ms |
+
+All five readings are informational and appear as `NOT MEASURED` when the
+scenario is omitted.

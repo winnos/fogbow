@@ -1,8 +1,9 @@
-use std::{ffi::OsStr, ops::Range, time::Duration};
+use std::{cell::OnceCell, ffi::OsStr, ops::Range, sync::atomic::AtomicBool, time::Duration};
 
 use serde::Deserialize;
+use tempest_text::Buffer;
 
-use crate::{Document, Formatted, Tool, ToolError, process, trimmed_edit};
+use crate::{Document, Formatted, TextEdit, Tool, ToolError, process, trimmed_edit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
@@ -17,6 +18,15 @@ pub struct Diagnostic {
     pub message: String,
     pub rule: Option<String>,
     pub fatal: bool,
+    /// Edit in LF-normalized byte coordinates, including the original BOM.
+    pub fix: Option<TextEdit>,
+    pub suggestions: Vec<Suggestion>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Suggestion {
+    pub description: String,
+    pub fix: TextEdit,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -33,13 +43,31 @@ pub struct Fixed {
 
 /// Lint on the calling thread. Run on a background executor.
 pub fn eslint_lint(document: &Document<'_>, timeout: Duration) -> Result<LintReport, ToolError> {
-    let output = run_eslint(document, timeout, false)?;
+    eslint_lint_cancellable(document, timeout, &AtomicBool::new(false))
+}
+
+/// Lint on the calling thread and stop the subprocess when cancelled.
+pub fn eslint_lint_cancellable(
+    document: &Document<'_>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<LintReport, ToolError> {
+    let output = run_eslint(document, timeout, false, cancelled)?;
     parse_results(&output.stdout, document.text).map(|(report, _)| report)
 }
 
 /// Let ESLint fix the supplied snapshot and return one edit and remaining diagnostics.
 pub fn eslint_fix(document: &Document<'_>, timeout: Duration) -> Result<Fixed, ToolError> {
-    let output = run_eslint(document, timeout, true)?;
+    eslint_fix_cancellable(document, timeout, &AtomicBool::new(false))
+}
+
+/// Compute fixes on the calling thread and stop the subprocess when cancelled.
+pub fn eslint_fix_cancellable(
+    document: &Document<'_>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Fixed, ToolError> {
+    let output = run_eslint(document, timeout, true, cancelled)?;
     fixed_result(&output.stdout, document.text)
 }
 
@@ -56,6 +84,7 @@ fn run_eslint(
     document: &Document<'_>,
     timeout: Duration,
     fix: bool,
+    cancelled: &AtomicBool,
 ) -> Result<process::Output, ToolError> {
     let (tool, path) = document.resolve(Tool::Eslint)?;
     let mut args = vec![
@@ -69,11 +98,12 @@ fn run_eslint(
     if fix {
         args.push(OsStr::new("--fix-dry-run"));
     }
-    check_output(process::run(
+    check_output(process::run_cancellable(
         &tool,
         &args,
         document.text.as_bytes(),
         timeout,
+        cancelled,
     )?)
 }
 
@@ -105,6 +135,21 @@ struct Message {
     column: Option<usize>,
     end_line: Option<usize>,
     end_column: Option<usize>,
+    fix: Option<Fix>,
+    #[serde(default)]
+    suggestions: Vec<SuggestedFix>,
+}
+
+#[derive(Deserialize)]
+struct Fix {
+    range: [i64; 2],
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct SuggestedFix {
+    desc: String,
+    fix: Fix,
 }
 
 pub(crate) fn parse_results(
@@ -122,7 +167,10 @@ pub(crate) fn parse_results(
             None,
         ));
     };
-    let lines = eslint_lines(result.output.as_deref().unwrap_or(text));
+    let text = result.output.as_deref().unwrap_or(text);
+    let lines = eslint_lines(text);
+    let offsets = OnceCell::new();
+    let edit = |fix| offsets.get_or_init(|| FixOffsets::new(text)).edit(fix);
     let diagnostics = result
         .messages
         .into_iter()
@@ -153,6 +201,17 @@ pub(crate) fn parse_results(
                 message: message.message,
                 rule: message.rule_id,
                 fatal: message.fatal,
+                fix: message.fix.and_then(edit),
+                suggestions: message
+                    .suggestions
+                    .into_iter()
+                    .filter_map(|suggestion| {
+                        Some(Suggestion {
+                            description: suggestion.desc,
+                            fix: edit(suggestion.fix)?,
+                        })
+                    })
+                    .collect(),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -163,6 +222,65 @@ pub(crate) fn parse_results(
         },
         result.output,
     ))
+}
+
+struct FixOffsets {
+    buffer: Buffer,
+    bom: bool,
+    crlfs: Vec<usize>,
+}
+
+impl FixOffsets {
+    fn new(text: &str) -> Self {
+        let source = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let crlfs = source
+            .encode_utf16()
+            .zip(source.encode_utf16().skip(1))
+            .enumerate()
+            .filter_map(|(index, pair)| (pair == (13, 10)).then_some(index))
+            .collect();
+        Self {
+            buffer: Buffer::new(text),
+            bom: source.len() != text.len(),
+            crlfs,
+        }
+    }
+
+    fn byte(&self, offset: i64) -> Option<usize> {
+        let offset = usize::try_from(offset).ok()?;
+        let crs = self.crlfs.partition_point(|&cr| cr < offset);
+        // The position between CR and LF has no normalized counterpart.
+        if crs > 0 && self.crlfs[crs - 1] + 1 == offset {
+            return None;
+        }
+        let unit = (offset - crs).checked_add(usize::from(self.bom))?;
+        let byte = self.buffer.utf16_offset_to_byte(unit);
+        (self.buffer.byte_to_utf16_offset(byte) == unit).then_some(byte)
+    }
+
+    fn edit(&self, fix: Fix) -> Option<TextEdit> {
+        let [start, end] = fix.range;
+        if start > end {
+            return None;
+        }
+        // ESLint uses -1 to remove the BOM, or starts replacement at zero
+        // with another BOM in its text to replace it.
+        let start = if self.bom && (start == -1 || start == 0 && fix.text.starts_with('\u{feff}')) {
+            0
+        } else {
+            self.byte(start)?
+        };
+        let end = self.byte(end)?;
+        let text = if fix.text.contains("\r\n") {
+            fix.text.replace("\r\n", "\n")
+        } else {
+            fix.text
+        };
+        Some(TextEdit {
+            range: start..end,
+            text,
+        })
+    }
 }
 
 // Each line pairs its normalized byte start with the source ESLint indexes.
@@ -344,7 +462,13 @@ mod tests {
             trusted: true,
             path_env: None,
         };
-        let output = run_eslint(&document, support::REAL_TOOL_TIMEOUT, false).unwrap();
+        let output = run_eslint(
+            &document,
+            support::REAL_TOOL_TIMEOUT,
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(output.code, Some(1));
         let report = eslint_lint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
         let start = text.find("missing").unwrap();

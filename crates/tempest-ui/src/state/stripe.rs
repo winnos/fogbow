@@ -97,6 +97,12 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-tests",
         group: Group::Bottom,
     },
+    Button {
+        action: ActionId::RefactorPreview,
+        icon: "icons/file-code.svg",
+        target: "stripe-refactor-preview",
+        group: Group::Bottom,
+    },
 ];
 
 pub(crate) struct Entry<'a> {

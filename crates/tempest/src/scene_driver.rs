@@ -60,6 +60,10 @@ pub fn start(
             Step::Git(kind) => Some(*kind),
             _ => None,
         });
+        let refactor_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Refactor(kind) => Some(*kind),
+            _ => None,
+        });
         let git_view_scene = matches!(git_scene, Some(
             tempest_ui::state::scenes::GitScene::DiffSideBySide
                 | tempest_ui::state::scenes::GitScene::DiffUnified
@@ -149,6 +153,8 @@ pub fn start(
                 std::process::exit(1);
             }
         }
+        let mut refactor_arranged = false;
+        let mut refactor_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -400,6 +406,28 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let refactor_ready = refactor_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !refactor_arranged {
+                        view.arrange_refactor_scene(kind, window, cx);
+                        refactor_arranged = true;
+                    }
+                    view.refactor_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    refactor_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *refactor_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
@@ -443,6 +471,7 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && chrome_ready;
+            let arranged = arranged && refactor_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -498,7 +527,7 @@ fn arrange(
     cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
 ) {
     use tempest_ui::state::scenes::Step;
-    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+    let root = || std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
     for step in scene.steps {
         if features_main(scene) && base_step(step) == overlays {
             continue;
@@ -527,7 +556,7 @@ fn arrange(
             | Step::RecentFiles
             | Step::GoToLine
             | Step::Switcher => view.arrange_picker(*step, window, cx),
-            Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
+            Step::NotFoundDocument => view.open_document(root().join("a.ts"), cx),
             Step::TreeNewFile
             | Step::TreeRename
             | Step::TreeRenameTelex
@@ -556,8 +585,8 @@ fn arrange(
             | Step::Services => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
-            Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
-            Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
+            Step::SyntaxTsx => view.open_document(root().join("src/view.tsx"), cx),
+            Step::LargeFile => view.open_document(root().join("perf/huge.js"), cx),
             Step::ProjectMenu => view.arrange_project_menu(cx),
             Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
             Step::TreeMenu => view.arrange_tree_menu(cx),
@@ -585,6 +614,7 @@ fn arrange(
             Step::Debug(_) => {}
             Step::Tests(_) => {}
             Step::Chrome(_) => {}
+            Step::Refactor(_) => {}
         }
     }
 }
@@ -1768,5 +1798,91 @@ mod tests {
                 "{name}: (notifications, frame callbacks) after ready"
             );
         }
+    }
+
+    #[gpui::test]
+    fn refactor_scenes_on_the_project_tree_reach_the_drivers_readiness(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{Step, find};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let mut stuck = Vec::new();
+        for name in [
+            "intentions-popup-eslint",
+            "intentions-popup-eslint-loading",
+            "refactor-preview",
+            "refactor-preview-conflicts",
+            "refactor-preview-stale",
+            "tree-move-dialog",
+            "tree-move-dialog-telex",
+            "tree-move-error",
+            "tree-copy-dialog",
+        ] {
+            let scene = find(name).unwrap();
+            let kind = scene
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    Step::Refactor(kind) => Some(*kind),
+                    _ => None,
+                })
+                .unwrap();
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut steps_arranged = false;
+            loop {
+                visual.executor().advance_clock(Duration::from_millis(10));
+                visual.run_until_parked();
+                // The same order as the driver: answer trust, run the steps, then arrange.
+                if !steps_arranged {
+                    steps_arranged = visual.update(|window, app| {
+                        view.update(app, |view, cx| {
+                            if view.trust_dialog_visible() {
+                                view.answer_folder_trust(features_main(scene), cx);
+                            }
+                            if view.server_trust().is_none() {
+                                return false;
+                            }
+                            arrange(scene, false, view, window, cx);
+                            view.arrange_refactor_scene(kind, window, cx);
+                            true
+                        })
+                    });
+                }
+                let state = visual.update(|_, app| {
+                    let view = view.read(app);
+                    (
+                        steps_arranged && view.refactor_scene_ready(kind),
+                        view.documents_ready(),
+                        view.active_syntax_ready(),
+                        !scene.tree_required || view.tree_scene_ready(app),
+                    )
+                });
+                if state == (true, true, true, true) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    stuck.push(format!("{name}: {state:?}"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            stuck.is_empty(),
+            "(refactor, documents, syntax, tree) readiness never settled:\n{}",
+            stuck.join("\n")
+        );
     }
 }

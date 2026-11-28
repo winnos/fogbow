@@ -561,6 +561,9 @@ impl Foundation {
             let changes = task.await;
             let _ = this.update(cx, |this, cx| {
                 for (id, version, path, opened) in changes {
+                    if this.refactor_document_busy(id) {
+                        continue;
+                    }
                     this.flush_document_syntax(id, cx);
                     if !this.documents.get(id).is_some_and(|doc| {
                         doc.version == version
