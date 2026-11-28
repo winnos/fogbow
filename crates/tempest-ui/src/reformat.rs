@@ -1,11 +1,13 @@
 //! Reformat the active buffer through the selected formatter.
 use gpui::{Context, Div, Stateful, Task, prelude::*};
 use std::{
+    collections::HashMap,
     ops::Range,
+    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
-use tempest_format::{ToolError, Unavailable, prettier_format_cancellable};
+use tempest_format::{ToolError, Unavailable, prettier_format_if_declared};
 use tempest_lsp::formatting::FormattingOptions;
 use tempest_text::{LineEnding, Transaction};
 
@@ -17,7 +19,7 @@ use crate::{
         documents::{Document, DocumentId},
         lsp::{Answer, Command, Query},
         quality_edit::{ComputedEdit, StepFailure, changed_lines},
-        reformat::{Formatter, apply_text_edits, format_changes, formatter},
+        reformat::{apply_text_edits, format_changes},
         settings::Settings,
         test_subject::is_script_path,
     },
@@ -30,6 +32,14 @@ const PRETTIER_TIMEOUT: Duration = Duration::from_secs(10);
 const PRETTIER_UNTRUSTED: &str =
     "Folder is not trusted. Reopen it and choose Trust to run Prettier.";
 type FormatTask = Task<Result<ComputedEdit, StepFailure>>;
+type PrettierTask = Task<Result<Option<ComputedEdit>, StepFailure>>;
+
+#[derive(Default)]
+pub(crate) struct PrettierDeclarations {
+    root: Option<PathBuf>,
+    documents: HashMap<DocumentId, (PathBuf, bool)>,
+    refresh: Option<Task<()>>,
+}
 
 pub(crate) fn register(
     element: Stateful<Div>,
@@ -69,6 +79,63 @@ pub(crate) fn options(doc: &Document, settings: &Settings) -> FormattingOptions 
 }
 
 impl Foundation {
+    pub(crate) fn prettier_document_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.documents.get(id).is_some_and(|doc| {
+            doc.path
+                .file_name()
+                .is_some_and(|name| name == "package.json")
+        }) {
+            self.refresh_prettier_declarations(true, cx);
+        }
+    }
+
+    pub(crate) fn refresh_prettier_declarations(
+        &mut self,
+        invalidate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let cache = &mut self.code_quality.prettier;
+        if invalidate || cache.root.as_ref() != Some(&root) {
+            cache.documents.clear();
+            cache.root = Some(root.clone());
+        }
+        cache
+            .documents
+            .retain(|id, (path, _)| self.documents.get(*id).is_some_and(|doc| doc.path == *path));
+        let pending: Vec<_> = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| formattable(doc) && !cache.documents.contains_key(&doc.id))
+            .map(|doc| (doc.id, doc.path.clone()))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move {
+            let results: Vec<_> = pending
+                .into_iter()
+                .map(|(id, path)| {
+                    let declared = tempest_format::prettier_declared(&root, &path);
+                    (id, (path, declared))
+                })
+                .collect();
+            (root, results)
+        });
+        cache.refresh = Some(cx.spawn(async move |this, cx| {
+            let (root, results) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.canonical_file_operation_root.as_ref() == Some(&root) {
+                    this.code_quality.prettier.documents.extend(results);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(crate) fn reformat_action_context(&self, context: &mut ActionContext) {
         let server_can_format = context.server_ready
             && self
@@ -82,11 +149,14 @@ impl Foundation {
             .filter(|doc| formattable(doc))
             .is_some_and(|doc| {
                 server_can_format
-                    || formatter(
-                        doc,
-                        self.canonical_file_operation_root.as_deref(),
-                        &self.settings,
-                    ) == Formatter::Prettier
+                    || self.settings.prettier_enabled
+                        && self.code_quality.prettier.root == self.canonical_file_operation_root
+                        && self
+                            .code_quality
+                            .prettier
+                            .documents
+                            .get(&doc.id)
+                            .is_some_and(|(path, declared)| *declared && *path == doc.path)
             });
     }
 
@@ -115,23 +185,39 @@ impl Foundation {
         include_cleanup: bool,
         cx: &mut Context<Self>,
     ) -> (FormatTask, Option<Arc<AtomicBool>>) {
-        let Some(doc) = self.documents.get(id).filter(|doc| formattable(doc)) else {
+        let Some(version) = self
+            .quality_edit_version(id)
+            .filter(|_| self.documents.get(id).is_some_and(formattable))
+        else {
             return (
                 Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into()))),
                 None,
             );
         };
-        match formatter(
-            doc,
-            self.canonical_file_operation_root.as_deref(),
-            &self.settings,
-        ) {
-            Formatter::Tsserver => (
+        if !self.settings.prettier_enabled || self.canonical_file_operation_root.is_none() {
+            return (
                 self.tsserver_format_edit(id, selection, include_cleanup, cx),
                 None,
-            ),
-            Formatter::Prettier => self.prettier_format_edit(id, selection, cx),
+            );
         }
+        let (prettier, cancel) = self.prettier_format_edit(id, selection.clone(), cx);
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(edit) = prettier.await? {
+                return Ok(edit);
+            }
+            let request = this
+                .update(cx, |this, cx| {
+                    if !this.quality_edit_is_current(id, version)
+                        || this.code_quality.is_shutting_down()
+                    {
+                        return Err(StepFailure::Stale);
+                    }
+                    Ok(this.tsserver_format_edit(id, selection, include_cleanup, cx))
+                })
+                .unwrap_or(Err(StepFailure::Stale))?;
+            request.await
+        });
+        (task, cancel)
     }
 
     fn prettier_format_edit(
@@ -139,7 +225,7 @@ impl Foundation {
         id: DocumentId,
         selection: Option<Range<usize>>,
         cx: &mut Context<Self>,
-    ) -> (FormatTask, Option<Arc<AtomicBool>>) {
+    ) -> (PrettierTask, Option<Arc<AtomicBool>>) {
         let (Some(root), Some((path, snapshot)), Some(version)) = (
             self.canonical_file_operation_root.clone(),
             self.documents
@@ -164,7 +250,7 @@ impl Foundation {
             .name("tempest-prettier".into())
             .spawn(move || {
                 let text = snapshot.serialize();
-                let selection = selection.map(|range| match snapshot.line_ending() {
+                let stdin_range = selection.map(|range| match snapshot.line_ending() {
                     LineEnding::Lf => range,
                     LineEnding::Crlf => {
                         range.start + snapshot.byte_to_line(range.start)
@@ -178,15 +264,26 @@ impl Foundation {
                     trusted,
                     path_env: Some(&path_env),
                 };
-                let formatted =
-                    prettier_format_cancellable(&document, selection, PRETTIER_TIMEOUT, &cancelled);
+                let formatted = prettier_format_if_declared(
+                    &document,
+                    stdin_range,
+                    PRETTIER_TIMEOUT,
+                    &cancelled,
+                );
+                if matches!(
+                    &formatted,
+                    Err(ToolError::Unavailable(
+                        Unavailable::NotDeclared | Unavailable::OutsideProject
+                    ))
+                ) {
+                    let _ = send.send(Ok(None));
+                    let _ = finished.send(());
+                    return;
+                }
                 let edit = formatted
                     .map_err(|error| match error {
                         ToolError::Unavailable(Unavailable::Untrusted) => {
                             StepFailure::Unavailable(PRETTIER_UNTRUSTED.into())
-                        }
-                        ToolError::Unavailable(reason @ Unavailable::NotDeclared) => {
-                            StepFailure::NotApplicable(reason.to_string())
                         }
                         ToolError::Unavailable(reason) => {
                             StepFailure::Unavailable(reason.to_string())
@@ -197,9 +294,11 @@ impl Foundation {
                             StepFailure::Failed(reason.lines().collect::<Vec<_>>().join(" "))
                         }
                     })
-                    .map(|output| ComputedEdit {
-                        version,
-                        changes: changed_lines(&snapshot, &output.text),
+                    .map(|output| {
+                        Some(ComputedEdit {
+                            version,
+                            changes: changed_lines(&snapshot, &output.text),
+                        })
                     });
                 let _ = send.send(edit);
                 let _ = finished.send(());

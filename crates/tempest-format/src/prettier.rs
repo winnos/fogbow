@@ -1,7 +1,10 @@
-use std::{ffi::OsStr, ops::Range,
-    path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{ffi::OsStr, ops::Range, path::Path, sync::atomic::AtomicBool, time::Duration};
 
-use crate::{Document, Formatted, Tool, ToolError, process, trimmed_edit};
+use crate::{
+    Document, Formatted, Tool, ToolError, Unavailable,
+    discovery::{discover_in_project, project_file},
+    process, trimmed_edit,
+};
 
 /// Format on the calling thread. Run on a background executor.
 pub fn prettier_format(document: &Document<'_>, timeout: Duration) -> Result<Formatted, ToolError> {
@@ -16,12 +19,32 @@ pub fn prettier_format_cancellable(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Formatted, ToolError> {
-    let (tool, path) = document.resolve(Tool::Prettier)?;
-    let mut args = vec![OsStr::new("--stdin-filepath"), path.as_os_str()];
+    if !document.trusted {
+        return Err(Unavailable::Untrusted.into());
+    }
+    prettier_format_if_declared(document, range, timeout, cancelled)
+}
+
+/// Resolve the declaration once before applying the trust gate. Call off the UI thread.
+pub fn prettier_format_if_declared(
+    document: &Document<'_>,
+    range: Option<Range<usize>>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Formatted, ToolError> {
     let root = document
         .project_root
         .canonicalize()
-        .map_err(|_| crate::Unavailable::OutsideProject)?;
+        .map_err(|_| Unavailable::OutsideProject)?;
+    let path = project_file(&root, document.path)?;
+    let tool = discover_in_project(
+        Tool::Prettier,
+        &root,
+        &path,
+        document.trusted,
+        document.path_env,
+    )?;
+    let mut args = vec![OsStr::new("--stdin-filepath"), path.as_os_str()];
     let ignore_paths = ancestor_ignores(&root, &path, &tool.cwd);
     for ignore in &ignore_paths {
         args.extend([OsStr::new("--ignore-path"), ignore.as_os_str()]);

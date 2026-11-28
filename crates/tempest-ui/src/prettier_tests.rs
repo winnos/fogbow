@@ -630,6 +630,63 @@ fn a_prettier_crash_without_stderr_names_what_happened(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn action_context_keeps_prettier_cached_until_a_package_watch_event(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut work = Workbench::new(&root, cx);
+    work.write("package.json", DECLARED);
+    open(&mut work, "a.ts", SOURCE);
+    work.until("Prettier declaration did not become available", |work| {
+        work.read(|view, _| view.action_context().can_reformat)
+    });
+    fs::remove_file(root.join("package.json")).unwrap();
+    assert!(
+        work.read(|view, _| view.action_context().can_reformat),
+        "building the action context reread the manifest"
+    );
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(tempest_project::ProjectEvent::Changes(vec![
+                    tempest_project::ProjectChange {
+                        path: "package.json".into(),
+                        kind: tempest_project::ChangeKind::Changed,
+                    },
+                ])),
+                cx,
+            );
+        });
+    });
+    work.until("watch event did not clear the declaration", |work| {
+        work.read(|view, _| !view.action_context().can_reformat)
+    });
+}
+
+#[gpui::test]
+fn saving_package_json_refreshes_the_prettier_declaration_for_open_tabs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut work = Workbench::new(&root, cx);
+    let manifest = work.write("package.json", "{}");
+    let script = work.write("a.ts", SOURCE);
+    work.open(&script);
+    assert!(!work.read(|view, _| view.action_context().can_reformat));
+    work.open(&manifest);
+    work.keys("cmd-a");
+    work.update(|view, _, cx| view.edit(EditCommand::Insert(DECLARED), EditKind::Isolated, cx));
+    work.keys("cmd-s");
+    work.until("edited declaration did not save", |_| {
+        fs::read_to_string(&manifest).unwrap() == DECLARED
+    });
+    work.open(&script);
+    work.until("save did not refresh the Prettier declaration", |work| {
+        work.read(|view, _| view.action_context().can_reformat)
+    });
+}
+
+#[gpui::test]
 fn a_hung_prettier_times_out_leaves_the_buffer_unchanged_and_is_reaped(cx: &mut TestAppContext) {
     with_prettier(cx, |work, fixture| {
         work.write("package.json", DECLARED);

@@ -796,6 +796,7 @@ impl Foundation {
             |this, project, _: &crate::tree::PackageManifestChanged, cx| {
                 if this.project.as_ref() == Some(&project) {
                     this.invalidate_test_debug_availability(cx);
+                    this.refresh_prettier_declarations(true, cx);
                 }
             },
         )

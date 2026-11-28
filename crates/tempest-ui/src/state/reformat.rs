@@ -1,29 +1,7 @@
 //! Formatter selection and text transforms shared by the edit and save paths.
-use std::{ops::Range, path::Path};
+use std::ops::Range;
 use tempest_project::editorconfig::EditorConfig;
 use tempest_text::{Buffer, Change, SelectionSet, Transaction, TransactionError};
-
-use super::{documents::Document, settings::Settings};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Formatter {
-    Tsserver,
-    Prettier,
-}
-
-pub(crate) fn formatter(
-    doc: &Document,
-    project_root: Option<&Path>,
-    settings: &Settings,
-) -> Formatter {
-    if settings.prettier_enabled
-        && project_root.is_some_and(|root| tempest_format::prettier_declared(root, &doc.path))
-    {
-        Formatter::Prettier
-    } else {
-        Formatter::Tsserver
-    }
-}
 
 pub(crate) fn cleanup_text(source: &str, config: &EditorConfig) -> String {
     let mut text = String::with_capacity(source.len());

@@ -20,6 +20,7 @@ pub(crate) struct CodeQuality {
     shutting_down: bool,
     pub(crate) eslint: Eslint,
     pub(crate) notice: Option<(String, Option<Task<()>>)>,
+    pub(crate) prettier: crate::reformat::PrettierDeclarations,
 }
 
 struct Process {

@@ -63,16 +63,30 @@ pub fn discover(
         .canonicalize()
         .map_err(|_| Unavailable::OutsideProject)?;
     let file = project_file(&root, file)?;
+    discover_in_project(tool, &root, &file, trusted, path_env)
+}
+
+/// The routing caller needs to distinguish a missing declaration from lack of trust.
+pub(crate) fn discover_in_project(
+    tool: Tool,
+    root: &Path,
+    file: &Path,
+    trusted: bool,
+    path_env: Option<&OsStr>,
+) -> Result<ResolvedTool, Unavailable> {
     let ancestors = || {
         file.ancestors()
             .skip(1)
-            .take_while(|path| path.starts_with(&root))
+            .take_while(|path| path.starts_with(root))
     };
     let cwd = ancestors()
         .find(|path| path.join("package.json").is_file())
-        .unwrap_or(&root);
+        .unwrap_or(root);
     if !ancestors().any(|path| declares_tool(path, tool)) {
         return Err(Unavailable::NotDeclared);
+    }
+    if !trusted {
+        return Err(Unavailable::Untrusted);
     }
     let path_env = path_env
         .map(OsStr::to_owned)
@@ -83,7 +97,7 @@ pub fn discover(
     }
     let bin = cwd
         .ancestors()
-        .take_while(|path| path.starts_with(&root))
+        .take_while(|path| path.starts_with(root))
         .find_map(|path| executable(&path.join("node_modules/.bin").join(tool.name())))
         .ok_or(Unavailable::ToolMissing(tool))?;
     Ok(ResolvedTool {
@@ -115,9 +129,25 @@ pub(crate) fn project_file(root: &Path, file: &Path) -> Result<PathBuf, Unavaila
 }
 
 fn declares_tool(directory: &Path, tool: Tool) -> bool {
-    fs::read(directory.join("package.json"))
+    use std::io::Read;
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let Ok(mut file) = options.open(directory.join("package.json")) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|_| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|manifest| {
             ["dependencies", "devDependencies"].into_iter().any(|key| {
                 manifest[key]

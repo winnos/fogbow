@@ -194,6 +194,7 @@ impl Foundation {
                 this.advance_document_scene(cx);
                 this.request_syntax(request.id, Vec::new(), cx);
                 this.sync_language_server(cx);
+                this.refresh_prettier_declarations(false, cx);
                 cx.notify();
             });
         })
@@ -436,6 +437,7 @@ impl Foundation {
                         let result = this.documents.complete_save(id, version, result);
                         if result.is_ok() {
                             this.language_server_saved(id, cx);
+                            this.prettier_document_saved(id, cx);
                         }
                         let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
                         cx.notify();
@@ -470,6 +472,7 @@ impl Foundation {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
                         this.eslint_document_saved(id, cx);
+                        this.prettier_document_saved(id, cx);
                         this.request_git_status();
                         if clean && !pipeline_write {
                             this.clear_save_actions_report(id);
