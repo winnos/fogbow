@@ -1,11 +1,28 @@
+use futures::FutureExt;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
-use std::{ffi::OsStr, fs, path::Path, time::Duration};
-use tempest_dap::{EndReason, SessionId, protocol::SourceBreakpoint};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixListener, process::CommandExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tempest_dap::{
+    AttachConfig, EndReason, JS_DEBUG_ENV, Session, SessionEvent, SessionId,
+    protocol::SourceBreakpoint,
+};
+use tempest_project::TrustStore;
 
 use crate::{
     debug_tests::node_fixture,
     foundation::Foundation,
+    project_switch::{EXIT_LIMIT, bounded_exit},
     run_tests::Fixture,
     state::debug::{DebugAction, DebugCommand, DebugReply, LaunchKind, Phase},
 };
@@ -126,27 +143,62 @@ const server = net.createServer(socket => {
       input = input.subarray(next);
       if (request.type !== 'request') continue;
       if (request.command === 'attach') {
+        fs.writeFileSync('adapter.pid', String(process.pid));
         fs.writeFileSync('attach.json', JSON.stringify(request.arguments));
-        send({type: 'event', event: 'output', body: {output: 'attach received'}});
+        if (fs.existsSync('hold-attach')) {
+          send({type: 'event', event: 'output', body: {output: 'attach held'}});
+          continue;
+        }
+      }
+      if (request.command === 'setBreakpoints' && fs.existsSync('hold-breakpoints')) {
+        send({type: 'event', event: 'output', body: {output: 'setBreakpoints held'}});
+        continue;
+      }
+      if (request.command === 'terminate' || request.command === 'disconnect') {
+        if (request.command === 'terminate') {
+          fs.writeFileSync('terminate-seen', '');
+        } else {
+          fs.writeFileSync('disconnect.json', JSON.stringify(request.arguments));
+        }
+        if ((request.command === 'terminate' || request.arguments.terminateDebuggee) &&
+            fs.existsSync('target.pid')) {
+          process.kill(Number(fs.readFileSync('target.pid', 'utf8')), 'SIGKILL');
+          fs.writeFileSync('target-killed', '');
+        }
       }
       send({
         type: 'response', request_seq: request.seq, success: true,
         command: request.command, body: {}
       });
+      if (request.command === 'attach') {
+        send({type: 'event', event: 'thread', body: {threadId: 1, reason: 'started'}});
+        send({type: 'event', event: 'output', body: {output: 'attach received'}});
+      }
     }
   });
 });
-server.listen(process.argv[2], () => console.log('Debug server listening at ' + process.argv[2]));
+server.listen(process.argv[2], () => {
+  if (fs.existsSync('ready.sock')) {
+    net.createConnection('ready.sock', function () { this.end(String(process.pid) + '\n'); });
+  } else {
+    console.log('Debug server listening at ' + process.argv[2]);
+  }
+});
 "#;
 
-fn install_adapter(fixture: &Fixture, cx: &mut TestAppContext, source: &str) {
+fn write_adapter(project: &Path, source: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let node = tempest_process::find_executable(OsStr::new("node"), &path)
         .expect("Node is required by the fake DAP adapter");
-    let adapter = fixture.project.join("fake-adapter");
+    let adapter = project.join("fake-adapter");
     fs::create_dir_all(adapter.join("src")).unwrap();
     fs::write(adapter.join("src/dapDebugServer.js"), source).unwrap();
     std::os::unix::fs::symlink(node, adapter.join("node")).unwrap();
+    adapter
+}
+
+fn install_adapter(fixture: &Fixture, cx: &mut TestAppContext, source: &str) {
+    let adapter = write_adapter(&fixture.project, source);
     fixture.view(cx).update(cx, |view, _| {
         view.debug.spawn_worker = true;
         view.debug.adapter_env = Some(adapter.clone().into());
@@ -160,17 +212,16 @@ fn read_json(root: &Path, name: &str) -> Value {
     serde_json::from_slice(&data).unwrap()
 }
 
-fn wait_for_attach(fixture: &Fixture, cx: &mut TestAppContext) {
+fn wait_for_output(fixture: &Fixture, cx: &mut TestAppContext, message: &str) {
     Foundation::debug_wait_for(
         &fixture.view(cx),
         cx,
         |debug| {
             debug.phase == Phase::Running
-                && debug.state.session(SessionId::ROOT).is_some_and(|root| {
-                    root.output
-                        .iter()
-                        .any(|entry| entry.text == "attach received")
-                })
+                && debug
+                    .state
+                    .session(SessionId::ROOT)
+                    .is_some_and(|root| root.output.iter().any(|entry| entry.text == message))
         },
         READY_TIMEOUT,
     );
@@ -181,7 +232,7 @@ fn an_attach_session_sends_the_attach_request_with_address_and_port(cx: &mut Tes
     let fixture = node_fixture(cx, true);
     install_adapter(&fixture, cx, ADAPTER);
     start_attach(&fixture, cx, PORT).unwrap();
-    wait_for_attach(&fixture, cx);
+    wait_for_output(&fixture, cx, "attach received");
     let request = read_json(&fixture.project, "attach.json");
     assert_eq!(request["type"], "pwa-node");
     assert_eq!(request["request"], "attach");
@@ -195,4 +246,486 @@ fn an_attach_session_sends_the_attach_request_with_address_and_port(cx: &mut Tes
         |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
         READY_TIMEOUT,
     );
+}
+
+struct Target(Child);
+
+impl Target {
+    fn stub(root: &Path) -> Self {
+        let child = Self(
+            Command::new("/bin/sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        fs::write(root.join("target.pid"), child.0.id().to_string()).unwrap();
+        child
+    }
+
+    fn assert_survived(&mut self) {
+        assert!(
+            self.0.try_wait().unwrap().is_none(),
+            "attached target did not survive"
+        );
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Adapter(libc::pid_t);
+
+impl Adapter {
+    fn pid(root: &Path) -> Self {
+        let pid = fs::read_to_string(root.join("adapter.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(pid > 1);
+        Self(pid)
+    }
+
+    fn assert_reaped(mut self, started: Instant) {
+        // The OS can still report a zombie until the process waiter reaps it.
+        // Observe child ownership without consuming the waiter's exit status.
+        loop {
+            let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.0 as libc::id_t,
+                    status.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                )
+            };
+            if result == -1 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    break;
+                }
+                assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "{error}");
+            }
+            assert!(
+                started.elapsed() < EXIT_LIMIT,
+                "adapter {} was not reaped",
+                self.0
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            unsafe { libc::kill(-self.0, 0) },
+            -1,
+            "adapter group {} survived",
+            self.0
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        assert!(started.elapsed() < EXIT_LIMIT);
+        self.0 = 0;
+    }
+}
+
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        if self.0 > 1 {
+            unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        }
+    }
+}
+
+fn start_stub(cx: &mut TestAppContext, hold: Option<&str>) -> (Fixture, Target, Adapter) {
+    let fixture = node_fixture(cx, true);
+    let target = Target::stub(&fixture.project);
+    if let Some(marker) = hold {
+        fs::write(fixture.project.join(marker), "").unwrap();
+    }
+    install_adapter(&fixture, cx, ADAPTER);
+    start_attach(&fixture, cx, PORT).unwrap();
+    let ready = if hold == Some("hold-attach") {
+        "attach held"
+    } else {
+        "attach received"
+    };
+    wait_for_output(&fixture, cx, ready);
+    let adapter = Adapter::pid(&fixture.project);
+    assert_eq!(unsafe { libc::getpgid(adapter.0) }, adapter.0);
+    assert_eq!(
+        unsafe { libc::getpgid(target.0.id() as libc::pid_t) },
+        target.0.id() as libc::pid_t
+    );
+    assert_ne!(
+        target.0.id() as libc::pid_t,
+        adapter.0,
+        "target shares the adapter's group"
+    );
+    (fixture, target, adapter)
+}
+
+fn assert_detached(root: &Path, target: &mut Target, adapter: Adapter, started: Instant) {
+    // The stub reports successful delivery of SIGKILL before replying. Reap it
+    // here if that happened so the survival assertion cannot race the signal.
+    if root.join("target-killed").exists() {
+        target.0.wait().unwrap();
+    }
+    target.assert_survived();
+    assert_eq!(
+        read_json(root, "disconnect.json"),
+        json!({"terminateDebuggee": false})
+    );
+    assert!(
+        !root.join("terminate-seen").exists(),
+        "adapter received terminate"
+    );
+    adapter.assert_reaped(started);
+}
+
+fn wait_for_end(view: &gpui::Entity<Foundation>, cx: &mut TestAppContext) {
+    Foundation::debug_wait_for(
+        view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        EXIT_LIMIT,
+    );
+}
+
+fn stop_stub(fixture: &Fixture, cx: &mut TestAppContext) -> Instant {
+    let view = fixture.view(cx);
+    let started = Instant::now();
+    cx.dispatch_action(fixture.window.into(), crate::actions::DebugStop);
+    wait_for_end(&view, cx);
+    started
+}
+
+#[gpui::test]
+fn stop_on_an_attach_session_detaches_and_the_target_survives(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let started = stop_stub(&fixture, cx);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn restart_on_an_attach_session_detaches_then_reattaches_the_same_target(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let view = fixture.view(cx);
+    let (exit, launch) = view.read_with(cx, |view, _| {
+        (
+            view.debug_exit_for_test(),
+            view.debug.controller.launch_id(),
+        )
+    });
+    let request = read_json(&fixture.project, "attach.json");
+
+    let started = Instant::now();
+    view.update(cx, |view, _| view.debug_act(DebugAction::Restart));
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "first worker survived restart"
+    );
+    assert!(started.elapsed() < EXIT_LIMIT);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+    fs::remove_file(fixture.project.join("disconnect.json")).unwrap();
+
+    wait_for_output(&fixture, cx, "attach received");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.debug.controller.launch_id(), launch + 1);
+        assert!(view.debug.controller.attached());
+    });
+    assert_eq!(read_json(&fixture.project, "attach.json"), request);
+    let adapter = Adapter::pid(&fixture.project);
+    let started = stop_stub(&fixture, cx);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn quitting_with_an_attach_session_detaches_and_the_target_survives(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    cx.quit();
+    assert!(exit.now_or_never().is_some(), "debug worker survived quit");
+    assert!(started.elapsed() < EXIT_LIMIT);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn closing_the_project_with_an_attach_session_detaches_and_the_target_survives(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, mut target, adapter) = start_stub(cx, None);
+    let view = fixture.view(cx);
+    let exit = view.read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    cx.dispatch_action(fixture.window.into(), crate::actions::CloseProject);
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "debug worker survived project close"
+    );
+    assert!(started.elapsed() < EXIT_LIMIT);
+    cx.run_until_parked();
+    assert!(
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.welcome_visible())
+    );
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn detach_reaches_the_adapter_while_a_request_is_held(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, Some("hold-breakpoints"));
+    fixture.view(cx).update(cx, |view, cx| {
+        view.toggle_breakpoint_at(1, cx);
+        view.sync_debug_breakpoints(cx);
+    });
+    wait_for_output(&fixture, cx, "setBreakpoints held");
+    let started = stop_stub(&fixture, cx);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+#[gpui::test]
+fn detach_while_the_attach_is_still_connecting_sends_disconnect(cx: &mut TestAppContext) {
+    let (fixture, mut target, adapter) = start_stub(cx, Some("hold-attach"));
+    fixture.view(cx).read_with(cx, |view, _| {
+        assert_eq!(
+            view.console_input_placeholder(),
+            "Connecting to 127.0.0.1:9330…"
+        );
+    });
+    let started = stop_stub(&fixture, cx);
+    assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+fn wait_readable(reader: &impl AsRawFd, deadline: Instant) {
+    let mut descriptor = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for child I/O");
+        let result = unsafe { libc::poll(&mut descriptor, 1, remaining.as_millis() as i32 + 1) };
+        if result > 0 {
+            return;
+        }
+        assert_eq!(result, -1, "timed out waiting for child I/O");
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted, "{error}");
+    }
+}
+
+fn read_until<T>(reader: &mut (impl AsRawFd + Read), extract: impl Fn(&str) -> Option<T>) -> T {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let mut output = Vec::new();
+    loop {
+        wait_readable(reader, deadline);
+        let mut bytes = [0; 4096];
+        let count = reader.read(&mut bytes).unwrap();
+        assert_ne!(
+            count,
+            0,
+            "child closed output: {}",
+            String::from_utf8_lossy(&output)
+        );
+        output.extend_from_slice(&bytes[..count]);
+        if let Some(value) = extract(&String::from_utf8_lossy(&output)) {
+            return value;
+        }
+    }
+}
+
+#[gpui::test]
+fn stop_during_attach_startup_cancels_without_a_disconnect(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let readiness = fixture.project.join("ready.sock");
+    let listener = UnixListener::bind(&readiness).unwrap();
+    let mut target = Target::stub(&fixture.project);
+    install_adapter(&fixture, cx, ADAPTER);
+    start_attach(&fixture, cx, PORT).unwrap();
+    wait_readable(&listener, Instant::now() + READY_TIMEOUT);
+    let (mut stream, _) = listener.accept().unwrap();
+    let pid = read_until(&mut stream, |text| {
+        text.strip_suffix('\n').map(|text| text.parse().unwrap())
+    });
+    assert!(pid > 1);
+    let adapter = Adapter(pid);
+    fixture.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.debug.controller.phase, Phase::Starting);
+        assert!(view.debug.controller.attached());
+    });
+
+    let started = stop_stub(&fixture, cx);
+    assert!(!fixture.project.join("disconnect.json").exists());
+    assert!(!fixture.project.join("terminate-seen").exists());
+    target.assert_survived();
+    adapter.assert_reaped(started);
+}
+
+fn assert_end_session(detach: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut trust = TrustStore::load(root.join("support"));
+    trust.trust(&project).unwrap();
+    let adapter = write_adapter(&project, ADAPTER);
+    let js_debug = tempest_dap::locate(None, Some(adapter.as_os_str()), trust.directory()).unwrap();
+    let (session, events) = Session::attach(
+        &js_debug,
+        AttachConfig {
+            project_root: &project,
+            host: HOST,
+            port: PORT,
+            path_env: adapter.as_os_str(),
+            breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
+        },
+        &trust,
+    )
+    .unwrap();
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        match events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            SessionEvent::Output { text, .. } if text == "attach received" => break,
+            SessionEvent::Ended { reason } => panic!("adapter ended before attach: {reason:?}"),
+            _ => {}
+        }
+    }
+    let adapter = Adapter::pid(&project);
+    let handle = session.shutdown_handle();
+    let started = Instant::now();
+    crate::debug::end_session(&handle, detach);
+    loop {
+        if let SessionEvent::Ended { reason } = events
+            .recv_timeout(EXIT_LIMIT.saturating_sub(started.elapsed()))
+            .unwrap()
+        {
+            assert_eq!(reason, EndReason::Disconnected);
+            break;
+        }
+    }
+    handle.wait_for_adapter(EXIT_LIMIT.saturating_sub(started.elapsed()));
+    assert!(started.elapsed() < EXIT_LIMIT);
+    adapter.assert_reaped(started);
+    if detach {
+        assert_eq!(
+            read_json(&project, "disconnect.json"),
+            json!({"terminateDebuggee": false})
+        );
+    } else {
+        assert!(!project.join("disconnect.json").exists());
+    }
+    assert!(!project.join("terminate-seen").exists());
+}
+
+#[test]
+fn end_session_with_detach_sends_disconnect_then_ends() {
+    assert_end_session(true);
+}
+
+#[test]
+fn end_session_without_detach_only_ends() {
+    assert_end_session(false);
+}
+
+#[gpui::test]
+fn real_js_debug_detach_leaves_the_node_process_running(cx: &mut TestAppContext) {
+    let name = "real_js_debug_detach_leaves_the_node_process_running";
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let support = view.read_with(cx, |view, _| {
+        view.folder_trust
+            .as_ref()
+            .unwrap()
+            .store()
+            .directory()
+            .to_owned()
+    });
+    let adapter_env = std::env::var_os(JS_DEBUG_ENV);
+    if let Err(error) = tempest_dap::locate(None, adapter_env.as_deref(), &support) {
+        eprintln!("skipped: {name}: {error}");
+        return;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(node) = tempest_process::find_executable(OsStr::new("node"), &path) else {
+        eprintln!("skipped: {name}: node is unavailable on PATH");
+        return;
+    };
+
+    let file = fixture.project.join("attach.js");
+    fs::write(
+        &file,
+        "process.stdin.on('data', () => {\n  process.stdout.write('resumed\\n');\n});\n\
+         process.stdout.write('ready\\n');\n",
+    )
+    .unwrap();
+    let mut target = Target(
+        Command::new(node)
+            .arg("--inspect=127.0.0.1:0")
+            .arg(&file)
+            .current_dir(&fixture.project)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let port = read_until(target.0.stderr.as_mut().unwrap(), |text| {
+        let (_, address) = text.split_once("Debugger listening on ws://127.0.0.1:")?;
+        let (port, _) = address.split_once('/')?;
+        port.parse().ok()
+    });
+    read_until(target.0.stdout.as_mut().unwrap(), |text| {
+        text.contains("ready\n").then_some(())
+    });
+    view.update(cx, |view, cx| view.open_document(file.clone(), cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.debug.spawn_worker = true;
+        view.run_environment = Some(path);
+        view.toggle_breakpoint_at(1, cx);
+        assert_eq!(
+            view.breakpoint_requests(),
+            [(file.clone(), vec![SourceBreakpoint::line(2)])]
+        );
+    });
+    start_attach(&fixture, cx, port).unwrap();
+    let timeout = Duration::from_secs(30);
+    Foundation::debug_wait_for(&view, cx, |debug| debug.can(DebugAction::Pause), timeout);
+    target
+        .0
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"run\n")
+        .unwrap();
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Stopped && debug.paused_location() == Some((file.clone(), 2)),
+        timeout,
+    );
+
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    wait_for_end(&view, cx);
+    target.assert_survived();
+    read_until(target.0.stdout.as_mut().unwrap(), |text| {
+        text.contains("resumed\n").then_some(())
+    });
+    target.assert_survived();
 }

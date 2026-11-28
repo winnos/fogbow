@@ -101,19 +101,27 @@ struct Worker {
     commands: worker_channel::Sender<Work>,
     cancel_launch: Option<oneshot::Sender<()>>,
     cancelled: Arc<AtomicBool>,
+    detach: Arc<AtomicBool>,
     shutdown: Arc<Mutex<Option<Arc<SessionShutdown>>>>,
     exit: Exit,
 }
 
 impl Worker {
     fn send(&mut self, command: DebugCommand) {
-        if matches!(command, DebugCommand::Disconnect) {
+        if matches!(command, DebugCommand::Disconnect | DebugCommand::Detach) {
+            let detach = matches!(command, DebugCommand::Detach);
+            self.detach.store(detach, Ordering::Relaxed);
             self.cancelled.store(true, Ordering::Release);
             if let Some(cancel) = self.cancel_launch.take() {
                 let _ = cancel.send(());
             }
-            if let Some(shutdown) = self.shutdown.lock().unwrap().as_ref() {
-                shutdown.request();
+            let shutdown = self.shutdown.lock().unwrap().take();
+            if let Some(shutdown) = shutdown {
+                if detach {
+                    thread::spawn(move || end_session(&shutdown, true));
+                } else {
+                    end_session(&shutdown, false);
+                }
             }
             return;
         }
@@ -664,11 +672,13 @@ impl Foundation {
             wake,
         };
         let cancelled = Arc::new(AtomicBool::new(false));
+        let detach = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(Mutex::new(None));
         self.debug.worker = Some(Worker {
             commands: commands.clone(),
             cancel_launch: Some(cancel),
             cancelled: cancelled.clone(),
+            detach: detach.clone(),
             shutdown: shutdown.clone(),
             exit: exit.map(|_| ()).boxed().shared(),
         });
@@ -688,12 +698,14 @@ impl Foundation {
                     ) {
                         Ok((session, events)) => {
                             let handle = Arc::new(session.shutdown_handle());
-                            {
-                                let mut active = shutdown.lock().unwrap();
-                                if cancelled() {
-                                    handle.request();
+                            *shutdown.lock().unwrap() = Some(handle.clone());
+                            if cancelled() {
+                                // Whichever side takes the handle owns shutdown. Release the
+                                // mutex before waiting for the DAP response.
+                                let active = shutdown.lock().unwrap().take();
+                                if let Some(active) = active {
+                                    end_session(&active, detach.load(Ordering::Relaxed));
                                 }
-                                *active = Some(handle.clone());
                             }
                             outgoing.reply(DebugReply::Started);
                             let reason = run_session(
@@ -888,6 +900,14 @@ fn launch_session(
         cancelled,
     )
     .map_err(|error| error.to_string())
+}
+
+pub(super) fn end_session(handle: &SessionShutdown, detach: bool) {
+    if detach {
+        handle.disconnect(false, Duration::from_secs(1));
+    } else {
+        handle.request();
+    }
 }
 
 fn run_session(
@@ -1103,7 +1123,9 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             }
             return;
         }
-        Launch(_) | Disconnect => unreachable!("launch and disconnect are handled by the worker"),
+        Launch(_) | Disconnect | Detach => {
+            unreachable!("session startup and shutdown are handled by the worker")
+        }
     };
     updates.wait(pending, move |result| DebugReply::Control {
         ticket,

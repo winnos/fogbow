@@ -362,3 +362,11 @@ select a suggestion, Enter or Tab to insert it, and Escape to close the list.
 During Vietnamese text composition, Enter, Shift+Enter and Tab commit the
 marked text. Escape cancels the mark and keeps the field focused. Escape
 returns focus to the editor when the input has no mark or open suggestions.
+
+### Attach and detach
+
+Tempest never terminates a process it did not start. Stop detaches from an
+attached process and leaves it running. Restart detaches and reconnects to
+the same inspector address. Quitting Tempest or switching or closing the
+project also detaches and reaps the debug adapter. Stopping before the
+adapter is ready cancels startup.

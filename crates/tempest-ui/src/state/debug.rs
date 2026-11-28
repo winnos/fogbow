@@ -232,6 +232,7 @@ pub enum DebugCommand {
         text: String,
         caret: usize,
     },
+    Detach,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -816,7 +817,11 @@ impl DebugController {
             self.restart_pending = action == DebugAction::Restart;
             self.phase = Phase::Ending;
             self.reset_frame();
-            return vec![DebugCommand::Disconnect];
+            return vec![if self.attached() {
+                DebugCommand::Detach
+            } else {
+                DebugCommand::Disconnect
+            }];
         }
         let (ticket, thread) = if action == DebugAction::Pause {
             self.running_thread()
@@ -1562,6 +1567,35 @@ mod tests {
         controller.reply(DebugReply::StartFailed("adapter not found".into()));
         assert_eq!(controller.phase, Phase::Idle);
         assert_eq!(controller.failure.as_deref(), Some("adapter not found"));
+    }
+
+    #[test]
+    fn stop_and_restart_on_an_attach_session_emit_detach() {
+        for action in [DebugAction::Stop, DebugAction::Restart] {
+            let mut controller = DebugController::default();
+            controller.launch(attach_request());
+            controller.reply(DebugReply::Started);
+            assert_eq!(controller.act(action), [DebugCommand::Detach]);
+            assert_eq!(controller.phase, Phase::Ending);
+            let commands = controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            });
+            if action == DebugAction::Restart {
+                let [DebugCommand::Launch(request)] = commands.as_slice() else {
+                    panic!("expected re-attach, got {commands:?}");
+                };
+                assert_eq!(request.target, attach_request().target);
+                assert!(controller.attached());
+            } else {
+                assert!(commands.is_empty());
+                assert!(!controller.attached());
+            }
+        }
+    }
+
+    #[test]
+    fn stop_on_a_launch_session_still_emits_disconnect() {
+        assert_eq!(running().act(DebugAction::Stop), [DebugCommand::Disconnect]);
     }
 
     fn stop(controller: &mut DebugController, session: SessionId) -> Ticket {
