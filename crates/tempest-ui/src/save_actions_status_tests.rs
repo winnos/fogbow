@@ -193,9 +193,7 @@ fn clicking_the_x_cancels_and_saves_what_is_applied(cx: &mut TestAppContext) {
     assert!(test.work.bounds("save-actions-warning").is_some());
 }
 
-#[gpui::test]
-fn the_palette_action_cancels_and_saves_the_snapshot(cx: &mut TestAppContext) {
-    let (mut test, hold) = hold_reformat(cx);
+fn cancel_from_palette(test: &mut SaveTest) {
     test.work.keys("cmd-shift-p");
     test.work.update(|view, window, cx| {
         view.replace_text_in_range(None, "Cancel Actions on Save", window, cx);
@@ -214,6 +212,12 @@ fn the_palette_action_cancels_and_saves_the_snapshot(cx: &mut TestAppContext) {
             window.simulate_next_frame(cx);
         });
     });
+}
+
+#[gpui::test]
+fn the_palette_action_cancels_and_saves_the_snapshot(cx: &mut TestAppContext) {
+    let (mut test, hold) = hold_reformat(cx);
+    cancel_from_palette(&mut test);
     test.saved(&legacy_text(false));
     std::fs::remove_file(hold).unwrap();
     assert_eq!(test.work.text(test.id), legacy_text(false));
@@ -329,4 +333,25 @@ fn the_running_segment_presents_no_animation_frames(cx: &mut TestAppContext) {
         work.update(|_, window, cx| window.simulate_next_frame(cx)),
         0
     );
+}
+
+#[gpui::test]
+fn the_palette_action_cancels_a_multi_caret_save(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
+    test.work.update(|view, _, cx| {
+        view.documents.get_mut(test.id).unwrap().selections = SelectionSet {
+            selections: vec![
+                Selection { anchor: 0, head: 0 },
+                Selection { anchor: 4, head: 4 },
+            ],
+        };
+        cx.notify();
+    });
+    let hold = test.held("format");
+    test.save();
+    test.wait_for_request("format");
+    cancel_from_palette(&mut test);
+    test.saved(&legacy_text(false));
+    std::fs::remove_file(hold).unwrap();
+    assert!(test.work.bounds("save-actions-warning").is_some());
 }

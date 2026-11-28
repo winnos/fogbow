@@ -660,5 +660,5 @@ fn optimize_imports(c: &ActionContext) -> bool {
 }
 
 fn save_actions_running(c: &ActionContext) -> bool {
-    caret_plain(c) && c.selection_count == 1 && c.save_actions_running
+    caret_plain(c) && c.save_actions_running
 }
