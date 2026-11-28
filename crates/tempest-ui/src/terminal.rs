@@ -148,6 +148,7 @@ impl Drop for Process {
 struct OfferState {
     matcher: Matcher,
     offer: Option<InspectorOffer>,
+    foreground_group: Option<libc::pid_t>,
     dismissed: bool,
 }
 
@@ -156,24 +157,46 @@ impl OfferState {
         self.offer.as_ref().filter(|_| !self.dismissed)
     }
 
-    fn feed(&mut self, bytes: &[u8]) -> bool {
-        let Some(offer) = self.matcher.feed(bytes) else {
+    fn clear(&mut self) -> bool {
+        self.foreground_group = None;
+        self.offer.take().is_some()
+    }
+
+    fn feed(&mut self, bytes: &[u8], foreground: impl FnOnce() -> Option<libc::pid_t>) -> bool {
+        let banner = self.matcher.feed(bytes);
+        if self.offer.is_none() && banner.is_none() {
             return false;
+        }
+        let group = foreground();
+        let expired = self
+            .foreground_group
+            .zip(group)
+            .is_some_and(|(previous, current)| previous != current);
+        if expired {
+            self.clear();
+        }
+        let Some(offer) = banner else {
+            return expired;
         };
         let changed = self.visible() != Some(&offer);
         self.offer = Some(offer);
+        self.foreground_group = group;
         self.dismissed = false;
         changed
     }
 
-    fn pty_chunk(&mut self, event: pty::Event) -> (Chunk<ExitStatus>, bool) {
+    fn pty_chunk(
+        &mut self,
+        event: pty::Event,
+        foreground: impl FnOnce() -> Option<libc::pid_t>,
+    ) -> (Chunk<ExitStatus>, bool) {
         match event {
             pty::Event::Output(bytes) => {
-                let offer_changed = self.feed(&bytes);
+                let offer_changed = self.feed(&bytes, foreground);
                 (Chunk::Output(Stream::Pty, bytes), offer_changed)
             }
             pty::Event::Exited(status) => {
-                let offer_changed = self.offer.take().is_some();
+                let offer_changed = self.clear();
                 (Chunk::Exited(status), offer_changed)
             }
         }
@@ -197,7 +220,7 @@ impl Session {
     pub(crate) fn scene_with_output(title: &str, mut emulator: Emulator, bytes: &[u8]) -> Self {
         let mut offer = OfferState::default();
         if !bytes.is_empty() {
-            offer.feed(bytes);
+            offer.feed(bytes, || None);
             emulator.feed_scene_once(bytes);
         }
         Self {
@@ -212,7 +235,16 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn inject_pty_event(&self, event: pty::Event) -> bool {
-        let (_, offer_changed) = self.offer.lock().unwrap().pty_chunk(event);
+        self.inject_pty_event_with_foreground(event, || None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_pty_event_with_foreground(
+        &self,
+        event: pty::Event,
+        foreground: impl FnOnce() -> Option<libc::pid_t>,
+    ) -> bool {
+        let (_, offer_changed) = self.offer.lock().unwrap().pty_chunk(event, foreground);
         offer_changed
     }
 
@@ -294,6 +326,7 @@ impl TerminalPanel {
         let drain_grid = grid.clone();
         let drain_display = display.clone();
         let drain_killed = killed.clone();
+        let drain_handle = handle.clone();
         let offer = Arc::new(Mutex::new(OfferState::default()));
         let drain_offer = offer.clone();
         thread::spawn(move || {
@@ -302,8 +335,10 @@ impl TerminalPanel {
                     match receive.read(session.events())? {
                         pty::Event::Output(_) if drain_killed.load(Ordering::Acquire) => {}
                         event => {
-                            let (chunk, offer_changed) =
-                                drain_offer.lock().unwrap().pty_chunk(event);
+                            let (chunk, offer_changed) = drain_offer
+                                .lock()
+                                .unwrap()
+                                .pty_chunk(event, || drain_handle.foreground_group());
                             // An inactive grid may stay dirty until the user opens it.
                             if offer_changed {
                                 let _ = wake.unbounded_send(());
@@ -327,7 +362,7 @@ impl TerminalPanel {
                     let _ = exited.send(());
                 },
             );
-            if drain_offer.lock().unwrap().offer.take().is_some() {
+            if drain_offer.lock().unwrap().clear() {
                 let _ = wake.unbounded_send(());
             }
             let _ = replies.send(Input::Exited);
@@ -591,7 +626,7 @@ impl Foundation {
                     .as_ref()
                     .is_some_and(|offer| offer.endpoint() == (host, port))
                 {
-                    state.offer = None;
+                    state.clear();
                 }
             }
         }

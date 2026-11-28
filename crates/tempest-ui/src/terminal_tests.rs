@@ -792,6 +792,67 @@ fn the_offer_clears_when_the_terminal_process_exits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_offer_clears_when_the_foreground_job_returns_to_the_shell(cx: &mut TestAppContext) {
+    use crate::terminal::Input;
+    use tempest_process::pty::Event;
+
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[b""], cx);
+    let view = f.view(cx);
+    let (input, writes) = std::sync::mpsc::channel();
+    let node_group = 7101;
+    let shell_group = 7100;
+    view.update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            let shell = &mut panel.sessions[panel.active];
+            shell.input = Some(input);
+            shell
+                .inject_pty_event_with_foreground(Event::Output(INSPECTOR_BANNER.to_vec()), || {
+                    Some(node_group)
+                });
+            cx.notify();
+        });
+    });
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+
+    let window = f.window.into();
+    cx.dispatch_action(window, actions::DebugAttach);
+    cx.run_until_parked();
+    let offer_in_picker = |cx: &TestAppContext| {
+        view.read_with(cx, |view, _| {
+            view.popup
+                .as_ref()
+                .unwrap()
+                .state
+                .items
+                .iter()
+                .any(|row| row.text == "zsh 1 · 127.0.0.1:9333")
+        })
+    };
+    assert!(offer_in_picker(cx));
+    view.update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            let shell = &panel.sessions[panel.active];
+            shell.inject_pty_event_with_foreground(Event::Output(b"zsh% ".to_vec()), || {
+                Some(shell_group)
+            });
+            shell.write(b"echo alive\n".to_vec());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let offer_listed = offer_in_picker(cx);
+    cx.simulate_keystrokes(window, "escape");
+    assert!(has_terminal_selector(&f, "terminal-grid", cx));
+    assert!(matches!(writes.try_recv(), Ok(Input::Bytes(bytes)) if bytes == b"echo alive\n"));
+    assert_eq!(
+        (has_terminal_selector(&f, OFFER_STRIP, cx), offer_listed),
+        (false, false),
+        "the returned shell kept the inspector offer in the strip or picker"
+    );
+}
+
+#[gpui::test]
 fn a_failed_attach_clears_its_offer(cx: &mut TestAppContext) {
     use crate::state::debug::DebugReply;
     use tempest_dap::{EndReason, SessionEvent};

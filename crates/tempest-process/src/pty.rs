@@ -123,6 +123,14 @@ impl Session {
 }
 
 impl Handle {
+    /// Read the PTY's foreground process group while the terminal is open.
+    pub fn foreground_group(&self) -> Option<libc::pid_t> {
+        let control = self.control.lock().unwrap();
+        let terminal = control.terminal.as_ref()?;
+        let group = unsafe { libc::tcgetpgrp(terminal.master.as_raw_fd()) };
+        (group > 0).then_some(group)
+    }
+
     /// Queue input for delivery without waiting for the child to read it.
     /// Returns WouldBlock if the queue is full, or InvalidInput above 64 KiB.
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
