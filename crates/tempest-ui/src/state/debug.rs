@@ -214,6 +214,12 @@ pub enum DebugCommand {
         entry: u64,
         reference: i64,
     },
+    ConsoleEvaluate {
+        ticket: Ticket,
+        entry: u64,
+        frame: Option<FrameSelection>,
+        expression: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -270,6 +276,12 @@ pub enum DebugReply {
         entry: u64,
         result: Result<Vec<Variable>, String>,
     },
+    ConsoleEvaluate {
+        ticket: Ticket,
+        entry: u64,
+        frame: Option<FrameSelection>,
+        result: Result<EvaluateResult, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +293,13 @@ pub enum DebugAction {
     StepOut,
     Restart,
     Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConsoleInputState {
+    Disabled(&'static str),
+    Paused,
+    Running,
 }
 
 static JS_DEBUG_EXCEPTION_FILTERS: LazyLock<[ExceptionFilter; 2]> = LazyLock::new(|| {
@@ -581,6 +600,21 @@ impl DebugController {
         match reply {
             DebugReply::ConsoleVariables { entry, result } => {
                 self.console.object_children(entry, result);
+            }
+            DebugReply::ConsoleEvaluate {
+                ticket,
+                entry,
+                frame,
+                result,
+            } if ticket.launch == self.launch_id => {
+                let scope = match frame {
+                    Some(frame) => ConsoleScope::Stop { ticket, frame },
+                    None => ConsoleScope::Session {
+                        launch: ticket.launch,
+                        session: ticket.session,
+                    },
+                };
+                self.console.push_result(entry, scope, result);
             }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
             DebugReply::StartFailed(message) => {
@@ -1146,6 +1180,45 @@ impl DebugController {
 
     pub(crate) fn console(&self) -> &Console {
         &self.console
+    }
+
+    fn console_target(&self) -> Result<(Ticket, Option<FrameSelection>), &'static str> {
+        match self.phase {
+            Phase::Idle | Phase::Ending => Err("No debug session"),
+            Phase::Starting => Err("Starting…"),
+            Phase::Stopped => self
+                .evaluation_frame()
+                .map(|(ticket, frame)| (ticket, Some(frame)))
+                .ok_or("Loading the stack…"),
+            Phase::Running => self
+                .selected_session()
+                .into_iter()
+                .chain(self.state.sessions.iter().rev().filter(|s| !s.ended))
+                .find(|session| !session.threads.is_empty())
+                .map(|session| (self.ticket(session), None))
+                .ok_or("Waiting for the program to start"),
+        }
+    }
+
+    pub(crate) fn console_input_state(&self) -> ConsoleInputState {
+        match self.console_target() {
+            Ok((_, Some(_))) => ConsoleInputState::Paused,
+            Ok((_, None)) => ConsoleInputState::Running,
+            Err(reason) => ConsoleInputState::Disabled(reason),
+        }
+    }
+
+    pub(crate) fn console_submit(&mut self, text: &str) -> Vec<DebugCommand> {
+        let Ok((ticket, frame)) = self.console_target() else {
+            return Vec::new();
+        };
+        let entry = self.console.push_input(text);
+        vec![DebugCommand::ConsoleEvaluate {
+            ticket,
+            entry,
+            frame,
+            expression: text.to_owned(),
+        }]
     }
 
     pub(crate) fn console_row(&self, index: usize) -> Option<RowView<'_>> {
@@ -1937,6 +2010,243 @@ mod tests {
         assert!(matches!(
             controller.console_row(0),
             Some(RowView::Text { text, .. }) if text == "new"
+        ));
+    }
+
+    #[test]
+    fn console_input_while_paused_evaluates_in_the_selected_frame_with_the_repl_context() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let mut reply = frames(ticket);
+        if let DebugReply::Frames {
+            result: Ok(frames), ..
+        } = &mut reply
+        {
+            frames.push(StackFrame {
+                id: 17,
+                name: "caller".into(),
+                ..frames[0].clone()
+            });
+        }
+        controller.reply(reply);
+        controller.select_frame(17);
+        let frame = controller.selected_frame().unwrap();
+        assert_eq!(frame.id, 17);
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Paused);
+        assert!(matches!(
+            controller.console_submit("x + 1").as_slice(),
+            [DebugCommand::ConsoleEvaluate {
+                ticket: target,
+                frame: Some(selected),
+                expression,
+                ..
+            }] if *target == ticket && *selected == frame && expression == "x + 1"
+        ));
+    }
+
+    fn start_console_thread(controller: &mut DebugController, session: SessionId) {
+        controller.event(&SessionEvent::Thread {
+            session,
+            thread_id: 7,
+            started: true,
+        });
+    }
+
+    fn running_console() -> DebugController {
+        let mut controller = running();
+        start_console_thread(&mut controller, ROOT);
+        controller
+    }
+
+    #[test]
+    fn console_input_while_running_omits_the_frame() {
+        let mut controller = running_console();
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Running);
+        assert!(matches!(
+            controller.console_submit("process.pid").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, expression, .. }]
+                if ticket.session == ROOT && expression == "process.pid"
+        ));
+    }
+
+    #[test]
+    fn a_running_evaluation_skips_a_session_without_threads() {
+        let mut controller = running();
+        assert_eq!(
+            controller.console_input_state(),
+            ConsoleInputState::Disabled("Waiting for the program to start")
+        );
+        assert!(controller.console_submit("x").is_empty());
+        let latest = SessionId(2);
+        for session in [CHILD, latest, SessionId(3)] {
+            controller.event(&SessionEvent::ChildStarted {
+                session,
+                parent: ROOT,
+                name: "child".into(),
+            });
+            if session != SessionId(3) {
+                start_console_thread(&mut controller, session);
+            }
+        }
+        assert!(matches!(
+            controller.console_submit("x").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, .. }] if ticket.session == latest
+        ));
+        start_console_thread(&mut controller, ROOT);
+        assert!(matches!(
+            controller.console_submit("x").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, .. }] if ticket.session == ROOT
+        ));
+    }
+
+    #[test]
+    fn console_input_is_refused_while_idle_starting_or_ending() {
+        let mut controller = DebugController::default();
+        for (phase, reason) in [
+            (Phase::Idle, "No debug session"),
+            (Phase::Starting, "Starting…"),
+            (Phase::Ending, "No debug session"),
+        ] {
+            match phase {
+                Phase::Starting => {
+                    controller.launch(request());
+                }
+                Phase::Ending => {
+                    controller.act(DebugAction::Stop);
+                }
+                _ => {}
+            }
+            assert_eq!(controller.phase, phase);
+            assert_eq!(
+                controller.console_input_state(),
+                ConsoleInputState::Disabled(reason)
+            );
+            assert!(controller.console_submit("x").is_empty());
+            assert!(controller.console().is_empty());
+        }
+    }
+
+    #[test]
+    fn console_input_waits_for_the_stack_while_paused() {
+        let mut controller = running_console();
+        let ticket = stop(&mut controller, ROOT);
+        assert_eq!(
+            controller.console_input_state(),
+            ConsoleInputState::Disabled("Loading the stack…")
+        );
+        assert!(controller.console_submit("x").is_empty());
+        assert!(controller.console().is_empty());
+        controller.reply(frames(ticket));
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Paused);
+    }
+
+    fn console_evaluation_reply(
+        controller: &mut DebugController,
+        result: Result<EvaluateResult, String>,
+    ) -> DebugReply {
+        let commands = controller.console_submit("expression");
+        let [
+            DebugCommand::ConsoleEvaluate {
+                entry,
+                ticket,
+                frame,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("expected a console evaluation, got {commands:?}");
+        };
+        DebugReply::ConsoleEvaluate {
+            entry: *entry,
+            ticket: *ticket,
+            frame: *frame,
+            result,
+        }
+    }
+
+    fn console_evaluated(text: &str, reference: i64) -> Result<EvaluateResult, String> {
+        Ok(EvaluateResult {
+            result: text.into(),
+            type_name: None,
+            variables_reference: reference,
+        })
+    }
+
+    #[test]
+    fn a_console_reply_after_resume_still_lands_and_is_expired() {
+        let mut controller = running_console();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("Object", 22));
+        controller.event(&SessionEvent::Continued {
+            session: ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_running_result_stays_expandable_across_a_pause() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("Object", 22));
+        controller.reply(reply);
+        stop(&mut controller, ROOT);
+        let Some(RowView::Value {
+            seq,
+            key,
+            expandable: true,
+            ..
+        }) = controller.console_row(1)
+        else {
+            panic!("expected the running result to stay expandable");
+        };
+        assert!(matches!(
+            controller.console_toggle(seq, &key.clone()).as_slice(),
+            [DebugCommand::EvaluateChildren { ticket, reference: 22, .. }] if ticket.session == ROOT
+        ));
+    }
+
+    #[test]
+    fn an_evaluation_error_becomes_an_error_row() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, Err("ReferenceError".into()));
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Error("ReferenceError"))
+        ));
+    }
+
+    #[test]
+    fn output_logged_during_an_evaluation_precedes_its_result() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("42", 0));
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: true, .. })
+        ));
+        assert_eq!(controller.console().len(), 1);
+        controller.event(&console_output(ROOT, "logged\n", 0));
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: false, .. })
+        ));
+        assert!(
+            matches!(controller.console_row(1), Some(RowView::Text { text, .. }) if text == "logged")
+        );
+        assert!(matches!(
+            controller.console_row(2),
+            Some(RowView::Value { value: "42", .. })
         ));
     }
 

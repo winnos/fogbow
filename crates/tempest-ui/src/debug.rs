@@ -19,8 +19,8 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent,
-    SessionShutdown, locate,
+    EndReason, EvaluateContext, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
+    SessionEvent, SessionShutdown, locate,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -926,6 +926,28 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             updates.wait(
                 session.variables(ticket.session, reference),
                 move |result| DebugReply::ConsoleVariables { entry, result },
+            );
+            return;
+        }
+        ConsoleEvaluate {
+            ticket,
+            entry,
+            frame,
+            expression,
+        } => {
+            updates.wait(
+                session.evaluate_in(
+                    ticket.session,
+                    frame.map(|frame| frame.id),
+                    &expression,
+                    EvaluateContext::Repl,
+                ),
+                move |result| DebugReply::ConsoleEvaluate {
+                    ticket,
+                    entry,
+                    frame,
+                    result,
+                },
             );
             return;
         }

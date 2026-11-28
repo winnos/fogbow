@@ -247,6 +247,10 @@ fn old_worker_envelopes_cannot_end_or_pause_the_new_launch(cx: &mut TestAppConte
 }
 
 fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
+    start_real_with_source(cx, name, DEBUGGEE)
+}
+
+fn start_real_with_source(cx: &mut TestAppContext, name: &str, source: &str) -> Option<Fixture> {
     let fixture = node_fixture(cx, true);
     let view = fixture.view(cx);
     let adapter_env = std::env::var_os(JS_DEBUG_ENV);
@@ -267,7 +271,12 @@ fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
         eprintln!("skipped: {name}: node is unavailable on PATH");
         return None;
     }
-    let row = DEBUGGEE
+    if source != DEBUGGEE {
+        let file = fixture.project.join("app.js");
+        fs::write(&file, source).unwrap();
+        view.update(cx, |view, cx| view.open_document(file, cx));
+    }
+    let row = source
         .lines()
         .position(|line| line.contains("const sum = a + b;"))
         .unwrap();
@@ -1908,4 +1917,107 @@ fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestApp
     assert_eq!(read("exceptions-2-1"), uncaught);
     cx.quit();
     adapter.assert_stopped();
+}
+
+fn submit_console(view: &mut Foundation, expression: &str, cx: &mut gpui::Context<Foundation>) {
+    let commands = view.debug.controller.console_submit(expression);
+    assert!(matches!(
+        commands.as_slice(),
+        [DebugCommand::ConsoleEvaluate { .. }]
+    ));
+    view.send_debug_commands(commands, cx);
+}
+
+fn console_has_value(debug: &crate::state::debug::DebugController, expected: &str) -> bool {
+    (0..debug.console().len()).any(|index| {
+        matches!(
+            debug.console_row(index),
+            Some(crate::state::debug_console::RowView::Value { value, .. }) if value == expected
+        )
+    })
+}
+
+#[gpui::test]
+fn console_evaluate_while_running_sends_no_frame_id(cx: &mut TestAppContext) {
+    let script = node_adapter(
+        r#"
+      if (request.command === 'evaluate') {
+        fs.writeFileSync('console-evaluate.json', JSON.stringify(request.arguments));
+        response = {result: '42', variablesReference: 0};
+      }
+"#,
+        r#"
+      if (request.command === 'launch') {
+        const event = JSON.stringify({
+          seq: ++seq, type: 'event', event: 'thread', body: {reason: 'started', threadId: 7}
+        });
+        socket.write('Content-Length: ' + Buffer.byteLength(event) + '\r\n\r\n' + event);
+      }
+"#,
+    );
+    let (fixture, adapter) = start_node_adapter(cx, &script);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.console_input_state() == crate::state::debug::ConsoleInputState::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| submit_console(view, "6 * 7", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "42"),
+        WORKER_TIMEOUT,
+    );
+    let arguments: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture.project.join("console-evaluate.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        arguments,
+        serde_json::json!({"expression": "6 * 7", "context": "repl"})
+    );
+    cx.quit();
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn real_js_debug_console_evaluates_while_paused_and_while_running(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
+    let name = "real_js_debug_console_evaluates_while_paused_and_while_running";
+    let (function, _) = DEBUGGEE.split_once("let total").unwrap();
+    let source = format!("{function}add(20, 22);\nsetInterval(() => {{}}, 60_000);\n");
+    let Some(fixture) = start_real_with_source(cx, name, &source) else {
+        return;
+    };
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| submit_console(view, "a + b", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "42"),
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, _| view.debug_act(DebugAction::Resume));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.console_input_state() == crate::state::debug::ConsoleInputState::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| submit_console(view, "process.pid > 0", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "true"),
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        WORKER_TIMEOUT,
+    );
 }
