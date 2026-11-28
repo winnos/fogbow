@@ -106,11 +106,16 @@ impl Foundation {
     ) -> Option<AnyElement> {
         let id = self.documents.active?;
         match self.save_actions.get(&id)? {
-            State::Running { .. } => {
+            State::Running { step, run } => {
+                let (position, total) = run.step_progress(*step);
+                let label = format!("Save: {} ({position}/{total})", step_label(*step));
+                let spacing = a.scales.space.step_1;
+                let icon_size = a.scales.metric.icon_sm;
+                let cancel_width = icon_size + 2. * spacing;
                 let cancel = div()
                     .id("save-actions-cancel")
                     .debug_selector(|| "save-actions-cancel".into())
-                    .px(length(a.scales.space.step_1))
+                    .px(length(spacing))
                     .rounded(length(a.scales.radius.sm))
                     .flex_shrink_0()
                     .cursor_pointer()
@@ -118,7 +123,7 @@ impl Foundation {
                     .child(
                         svg()
                             .path("icons/x.svg")
-                            .size(length(a.scales.metric.icon_sm))
+                            .size(length(icon_size))
                             .text_color(color(a.theme.color.text_secondary)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -129,15 +134,18 @@ impl Foundation {
                 Some(
                     div()
                         .debug_selector(|| "save-actions-running".into())
-                        .min_w(length(a.scales.space.step_0))
+                        .min_w(length(cancel_width + spacing))
                         .flex()
                         .items_center()
-                        .gap(length(a.scales.space.step_1))
+                        .gap(length(spacing))
                         .child(
                             div()
+                                .debug_selector(|| label.clone())
                                 .min_w(length(a.scales.space.step_0))
+                                .whitespace_nowrap()
                                 .text_ellipsis()
-                                .child("Running actions on save…"),
+                                .overflow_hidden()
+                                .child(label),
                         )
                         .child(self.tooltips.anchor(
                             "save-actions-cancel",

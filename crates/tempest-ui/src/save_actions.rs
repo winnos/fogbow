@@ -45,6 +45,7 @@ impl Snapshot {
 pub(crate) struct Run {
     key: DocumentKey,
     snapshot: Snapshot,
+    steps: Vec<Step>,
     group: Option<UndoGroupToken>,
     reports: Vec<StepReport>,
     started: Instant,
@@ -54,10 +55,17 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    fn new(key: DocumentKey, snapshot: Snapshot, started: Instant, task: Task<()>) -> Self {
+    fn new(
+        key: DocumentKey,
+        snapshot: Snapshot,
+        steps: Vec<Step>,
+        started: Instant,
+        task: Task<()>,
+    ) -> Self {
         Self {
             key,
             snapshot,
+            steps,
             group: None,
             reports: Vec::new(),
             started,
@@ -65,6 +73,15 @@ impl Run {
             active: Rc::new(Cell::new(true)),
             _task: task,
         }
+    }
+
+    pub(crate) fn step_progress(&self, step: Step) -> (usize, usize) {
+        let index = self
+            .steps
+            .iter()
+            .position(|&planned| planned == step)
+            .expect("the running step belongs to the save plan");
+        (index + 1, self.steps.len())
     }
 }
 
@@ -103,12 +120,12 @@ impl Foundation {
         let Some(snapshot) = Snapshot::capture(self, id) else {
             return false;
         };
-        let task = Self::spawn_save_steps(id, steps, cx);
+        let task = Self::spawn_save_steps(id, steps.clone(), cx);
         self.save_actions.insert(
             id,
             State::Running {
                 step,
-                run: Run::new(key, snapshot, cx.background_executor().now(), task),
+                run: Run::new(key, snapshot, steps, cx.background_executor().now(), task),
             },
         );
         cx.notify();
@@ -498,6 +515,12 @@ impl Foundation {
                 run: Run::new(
                     key,
                     snapshot,
+                    vec![
+                        Step::OptimizeImports,
+                        Step::EslintFix,
+                        Step::Reformat,
+                        Step::Cleanup,
+                    ],
                     cx.background_executor().now(),
                     Task::ready(()),
                 ),

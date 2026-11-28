@@ -1,5 +1,6 @@
 use super::{Outcome, RAW, SORTED, SaveTest, Step, TYPED, Workbench, legacy_text};
 use crate::state::{diagnostics::Target, hover::WordKey, snippet::SnippetSession};
+use crate::theme_adapter::length;
 use gpui::{EntityInputHandler, TestAppContext};
 use std::path::PathBuf;
 use tempest_text::{Selection, SelectionSet};
@@ -15,6 +16,49 @@ fn hold_reformat(cx: &mut TestAppContext) -> (SaveTest, PathBuf) {
 fn assert_still_running(test: &SaveTest) {
     assert!(test.work.read(|view, _| view.saving_with_actions(test.id)));
     assert_eq!(test.disk(), RAW);
+}
+
+#[gpui::test]
+fn the_running_status_names_the_current_step_and_position(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, super::ALL);
+    let _hold = test.held("format");
+    test.save();
+    test.wait_for_request("format");
+    test.work.settle();
+    assert!(
+        test.work.bounds("Save: Reformat (3/4)").is_some(),
+        "the running status must show Save: Reformat (3/4)"
+    );
+    test.work.update(|view, _, cx| {
+        view.settings.actions_on_save_eslint_fix = false;
+        cx.notify();
+    });
+    test.work.settle();
+    assert!(test.work.bounds("Save: Reformat (3/4)").is_some());
+}
+
+#[gpui::test]
+fn the_running_status_keeps_cancel_inside_the_segment_at_narrow_widths(cx: &mut TestAppContext) {
+    let (mut test, hold) = hold_reformat(cx);
+    for width in [1440., 640., 320.] {
+        test.work
+            .visual
+            .simulate_resize(gpui::size(length(width), length(900.)));
+        test.work.settle();
+        let statusbar = test.work.bounds("statusbar").unwrap();
+        let segment = test.work.bounds("save-actions-running").unwrap();
+        let cancel = test.work.bounds("save-actions-cancel").unwrap();
+        assert!(
+            cancel.size.width > gpui::Pixels::ZERO
+                && cancel.left() >= segment.left()
+                && cancel.right() <= segment.right(),
+            "at {width} pt: cancel {cancel:?} overflows the segment {segment:?}"
+        );
+        assert!(cancel.right() <= statusbar.right(), "at {width} pt");
+    }
+    test.work.click("save-actions-cancel");
+    test.saved(&legacy_text(false));
+    std::fs::remove_file(hold).unwrap();
 }
 
 #[gpui::test]

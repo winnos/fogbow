@@ -123,7 +123,8 @@ The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
 `tempest-format::run_on_save` helper described above is a separate library API.
 
-Cancelling the editor's actions on save skips the remaining tool steps.
+The status bar shows the current step and its position, such as
+`Save: Reformat (3/4)`. Click × to skip the remaining tool steps.
 EditorConfig cleanup still runs before the write if the document is current.
 If the document changed or has an active composition, the save writes the
 last safe snapshot and leaves later edits in the editor.
