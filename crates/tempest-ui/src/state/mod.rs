@@ -140,3 +140,5 @@ pub(crate) mod save_actions;
 
 pub mod outline;
 pub mod structure;
+
+pub mod call_hierarchy;
