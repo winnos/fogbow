@@ -103,7 +103,20 @@ impl Foundation {
         let Some(snapshot) = Snapshot::capture(self, id) else {
             return false;
         };
-        let task = cx.spawn(async move |this, cx| {
+        let task = Self::spawn_save_steps(id, steps, cx);
+        self.save_actions.insert(
+            id,
+            State::Running {
+                step,
+                run: Run::new(key, snapshot, cx.background_executor().now(), task),
+            },
+        );
+        cx.notify();
+        true
+    }
+
+    fn spawn_save_steps(id: DocumentId, steps: Vec<Step>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             for step in steps {
                 let Some(pending) = this
                     .update(cx, |view, cx| view.begin_save_step(id, step, cx))
@@ -124,16 +137,7 @@ impl Foundation {
                 }
             }
             let _ = this.update(cx, |view, cx| view.finish_save_actions(id, None, cx));
-        });
-        self.save_actions.insert(
-            id,
-            State::Running {
-                step,
-                run: Run::new(key, snapshot, cx.background_executor().now(), task),
-            },
-        );
-        cx.notify();
-        true
+        })
     }
 
     pub(crate) fn saving_with_actions(&self, id: DocumentId) -> bool {
@@ -217,16 +221,40 @@ impl Foundation {
     }
 
     pub(crate) fn cancel_save_actions(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if matches!(
-            self.save_actions.get(&id),
-            Some(State::Running {
-                step: Step::EslintFix,
-                ..
-            })
-        ) {
+        if !self.keep_save_actions(id, cx) {
+            return;
+        }
+        let State::Running { step, run } = &self.save_actions[&id] else {
+            unreachable!();
+        };
+        let step = *step;
+        let current = self.quality_edit_is_current(id, run.snapshot.version);
+        if step == Step::EslintFix {
             self.cancel_eslint_save_fix(cx);
         }
-        self.finish_save_actions(id, Some(StopReason::Cancelled), cx);
+        if !current {
+            self.finish_save_actions(id, Some(StopReason::FileChanged), cx);
+            return;
+        }
+        if step == Step::Cleanup {
+            return;
+        }
+
+        let cleanup = Self::spawn_save_steps(id, vec![Step::Cleanup], cx);
+        if let Some(State::Running { step, run }) = self.save_actions.get_mut(&id) {
+            let now = cx.background_executor().now();
+            run.reports.push(StepReport {
+                step: *step,
+                outcome: Outcome::Stopped(StopReason::Cancelled),
+                duration: now.duration_since(run.started),
+            });
+            run.active.set(false);
+            run.prettier = None;
+            run._task = cleanup;
+            run.started = now;
+            *step = Step::Cleanup;
+        }
+        cx.notify();
     }
 
     fn begin_save_step(

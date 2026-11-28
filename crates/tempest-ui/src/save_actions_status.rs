@@ -59,10 +59,14 @@ enum Warning {
 
 impl Warning {
     fn from_reports(reports: &[StepReport]) -> Option<Self> {
-        if let Some(reason) = reports.iter().find_map(|report| match report.outcome {
-            Outcome::Stopped(reason) => Some(reason),
-            _ => None,
-        }) {
+        if let Some(reason) = reports
+            .iter()
+            .rev()
+            .find_map(|report| match report.outcome {
+                Outcome::Stopped(reason) => Some(reason),
+                _ => None,
+            })
+        {
             Some(Self::Stopped(reason))
         } else if reports
             .iter()

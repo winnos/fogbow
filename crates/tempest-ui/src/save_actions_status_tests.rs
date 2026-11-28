@@ -177,6 +177,12 @@ fn clicking_the_x_cancels_and_saves_what_is_applied(cx: &mut TestAppContext) {
     assert_still_running(&test);
     test.work.click("save-actions-cancel");
     test.saved(&applied);
+    test.reports(|reports| {
+        assert_eq!(
+            reports.last().unwrap().outcome,
+            Outcome::Stopped(super::StopReason::FileChanged),
+        );
+    });
     std::fs::remove_file(hold).unwrap();
     test.work.settle();
     assert_eq!(test.work.text(test.id), format!("{applied}{TYPED}"));
@@ -208,9 +214,9 @@ fn the_palette_action_cancels_and_saves_the_snapshot(cx: &mut TestAppContext) {
             window.simulate_next_frame(cx);
         });
     });
-    test.saved(RAW);
+    test.saved(&legacy_text(false));
     std::fs::remove_file(hold).unwrap();
-    assert_eq!(test.work.text(test.id), RAW);
+    assert_eq!(test.work.text(test.id), legacy_text(false));
     assert!(test.work.bounds("save-actions-warning").is_some());
 }
 

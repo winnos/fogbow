@@ -731,10 +731,12 @@ fn cancel_skips_the_remaining_steps_and_saves_what_is_applied(cx: &mut TestAppCo
     let id = test.id;
     test.work
         .update(|view, _, cx| view.cancel_save_actions(id, cx));
-    test.saved(&format!("{SORTED}{FIXED}"));
+    test.saved(&format!("{SORTED}{}\n", FIXED.trim_end()));
     test.reports(|reports| {
-        assert_eq!(reports.len(), 3);
+        assert_eq!(reports.len(), 4);
         assert_eq!(reports[2].outcome, Outcome::Stopped(StopReason::Cancelled));
+        assert_eq!(reports[3].step, Step::Cleanup);
+        assert_eq!(reports[3].outcome, Outcome::Applied);
     });
     assert_process_groups_stopped(&[pids[0]]);
 }
@@ -829,7 +831,7 @@ fn cancelling_during_import_removal_prevents_both_passes_from_applying(cx: &mut 
     test.work
         .update(|view, _, cx| view.cancel_save_actions(id, cx));
     fs::remove_file(hold).unwrap();
-    test.saved(RAW);
+    test.saved(&legacy_text(false));
     test.work
         .until("the language server did not observe the save", |_| {
             test.fixture
@@ -837,7 +839,7 @@ fn cancelling_during_import_removal_prevents_both_passes_from_applying(cx: &mut 
                 .iter()
                 .any(|row| row["method"] == "textDocument/didSave")
         });
-    assert_eq!(test.work.text(id), RAW);
+    assert_eq!(test.work.text(id), legacy_text(false));
     assert_eq!(filters(&test.fixture.messages()), [REMOVE]);
     test.reports(|reports| assert_eq!(reports[0].outcome, Outcome::Stopped(StopReason::Cancelled)));
 }
@@ -1071,7 +1073,8 @@ fn cancel_during(
     let id = test.id;
     test.work
         .update(|view, _, cx| view.cancel_save_actions(id, cx));
-    test.saved(safe_text);
+    let clean = format!("{}\n", safe_text.trim_end());
+    test.saved(&clean);
     fs::remove_file(hold).unwrap();
     // A late reply from the cancelled step must not reach the buffer.
     let deadline = std::time::Instant::now() + Duration::from_millis(500);
@@ -1079,17 +1082,19 @@ fn cancel_during(
         test.work.settle();
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(test.work.text(id), safe_text);
-    assert_eq!(test.disk(), safe_text);
+    assert_eq!(test.work.text(id), clean);
+    assert_eq!(test.disk(), clean);
     test.work
         .read(|view, _| assert!(!view.documents.get(id).unwrap().dirty));
     test.reports(|reports| {
-        assert_eq!(reports.len(), earlier + 1);
+        assert_eq!(reports.len(), earlier + 2);
         assert_eq!(reports[earlier].step, stopped);
         assert_eq!(
             reports[earlier].outcome,
             Outcome::Stopped(StopReason::Cancelled)
         );
+        assert_eq!(reports[earlier + 1].step, Step::Cleanup);
+        assert_eq!(reports[earlier + 1].outcome, Outcome::Applied);
     });
     let later = match stopped {
         Step::OptimizeImports => (0, 0),
@@ -1150,13 +1155,16 @@ fn cancelling_during_cleanup_saves_the_snapshot_and_drops_the_late_cleanup(
         .detach();
         view.cancel_save_actions(id, cx);
     });
-    test.saved(RAW);
+    test.work.until("the cancel did not finish saving", |work| {
+        work.read(|view, _| view.documents.successful_save_revision() > 0)
+    });
     test.work.settle();
-    assert_eq!(test.work.text(id), RAW);
+    assert_eq!(test.disk(), legacy_text(false));
+    assert_eq!(test.work.text(id), legacy_text(false));
     test.reports(|reports| {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].step, Step::Cleanup);
-        assert_eq!(reports[0].outcome, Outcome::Stopped(StopReason::Cancelled));
+        assert_eq!(reports[0].outcome, Outcome::Applied);
     });
 }
 
