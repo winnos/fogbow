@@ -198,8 +198,10 @@ impl Foundation {
             .adopted
             .filter(|&stamp| self.structure_rows_match(stamp));
         let status = self.active_outline().0;
-        let message = (status != Status::Ready || (stamp.is_some() && rows == 0))
-            .then_some("No structure for this file");
+        let message = status.message().or_else(|| {
+            (status == Status::Ready && stamp.is_some() && rows == 0)
+                .then_some(Status::NoLanguage.message().unwrap())
+        });
         div()
             .id("structure-window")
             .debug_selector(|| "structure-window".into())

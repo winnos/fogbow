@@ -5,6 +5,7 @@ use crate::{
         actions::ActionId,
         dock::{Side, ToolWindowId},
         menus::{Heading, MENUS, Row},
+        outline::Status,
         symbols::glyph,
     },
     structure_window::{BUILD_GATE, ROWS_RENDERED},
@@ -196,6 +197,71 @@ fn a_pending_tree_never_paints_or_selects_a_row_from_the_previous_document(
     release.send(()).unwrap();
     h.until(|view| names(view) == ["Outer", "run", "leaf"]);
     h.close();
+}
+
+fn shows(h: &mut Harness, status: Status, selector: &'static str) {
+    h.press("cmd-7");
+    h.until(|view| view.active_outline().0 == status);
+    if status == Status::Ready {
+        h.until(|view| view.structure.adopted.is_some());
+    }
+    assert!(h.visual.debug_bounds("structure-status").is_some());
+    assert!(h.visual.debug_bounds(selector).is_some());
+    h.close();
+}
+
+#[gpui::test]
+fn unsupported_files_show_no_structure(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.open("notes.txt");
+    shows(
+        &mut h,
+        Status::NoLanguage,
+        "structure-status-No structure for this file",
+    );
+}
+
+#[gpui::test]
+fn a_missing_server_shows_the_not_running_message(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, true, false, false);
+    h.until(Foundation::language_server_not_found);
+    shows(
+        &mut h,
+        Status::NotRunning,
+        "structure-status-Language server is not running",
+    );
+}
+
+#[gpui::test]
+fn a_server_starting_up_shows_the_waiting_message(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, true, true, true);
+    shows(
+        &mut h,
+        Status::Waiting,
+        "structure-status-Waiting for language server…",
+    );
+}
+
+#[gpui::test]
+fn a_server_without_document_symbols_shows_unavailable(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, false, true, false);
+    h.until(Foundation::language_server_ready);
+    shows(
+        &mut h,
+        Status::Unavailable,
+        "structure-status-Structure unavailable",
+    );
+}
+
+#[gpui::test]
+fn a_file_without_symbols_shows_the_empty_message(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.answer(".answer", json!([]));
+    shows(
+        &mut h,
+        Status::Ready,
+        "structure-status-No structure for this file",
+    );
 }
 
 #[gpui::test]
