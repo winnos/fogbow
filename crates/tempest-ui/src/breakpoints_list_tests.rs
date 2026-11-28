@@ -599,3 +599,22 @@ fn file_groups_are_project_relative_through_a_tmp_symlink_root(cx: &mut TestAppC
     });
     assert_eq!(files, ["lib/parked.js (2)", "src/server.js (1)"]);
 }
+
+#[gpui::test]
+fn an_external_breakpoint_can_be_removed_from_the_list(cx: &mut TestAppContext) {
+    let (fixture, view, mut visual) = open_list(cx);
+    let external = fixture.project.parent().unwrap().join("outside.js");
+    view.update(&mut visual, |view, cx| {
+        parked(view, &external, [19]);
+        cx.notify();
+    });
+    draw(&mut visual);
+    assert!(visual.debug_bounds("debug-breakpoint-row-6").is_some());
+    click(&mut visual, "debug-breakpoint-check-6");
+    visual.simulate_keystrokes("delete");
+    draw(&mut visual);
+    assert!(visual.debug_bounds("debug-breakpoint-row-6").is_none());
+    view.read_with(&visual, |view, _| {
+        assert!(view.documents.breakpoints.parked().next().is_none());
+    });
+}

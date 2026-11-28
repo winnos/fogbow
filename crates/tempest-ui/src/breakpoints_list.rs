@@ -86,7 +86,7 @@ impl Foundation {
         let counts = breakpoints_list::rebuild(
             &mut tree,
             root.map(PathBuf::as_path),
-            self.project_breakpoint_lines(),
+            self.breakpoint_lines(),
             Some(breakpoints_list::exception_group(
                 controller.exception_filters(),
             )),

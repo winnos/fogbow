@@ -392,8 +392,13 @@ impl Foundation {
         &self,
         rows: impl Fn(&Lines) -> Vec<T>,
     ) -> Vec<(PathBuf, Vec<T>)> {
+        let root = self
+            .canonical_file_operation_root
+            .as_deref()
+            .or(self.project_root.as_deref());
         let mut sources: Vec<_> = self
-            .project_breakpoint_lines()
+            .breakpoint_lines()
+            .filter(|(path, _)| root.is_some_and(|root| path.starts_with(root)))
             .filter_map(|(path, lines)| {
                 let rows = rows(lines);
                 (!rows.is_empty()).then(|| (path.to_owned(), rows))
@@ -403,11 +408,7 @@ impl Foundation {
         sources
     }
 
-    pub(crate) fn project_breakpoint_lines(&self) -> impl Iterator<Item = (&Path, &Lines)> {
-        let root = self
-            .canonical_file_operation_root
-            .as_deref()
-            .or(self.project_root.as_deref());
+    pub(crate) fn breakpoint_lines(&self) -> impl Iterator<Item = (&Path, &Lines)> {
         let open = self
             .documents
             .tabs
@@ -415,6 +416,5 @@ impl Foundation {
             .filter(|doc| doc.supports_breakpoints())
             .filter_map(|doc| Some((doc.key()?.path(), &doc.breakpoints)));
         open.chain(self.documents.breakpoints.parked())
-            .filter(move |(path, _)| root.is_some_and(|root| path.starts_with(root)))
     }
 }

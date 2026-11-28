@@ -63,24 +63,41 @@ pub(crate) fn rebuild<'a>(
     mut message: impl FnMut(&Path, usize) -> Option<String>,
 ) -> Counts {
     let canonical_root = OnceCell::new();
+    let home = OnceCell::new();
     let mut files: Vec<_> = sources
         .into_iter()
-        .filter_map(|(path, lines)| {
-            let root = root.filter(|_| !lines.rows().is_empty())?;
-            // Document keys are canonical. Resolve a root alias once if needed.
-            let relative = path.strip_prefix(root).ok().or_else(|| {
-                let root = canonical_root.get_or_init(|| root.canonicalize().ok());
-                path.strip_prefix(root.as_ref()?).ok()
-            })?;
-            Some((relative, path, lines))
+        .filter(|(_, lines)| !lines.rows().is_empty())
+        .map(|(path, lines)| {
+            let relative = root.and_then(|root| {
+                // Document keys are canonical. Resolve a root alias once if needed.
+                path.strip_prefix(root).ok().or_else(|| {
+                    let root = canonical_root.get_or_init(|| root.canonicalize().ok());
+                    path.strip_prefix(root.as_ref()?).ok()
+                })
+            });
+            let label = relative.map_or_else(
+                || {
+                    home.get_or_init(std::env::home_dir)
+                        .as_ref()
+                        .and_then(|home| path.strip_prefix(home).ok())
+                        .map_or_else(|| path.to_owned(), |rest| Path::new("~").join(rest))
+                },
+                Path::to_owned,
+            );
+            (relative.is_none(), label, path, lines)
         })
         .collect();
     let counts = Counts {
         files: files.len(),
-        breakpoints: files.iter().map(|(_, _, lines)| lines.rows().len()).sum(),
+        breakpoints: files
+            .iter()
+            .map(|(_, _, _, lines)| lines.rows().len())
+            .sum(),
     };
-    files.sort_unstable_by_key(|(relative, _, _)| *relative);
-    let groups = files.into_iter().map(|(relative, path, lines)| {
+    files.sort_unstable_by(|(outside_a, label_a, ..), (outside_b, label_b, ..)| {
+        (outside_a, label_a).cmp(&(outside_b, label_b))
+    });
+    let groups = files.into_iter().map(|(_, label, path, lines)| {
         let mut enabled_index = 0;
         let children = lines
             .rows()
@@ -110,9 +127,9 @@ pub(crate) fn rebuild<'a>(
             })
             .collect();
         Node {
-            part: format!("file:{relative:?}"),
+            part: format!("file:{path:?}"),
             value: Row::File {
-                path: relative.to_owned(),
+                path: label,
                 count: lines.rows().len(),
             },
             expandable: true,
@@ -241,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn open_and_parked_files_are_listed_and_files_outside_the_project_are_not() {
+    fn open_parked_and_external_files_are_listed() {
         let project = Path::new("/project");
         let active = project.join("active.js");
         let empty = project.join("empty.js");
@@ -250,7 +267,9 @@ mod tests {
         disabled.toggle_enabled(1);
         let mut store = super::super::breakpoints::Breakpoints::default();
         store.park(parked, disabled);
-        store.park("/elsewhere/outside.js".into(), lines(&[3]));
+        let home = std::env::home_dir().unwrap();
+        store.park(home.join("outside.js"), lines(&[3]));
+        store.park("/elsewhere/other.js".into(), lines(&[4]));
         let mut tree = VirtualTree::default();
         build(
             &mut tree,
@@ -264,7 +283,16 @@ mod tests {
         );
         assert_eq!(
             labels(&tree),
-            ["active.js (1)", "Line 1", "parked.js (1)", "Line 2"]
+            [
+                "active.js (1)",
+                "Line 1",
+                "parked.js (1)",
+                "Line 2",
+                "/elsewhere/other.js (1)",
+                "Line 5",
+                "~/outside.js (1)",
+                "Line 4",
+            ]
         );
         assert!(matches!(
             tree.get(&tree.rows()[3].key),
