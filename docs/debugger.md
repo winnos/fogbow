@@ -92,6 +92,11 @@ returned no matches even while the fixture ran because js-debug passed a relativ
 path. A `pgrep` check for `./loop.js` found the PID before shutdown and returned
 no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
 
+`SessionShutdown::disconnect` can detach while the session worker is waiting
+for a DAP reply. The wait budget covers writing the disconnect request and
+receiving its reply. Shutdown then closes the sockets and requests termination
+of the adapter's process group. Attach callers pass `terminateDebuggee: false`.
+
 ## Launch and attach
 
 `Session::launch` takes a `LaunchConfig` with the project root, launch target,
