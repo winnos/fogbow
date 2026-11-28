@@ -18,6 +18,7 @@ use tempest_lsp::rpc::Error;
 use tempest_project::DocumentKey;
 
 const WINDOW: ToolWindowId = ToolWindowId::CallHierarchy;
+const STALE: &str = "Call hierarchy is out of date; press ⌃⌥H again";
 
 #[derive(Default)]
 pub(crate) struct CallHierarchy {
@@ -56,7 +57,7 @@ struct Origin {
 }
 
 enum Request {
-    Prepare,
+    Prepare { origin: Origin, retried: bool },
     Calls { mode: Mode, node: Key },
 }
 
@@ -128,10 +129,10 @@ impl Foundation {
             key: key.clone(),
         };
         self.call_hierarchy.server = self.call_hierarchy_server();
-        self.prepare_call_hierarchy(origin, cx);
+        self.prepare_call_hierarchy(origin, false, cx);
     }
 
-    fn prepare_call_hierarchy(&mut self, origin: Origin, cx: &mut Context<Self>) {
+    fn prepare_call_hierarchy(&mut self, origin: Origin, retried: bool, cx: &mut Context<Self>) {
         let Some(doc) = self
             .documents
             .get(origin.document)
@@ -148,7 +149,7 @@ impl Foundation {
             Some(origin.key.clone()),
             version,
             Query::PrepareCallHierarchy { byte },
-            Request::Prepare,
+            Request::Prepare { origin, retried },
             cx,
         );
     }
@@ -202,7 +203,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         match request {
-            Request::Prepare => {
+            Request::Prepare { origin, retried } => {
                 self.call_hierarchy.preparing = false;
                 match answer {
                     Ok(Answer::CallHierarchyItems { items, encoding }) if !items.is_empty() => {
@@ -216,7 +217,16 @@ impl Foundation {
                     Ok(Answer::CallHierarchyItems { .. }) => {
                         self.call_hierarchy.message = Some(Message::NoSymbol);
                     }
-                    _ => self.call_hierarchy.message = Some(Message::Unavailable),
+                    Ok(Answer::Stale) if !retried => {
+                        self.sync_language_server(cx);
+                        self.prepare_call_hierarchy(origin, true, cx);
+                    }
+                    Ok(Answer::Stale) => {
+                        self.call_hierarchy.message = Some(Message::Failed(
+                            "the document changed again. Press ⌃⌥H to retry.".into(),
+                        ));
+                    }
+                    answer => self.call_hierarchy.message = Some(request_failure(answer)),
                 }
             }
             Request::Calls { mode, node } => {
@@ -229,7 +239,8 @@ impl Foundation {
                     }) => {
                         session.loaded(mode, &node, calls, truncated);
                     }
-                    _ => session.failed(mode, &node, Message::Unavailable.text()),
+                    Ok(Answer::Stale) => session.failed(mode, &node, STALE.into()),
+                    answer => session.failed(mode, &node, request_failure(answer).text()),
                 }
             }
         }
@@ -437,6 +448,14 @@ impl Foundation {
             .px(length(s.metric.dock_tab_padding_x))
             .child(button(Mode::Callers, "call-hierarchy-callers", "Callers"))
             .child(button(Mode::Callees, "call-hierarchy-callees", "Callees"))
+            .children(session.error.as_ref().map(|error| {
+                div()
+                    .debug_selector(|| "call-hierarchy-error".into())
+                    .min_w(length(s.space.step_0))
+                    .truncate()
+                    .text_color(color(c.diag_error))
+                    .child(error.clone())
+            }))
     }
 
     fn call_hierarchy_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
@@ -578,6 +597,17 @@ impl Foundation {
         session.tree_mut().select(Some(key.clone()));
         self.focus_tool_window(WINDOW, window, cx);
         true
+    }
+}
+
+fn request_failure(answer: Result<Answer, Error>) -> Message {
+    match answer {
+        Err(Error::Unsupported) => Message::Unavailable,
+        Err(Error::Remote(error)) if error.code == -32601 => Message::Unavailable,
+        Err(Error::Remote(error)) => Message::Failed(error.message),
+        Err(Error::Protocol(error) | Error::Transport(error)) => Message::Failed(error),
+        Err(Error::Closed) => Message::Failed("Language server connection closed".into()),
+        Ok(_) => Message::Failed("Unexpected language server response".into()),
     }
 }
 

@@ -345,6 +345,111 @@ fn a_late_reply_cannot_change_a_replacement_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn stale_prepare_retries_once_at_the_current_version(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    h.window
+        .update(&mut h.visual, |_, window, cx| {
+            let (id, version) = h.owner.update(cx, |v, _| {
+                let id = v.documents.active.unwrap();
+                let doc = v.documents.get_mut(id).unwrap();
+                let version = doc.version;
+                doc.version = version + 1;
+                (id, version)
+            });
+            window.dispatch_action(actions::action(ActionId::ShowCallHierarchy), cx);
+            h.owner.update(cx, |v, _| {
+                v.documents.get_mut(id).unwrap().version = version
+            });
+        })
+        .unwrap();
+    h.settled();
+    assert_eq!(h.requests(PREPARE).len(), 1);
+    assert_eq!(h.names(), ["first", "caller"]);
+    h.close();
+}
+
+fn prepare_message(cx: &mut TestAppContext, mode: &str, expected: &str) {
+    let mut h = if mode == "timeout" {
+        Harness::new(cx, true, true, false, Duration::from_secs(1))
+    } else {
+        running(cx)
+    };
+    h.configure("prepare", json!(mode));
+    h.open();
+    h.message(expected);
+    assert_eq!(h.requests(PREPARE).len(), 1);
+    assert!(h.requests(INCOMING).is_empty());
+    h.close();
+}
+
+#[gpui::test]
+fn null_prepare_shows_no_symbol(cx: &mut TestAppContext) {
+    prepare_message(cx, "null", "No symbol at the caret");
+}
+
+#[gpui::test]
+fn empty_prepare_shows_no_symbol(cx: &mut TestAppContext) {
+    prepare_message(cx, "empty", "No symbol at the caret");
+}
+
+#[gpui::test]
+fn no_provider_has_a_message_and_sends_no_requests(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false, true, false, Duration::from_secs(5));
+    h.open();
+    h.message("Call hierarchy is not available for this file");
+    assert!(h.requests(PREPARE).is_empty());
+    assert!(h.requests(INCOMING).is_empty());
+    h.close();
+}
+
+#[gpui::test]
+fn no_server_has_a_message(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, false, false, Duration::from_secs(5));
+    h.open();
+    h.message("Language server is not running");
+    assert!(h.requests(PREPARE).is_empty());
+}
+
+#[gpui::test]
+fn remote_prepare_error_has_a_message(cx: &mut TestAppContext) {
+    prepare_message(
+        cx,
+        "error",
+        "Call hierarchy failed: prepare failed remotely",
+    );
+}
+
+#[gpui::test]
+fn timed_out_prepare_leaves_a_static_failure(cx: &mut TestAppContext) {
+    prepare_message(
+        cx,
+        "timeout",
+        "Call hierarchy failed: Language request timed out",
+    );
+}
+
+#[gpui::test]
+fn failed_child_collapses_and_shows_a_header_error(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    h.configure("calls", json!("error"));
+    h.open();
+    h.settled();
+    h.click("call-hierarchy-disclosure-1");
+    h.settled();
+    h.owner.read_with(&h.visual, |v, _| {
+        let session = v.call_hierarchy.session.as_ref().unwrap();
+        assert_eq!(
+            session.error.as_deref(),
+            Some("Call hierarchy failed: child failed remotely")
+        );
+        assert!(!session.tree().rows()[1].expanded);
+        assert!(!session.tree().rows()[1].loading);
+    });
+    assert!(h.visual.debug_bounds("call-hierarchy-error").is_some());
+    h.close();
+}
+
+#[gpui::test]
 fn a_recursive_row_is_marked_and_right_cannot_expand_it(cx: &mut TestAppContext) {
     let mut h = running(cx);
     h.configure("incoming", json!([{"from":item("first", &h.fixture.root.join("src/a.ts"), 0), "fromRanges":[span(0)]}]));
