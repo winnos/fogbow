@@ -1896,6 +1896,8 @@ pub struct Measurement {
     pub json_validate: Option<JsonValidateReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_breakpoints: Option<DebugBreakpointsReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structure_nav: Option<StructureNavReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2169,6 +2171,12 @@ impl Measurement {
     }
     pub fn edit_painted(&mut self, target: impl Into<Target>, at: f64) {
         let target = target.into();
+        if let Some(run) = &mut self.structure_nav
+            && let Target::Document(id, version, _) = target
+            && id == run.document
+        {
+            run.editor_paint = Some((version, at));
+        }
         for key in &mut self.completion_keys {
             if key.target == target && key.start <= at {
                 key.painted.push(at);
@@ -2345,6 +2353,9 @@ impl Measurement {
         if let Some(debug_breakpoints) = &mut self.debug_breakpoints {
             debug_breakpoints.submitted(draw_start, submitted);
         }
+        if let Some(run) = &mut self.structure_nav {
+            run.submitted(draw_start, submitted);
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -2501,6 +2512,129 @@ mod tests {
         let readings = m.debug_breakpoints.unwrap();
         assert_eq!(readings.scroll_ms, [3.]);
         assert_eq!(readings.toggle_ms, [6.]);
+    }
+
+    #[test]
+    fn structure_nav_scroll_needs_a_changed_paint_in_the_submitted_frame() {
+        let mut m = Measurement {
+            structure_nav: Some(StructureNavReadings::new(7)),
+            ..Default::default()
+        };
+        let paint = |m: &mut Measurement, document, y, at| {
+            m.structure_nav
+                .as_mut()
+                .unwrap()
+                .structure_painted(document, "", 50_000, y, false, at);
+        };
+        paint(&mut m, 7, 0., 2.);
+        m.submitted(1., 3., None, None);
+        m.structure_nav.as_mut().unwrap().scrolling = true;
+        paint(&mut m, 8, -30., 4.);
+        m.submitted(4., 5., None, None);
+        paint(&mut m, 7, -30., 7.);
+        m.submitted(6., 6.5, None, None);
+        assert!(m.structure_nav.as_ref().unwrap().scroll_ms.is_empty());
+        m.submitted(6.5, 8., None, None);
+        paint(&mut m, 7, -30., 9.);
+        m.submitted(8., 10., None, None);
+        assert_eq!(m.structure_nav.unwrap().scroll_ms, [1.5]);
+    }
+
+    #[test]
+    fn structure_nav_fixture_needs_fifty_thousand_submitted_symbols() {
+        let mut run = StructureNavReadings::new(7);
+        run.structure_painted(7, "", 49_999, 0., false, 2.);
+        run.submitted(1., 3.);
+        assert!(!run.fixture_rendered());
+        run.structure_painted(7, "", 50_000, 0., false, 4.);
+        assert!(!run.fixture_rendered());
+        run.submitted(3., 5.);
+        assert!(run.fixture_rendered());
+    }
+
+    #[test]
+    fn structure_nav_typing_needs_editor_structure_and_crumbs_in_one_submission() {
+        let mut m = Measurement {
+            structure_nav: Some(StructureNavReadings::new(7)),
+            ..Default::default()
+        };
+        m.structure_nav.as_mut().unwrap().request(
+            StructureNavInput::Typing {
+                version: 4,
+                head: 30,
+                enabled: true,
+            },
+            1.,
+        );
+        m.edit_painted((7, 4, 0), 2.);
+        m.structure_nav
+            .as_mut()
+            .unwrap()
+            .structure_painted(7, "", 50_000, 0., false, 2.);
+        m.submitted(1.5, 3., None, None);
+        m.structure_nav
+            .as_mut()
+            .unwrap()
+            .crumb_painted(7, 4, 30, 4.);
+        m.submitted(3., 5., None, None);
+        assert!(m.structure_nav.as_ref().unwrap().typing_ms.is_empty());
+        m.edit_painted((7, 4, 0), 6.);
+        let run = m.structure_nav.as_mut().unwrap();
+        run.structure_painted(7, "", 50_000, 0., false, 6.);
+        run.crumb_painted(7, 4, 30, 6.);
+        m.submitted(5., 7., None, None);
+        assert_eq!(m.structure_nav.unwrap().typing_ms, [6.]);
+    }
+
+    #[test]
+    fn structure_nav_filter_needs_the_requested_adoption_and_its_painted_tree() {
+        let mut run = StructureNavReadings::new(7);
+        run.request(StructureNavInput::Filter("9".into()), 1.);
+        run.structure_painted(7, "9", 100, 0., false, 2.);
+        run.submitted(1., 3.);
+        run.adopted(7, "9", 4., 5.);
+        run.structure_painted(7, "", 50_000, 0., false, 6.);
+        run.submitted(5., 7.);
+        assert!(run.filter_ms.is_empty());
+        run.structure_painted(7, "9", 100, 0., false, 8.);
+        run.submitted(7., 9.);
+        assert_eq!(run.filter_ms, [4.]);
+    }
+
+    #[test]
+    fn structure_nav_baseline_and_caret_require_their_own_paints() {
+        let mut m = Measurement {
+            structure_nav: Some(StructureNavReadings::new(7)),
+            ..Default::default()
+        };
+        m.structure_nav.as_mut().unwrap().request(
+            StructureNavInput::Typing {
+                version: 4,
+                head: 30,
+                enabled: false,
+            },
+            1.,
+        );
+        m.edit_painted((7, 3, 0), 2.);
+        m.submitted(1., 3., None, None);
+        assert!(m.structure_nav.as_ref().unwrap().baseline_ms.is_empty());
+        m.edit_painted((7, 4, 0), 4.);
+        m.submitted(3., 5., None, None);
+        let run = m.structure_nav.as_mut().unwrap();
+        assert_eq!(run.baseline_ms, [4.]);
+        run.request(
+            StructureNavInput::Caret {
+                version: 4,
+                head: 81,
+            },
+            6.,
+        );
+        run.crumb_painted(7, 4, 30, 7.);
+        run.submitted(6., 8.);
+        assert!(run.caret_ms.is_empty());
+        run.crumb_painted(7, 4, 81, 9.);
+        run.submitted(8., 10.);
+        assert_eq!(run.caret_ms, [4.]);
     }
 }
 
@@ -3486,4 +3620,219 @@ impl DebugBreakpointsReadings {
             self.toggling = None;
         }
     }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct StructureNavReadings {
+    pub complete: bool,
+    pub symbol_count: usize,
+    pub apply_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    pub filter_ms: Vec<f64>,
+    pub baseline_ms: Vec<f64>,
+    pub typing_ms: Vec<f64>,
+    pub caret_ms: Vec<f64>,
+    #[serde(skip)]
+    pub editor_rendered: bool,
+    #[serde(skip)]
+    pub filter_rendered: bool,
+    #[serde(skip)]
+    pub(crate) scrolling: bool,
+    #[serde(skip)]
+    document: u64,
+    #[serde(skip)]
+    pending: Option<(StructureNavInput, f64)>,
+    #[serde(skip)]
+    editor_paint: Option<(u64, f64)>,
+    #[serde(skip)]
+    structure_paint: Option<(StructureNavPaint, f64)>,
+    #[serde(skip)]
+    crumb_paint: Option<((u64, usize), f64)>,
+    #[serde(skip)]
+    filter_adopted_at: Option<f64>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StructureNavInput {
+    Filter(String),
+    Typing {
+        version: u64,
+        head: usize,
+        enabled: bool,
+    },
+    Caret {
+        version: u64,
+        head: usize,
+    },
+}
+
+#[derive(Debug)]
+struct StructureNavPaint {
+    query: String,
+    rows: usize,
+    y: f32,
+    filter_focused: bool,
+}
+
+impl StructureNavReadings {
+    pub const SYMBOLS: usize = 50_000;
+    pub const SCROLL_SAMPLES: usize = 300;
+    pub const KEY_SAMPLES: usize = 100;
+
+    pub(crate) fn new(document: u64) -> Self {
+        Self {
+            document,
+            ..Self::default()
+        }
+    }
+
+    pub fn fixture_rendered(&self) -> bool {
+        self.symbol_count == Self::SYMBOLS
+    }
+
+    pub(crate) fn request(&mut self, input: StructureNavInput, at: f64) {
+        self.pending = Some((input, at));
+        self.filter_adopted_at = None;
+    }
+
+    pub(crate) fn structure_painted(
+        &mut self,
+        document: u64,
+        query: &str,
+        rows: usize,
+        y: f32,
+        filter_focused: bool,
+        at: f64,
+    ) {
+        if document == self.document {
+            self.structure_paint = Some((
+                StructureNavPaint {
+                    query: query.into(),
+                    rows,
+                    y,
+                    filter_focused,
+                },
+                at,
+            ));
+        }
+    }
+
+    pub(crate) fn crumb_painted(&mut self, document: u64, version: u64, head: usize, at: f64) {
+        if document == self.document {
+            self.crumb_paint = Some(((version, head), at));
+        }
+    }
+
+    pub(crate) fn adopted(&mut self, document: u64, query: &str, start: f64, end: f64) {
+        if document != self.document {
+            return;
+        }
+        if query.is_empty() {
+            self.apply_ms.get_or_insert(end - start);
+        }
+        if let Some((StructureNavInput::Filter(expected), requested)) = &self.pending
+            && expected == query
+            && *requested <= start
+        {
+            self.filter_adopted_at = Some(end);
+        }
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        let editor = submitted_paint(&mut self.editor_paint, start, end);
+        let tree = submitted_paint(&mut self.structure_paint, start, end);
+        let crumb = submitted_paint(&mut self.crumb_paint, start, end);
+        self.editor_rendered |= editor.is_some();
+        self.filter_rendered |= tree.as_ref().is_some_and(|tree| tree.filter_focused);
+        let full_tree = tree.as_ref().filter(|tree| tree.query.is_empty());
+        if let Some(tree) = full_tree {
+            self.symbol_count = tree.rows;
+            if self.fixture_rendered()
+                && self.scrolling
+                && self.scroll_ms.len() < Self::SCROLL_SAMPLES
+                && self.last_scroll_y.is_some_and(|y| y != tree.y)
+            {
+                self.scroll_ms.push(end - start);
+            }
+            self.last_scroll_y = Some(tree.y);
+        }
+
+        let Some((input, requested)) = &self.pending else {
+            return;
+        };
+        if *requested > start {
+            return;
+        }
+        let elapsed = end - requested;
+        match input {
+            StructureNavInput::Filter(query) => {
+                let Some(adopted) = self.filter_adopted_at.filter(|&at| at <= end) else {
+                    return;
+                };
+                if !tree.is_some_and(|tree| {
+                    tree.query == *query
+                        && if query.is_empty() {
+                            tree.rows == Self::SYMBOLS
+                        } else {
+                            tree.rows > 0 && tree.rows < Self::SYMBOLS
+                        }
+                }) {
+                    return;
+                }
+                self.filter_ms.push(adopted - requested);
+            }
+            StructureNavInput::Typing {
+                version,
+                head,
+                enabled,
+            } if editor == Some(*version) => {
+                if *enabled
+                    && full_tree.is_some_and(|tree| tree.rows == Self::SYMBOLS)
+                    && crumb == Some((*version, *head))
+                {
+                    self.typing_ms.push(elapsed);
+                } else if !enabled && tree.is_none() && crumb.is_none() {
+                    self.baseline_ms.push(elapsed);
+                } else {
+                    return;
+                }
+            }
+            StructureNavInput::Caret { version, head } if crumb == Some((*version, *head)) => {
+                self.caret_ms.push(elapsed);
+            }
+            _ => return,
+        }
+        self.pending = None;
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), &'static str> {
+        if !self.fixture_rendered()
+            || self.apply_ms.is_none()
+            || self.scroll_ms.len() < Self::SCROLL_SAMPLES
+            || [
+                &self.filter_ms,
+                &self.baseline_ms,
+                &self.typing_ms,
+                &self.caret_ms,
+            ]
+            .iter()
+            .any(|samples| samples.len() < Self::KEY_SAMPLES)
+        {
+            return Err("the full Structure fixture and submitted samples from every phase");
+        }
+        self.complete = true;
+        Ok(())
+    }
+}
+
+fn submitted_paint<T>(paint: &mut Option<(T, f64)>, start: f64, end: f64) -> Option<T> {
+    if paint.as_ref().is_some_and(|(_, at)| *at > end) {
+        return None;
+    }
+    paint
+        .take()
+        .filter(|(_, at)| *at >= start)
+        .map(|(data, _)| data)
 }

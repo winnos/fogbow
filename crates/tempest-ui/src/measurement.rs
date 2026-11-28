@@ -2342,3 +2342,315 @@ impl crate::foundation::Foundation {
         .ok_or("measurement disabled")?
     }
 }
+
+#[cfg(test)]
+mod structure_nav_ui_tests {
+    use super::{now, record, tests::SessionGuard};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn structure_nav_workload_paints_after_real_editor_and_filter_keys(cx: &mut TestAppContext) {
+        let fixture = crate::run_tests::Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let frame = |visual: &mut VisualTestContext,
+                     action: &mut dyn FnMut(&mut VisualTestContext)| {
+            let started = now();
+            action(visual);
+            visual.run_until_parked();
+            record(|m| m.submitted(started, now(), None, None));
+        };
+
+        frame(&mut visual, &mut |visual| {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    view.lsp_environment.path = fixture.project.clone().into_os_string();
+                    view.lsp_environment.log = None;
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    view.begin_perf_structure_nav(file.path(), window, cx)
+                        .unwrap();
+                })
+            });
+        });
+        for enabled in [false, true] {
+            frame(&mut visual, &mut |visual| {
+                visual.update(|window, app| {
+                    owner.update(app, |view, cx| {
+                        view.prepare_perf_structure_typing(enabled, window, cx);
+                    })
+                });
+            });
+            owner.read_with(&visual, |view, _| {
+                view.type_perf_structure_nav(enabled).unwrap()
+            });
+            frame(&mut visual, &mut |visual| visual.simulate_keystrokes("x"));
+        }
+        frame(&mut visual, &mut |visual| {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.prepare_perf_breadcrumbs(cx));
+            })
+        });
+        owner.read_with(&visual, |view, _| view.move_perf_breadcrumbs().unwrap());
+        frame(&mut visual, &mut |visual| {
+            visual.simulate_keystrokes("down")
+        });
+        frame(&mut visual, &mut |visual| {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.scroll_perf_structure(100, cx));
+            })
+        });
+        frame(&mut visual, &mut |visual| {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| view.focus_perf_structure_filter(window, cx));
+            })
+        });
+        owner.read_with(&visual, |view, _| view.filter_perf_structure("9").unwrap());
+        frame(&mut visual, &mut |visual| visual.simulate_keystrokes("9"));
+        record(|m| {
+            let run = m.structure_nav.as_ref().unwrap();
+            assert!(run.fixture_rendered());
+            assert!(run.apply_ms.is_some());
+            assert_eq!(run.baseline_ms.len(), 1);
+            assert_eq!(run.typing_ms.len(), 1);
+            assert_eq!(run.caret_ms.len(), 1);
+            assert_eq!(run.scroll_ms.len(), 1);
+            assert_eq!(run.filter_ms.len(), 1);
+        })
+        .unwrap();
+    }
+}
+
+const PERF_STRUCTURE_NAV_EDIT_COLUMN: usize = "function symbol00000() { /* ".len();
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_structure_nav(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<String, &'static str> {
+        use crate::state::{measurement::StructureNavReadings, outline::Outline};
+
+        let mut file = tempest_project::open_file(path)
+            .map_err(|_| "the Structure navigation fixture file")?;
+        let key = file.disk.key().clone();
+        let uri = tempest_lsp::sync::key_to_uri(&key).map_err(|_| "the Structure fixture URI")?;
+        let (buffer, data) = perf_structure_nav_fixture();
+        file.size_bytes = buffer.len_bytes() as u64;
+        file.buffer = buffer;
+
+        let open = self
+            .documents
+            .request_open(path.to_owned(), None)
+            .ok_or("a new Structure navigation fixture tab")?;
+        self.documents.complete_open(open.id, Ok(file));
+        let doc = self
+            .documents
+            .get(open.id)
+            .ok_or("the Structure fixture document")?;
+        let outline = Outline {
+            version: doc.version,
+            generation: 0,
+            data: std::sync::Arc::new(data),
+            shifts: Vec::new(),
+        };
+        record(|m| m.structure_nav = Some(StructureNavReadings::new(open.id)))
+            .ok_or("measurement enabled")?;
+        self.outline.use_measurement_outline(open.id, key, outline);
+        self.prepare_perf_structure_typing(false, window, cx);
+        Ok(uri)
+    }
+
+    pub fn prepare_perf_structure_typing(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::dock::ToolWindowId;
+        self.settings.breadcrumbs_enabled = enabled;
+        self.structure.model.autoscroll = true;
+        if self.dock.showing(ToolWindowId::Structure) != enabled {
+            self.toggle_tool_window(ToolWindowId::Structure, window, cx);
+        }
+        let doc = self
+            .documents
+            .active()
+            .expect("the Structure fixture document");
+        let buffer = doc.buffer.as_ref().expect("the Structure fixture buffer");
+        let line = buffer.line_to_byte(usize::from(enabled));
+        self.place_navigation(doc.id, line + PERF_STRUCTURE_NAV_EDIT_COLUMN, cx);
+        self.focus_editor(window, cx);
+    }
+
+    pub fn prepare_perf_breadcrumbs(&mut self, cx: &mut gpui::Context<Self>) {
+        let doc = self.documents.active().expect("the Structure fixture tab");
+        let line = doc
+            .buffer
+            .as_ref()
+            .expect("the Structure fixture buffer")
+            .line_to_byte(2);
+        self.place_navigation(doc.id, line, cx);
+    }
+
+    pub fn focus_perf_structure_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.focus_structure_filter(window, cx);
+        cx.notify();
+    }
+
+    pub fn scroll_perf_structure(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::StructureNavReadings;
+        record(|m| {
+            if let Some(run) = &mut m.structure_nav {
+                run.scrolling = true;
+            }
+        });
+        let index = (step * 17) % StructureNavReadings::SYMBOLS;
+        self.structure
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn filter_perf_structure(&self, query: &str) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let at = now();
+        record(|m| {
+            let run = m.structure_nav.as_mut()?;
+            run.scrolling = false;
+            run.request(StructureNavInput::Filter(query.into()), at);
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn type_perf_structure_nav(&self, enabled: bool) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let doc = self.documents.active()?;
+        let head = doc.selections.selections[0].head + 1;
+        let at = now();
+        record(|m| {
+            m.structure_nav.as_mut()?.request(
+                StructureNavInput::Typing {
+                    version: doc.version + 1,
+                    head,
+                    enabled,
+                },
+                at,
+            );
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn move_perf_breadcrumbs(&self) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let line = buffer.byte_to_line(doc.selections.selections[0].head) + 1;
+        let head = buffer.line_to_byte(line);
+        let at = now();
+        record(|m| {
+            m.structure_nav.as_mut()?.request(
+                StructureNavInput::Caret {
+                    version: doc.version,
+                    head,
+                },
+                at,
+            );
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn finish_perf_structure_nav(&self) -> Result<(), &'static str> {
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .ok_or("Structure navigation measurements")?
+                .finish()
+        })
+        .ok_or("measurement enabled")?
+    }
+
+    pub(crate) fn perf_structure_nav_paint(
+        &self,
+        document: u64,
+        query: &str,
+        rows: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        let scroll = self.structure.scroll.clone();
+        let query = query.to_owned();
+        let focused = self.structure_filter_focused();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                let at = now();
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.structure_painted(document, &query, rows, y, focused, at);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+fn perf_structure_nav_fixture() -> (tempest_text::Buffer, crate::state::outline::OutlineData) {
+    use crate::state::{lsp::SymbolNode, measurement::StructureNavReadings, outline::OutlineData};
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    let mut nodes = Vec::with_capacity(StructureNavReadings::SYMBOLS);
+    for index in 0..StructureNavReadings::SYMBOLS {
+        let name = format!("symbol{index:05}");
+        let start = text.len();
+        let selection = start + "function ".len();
+        writeln!(text, "function {name}() {{ /*  */ return 0; }}").unwrap();
+        nodes.push(SymbolNode {
+            selection: selection..selection + name.len(),
+            name,
+            detail: None,
+            kind: 12,
+            deprecated: false,
+            range: start..text.len() - 1,
+            depth: 0,
+        });
+    }
+    (
+        tempest_text::Buffer::new(&text),
+        OutlineData::new(nodes, false),
+    )
+}
+
+pub fn structure_nav_requested_symbols(
+    log: impl std::io::BufRead,
+    uri: &str,
+) -> std::io::Result<bool> {
+    for line in log.lines() {
+        let line = line?;
+        let record: serde_json::Value = serde_json::from_str(&line)?;
+        if record["direction"] == "Sent"
+            && record["message"]["method"] == "textDocument/documentSymbol"
+            && record["message"]["params"]["textDocument"]["uri"] == uri
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

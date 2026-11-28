@@ -24,6 +24,13 @@ pub(crate) struct Host {
     generation: Option<Generation>,
     entries: HashMap<DocumentKey, Entry>,
     cache: Outlines,
+    measurement: Option<MeasurementOutline>,
+}
+
+struct MeasurementOutline {
+    document: DocumentId,
+    key: DocumentKey,
+    outline: Outline,
 }
 
 struct Entry {
@@ -37,6 +44,12 @@ struct Entry {
 
 impl Host {
     pub(crate) fn edited(&mut self, key: &DocumentKey, old: &Range<usize>, new: &Range<usize>) {
+        if let Some(owned) = &mut self.measurement
+            && &owned.key == key
+        {
+            owned.outline.shifts.push((old.clone(), new.clone()));
+            return;
+        }
         if let Some(entry) = self.entries.get_mut(key) {
             if let Some(outline) = self.cache.get_mut(entry.document) {
                 outline.shifts.push((old.clone(), new.clone()));
@@ -81,6 +94,7 @@ impl Foundation {
         if self.outline.generation != generation {
             self.outline = Host {
                 generation,
+                measurement: self.outline.measurement.take(),
                 ..Host::default()
             };
         }
@@ -103,6 +117,9 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return;
         };
+        if self.outline.measurement_owns(doc.id) {
+            return;
+        }
         let Some(key) = self
             .lsp_attached
             .get(&doc.id)
@@ -206,6 +223,12 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return (Status::NoLanguage, None);
         };
+        if let Some(owned) = &self.outline.measurement
+            && owned.document == doc.id
+            && Some(&owned.key) == doc.key()
+        {
+            return (Status::Ready, Some(&owned.outline));
+        }
         let Some(key) = doc.key().filter(|_| {
             crate::lsp::server_language(doc).is_some()
                 && doc.mode.language_features_enabled()
@@ -290,5 +313,26 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.close_signature();
         self.notify_selection_changed(cx);
+    }
+}
+
+impl Host {
+    pub(crate) fn measurement_owns(&self, document: DocumentId) -> bool {
+        self.measurement
+            .as_ref()
+            .is_some_and(|owned| owned.document == document)
+    }
+
+    pub(crate) fn use_measurement_outline(
+        &mut self,
+        document: DocumentId,
+        key: DocumentKey,
+        outline: Outline,
+    ) {
+        self.measurement = Some(MeasurementOutline {
+            document,
+            key,
+            outline,
+        });
     }
 }

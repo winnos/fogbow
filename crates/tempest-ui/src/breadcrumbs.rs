@@ -314,6 +314,12 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let owner = cx.entity();
+        let measurement = self
+            .breadcrumbs
+            .path
+            .as_ref()
+            .filter(|path| self.outline.measurement_owns(path.snapshot.document))
+            .map(|path| (path.snapshot.document, path.caret));
         Some(
             div()
                 .debug_selector(move || selector.into())
@@ -340,9 +346,17 @@ impl Foundation {
                             );
                             Some(row)
                         },
-                        |_, row, window, cx| {
+                        move |_, row, window, cx| {
                             if let Some(mut row) = row {
                                 row.paint(window, cx);
+                                if let Some((document, (version, head))) = measurement {
+                                    let at = crate::measurement::now();
+                                    crate::measurement::record(|m| {
+                                        if let Some(run) = &mut m.structure_nav {
+                                            run.crumb_painted(document, version, head, at);
+                                        }
+                                    });
+                                }
                             }
                         },
                     )

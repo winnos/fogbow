@@ -207,6 +207,10 @@ impl Foundation {
                     structure.model.clear();
                     structure.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
+                let started = this
+                    .outline
+                    .measurement_owns(stamp.document)
+                    .then(crate::measurement::now);
                 structure.model.adopt(built, filtered);
                 if filtered {
                     let tree = structure.model.visible_mut();
@@ -220,6 +224,19 @@ impl Foundation {
                 }
                 structure.adopted = Some(stamp);
                 structure.presented = requested;
+                if let Some(started) = started {
+                    let adopted = crate::measurement::now();
+                    crate::measurement::record(|m| {
+                        if let Some(run) = &mut m.structure_nav {
+                            run.adopted(
+                                stamp.document,
+                                &structure.presented.query,
+                                started,
+                                adopted,
+                            );
+                        }
+                    });
+                }
                 cx.notify();
             });
         });
@@ -268,11 +285,12 @@ impl Foundation {
     fn structure_rows_match(&self, stamp: Stamp) -> bool {
         self.documents.active == Some(stamp.document)
             && self.lsp_epoch == stamp.epoch
-            && self
-                .lsp_status
-                .connection
-                .as_ref()
-                .is_some_and(|connection| connection.generation == stamp.generation)
+            && (self.outline.measurement_owns(stamp.document)
+                || self
+                    .lsp_status
+                    .connection
+                    .as_ref()
+                    .is_some_and(|connection| connection.generation == stamp.generation))
     }
 
     pub(crate) fn structure_window_key(
@@ -410,6 +428,21 @@ impl Foundation {
                         .min_h(length(a.scales.space.step_0))
                         .w_full()
                         .track_scroll(&self.structure.scroll)
+                    }),
+            )
+            .children(
+                stamp
+                    .filter(|stamp| {
+                        rows > 0
+                            && status == Status::Ready
+                            && self.outline.measurement_owns(stamp.document)
+                    })
+                    .map(|stamp| {
+                        self.perf_structure_nav_paint(
+                            stamp.document,
+                            &self.structure.presented.query,
+                            rows,
+                        )
                     }),
             )
             .when(self.structure_tree_focused(), |view| {
