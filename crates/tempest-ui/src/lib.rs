@@ -300,3 +300,5 @@ pub mod nav_scenes;
 mod breadcrumbs;
 #[cfg(test)]
 mod breadcrumbs_tests;
+
+mod code_preview;
