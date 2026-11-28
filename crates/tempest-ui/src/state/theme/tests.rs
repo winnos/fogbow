@@ -2,6 +2,45 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn checkbox_stays_visible_on_a_selected_row() {
+    let mut failures = Vec::new();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let c = &theme.color;
+        let unchecked = c.checkbox_colors(false, true);
+        let disabled = c.checkbox_colors(false, false);
+        let checked = c.checkbox_colors(true, true);
+        let checked_fill = checked.fill.unwrap();
+        for (surface, background) in [
+            ("selected", c.fill_selected),
+            ("normal", c.surface_chrome),
+            ("hovered", c.fill_hover),
+        ] {
+            for (part, foreground) in [
+                ("unchecked border", unchecked.border),
+                ("disabled border", disabled.border),
+                ("checked border", checked.border),
+                ("checked fill", checked_fill),
+            ] {
+                let ratio = contrast_ratio(foreground, background);
+                if ratio < 3. {
+                    failures.push(format!(
+                        "{appearance:?} {part} on {surface}: {ratio:.2} < 3"
+                    ));
+                }
+            }
+        }
+        let ratio = contrast_ratio(checked.glyph, checked_fill);
+        if ratio < 4.5 {
+            failures.push(format!(
+                "{appearance:?} checked glyph on fill: {ratio:.2} < 4.5"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
 fn completion_tokens_match_the_approved_delta() {
     for (appearance, fill, outline) in [
         (Appearance::Dark, "#2C2440", "#B79AF2"),

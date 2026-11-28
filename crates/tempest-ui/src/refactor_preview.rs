@@ -593,6 +593,7 @@ fn preview_row(
     div()
         .id(("refactor-preview-row", index))
         .debug_selector(move || format!("refactor-preview-row-{index}"))
+        .w_full()
         .h(length(s.metric.toolbar_button_height))
         .flex()
         .items_center()

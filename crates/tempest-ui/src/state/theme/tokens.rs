@@ -120,6 +120,10 @@ tokens!(Colors {
     intention_bulb_error: Color => "intention.bulb-error",
     status_schema_unavailable: Color => "status.schema-unavailable",
     border_disabled: Color => "border.disabled",
+    checkbox_border: Color => "checkbox.border",
+    checkbox_border_disabled: Color => "checkbox.border-disabled",
+    checkbox_fill_checked: Color => "checkbox.fill-checked",
+    checkbox_glyph_checked: Color => "checkbox.glyph-checked",
 });
 
 tokens!(Syntax {

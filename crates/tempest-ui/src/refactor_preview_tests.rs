@@ -53,6 +53,27 @@ fn applied(work: &mut Workbench) {
 }
 
 #[gpui::test]
+fn a_long_preview_row_fits_the_list_column(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(&format!("{}.ts", "long_file_name_".repeat(12)), "old");
+    let replacement = "long_replacement_".repeat(12);
+    let plan = plan(&work, vec![edit_file(&path, 3, &replacement, None)]);
+    open_preview(&mut work, plan, "Rename");
+
+    let list_right = work.bounds("refactor-preview-rows").unwrap().right();
+    let mut overflowing = Vec::new();
+    for row in ["refactor-preview-row-0", "refactor-preview-row-1"] {
+        let row_right = work.bounds(row).unwrap().right();
+        if row_right > list_right {
+            overflowing.push(format!(
+                "{row} ends at {row_right:?}, list at {list_right:?}"
+            ));
+        }
+    }
+    assert!(overflowing.is_empty(), "\n{}", overflowing.join("\n"));
+}
+
+#[gpui::test]
 fn mouse_excludes_only_the_checked_edit(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     let path = work.write("open.ts", "red blue\n");

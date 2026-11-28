@@ -142,5 +142,27 @@ impl Scales {
     }
 }
 
+pub(crate) struct CheckboxColors {
+    pub border: Color,
+    pub fill: Option<Color>,
+    pub glyph: Color,
+}
+
+impl Colors {
+    pub(crate) fn checkbox_colors(&self, checked: bool, enabled: bool) -> CheckboxColors {
+        CheckboxColors {
+            border: if !enabled {
+                self.checkbox_border_disabled
+            } else if checked {
+                self.focus_ring
+            } else {
+                self.checkbox_border
+            },
+            fill: checked.then_some(self.checkbox_fill_checked),
+            glyph: self.checkbox_glyph_checked,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
