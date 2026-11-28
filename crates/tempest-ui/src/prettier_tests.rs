@@ -582,3 +582,206 @@ fn quitting_during_a_prettier_run_kills_its_process_group(cx: &mut TestAppContex
 fn switching_projects_during_a_prettier_run_kills_it(cx: &mut TestAppContext) {
     reaping_test(cx, false);
 }
+
+fn notice(work: &Workbench) -> Option<String> {
+    work.read(|view, _| {
+        view.code_quality
+            .notice
+            .as_ref()
+            .map(|notice| notice.0.clone())
+    })
+}
+
+#[gpui::test]
+fn a_prettier_crash_leaves_the_buffer_unchanged_and_shows_a_notice(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(&fixture.root, "prettier", ": > prettier-ran\nkill -SEGV $$");
+        let id = open(work, "a.ts", SOURCE);
+        ready(work);
+        work.keys("alt-cmd-l");
+        work.until("the crashed Prettier run did not finish", |work| {
+            notice(work).is_some()
+        });
+        assert!(fixture.root.join("prettier-ran").is_file());
+        assert_eq!(work.text(id), SOURCE);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert!(requests(fixture).is_empty());
+    });
+}
+
+#[gpui::test]
+#[ignore = "bug: a Prettier run killed by a signal with no stderr shows an empty notice"]
+fn a_prettier_crash_without_stderr_names_what_happened(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(&fixture.root, "prettier", "kill -SEGV $$");
+        open(work, "a.ts", SOURCE);
+        ready(work);
+        work.keys("alt-cmd-l");
+        work.until("the crashed Prettier run did not finish", |work| {
+            notice(work).is_some()
+        });
+        let reason = notice(work).unwrap();
+        assert!(!reason.trim().is_empty(), "the notice is empty");
+    });
+}
+
+#[gpui::test]
+fn a_hung_prettier_times_out_leaves_the_buffer_unchanged_and_is_reaped(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(&fixture.root, "prettier", HOLD);
+        let id = open(work, "a.ts", SOURCE);
+        ready(work);
+        let started = Instant::now();
+        work.keys("alt-cmd-l");
+        let pids = fixture.root.join("pids");
+        work.until("Prettier did not start", |_| {
+            fs::read_to_string(&pids).is_ok_and(|pids| pids.ends_with('\n'))
+        });
+        let leader: i32 = fs::read_to_string(&pids)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        // The process limit is ten seconds of wall time.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            work.settle();
+            if notice(work).is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Prettier never timed out");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(started.elapsed() >= Duration::from_secs(9));
+        assert_eq!(notice(work).unwrap(), "Tool timed out");
+        assert_eq!(work.text(id), SOURCE);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert_process_groups_stopped(&[leader]);
+    });
+}
+
+const ARGS: &str = "printf '%s\\n' \"$@\" > args\n/bin/cat > prettier-input\n";
+
+fn range_args(work: &Workbench) -> Vec<String> {
+    fs::read_to_string(work.root.join("args"))
+        .unwrap()
+        .lines()
+        .skip(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[gpui::test]
+fn a_non_bmp_character_inside_a_prettier_selection_is_counted_in_utf16(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(
+            &fixture.root,
+            "prettier",
+            &format!("{ARGS}printf \"let a = '🦀';\\nlet b=3;\\n\""),
+        );
+        let id = open(work, "a.ts", "let a='🦀';\nlet b=3;\n");
+        ready(work);
+        select(work, 0, "let a='🦀';".len());
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let a = '🦀';\nlet b=3;\n");
+        assert_eq!(
+            range_args(work),
+            ["--range-start", "0", "--range-end", "11"]
+        );
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), "let a='🦀';\nlet b=3;\n");
+    });
+}
+
+#[gpui::test]
+fn a_crlf_prettier_selection_at_the_end_of_the_file_ends_at_the_stdin_length(
+    cx: &mut TestAppContext,
+) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(
+            &fixture.root,
+            "prettier",
+            &format!("{ARGS}printf 'let a=1;\\r\\nlet b = 3;'"),
+        );
+        let source = "let a=1;\r\nlet b=3;";
+        let id = open(work, "a.ts", source);
+        ready(work);
+        select(work, 9, 17);
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let a=1;\r\nlet b = 3;");
+        assert_eq!(
+            range_args(work),
+            ["--range-start", "10", "--range-end", "18"]
+        );
+        assert_eq!(
+            fs::read_to_string(work.root.join("prettier-input")).unwrap(),
+            source
+        );
+    });
+}
+
+#[gpui::test]
+fn an_empty_file_through_prettier_is_unchanged_without_a_notice(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(
+            &fixture.root,
+            "prettier",
+            &format!("{ARGS}: > prettier-ran"),
+        );
+        let id = open(work, "empty.ts", "");
+        ready(work);
+        let (done, completed) = std::sync::mpsc::channel();
+        work.update(|view, _, cx| {
+            let (task, _) = view.format_edit(id, None, cx);
+            cx.spawn(async move |view, cx| {
+                let result = task.await.and_then(|edit| {
+                    view.update(cx, |view, cx| view.apply_quality_edit(id, edit, cx))
+                        .expect("editor stayed open")
+                });
+                done.send(result.map_err(|error| format!("{error:?}")))
+                    .unwrap();
+            })
+            .detach();
+        });
+        let mut outcome = None;
+        work.until("the empty file did not complete", |_| {
+            outcome = completed.try_recv().ok();
+            outcome.is_some()
+        });
+        assert_eq!(outcome.unwrap(), Ok(false));
+        assert!(fixture.root.join("prettier-ran").is_file());
+        assert_eq!(
+            fs::read_to_string(work.root.join("prettier-input")).unwrap(),
+            ""
+        );
+        assert_eq!(work.text(id), "");
+        assert!(notice(work).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_declared_prettier_never_runs_for_unsupported_languages(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        work.write("package.json", DECLARED);
+        local_tool(&fixture.root, "prettier", FORMAT);
+        for (name, text) in [("style.css", "a{color:red}\n"), ("notes.md", "#  Title\n")] {
+            let id = open(work, name, text);
+            assert!(
+                !work.read(|view, _| view.action_context().can_reformat),
+                "{name} enabled Reformat Code"
+            );
+            work.keys("alt-cmd-l");
+            work.settle();
+            assert_eq!(work.text(id), text);
+        }
+        assert!(!fixture.root.join("prettier-ran").exists());
+    });
+}

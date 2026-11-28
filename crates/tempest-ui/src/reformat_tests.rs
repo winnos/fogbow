@@ -560,3 +560,161 @@ fn ts_sample_formatting_tests_disable_prettier_and_assert_the_server_request(
         assert_eq!(formatting_methods(trace), [WHOLE, RANGE]);
     });
 }
+
+fn reformat_and_collect(work: &mut Workbench, id: DocumentId) -> Result<bool, String> {
+    let (done, completed) = std::sync::mpsc::channel();
+    work.update(|view, _, cx| {
+        let (task, _) = view.format_edit(id, None, cx);
+        cx.spawn(async move |view, cx| {
+            let result = task.await.and_then(|edit| {
+                view.update(cx, |view, cx| view.apply_quality_edit(id, edit, cx))
+                    .expect("editor stayed open")
+            });
+            done.send(result.map_err(|error| format!("{error:?}")))
+                .unwrap();
+        })
+        .detach();
+    });
+    let mut outcome = None;
+    work.until("the formatter did not complete", |_| {
+        outcome = completed.try_recv().ok();
+        outcome.is_some()
+    });
+    outcome.unwrap()
+}
+
+#[gpui::test]
+fn an_empty_file_with_no_server_edits_stays_empty_without_an_undo_step(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        work.write(".editorconfig", CONFIG);
+        let id = open(work, "empty.ts", "");
+        ready(work);
+        response(fixture, Vec::new());
+        assert_eq!(reformat_and_collect(work, id), Ok(false));
+        assert_eq!(work.text(id), "");
+        assert_eq!(requests(fixture).len(), 1);
+        assert_eq!(requests(fixture)[0]["method"], WHOLE);
+        assert!(work.read(|view, _| {
+            !view.documents.get(id).unwrap().history.can_undo()
+                && view.code_quality.notice.is_none()
+        }));
+    });
+}
+
+#[gpui::test]
+fn an_empty_file_takes_the_servers_insertion_and_the_final_newline(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        work.write(".editorconfig", CONFIG);
+        let id = open(work, "empty.ts", "");
+        ready(work);
+        response(fixture, vec![edit(0, 0..0, "export {};")]);
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "export {};\n");
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), "");
+    });
+}
+
+#[gpui::test]
+fn a_crlf_file_keeps_crlf_after_whole_file_and_cleanup_reformat(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        work.write(".editorconfig", CONFIG);
+        let id = open(work, "a.ts", "let x=1;\r\nlet keep = 2;\r\nlet y=3;   ");
+        ready(work);
+        response(fixture, assignments());
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let x = 1;\r\nlet keep = 2;\r\nlet y = 3;\r\n");
+        work.keys("cmd-s");
+        work.until("the CRLF file was not saved", |work| {
+            fs::read_to_string(work.root.join("a.ts")).unwrap()
+                == "let x = 1;\r\nlet keep = 2;\r\nlet y = 3;\r\n"
+        });
+    });
+}
+
+#[gpui::test]
+fn a_crlf_selection_sends_its_line_range_and_formats_only_that_line(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        let id = open(work, "a.ts", "let x=1;\r\nlet y=2;\r\nlet z=3;\r\n");
+        ready(work);
+        // The buffer stores LF, so the second line starts at byte 9.
+        select(work, 9, 17);
+        response(fixture, vec![edit(1, 5..6, " = ")]);
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let x=1;\r\nlet y = 2;\r\nlet z=3;\r\n");
+        assert_eq!(
+            requests(fixture)[0]["params"]["range"],
+            json!({"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 8}})
+        );
+    });
+}
+
+#[gpui::test]
+fn a_non_bmp_character_inside_the_selection_is_counted_in_utf16(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        let source = "let s='🦀'+1;\nlet t=2;";
+        let id = open(work, "a.ts", source);
+        ready(work);
+        select(work, 0, "let s='🦀'+1;".len());
+        // The crab is two UTF-16 units, so `+` sits at character 10.
+        response(fixture, vec![edit(0, 10..11, " + "), edit(1, 5..6, " = ")]);
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let s='🦀' + 1;\nlet t=2;");
+        assert_eq!(
+            requests(fixture)[0]["params"]["range"],
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 13}})
+        );
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), source);
+    });
+}
+
+#[gpui::test]
+fn a_selection_that_ends_at_the_end_of_the_file_keeps_an_edit_ending_there(
+    cx: &mut TestAppContext,
+) {
+    with_fake(cx, true, |work, fixture| {
+        let source = "let x=1;\nlet y=2;";
+        let id = open(work, "a.ts", source);
+        ready(work);
+        select(work, 9, source.len());
+        response(fixture, vec![edit(0, 5..6, " = "), edit(1, 5..8, " = 2;")]);
+        work.keys("alt-cmd-l");
+        wait_for_text(work, id, "let x=1;\nlet y = 2;");
+        assert_eq!(
+            requests(fixture)[0]["params"]["range"],
+            json!({"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 8}})
+        );
+    });
+}
+
+#[gpui::test]
+fn unsupported_languages_never_reach_the_formatter(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture| {
+        open(work, "a.ts", SOURCE);
+        ready(work);
+        response(fixture, assignments());
+        for (name, text) in [
+            ("style.css", "a{color:red}\n"),
+            ("notes.md", "#  Title\n"),
+            ("data.yaml", "a:   1\n"),
+        ] {
+            let id = open(work, name, text);
+            assert!(
+                !work.read(|view, _| {
+                    ActionId::ReformatCode
+                        .spec()
+                        .enabled(&view.action_context(), true)
+                }),
+                "{name} enabled Reformat Code"
+            );
+            work.keys("alt-cmd-l");
+            assert_eq!(
+                reformat_and_collect(work, id),
+                Err("Unavailable(\"The TypeScript server cannot format this file\")".into())
+            );
+            assert_eq!(work.text(id), text);
+        }
+        assert!(requests(fixture).is_empty());
+    });
+}

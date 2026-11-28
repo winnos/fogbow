@@ -928,5 +928,224 @@ fn quitting_during_eslint_fix_reaps_the_worker_and_applies_nothing_more(cx: &mut
     assert_eq!(test.work.text(test.id), RAW);
 }
 
+fn after_imports() -> String {
+    format!("{SORTED}{}", RAW.split_once('\n').unwrap().1)
+}
+
+#[gpui::test]
+fn two_quick_cmd_s_presses_run_every_step_once(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, ALL);
+    test.work.keys("cmd-s cmd-s");
+    test.saved(CLEAN);
+    let messages = test.fixture.messages();
+    assert_eq!(filters(&messages), [REMOVE, SORT]);
+    assert_eq!(fixes(&test.work.root).len(), 1);
+    assert_eq!(formatted(&messages).count(), 1);
+    test.reports(|reports| assert_eq!(reports.len(), 4));
+    test.work.keys("cmd-z");
+    assert_eq!(test.work.text(test.id), RAW);
+}
+
+fn telex_during(
+    cx: &mut TestAppContext,
+    step: &str,
+    safe_text: &str,
+    stopped: Step,
+    earlier: usize,
+) {
+    let mut test = SaveTest::new(cx, true, ALL);
+    let hold = test.held(step);
+    test.save();
+    test.wait_for_request(step);
+    test.work.mark("tiếng");
+    fs::remove_file(hold).unwrap();
+    test.saved(safe_text);
+    test.reports(|reports| {
+        assert_eq!(reports.len(), earlier + 1);
+        assert_eq!(reports[earlier].step, stopped);
+        assert_eq!(
+            reports[earlier].outcome,
+            Outcome::Stopped(StopReason::FileChanged)
+        );
+    });
+    test.work
+        .read(|view, _| assert_eq!(view.composition().unwrap().text, "tiếng"));
+    assert_eq!(
+        formatted(&test.fixture.messages()).count(),
+        usize::from(step == "format")
+    );
+}
+
+#[gpui::test]
+fn a_telex_mark_during_the_sort_pass_with_every_step_on_keeps_the_removal_and_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let safe = format!("{REMOVED}{}", RAW.split_once('\n').unwrap().1);
+    telex_during(cx, SORT, &safe, Step::OptimizeImports, 0);
+}
+
+#[gpui::test]
+fn a_telex_mark_during_eslint_fix_with_every_step_on_stops_before_reformat(
+    cx: &mut TestAppContext,
+) {
+    telex_during(cx, "fix", &after_imports(), Step::EslintFix, 1);
+}
+
+fn cancel_during(
+    cx: &mut TestAppContext,
+    step: &str,
+    safe_text: &str,
+    stopped: Step,
+    earlier: usize,
+) {
+    let mut test = SaveTest::new(cx, true, ALL);
+    let hold = test.held(step);
+    test.save();
+    test.wait_for_request(step);
+    let id = test.id;
+    test.work
+        .update(|view, _, cx| view.cancel_save_actions(id, cx));
+    test.saved(safe_text);
+    fs::remove_file(hold).unwrap();
+    // A late reply from the cancelled step must not reach the buffer.
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline {
+        test.work.settle();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(test.work.text(id), safe_text);
+    assert_eq!(test.disk(), safe_text);
+    test.work
+        .read(|view, _| assert!(!view.documents.get(id).unwrap().dirty));
+    test.reports(|reports| {
+        assert_eq!(reports.len(), earlier + 1);
+        assert_eq!(reports[earlier].step, stopped);
+        assert_eq!(
+            reports[earlier].outcome,
+            Outcome::Stopped(StopReason::Cancelled)
+        );
+    });
+    let later = match stopped {
+        Step::OptimizeImports => (0, 0),
+        Step::EslintFix => (1, 0),
+        _ => (1, 1),
+    };
+    assert_eq!(fixes(&test.work.root).len(), later.0);
+    assert_eq!(formatted(&test.fixture.messages()).count(), later.1);
+}
+
+#[gpui::test]
+fn cancelling_during_the_sort_pass_saves_the_removal_and_runs_nothing_more(
+    cx: &mut TestAppContext,
+) {
+    let safe = format!("{REMOVED}{}", RAW.split_once('\n').unwrap().1);
+    cancel_during(cx, SORT, &safe, Step::OptimizeImports, 0);
+}
+
+#[gpui::test]
+fn cancelling_during_eslint_fix_saves_the_imports_result_and_skips_reformat(
+    cx: &mut TestAppContext,
+) {
+    cancel_during(cx, "fix", &after_imports(), Step::EslintFix, 1);
+}
+
+#[gpui::test]
+fn cancelling_during_a_tsserver_reformat_saves_the_fixed_text_and_drops_the_late_reply(
+    cx: &mut TestAppContext,
+) {
+    cancel_during(cx, "format", &format!("{SORTED}{FIXED}"), Step::Reformat, 2);
+}
+
+#[gpui::test]
+fn cancelling_during_cleanup_saves_the_snapshot_and_drops_the_late_cleanup(
+    cx: &mut TestAppContext,
+) {
+    let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
+    let id = test.id;
+    test.work.update(|view, _, cx| {
+        assert!(view.start_save_actions(id, cx));
+        let Some(Pending::Edit(cleanup)) = view.begin_save_step(id, Step::Cleanup, cx) else {
+            panic!("cleanup should compute an edit");
+        };
+        let Some(State::Running { run, .. }) = view.save_actions.get_mut(&id) else {
+            panic!("cleanup should be running");
+        };
+        // Drive the cleanup by hand so its reply arrives after the cancel.
+        run._task = gpui::Task::ready(());
+        cx.spawn(async move |this, cx| {
+            let edit = cleanup.await;
+            this.update(cx, |view, cx| {
+                if view.complete_save_step(id, edit.map(Some), cx) {
+                    view.finish_save_actions(id, None, cx);
+                }
+            })
+            .unwrap();
+        })
+        .detach();
+        view.cancel_save_actions(id, cx);
+    });
+    test.saved(RAW);
+    test.work.settle();
+    assert_eq!(test.work.text(id), RAW);
+    test.reports(|reports| {
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].step, Step::Cleanup);
+        assert_eq!(reports[0].outcome, Outcome::Stopped(StopReason::Cancelled));
+    });
+}
+
+#[gpui::test]
+fn an_unsupported_language_skips_every_tool_step_and_still_gets_the_cleanup(
+    cx: &mut TestAppContext,
+) {
+    let mut test = SaveTest::new(cx, true, ALL);
+    test.prettier(Some(": > prettier-ran\n/bin/cat"));
+    test.path = test.work.write("notes.md", "# Title   ");
+    test.id = test.work.open(&test.path);
+    let messages = test.fixture.messages().len();
+    test.save();
+    test.saved("# Title\n");
+    test.reports(|reports| {
+        assert_eq!(
+            reports
+                .iter()
+                .map(|report| (report.step, &report.outcome))
+                .collect::<Vec<_>>(),
+            [
+                (Step::OptimizeImports, &Outcome::Unchanged),
+                (Step::EslintFix, &Outcome::Unchanged),
+                (Step::Reformat, &Outcome::Unchanged),
+                (Step::Cleanup, &Outcome::Applied),
+            ]
+        );
+    });
+    let sent = &test.fixture.messages()[messages..];
+    assert!(filters(sent).is_empty());
+    assert_eq!(formatted(sent).count(), 0);
+    assert!(fixes(&test.work.root).is_empty());
+    assert!(!test.work.root.join("prettier-ran").exists());
+}
+
+#[gpui::test]
+fn with_the_server_down_optimize_imports_is_skipped_and_the_file_still_saves(
+    cx: &mut TestAppContext,
+) {
+    let mut test = SaveTest::new(cx, true, &[Step::OptimizeImports]);
+    let session = test
+        .work
+        .update(|view, _, _| view.take_language_server_for_shutdown())
+        .unwrap();
+    runtime().block_on(session.shutdown());
+    test.save();
+    test.saved(&legacy_text(false));
+    test.reports(|reports| {
+        assert!(
+            matches!(&reports[0].outcome, Outcome::Skipped(reason) if reason.contains("cannot optimize imports")),
+            "{reports:?}"
+        );
+        assert_eq!(reports[1].outcome, Outcome::Applied);
+    });
+}
+
 #[path = "save_actions_status_tests.rs"]
 mod save_actions_status;

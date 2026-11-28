@@ -342,3 +342,82 @@ fn a_hidden_or_switched_away_problems_window_does_not_rebuild_or_take_keys(
         );
     });
 }
+
+fn showing_and_rows(owner: &Entity<Foundation>, visual: &VisualTestContext) -> (bool, usize) {
+    owner.read_with(visual, |view, _| {
+        (
+            view.problems_window_showing(),
+            view.problems_window.model.tree().len(),
+        )
+    })
+}
+
+#[gpui::test]
+fn problems_moved_to_the_right_dock_follows_that_docks_visibility_and_maximize(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::dock::{Side, ToolWindowId};
+
+    let (_temp, owner, mut visual) = setup(cx, SOURCE);
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            view.move_tool_window(ToolWindowId::Problems, Side::Right, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Problems), Side::Right);
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    let (showing, rows) = showing_and_rows(&owner, &visual);
+    assert!(showing, "Problems on the right dock is not showing");
+    assert_eq!(rows, 1, "the right-dock Problems window did not rebuild");
+
+    // A bottom window maximized over the editor hides the side docks.
+    press(&mut visual, "cmd-4");
+    owner.update(&mut visual, |view, cx| {
+        view.dock.set_maximized(true);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    publish(&owner, &mut visual, [(1, 1), (2, 1)]);
+    assert_eq!(showing_and_rows(&owner, &visual), (false, rows));
+
+    owner.update(&mut visual, |view, cx| {
+        view.dock.set_maximized(false);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    publish(&owner, &mut visual, [(1, 1), (2, 1), (0, 2)]);
+    let (showing, restored) = showing_and_rows(&owner, &visual);
+    assert!(showing);
+    assert_eq!(restored, 3);
+
+    // Hiding every tool window hides Problems; restoring brings it back.
+    owner.update(&mut visual, |view, cx| {
+        view.dock.toggle_all(&mut view.focus, |_| true);
+        cx.notify();
+    });
+    assert!(!showing_and_rows(&owner, &visual).0);
+    owner.update(&mut visual, |view, cx| {
+        view.dock.toggle_all(&mut view.focus, |_| true);
+        cx.notify();
+    });
+    assert!(showing_and_rows(&owner, &visual).0);
+}
+
+#[gpui::test]
+fn problems_on_a_maximized_bottom_dock_is_still_showing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE);
+    press(&mut visual, "cmd-6");
+    owner.update(&mut visual, |view, cx| {
+        view.dock.set_maximized(true);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    publish(&owner, &mut visual, [(1, 1)]);
+    let (showing, rows) = showing_and_rows(&owner, &visual);
+    assert!(owner.read_with(&visual, |view, _| view.dock.maximized()));
+    assert!(showing);
+    assert_eq!(rows, 1);
+}

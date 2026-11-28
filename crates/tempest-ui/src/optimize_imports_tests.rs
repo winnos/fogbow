@@ -66,8 +66,17 @@ fn with_fake(
     remove: bool,
     test: impl FnOnce(&mut Workbench, &Fixture, DocumentId),
 ) {
+    with_fake_timeout(cx, remove, Duration::from_secs(10), test);
+}
+
+fn with_fake_timeout(
+    cx: &mut TestAppContext,
+    remove: bool,
+    request_timeout: Duration,
+    test: impl FnOnce(&mut Workbench, &Fixture, DocumentId),
+) {
     let mut fixture = Fixture::new(false);
-    fixture.environment.request_timeout = Duration::from_secs(10);
+    fixture.environment.request_timeout = request_timeout;
     let kinds = if remove {
         "['source.removeUnusedImports.ts', 'source.organizeImports.ts']"
     } else {
@@ -584,5 +593,181 @@ fn the_save_step_reports_each_applied_snapshot_and_undo_token(cx: &mut TestAppCo
         assert_ne!(snapshots[0].2, snapshots[1].2);
         work.keys("cmd-z");
         assert_eq!(work.text(id), SOURCE);
+    });
+}
+
+fn run_organize(work: &mut Workbench, id: DocumentId) -> Result<(), String> {
+    let done = Rc::new(RefCell::new(None));
+    work.update(|view, _, cx| {
+        let task = view.organize_imports(id, cx, |_, _| {});
+        let done = done.clone();
+        cx.spawn(async move |_, _| {
+            *done.borrow_mut() = Some(task.await.map_err(|error| format!("{error:?}")))
+        })
+        .detach();
+    });
+    work.until("Optimize Imports did not finish", |_| {
+        done.borrow().is_some()
+    });
+    done.borrow_mut().take().unwrap()
+}
+
+fn notice(work: &Workbench) -> Option<String> {
+    work.read(|view, _| {
+        view.code_quality
+            .notice
+            .as_ref()
+            .map(|notice| notice.0.clone())
+    })
+}
+
+#[gpui::test]
+fn a_server_that_dies_during_the_request_leaves_the_buffer_unchanged(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture, id| {
+        // No reply file: the fake server fails to read it and exits mid-request.
+        work.keys("ctrl-alt-o");
+        wait_for_request(work, fixture, REMOVE);
+        work.until("the dead server left no notice", |work| {
+            notice(work).is_some()
+        });
+        assert_ne!(notice(work).unwrap(), STALE);
+        assert_eq!(work.text(id), SOURCE);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert_eq!(requests(&fixture.messages()).len(), 1);
+    });
+}
+
+#[gpui::test]
+fn ctrl_alt_o_is_disabled_and_the_import_task_unavailable_once_the_server_is_down(
+    cx: &mut TestAppContext,
+) {
+    with_fake(cx, true, |work, _, id| {
+        let session = work
+            .update(|view, _, _| view.take_language_server_for_shutdown())
+            .unwrap();
+        runtime().block_on(session.shutdown());
+        work.update(|_, _, cx| cx.notify());
+        work.settle();
+        assert!(!work.read(|view, _| {
+            ActionId::OptimizeImports
+                .spec()
+                .enabled(&view.action_context(), true)
+        }));
+        work.keys("ctrl-alt-o");
+        assert_eq!(
+            run_organize(work, id),
+            Err(
+                "Unavailable(\"The TypeScript server cannot optimize imports in this file\")"
+                    .into()
+            )
+        );
+        assert_eq!(work.text(id), SOURCE);
+    });
+}
+
+#[gpui::test]
+fn a_timed_out_request_leaves_the_buffer_unchanged_and_says_it_timed_out(cx: &mut TestAppContext) {
+    with_fake_timeout(cx, true, Duration::from_secs(1), |work, fixture, id| {
+        response(
+            fixture,
+            REMOVE,
+            vec![action(REMOVE, edit(&work.root.join("a.ts"), REMOVED))],
+        );
+        let hold = hold_reply(fixture, REMOVE);
+        work.keys("ctrl-alt-o");
+        wait_for_request(work, fixture, REMOVE);
+        work.until("the timed-out request left no notice", |work| {
+            notice(work).is_some()
+        });
+        fs::remove_file(hold).unwrap();
+        assert!(
+            notice(work).unwrap().contains("timed out"),
+            "{:?}",
+            notice(work)
+        );
+        assert_eq!(work.text(id), SOURCE);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert_eq!(requests(&fixture.messages()).len(), 1);
+    });
+}
+
+#[gpui::test]
+#[ignore = "bug: the timeout notice shows the Rust debug form Protocol(\"Language request timed out\")"]
+fn a_timed_out_request_notice_reads_as_a_sentence(cx: &mut TestAppContext) {
+    with_fake_timeout(cx, true, Duration::from_secs(1), |work, fixture, _| {
+        response(fixture, REMOVE, Vec::new());
+        let hold = hold_reply(fixture, REMOVE);
+        work.keys("ctrl-alt-o");
+        work.until("the timed-out request left no notice", |work| {
+            notice(work).is_some()
+        });
+        fs::remove_file(hold).unwrap();
+        let reason = notice(work).unwrap();
+        assert!(!reason.contains("Protocol("), "{reason}");
+    });
+}
+
+#[gpui::test]
+fn a_file_without_imports_is_unchanged_with_no_undo_step_or_notice(cx: &mut TestAppContext) {
+    with_fake(cx, true, |work, fixture, _| {
+        let id = open(work, "plain.ts", BODY);
+        ready(work);
+        let target = work.root.join("plain.ts");
+        response(fixture, REMOVE, Vec::new());
+        // tsserver answers with an organize action whose edit changes nothing.
+        response(
+            fixture,
+            ORGANIZE,
+            vec![json!({
+                "title": "Organize Imports",
+                "kind": "source.organizeImports.ts",
+                "edit": {"changes": {path_to_uri(&target).unwrap(): []}}
+            })],
+        );
+        assert_eq!(run_organize(work, id), Ok(()));
+        assert_eq!(work.text(id), BODY);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert!(notice(work).is_none());
+        assert_eq!(requests(&fixture.messages()).len(), 2);
+    });
+}
+
+#[gpui::test]
+fn the_pinned_server_leaves_a_file_without_imports_unchanged(cx: &mut TestAppContext) {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ts-sample")
+        .canonicalize()
+        .unwrap();
+    let modules = sample.join("node_modules");
+    assert!(
+        modules.join(".bin/typescript-language-server").is_file(),
+        "Run fixtures/ts-sample/prepare.sh first"
+    );
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(modules, root.join("node_modules")).unwrap();
+    fs::copy(sample.join("tsconfig.json"), root.join("tsconfig.json")).unwrap();
+    let source = "export function total(values: number[]) {\n  return values.length;\n}\n";
+    let path = root.join("src/no-imports.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, source).unwrap();
+    let trace = root.join("lsp-trace.jsonl");
+    let environment = Environment {
+        log: Some(trace.clone()),
+        request_timeout: Duration::from_secs(15),
+        ..Default::default()
+    };
+    with_project(cx, &root, environment, |work| {
+        let id = work.open(&path);
+        ready(work);
+        assert_eq!(run_organize(work, id), Ok(()));
+        assert_eq!(work.text(id), source);
+        assert!(work.read(|view, _| !view.documents.get(id).unwrap().history.can_undo()));
+        assert!(notice(work).is_none());
+        let sent = trace_records(&trace)
+            .into_iter()
+            .filter(|row| row["direction"] == "Sent" && row["message"]["method"] == METHOD)
+            .count();
+        assert_eq!(sent, 2);
     });
 }
