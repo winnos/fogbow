@@ -36,6 +36,16 @@ impl Foundation {
                 &edit.buffer,
             );
         }
+        self.history.observe(Location::active(&self.documents));
+        self.history.settle_recent(|location| {
+            self.documents
+                .tabs
+                .iter()
+                .find(|doc| doc.key() == Some(&location.key))?
+                .buffer
+                .as_ref()
+                .map(|buffer| buffer.byte_to_line(location.byte))
+        });
     }
 
     pub fn navigate_history(

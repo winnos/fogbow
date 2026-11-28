@@ -459,3 +459,51 @@ fn last_edit_in_a_closed_file_that_shrank_on_disk_stays_inside_the_text(cx: &mut
         ("ab".into(), tempest_text::Selection::caret(2))
     );
 }
+
+#[gpui::test]
+fn recent_locations_record_the_latest_caret_when_switching_tabs(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    let first = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    open_other(&owner, &mut v, &temp);
+    let other = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    v.update(|window, app| owner.update(app, |view, cx| view.switch_document(first, window, cx)));
+    v.run_until_parked();
+    v.simulate_keystrokes("end");
+    v.run_until_parked();
+    let left = owner.read_with(&v, |view, _| Location::active(&view.documents).unwrap());
+    assert_eq!(left.byte, 3);
+    v.update(|window, app| owner.update(app, |view, cx| view.switch_document(other, window, cx)));
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active, Some(other));
+        let recorded = view.history.recent().last().unwrap();
+        assert_eq!(recorded.location, left);
+        assert!(!recorded.changed);
+        assert!(view.history.target(Direction::Back).is_none());
+    });
+}
+
+#[gpui::test]
+fn recent_locations_record_the_previous_caret_when_opening_from_project_tree(
+    cx: &mut TestAppContext,
+) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    std::fs::write(temp.path().join("b.ts"), "next file").unwrap();
+    owner.update(&mut v, |view, cx| {
+        view.open_project(temp.path().to_owned(), cx)
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("end");
+    v.run_until_parked();
+    let left = owner.read_with(&v, |view, _| Location::active(&view.documents).unwrap());
+    assert_eq!(left.byte, 3);
+    let row = v.debug_bounds("tree-row-1").unwrap();
+    v.simulate_click(row.center(), gpui::Modifiers::default());
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+        assert_eq!(view.history.recent().len(), 1);
+        assert_eq!(view.history.recent()[0].location, left);
+        assert!(!view.history.recent()[0].changed);
+    });
+}
