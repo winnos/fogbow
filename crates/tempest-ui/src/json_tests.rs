@@ -1041,3 +1041,8 @@ fn changing_the_document_schema_hides_stale_completion_and_hover(cx: &mut TestAp
     visual.run_until_parked();
     assert_eq!(labels(&visual, offset), ["replacement"]);
 }
+
+#[test]
+fn the_reserved_json_and_eslint_server_ids_differ() {
+    assert_ne!(JSON_SERVER, crate::eslint::ESLINT_SERVER);
+}
