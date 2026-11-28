@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use gpui::{Context, EntityInputHandler, Window};
+use tempest_text::Buffer;
 
 use crate::{
     breadcrumbs::Placement,
@@ -48,7 +49,8 @@ pub fn fixture(kind: NavScene) -> &'static str {
         NavScene::RecentLocations
         | NavScene::RecentLocationsFiltered
         | NavScene::RecentLocationsTelex
-        | NavScene::RecentLocationsEmpty => OUTLINE_FILE,
+        | NavScene::RecentLocationsEmpty
+        | NavScene::RecentLocationsChanged => OUTLINE_FILE,
     }
 }
 
@@ -80,8 +82,8 @@ impl Foundation {
             self.arrange_call_hierarchy_scene(kind, window, cx);
             return;
         }
-        if let Some((query, marked, count)) = recent_location_presentation(kind) {
-            self.arrange_recent_locations_scene(root, query, marked, count == 0, window, cx);
+        if let Some((query, marked, _)) = recent_location_presentation(kind) {
+            self.arrange_recent_locations_scene(root, kind, query, marked, window, cx);
             return;
         }
         if let Some(placement) = breadcrumb_placement(kind) {
@@ -134,7 +136,12 @@ impl Foundation {
             return self.call_hierarchy_scene_ready(kind);
         }
         if let Some((query, marked, count)) = recent_location_presentation(kind) {
-            return self.recent_locations_scene_ready(query, marked, count);
+            return self.recent_locations_scene_ready(
+                query,
+                marked,
+                count,
+                kind == NavScene::RecentLocationsChanged,
+            );
         }
         if breadcrumb_placement(kind).is_none() && !self.dock.showing(ToolWindowId::Structure) {
             return false;
@@ -201,7 +208,8 @@ impl Foundation {
             | NavScene::RecentLocations
             | NavScene::RecentLocationsFiltered
             | NavScene::RecentLocationsTelex
-            | NavScene::RecentLocationsEmpty => unreachable!(),
+            | NavScene::RecentLocationsEmpty
+            | NavScene::RecentLocationsChanged => unreachable!(),
         }
     }
 
@@ -371,6 +379,7 @@ fn recent_location_presentation(kind: NavScene) -> Option<(&'static str, bool, u
         NavScene::RecentLocationsFiltered => Some((RECENT_QUERY, false, 2)),
         NavScene::RecentLocationsTelex => Some((RECENT_MARK, true, 1)),
         NavScene::RecentLocationsEmpty => Some(("", false, 0)),
+        NavScene::RecentLocationsChanged => Some(("", false, 2)),
         _ => None,
     }
 }
@@ -379,12 +388,14 @@ impl Foundation {
     fn arrange_recent_locations_scene(
         &mut self,
         root: &Path,
+        kind: NavScene,
         query: &str,
         marked: bool,
-        empty: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let empty = kind == NavScene::RecentLocationsEmpty;
+        let changed_only = kind == NavScene::RecentLocationsChanged;
         if !self.language_server_settled() {
             return;
         }
@@ -412,21 +423,27 @@ impl Foundation {
                 let telex = root.join(RECENT_TELEX_FILE);
                 let source =
                     std::fs::read_to_string(&telex).expect("recent locations Telex fixture");
-                for (path, byte) in [
-                    (root.join(CALLERS_FILE), 0),
-                    (
-                        telex,
-                        source.find(RECENT_MARK).expect("marked text in fixture"),
-                    ),
-                ] {
-                    self.history.record_visit(Location {
-                        key: tempest_project::DocumentKey::new(path)
-                            .expect("recent location fixture"),
-                        byte,
-                    });
+                self.history.record_visit(Location {
+                    key: tempest_project::DocumentKey::new(root.join(CALLERS_FILE))
+                        .expect("recent location caller fixture"),
+                    byte: 0,
+                });
+                let telex = Location {
+                    key: tempest_project::DocumentKey::new(telex)
+                        .expect("recent location Telex fixture"),
+                    byte: source.find(RECENT_MARK).expect("marked text in fixture"),
+                };
+                if changed_only {
+                    self.history.record_edit(telex, &Buffer::new(&source));
+                    self.history.record_edit(active, buffer);
+                } else {
+                    self.history.record_visit(telex);
+                    self.history.record_visit(active);
                 }
-                self.history.record_visit(active);
             }
+            self.open_recent_locations(window, cx);
+        }
+        if self.recent_locations().unwrap().changed_only != changed_only {
             self.open_recent_locations(window, cx);
         }
         let input = self.line_input.as_ref().unwrap();
@@ -442,17 +459,23 @@ impl Foundation {
         self.hold_scene_caret(cx);
     }
 
-    fn recent_locations_scene_ready(&self, query: &str, marked: bool, count: usize) -> bool {
+    fn recent_locations_scene_ready(
+        &self,
+        query: &str,
+        marked: bool,
+        count: usize,
+        changed_only: bool,
+    ) -> bool {
         self.language_server_settled()
             && self.line_input.as_ref().is_some_and(|input| {
                 input.text() == query && input.composition().is_some() == marked
             })
             && self.recent_locations().is_some_and(|session| {
-                session.shown.len() == count
-                    && session
-                        .entries
-                        .iter()
-                        .all(|entry| matches!(entry.snippet, Snippet::Lines { .. }))
+                session.changed_only == changed_only
+                    && session.shown.len() == count
+                    && session.shown.iter().all(|&index| {
+                        matches!(session.entries[index].snippet, Snippet::Lines { .. })
+                    })
             })
     }
 }

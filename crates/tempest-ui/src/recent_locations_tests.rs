@@ -525,6 +525,14 @@ fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut 
             cx,
         );
     });
+    use crate::state::scenes::{Step, find};
+
+    let changed_scene = find("recent-locations-changed").unwrap();
+    assert!(changed_scene.tree_required);
+    assert!(changed_scene.steps.contains(&Step::MainTree));
+    let Some(Step::Nav(changed)) = changed_scene.steps.last() else {
+        panic!("expected navigation scene");
+    };
     for (kind, paths, marked) in [
         (NavScene::RecentLocationsEmpty, [].as_slice(), false),
         (
@@ -546,6 +554,11 @@ fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut 
             NavScene::RecentLocationsTelex,
             ["src/session/store.ts"].as_slice(),
             true,
+        ),
+        (
+            *changed,
+            ["src/navigation/outline.ts", "src/session/store.ts"].as_slice(),
+            false,
         ),
     ] {
         let (release, wait) = tokio::sync::oneshot::channel();
@@ -576,11 +589,20 @@ fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut 
                 .map(|&row| session.entries[row].path.as_str())
                 .collect();
             assert_eq!(shown, paths);
+            assert_eq!(session.changed_only, kind == *changed);
             assert_eq!(
                 view.line_input.as_ref().unwrap().composition().is_some(),
                 marked
             );
         });
+        if kind == *changed {
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("Recently Changed Locations")
+                    .is_some()
+            );
+        }
         harness.press(if marked { "escape escape" } else { "escape" });
     }
     harness.close();
