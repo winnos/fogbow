@@ -391,6 +391,7 @@ fn enabled_rule_table() {
         Problems,
         CallHierarchyWindow,
         Structure,
+        RecentLocations,
     ]
     .into_iter()
     .collect();
@@ -434,6 +435,7 @@ fn enabled_rule_table() {
         Problems,
         CallHierarchyWindow,
         Structure,
+        RecentLocations,
     ]
     .into_iter()
     .collect();
@@ -1182,6 +1184,7 @@ fn enabled_rule_table() {
             EditBreakpoint,
             ShowBreakpoints,
             ShowCallHierarchy,
+            RecentLocations,
         ]))
         .copied()
         .collect()
@@ -1496,6 +1499,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowBreakpoints,
         CallHierarchyWindow,
         ShowCallHierarchy,
+        RecentLocations,
     ]
     .into_iter()
     .collect();

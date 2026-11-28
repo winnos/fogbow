@@ -529,6 +529,7 @@ impl Foundation {
         }
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
+        self.recent_locations = None;
     }
     pub(crate) fn show_branch_popup(
         &mut self,
@@ -567,6 +568,7 @@ impl Foundation {
     }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_generation += 1;
+        self.recent_locations = None;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
@@ -705,6 +707,9 @@ impl Foundation {
             self.sync_usages_popup(cx);
             return;
         }
+        if self.recent_locations().is_some() {
+            return;
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -826,6 +831,9 @@ impl Foundation {
             .is_some_and(|popup| popup.usages.is_some())
         {
             return self.usages_popup_key(event, window, cx);
+        }
+        if self.recent_locations().is_some() {
+            return self.recent_locations_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
         if self
@@ -1085,6 +1093,9 @@ impl Foundation {
         let popup = self.popup.as_ref()?;
         if popup.usages.is_some() {
             return self.render_usages_popup(popup, a, window, cx);
+        }
+        if self.recent_locations().is_some() {
+            return self.render_recent_locations(popup, a, window, cx);
         }
         let s = &a.scales;
         let c = &a.theme.color;

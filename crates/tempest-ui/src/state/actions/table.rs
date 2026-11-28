@@ -232,6 +232,7 @@ macro_rules! action_table {
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
             CallHierarchyWindow, "CallHierarchyWindow", "Call Hierarchy Tool Window", None, None, 4, Some(always), true;
             ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
+            RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
         }
     };
 }

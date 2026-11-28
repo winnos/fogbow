@@ -306,3 +306,7 @@ mod code_preview;
 mod call_hierarchy;
 #[cfg(test)]
 mod call_hierarchy_tests;
+
+mod recent_locations;
+#[cfg(test)]
+mod recent_locations_tests;

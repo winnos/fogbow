@@ -238,6 +238,7 @@ pub struct Foundation {
     pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     pub(crate) structure: crate::structure_window::StructureWindow,
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
+    pub(crate) recent_locations: Option<crate::recent_locations::Session>,
 }
 
 impl Foundation {
@@ -437,6 +438,7 @@ impl Foundation {
             breadcrumbs: Default::default(),
             structure: crate::structure_window::StructureWindow::new(cx),
             call_hierarchy: Default::default(),
+            recent_locations: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1984,6 +1986,7 @@ impl Render for Foundation {
             .map(|el| crate::save_actions_status::register(el, &context, cx))
             .map(|el| crate::structure_window::register(el, &context, cx))
             .map(|el| crate::call_hierarchy::register(el, &context, cx))
+            .map(|el| crate::recent_locations::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2737,6 +2740,13 @@ impl Render for Foundation {
                     || this.structure_window_key(event, window, cx)
                     || this.call_hierarchy_key(event, window, cx)
                     || this.dock_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.recent_locations().is_some()
+                    && this.popup_key(event, window, cx)
                 {
                     cx.stop_propagation();
                     return;

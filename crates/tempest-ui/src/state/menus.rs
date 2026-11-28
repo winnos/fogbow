@@ -191,6 +191,7 @@ pub const MENUS: &[Menu] = &[
             A(PreviousProblem),
             A(SearchEverywhere),
             A(ShowCallHierarchy),
+            A(RecentLocations),
         ],
     },
     Menu {
@@ -358,6 +359,7 @@ mod tests {
                 PreviousProblem,
                 SearchEverywhere,
                 ShowCallHierarchy,
+                RecentLocations,
                 RefactorThis,
                 RenameSymbol,
                 ExtractVariable,

@@ -444,6 +444,7 @@ expanded when recent projects are available.
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
 | `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
+| `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
 
 <!-- /actions -->
 
