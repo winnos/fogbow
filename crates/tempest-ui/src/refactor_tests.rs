@@ -800,6 +800,7 @@ fn conflict_preview_is_registered_without_a_separate_modal_scene() {
         scene.steps
             == [
                 Step::ShowShell,
+                Step::MainTree,
                 Step::Refactor(RefactorScene::PreviewConflicts),
             ]
     }));

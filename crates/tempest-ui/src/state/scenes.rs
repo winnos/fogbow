@@ -1623,6 +1623,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::Preview),
         ],
     },
@@ -1632,6 +1633,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::PreviewConflicts),
         ],
     },
@@ -1641,6 +1643,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::PreviewStale),
         ],
     },
@@ -1794,6 +1797,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialog),
         ],
     },
@@ -1803,6 +1807,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialogTelex),
         ],
     },
@@ -1812,6 +1817,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveError),
         ],
     },
@@ -1821,6 +1827,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeCopyDialog),
         ],
     },
@@ -1830,6 +1837,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslint),
         ],
     },
@@ -1839,6 +1847,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslintLoading),
         ],
     },
