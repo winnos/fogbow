@@ -608,6 +608,7 @@ impl DebugController {
     }
 
     fn finish_session(&mut self, reason: &EndReason, failure: Option<String>) -> Vec<DebugCommand> {
+        self.console.finish_session();
         self.state.apply(&SessionEvent::Ended {
             reason: reason.clone(),
         });
@@ -639,13 +640,7 @@ impl DebugController {
                 frame,
                 result,
             } if ticket.launch == self.launch_id => {
-                let scope = match frame {
-                    Some(frame) => ConsoleScope::Stop { ticket, frame },
-                    None => ConsoleScope::Session {
-                        launch: ticket.launch,
-                        session: ticket.session,
-                    },
-                };
+                let scope = ConsoleScope::evaluation(ticket, frame);
                 self.console.push_result(entry, scope, result);
             }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
@@ -1296,7 +1291,9 @@ impl DebugController {
         let Ok((ticket, frame)) = self.console_target() else {
             return Vec::new();
         };
-        let entry = self.console.push_input(text);
+        let entry = self
+            .console
+            .push_input(text, ConsoleScope::evaluation(ticket, frame));
         vec![DebugCommand::ConsoleEvaluate {
             ticket,
             entry,
@@ -2138,7 +2135,9 @@ mod tests {
         let ticket = stop(&mut controller, ROOT);
         controller.reply(frames(ticket));
         let frame = controller.selected_frame().unwrap();
-        let seq = controller.console.push_input("obj");
+        let seq = controller
+            .console
+            .push_input("obj", ConsoleScope::Stop { ticket, frame });
         controller.console.push_result(
             seq,
             ConsoleScope::Stop { ticket, frame },
@@ -2311,6 +2310,56 @@ mod tests {
             controller.console_submit("process.pid").as_slice(),
             [DebugCommand::ConsoleEvaluate { ticket, frame: None, expression, .. }]
                 if ticket.session == ROOT && expression == "process.pid"
+        ));
+    }
+
+    #[test]
+    fn a_pending_console_evaluation_gets_an_error_on_session_end() {
+        let mut controller = running_console();
+        let late = console_evaluation_reply(&mut controller, console_evaluated("late", 0));
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: true, .. })
+        ));
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Terminated,
+        });
+        let input = controller.console_row(0);
+        assert!(
+            matches!(input, Some(RowView::Input { pending: false, .. })),
+            "expected the submitted input to clear its pending mark, got {input:?}"
+        );
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Error("The debug session ended"))
+        ));
+        controller.reply(late);
+        assert_eq!(controller.console().len(), 2);
+    }
+
+    #[test]
+    fn a_pending_console_object_gets_an_error_on_session_end() {
+        let mut controller = running_console();
+        let commands = controller.event(&console_output(ROOT, "", 21));
+        let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+            panic!("expected one object request, got {commands:?}");
+        };
+        assert!(matches!(controller.console_row(0), Some(RowView::Pending)));
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        });
+        let row = controller.console_row(0);
+        assert!(
+            matches!(row, Some(RowView::Error("The debug session ended"))),
+            "expected a session-end error for the pending object, got {row:?}"
+        );
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: *entry,
+            result: Ok(vec![console_object("late", "Object", 22)]),
+        });
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Error("The debug session ended"))
         ));
     }
 

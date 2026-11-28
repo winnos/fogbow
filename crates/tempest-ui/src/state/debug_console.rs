@@ -396,6 +396,18 @@ pub(crate) enum Scope {
     },
 }
 
+impl Scope {
+    pub(crate) fn evaluation(ticket: Ticket, frame: Option<FrameSelection>) -> Self {
+        match frame {
+            Some(frame) => Self::Stop { ticket, frame },
+            None => Self::Session {
+                launch: ticket.launch,
+                session: ticket.session,
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum RowView<'a> {
     Text {
@@ -431,7 +443,7 @@ enum Kind {
     Text(Text),
     Input {
         lines: Vec<DisplayLine>,
-        pending: bool,
+        pending: Option<Scope>,
     },
     Result(ConsoleValue),
     Object(ConsoleValue),
@@ -511,7 +523,7 @@ impl Entry {
             Kind::Input { lines, pending } => RowView::Input {
                 text: lines[sub_row].display(),
                 first: sub_row == 0,
-                pending: *pending && sub_row + 1 == lines.len(),
+                pending: pending.is_some() && sub_row + 1 == lines.len(),
             },
             Kind::Result(console) | Kind::Object(console) => {
                 let value = &console.value;
@@ -698,7 +710,7 @@ impl RowIndex {
         {
             return;
         }
-        // A continued line only grows, so it can now cover earlier, narrower rows.
+        // A growing row can now cover earlier, narrower rows.
         let start = self.widths.partition_point(|&(_, old)| old > width);
         self.widths.drain(start..after);
         self.widths.insert(start, (position, width));
@@ -826,7 +838,7 @@ impl Console {
         None
     }
 
-    pub(crate) fn push_input(&mut self, text: &str) -> u64 {
+    pub(crate) fn push_input(&mut self, text: &str, scope: Scope) -> u64 {
         let mut lines: Vec<_> = text
             .rsplit('\n')
             .take(MAX_OUTPUT_ENTRIES)
@@ -839,7 +851,7 @@ impl Console {
         lines.reverse();
         self.push_entry(Kind::Input {
             lines,
-            pending: true,
+            pending: Some(scope),
         })
     }
 
@@ -858,7 +870,7 @@ impl Console {
         else {
             return;
         };
-        if !std::mem::take(pending) {
+        if pending.take().is_none() {
             return;
         }
         let mut value = ConsoleValue::new(scope, self.next_seq);
@@ -872,6 +884,29 @@ impl Console {
                 .map_err(|error| bounded_inline(&error)),
         );
         self.push_entry(Kind::Result(value));
+    }
+
+    pub(crate) fn finish_session(&mut self) {
+        const ERROR: &str = "The debug session ended";
+        let mut pending_inputs = Vec::new();
+        for entry in &mut self.entries {
+            match &mut entry.kind {
+                Kind::Input {
+                    pending: Some(scope),
+                    ..
+                } => {
+                    pending_inputs.push((entry.seq, *scope));
+                }
+                Kind::Object(value) if value.value.pending => {
+                    value.value.complete(Err(ERROR.into()));
+                    self.index.grow_entry_last(entry.seq, ERROR.chars().count());
+                }
+                _ => {}
+            }
+        }
+        for (seq, scope) in pending_inputs {
+            self.push_result(seq, scope, Err(ERROR.into()));
+        }
     }
 
     pub(crate) fn object_children(&mut self, seq: u64, result: Result<Vec<Variable>, String>) {
@@ -1242,10 +1277,10 @@ mod tests {
     #[test]
     fn the_cap_evicts_each_structured_entry_whole() {
         let mut input = Console::default();
-        input.push_input("first\nsecond");
+        input.push_input("first\nsecond", scope());
 
         let mut result = Console::default();
-        let submission = result.push_input("foo()");
+        let submission = result.push_input("foo()", scope());
         result.push_result(submission, scope(), Ok(evaluated("Object", 3)));
         let (seq, key) = value_key(&result, 1);
         assert_eq!(result.toggle_node(seq, &key, true), Some(3));
@@ -1283,7 +1318,7 @@ mod tests {
     fn input_and_result_rows_interleave_with_output_by_sequence() {
         let mut console = Console::default();
         output(&mut console, "before");
-        let input = console.push_input("1 +\n2");
+        let input = console.push_input("1 +\n2", scope());
         assert!(matches!(
             console.row(2),
             Some(RowView::Input {
@@ -1308,7 +1343,7 @@ mod tests {
     #[test]
     fn output_logged_during_an_evaluation_precedes_its_result() {
         let mut console = Console::default();
-        let input = console.push_input("foo()");
+        let input = console.push_input("foo()", scope());
         output(&mut console, "log line printed by foo\n");
         console.push_result(input, scope(), Ok(evaluated("42", 0)));
         assert_eq!(
@@ -1347,7 +1382,7 @@ mod tests {
     #[test]
     fn expanding_a_value_splices_its_children_into_the_rows() {
         let mut console = Console::default();
-        let input = console.push_input("foo()");
+        let input = console.push_input("foo()", scope());
         console.push_result(input, scope(), Ok(evaluated("Object", 3)));
         output(&mut console, "after");
         let (seq, key) = value_key(&console, 1);
@@ -1374,7 +1409,7 @@ mod tests {
     #[test]
     fn a_value_tree_larger_than_the_cap_keeps_its_collapse_control() {
         let mut console = Console::default();
-        let input = console.push_input("foo()");
+        let input = console.push_input("foo()", scope());
         console.push_result(input, scope(), Ok(evaluated("Object", 3)));
         let (seq, key) = value_key(&console, 1);
         assert_eq!(console.toggle_node(seq, &key, true), Some(3));
@@ -1437,8 +1472,8 @@ mod tests {
     #[test]
     fn a_late_result_still_lands_in_its_entry() {
         let mut console = Console::default();
-        let first = console.push_input("first()");
-        let second = console.push_input("second()");
+        let first = console.push_input("first()", scope());
+        let second = console.push_input("second()", scope());
         console.push_result(second, scope(), Ok(evaluated("second result", 0)));
         console.push_result(first, scope(), Ok(evaluated("first result", 0)));
         assert_eq!(
@@ -1451,7 +1486,7 @@ mod tests {
     #[test]
     fn a_reply_for_an_evicted_entry_is_ignored() {
         let mut console = Console::default();
-        let input = console.push_input("foo()");
+        let input = console.push_input("foo()", scope());
         let object = console
             .push_output(OutputCategory::Console, "", 1, scope())
             .unwrap();
@@ -1512,13 +1547,13 @@ mod tests {
     #[test]
     fn clear_empties_the_rows_and_sequences_keep_increasing() {
         let mut console = Console::default();
-        let old = console.push_input("old");
+        let old = console.push_input("old", scope());
         output(&mut console, "\x1b[");
         console.clear();
         assert!(console.is_empty());
         assert_eq!(console.widest(), None);
         output(&mut console, "ready");
-        let new = console.push_input("new");
+        let new = console.push_input("new", scope());
         assert!(new > old);
         console.push_result(old, scope(), Ok(evaluated("stale", 0)));
         assert_eq!(text_rows(&console), ["ready", "new"]);
