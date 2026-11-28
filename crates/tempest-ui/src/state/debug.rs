@@ -1,12 +1,11 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 use tempest_dap::{
-    DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
-    SessionId, SessionState,
+    DebugState, EndReason, EvaluateContext, SessionEvent, SessionId, SessionState,
     protocol::{
         Breakpoint, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint, StackFrame, Thread,
         Variable,
@@ -15,6 +14,7 @@ use tempest_dap::{
 
 use super::{
     breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
+    debug_console::{Console, RowView, Scope as ConsoleScope},
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -209,6 +209,11 @@ pub enum DebugCommand {
         reference: i64,
     },
     SetExceptionFilters(Vec<String>),
+    ConsoleVariables {
+        ticket: Ticket,
+        entry: u64,
+        reference: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +266,10 @@ pub enum DebugReply {
         result: Result<Vec<Variable>, String>,
     },
     ExceptionFiltersFailed(String),
+    ConsoleVariables {
+        entry: u64,
+        result: Result<Vec<Variable>, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,7 +310,7 @@ pub struct DebugController {
     source_rows: BTreeMap<PathBuf, BreakpointRows>,
     source_revisions: BTreeMap<PathBuf, u64>,
     confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
-    console: VecDeque<OutputEntry>,
+    console: Console,
     selected_thread: Option<i64>,
     // Entries represent all-threads stops, with any subsequently resumed threads excluded.
     all_stopped: BTreeMap<SessionId, BTreeSet<i64>>,
@@ -492,24 +501,34 @@ impl DebugController {
             return Vec::new();
         }
         if let SessionEvent::Output {
+            session,
             category,
             text,
-            source,
-            line,
             variables_reference,
             ..
         } = event
         {
-            self.console.push_back(OutputEntry {
-                category: category.clone(),
-                text: text.clone(),
-                source: source.clone(),
-                line: *line,
-                variables_reference: *variables_reference,
-            });
-            if self.console.len() > MAX_OUTPUT_ENTRIES {
-                self.console.pop_front();
-            }
+            let scope = ConsoleScope::Session {
+                launch: self.launch_id,
+                session: *session,
+            };
+            let ticket = self
+                .state
+                .session(*session)
+                .filter(|_| *variables_reference > 0 && self.console_scope_live(scope))
+                .map(|session| self.ticket(session));
+            let reference = ticket.map_or(0, |_| *variables_reference);
+            return self
+                .console
+                .push_output(category.clone(), text, reference, scope)
+                .zip(ticket)
+                .map(|(entry, ticket)| DebugCommand::ConsoleVariables {
+                    ticket,
+                    entry,
+                    reference,
+                })
+                .into_iter()
+                .collect();
         }
         if self.phase == Phase::Ending {
             return Vec::new();
@@ -560,6 +579,9 @@ impl DebugController {
 
     pub fn reply(&mut self, reply: DebugReply) -> Vec<DebugCommand> {
         match reply {
+            DebugReply::ConsoleVariables { entry, result } => {
+                self.console.object_children(entry, result);
+            }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
             DebugReply::StartFailed(message) => {
                 return self.event(&SessionEvent::Ended {
@@ -1122,8 +1144,63 @@ impl DebugController {
         self.breakpoint(path, enabled_index)?.message.as_deref()
     }
 
-    pub fn console(&self) -> impl Iterator<Item = &OutputEntry> {
-        self.console.iter()
+    pub(crate) fn console(&self) -> &Console {
+        &self.console
+    }
+
+    pub(crate) fn console_row(&self, index: usize) -> Option<RowView<'_>> {
+        self.console
+            .row_with_scope(index, |scope| self.console_scope_live(scope))
+    }
+
+    pub(crate) fn console_toggle(&mut self, seq: u64, key: &Key) -> Vec<DebugCommand> {
+        let Some(scope) = self.console.scope(seq) else {
+            return Vec::new();
+        };
+        let live = self.console_scope_live(scope);
+        let Some(reference) = self.console.toggle_node(seq, key, live) else {
+            return Vec::new();
+        };
+        let (ticket, frame) = match scope {
+            ConsoleScope::Stop { ticket, frame } => (ticket, frame),
+            ConsoleScope::Session { session, .. } => (
+                self.ticket(self.state.session(session).expect("live console session")),
+                FrameSelection::NONE,
+            ),
+        };
+        vec![DebugCommand::EvaluateChildren {
+            ticket,
+            frame,
+            purpose: EvaluatePurpose::Console(seq),
+            key: key.clone(),
+            reference,
+        }]
+    }
+
+    pub(crate) fn console_children(
+        &mut self,
+        seq: u64,
+        key: &Key,
+        result: Result<Vec<Variable>, String>,
+    ) {
+        self.console.children(seq, key, result);
+    }
+
+    fn console_scope_live(&self, scope: ConsoleScope) -> bool {
+        match scope {
+            ConsoleScope::Stop { ticket, frame } => self.accepts_frame(ticket, frame),
+            ConsoleScope::Session { launch, session } => {
+                launch == self.launch_id
+                    && matches!(
+                        self.phase,
+                        Phase::Starting | Phase::Running | Phase::Stopped
+                    )
+                    && self
+                        .state
+                        .session(session)
+                        .is_some_and(|state| !state.ended)
+            }
+        }
     }
 
     pub fn selected_session(&self) -> Option<&SessionState> {
@@ -1657,7 +1734,7 @@ mod tests {
             parent: ROOT,
             name: "child".into(),
         });
-        for (session, text) in [(ROOT, "first"), (CHILD, "second"), (ROOT, "third")] {
+        for (session, text) in [(ROOT, "first\n"), (CHILD, "second\n"), (ROOT, "third\n")] {
             controller.event(&SessionEvent::Output {
                 session,
                 category: OutputCategory::Stdout,
@@ -1668,9 +1745,11 @@ mod tests {
             });
         }
         assert_eq!(
-            controller
-                .console()
-                .map(|line| line.text.as_str())
+            (0..controller.console().len())
+                .map(|index| match controller.console_row(index).unwrap() {
+                    RowView::Text { text, .. } => text,
+                    row => panic!("expected output row, got {row:?}"),
+                })
                 .collect::<Vec<_>>(),
             vec!["first", "second", "third"]
         );
@@ -1685,6 +1764,180 @@ mod tests {
         assert_eq!(selected, ticket);
         assert!(controller.accepts_frame(ticket, frame));
         assert!(!controller.accepts_frame(ticket, FrameSelection::NONE));
+    }
+
+    fn console_output(session: SessionId, text: &str, reference: i64) -> SessionEvent {
+        SessionEvent::Output {
+            session,
+            category: OutputCategory::Console,
+            text: text.into(),
+            source: None,
+            line: None,
+            variables_reference: reference,
+        }
+    }
+
+    fn console_object(name: &str, value: &str, reference: i64) -> Variable {
+        Variable {
+            name: name.into(),
+            value: value.into(),
+            type_name: None,
+            variables_reference: reference,
+        }
+    }
+
+    #[test]
+    fn an_output_object_requests_its_container_once() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        let request = controller.event(&console_output(CHILD, "", 21));
+        assert_eq!(
+            request,
+            [DebugCommand::ConsoleVariables {
+                ticket: controller.ticket(controller.state.session(CHILD).unwrap()),
+                entry: 0,
+                reference: 21,
+            }]
+        );
+        assert!(matches!(controller.console_row(0), Some(RowView::Pending)));
+        assert!(
+            controller
+                .event(&console_output(CHILD, "text", 0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_output_object_reply_fills_the_entry_after_a_resume() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let commands = controller.event(&console_output(ROOT, "", 21));
+        let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+            panic!("expected one object request, got {commands:?}");
+        };
+        controller.event(&SessionEvent::Continued {
+            session: ticket.session,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        controller.event(&console_output(ROOT, "after", 0));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: *entry,
+            result: Ok(vec![console_object("arg0", "Object", 22)]),
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Text { text, .. }) if text == "after"
+        ));
+    }
+
+    #[test]
+    fn console_children_use_evaluate_children_with_the_console_purpose() {
+        let mut controller = running();
+        controller.event(&console_output(ROOT, "", 21));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: 0,
+            result: Ok(vec![console_object("arg0", "Object", 22)]),
+        });
+        let Some(RowView::Value { seq, key, .. }) = controller.console_row(0) else {
+            panic!("expected object row");
+        };
+        let key = key.clone();
+        assert_eq!(
+            controller.console_toggle(seq, &key),
+            [DebugCommand::EvaluateChildren {
+                ticket: controller.ticket(controller.state.session(ROOT).unwrap()),
+                frame: FrameSelection::NONE,
+                purpose: EvaluatePurpose::Console(seq),
+                key: key.clone(),
+                reference: 22,
+            }]
+        );
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        controller.console_children(seq, &key, Ok(vec![console_object("x", "42", 0)]));
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                name: Some("x"),
+                value: "42",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_expired_console_value_requests_nothing() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let seq = controller.console.push_input("obj");
+        controller.console.push_result(
+            seq,
+            ConsoleScope::Stop { ticket, frame },
+            Ok(EvaluateResult {
+                result: "Object".into(),
+                type_name: None,
+                variables_reference: 22,
+            }),
+        );
+        let Some(RowView::Value {
+            seq,
+            key,
+            expandable: true,
+            ..
+        }) = controller.console_row(1)
+        else {
+            panic!("expected expandable value while stopped");
+        };
+        let key = key.clone();
+        controller.event(&SessionEvent::Continued {
+            session: ticket.session,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_new_launch_clears_the_console() {
+        let mut controller = running();
+        controller.event(&console_output(ROOT, "", 21));
+        controller.event(&end());
+        assert_eq!(controller.console().len(), 1);
+        controller.launch(request());
+        controller.event(&console_output(ROOT, "new", 0));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: 0,
+            result: Ok(vec![console_object("old", "stale", 0)]),
+        });
+        assert_eq!(controller.console().len(), 1);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Text { text, .. }) if text == "new"
+        ));
     }
 
     #[test]

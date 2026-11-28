@@ -914,15 +914,21 @@ impl Foundation {
     }
 
     fn debug_console_view(&self, a: &ThemeAdapter) -> AnyElement {
-        let output: String = self
-            .debug
-            .controller
-            .console()
-            .map(|entry| entry.text.as_str())
-            .collect();
-        if output.is_empty() && !self.debug.controller.live() {
+        use crate::state::debug_console::RowView;
+
+        let controller = &self.debug.controller;
+        if controller.console().is_empty() && !controller.live() {
             return empty_panel(ToolWindowId::Debug, a);
         }
+        let output = (0..controller.console().len())
+            .filter_map(|index| controller.console_row(index))
+            .map(|row| match row {
+                RowView::Text { text, .. } | RowView::Input { text, .. } => text,
+                RowView::Error(text) | RowView::Value { value: text, .. } => text.into(),
+                RowView::Pending => "…".into(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         div()
             .id("debug-console")
             .debug_selector(|| "debug-console".into())

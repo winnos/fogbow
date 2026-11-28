@@ -1168,10 +1168,11 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
     visual.simulate_keystrokes("x enter");
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert_eq!(
-            view.debug.controller.console().next().unwrap().text,
-            "Started server\n"
-        );
+        assert!(matches!(
+            view.debug.controller.console_row(0),
+            Some(crate::state::debug_console::RowView::Text { text, .. })
+                if text == "Started server"
+        ));
         assert_eq!(view.debug_commands().len(), 1);
         assert_eq!(
             view.documents

@@ -398,6 +398,15 @@ impl Foundation {
                         Vec::new()
                     }
                     DebugReply::EvaluateChildren {
+                        purpose: EvaluatePurpose::Console(entry),
+                        key,
+                        result,
+                        ..
+                    } => {
+                        self.debug.controller.console_children(entry, &key, result);
+                        Vec::new()
+                    }
+                    DebugReply::EvaluateChildren {
                         ticket,
                         frame,
                         purpose,
@@ -892,6 +901,17 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     key,
                     result,
                 },
+            );
+            return;
+        }
+        ConsoleVariables {
+            ticket,
+            entry,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::ConsoleVariables { entry, result },
             );
             return;
         }

@@ -546,7 +546,7 @@ impl Foundation {
             }
             DebugScene::Console => {
                 self.debug_dock_ready(DebugTab::Console)
-                    && self.debug.controller.console().next().is_some()
+                    && !self.debug.controller.console().is_empty()
             }
             DebugScene::WindowEmpty => {
                 self.debug_dock_ready(DebugTab::Debugger)
