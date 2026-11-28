@@ -1982,6 +1982,70 @@ class DebugBreakpointsTests(unittest.TestCase):
                     perf.debug_breakpoints_readings(record)
 
 
+class StructureNavTests(unittest.TestCase):
+    def record(self):
+        return {'structure_nav': {
+            'complete': True, 'symbol_count': 50000, 'apply_ms': 18,
+            'scroll_ms': [9] * 300, 'filter_ms': [151] * 100,
+            'baseline_ms': [8] * 100, 'typing_ms': [11] * 100, 'caret_ms': [7] * 100,
+        }}
+
+    def test_structure_nav_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-structure-nav']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-structure-nav'])
+
+    def test_complete_record_reports_all_six_informational_rows(self):
+        values = perf.structure_nav_readings(self.record())
+        self.assertEqual(values, {
+            'structure_window_scroll_frame_p95': 9,
+            'structure_window_filter_results_p95': 151,
+            'structure_window_apply_ms': 18,
+            'structure_nav_keystroke_p95': 11,
+            'breadcrumbs_caret_p95': 7,
+            'structure_nav_keystroke_delta_p95': 3,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('structure_nav_keystroke_delta_p95 | informational | 3.000 ms | informational; above report threshold 2 ms', rows)
+        rows, _ = perf.compare({}, perf.structure_nav_readings(None))
+        self.assertIn('breadcrumbs_caret_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_each_phase_requires_its_sample_minimum(self):
+        for field in ['scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field].pop()
+                with self.assertRaisesRegex(RuntimeError, 'requires at least'):
+                    perf.structure_nav_readings(record)
+
+    def test_incomplete_workload_is_rejected(self):
+        record = self.record()
+        record['structure_nav']['complete'] = False
+        with self.assertRaisesRegex(RuntimeError, 'completed workload'):
+            perf.structure_nav_readings(record)
+
+    def test_fewer_than_fifty_thousand_symbols_is_rejected(self):
+        record = self.record()
+        record['structure_nav']['symbol_count'] = 49999
+        with self.assertRaisesRegex(RuntimeError, '50000 symbols'):
+            perf.structure_nav_readings(record)
+
+    def test_non_finite_timings_are_rejected(self):
+        for field in ['apply_ms', 'scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                value = record['structure_nav'][field]
+                if isinstance(value, list):
+                    value[0] = float('inf')
+                else:
+                    record['structure_nav'][field] = float('nan')
+                with self.assertRaisesRegex(RuntimeError, 'invalid timing'):
+                    perf.structure_nav_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

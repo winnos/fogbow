@@ -799,6 +799,14 @@ JSON_VALIDATE_INFORMATIONAL_ROWS = {
     'json_validate_p95': 50, 'json_validate_large_p95': 50,
     'json_validate_ui_p95': None, 'json_validate_large_ui_p95': None,
 }
+STRUCTURE_NAV_INFORMATIONAL_ROWS = {
+    'structure_window_scroll_frame_p95': 10,
+    'structure_window_filter_results_p95': 150,
+    'structure_window_apply_ms': 16,
+    'structure_nav_keystroke_p95': 10,
+    'breadcrumbs_caret_p95': 10,
+    'structure_nav_keystroke_delta_p95': 2,
+}
 
 def fold_readings(record):
     if record is None:
@@ -999,6 +1007,37 @@ def debug_breakpoints_readings(record):
         if not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def structure_nav_readings(record):
+    if record is None:
+        return dict.fromkeys(STRUCTURE_NAV_INFORMATIONAL_ROWS)
+    workload = record.get('structure_nav') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-structure-nav requires a completed workload record')
+    count = workload.get('symbol_count')
+    if type(count) is not int or count < 50000:
+        raise RuntimeError('perf-structure-nav requires at least 50000 symbols')
+    apply = workload.get('apply_ms')
+    if not search_timing(apply):
+        raise RuntimeError('structure_window_apply_ms has an invalid timing')
+    values = {'structure_window_apply_ms': apply}
+    for name, field, minimum in [
+        ('structure_window_scroll_frame_p95', 'scroll_ms', 300),
+        ('structure_window_filter_results_p95', 'filter_ms', 100),
+        ('structure_nav_keystroke_p95', 'typing_ms', 100),
+        ('breadcrumbs_caret_p95', 'caret_ms', 100),
+        ('structure_nav_keystroke_delta_p95', 'baseline_ms', 100),
+    ]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    delta = 'structure_nav_keystroke_delta_p95'
+    values[delta] = values['structure_nav_keystroke_p95'] - values[delta]
     return values
 
 
@@ -1406,7 +1445,8 @@ def compare(limits, values, snippet=None):
                             *REFACTOR_INFORMATIONAL_ROWS.items(),
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
-                            *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items()]:
+                            *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
+                            *STRUCTURE_NAV_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1420,6 +1460,7 @@ def compare(limits, values, snippet=None):
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
+              or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
@@ -1481,7 +1522,7 @@ def arguments():
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
-                                      'perf-debug-breakpoints'}:
+                                      'perf-debug-breakpoints', 'perf-structure-nav'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1622,7 +1663,7 @@ def run_set(destination, scenarios, identity, window, options):
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     refactor = None
-    json_validate = debug_breakpoints = None
+    json_validate = debug_breakpoints = structure_nav = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1645,7 +1686,10 @@ def run_set(destination, scenarios, identity, window, options):
                                       destination, f'{scenario}-{name}', window)
                     files.append((name, result))
                 continue
-            for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
+            projects = [('large', LARGE)] if scenario != 'perf-structure-nav' else []
+            if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
+                projects.append(('sample', fixture))
+            for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
                                                          display=display, window=window, fresh_since=fresh),
@@ -1672,6 +1716,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-problems-tree': problems_tree = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
+                elif scenario == 'perf-structure-nav': structure_nav = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1691,6 +1736,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(problems_tree_readings(problems_tree))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
+    values.update(structure_nav_readings(structure_nav))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
