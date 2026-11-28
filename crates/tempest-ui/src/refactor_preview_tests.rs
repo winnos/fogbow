@@ -444,6 +444,45 @@ fn cancel_hides_the_bottom_side_opened_by_the_preview(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replacing_a_hidden_preview_restores_the_hidden_dock(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.update(|view, window, cx| {
+        view.show_tool_window(ToolWindowId::Problems, window, cx);
+    });
+    work.settle();
+    open_rename_preview(&mut work);
+    work.visual
+        .dispatch_action(crate::actions::HideAllToolWindows);
+    work.settle();
+    work.read(|view, _| {
+        assert!(view.refactor.preview.is_some());
+        assert!(!view.dock.visible_on(Side::Bottom));
+    });
+
+    let path = work.write("second.ts", "old");
+    let plan = plan(&work, vec![edit_file(&path, 3, "new", None)]);
+    open_preview(&mut work, plan, "Second rename");
+    work.click("refactor-preview-cancel");
+    work.read(|view, _| {
+        assert!(!view.dock.visible_on(Side::Bottom));
+        assert!(view.focus.owns(FocusRegion::Editor));
+    });
+}
+
+#[gpui::test]
+fn replacing_a_visible_preview_preserves_its_temporary_dock_open(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    assert!(!work.read(|view, _| view.dock.visible_on(Side::Bottom)));
+    open_rename_preview(&mut work);
+
+    let path = work.write("second.ts", "old");
+    let plan = plan(&work, vec![edit_file(&path, 3, "new", None)]);
+    open_preview(&mut work, plan, "Second rename");
+    work.click("refactor-preview-cancel");
+    assert!(!work.read(|view, _| view.dock.visible_on(Side::Bottom)));
+}
+
+#[gpui::test]
 fn switching_to_problems_and_back_keeps_the_bottom_side_open(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     open_rename_preview(&mut work);

@@ -192,7 +192,9 @@ impl Foundation {
         if let Some(panel) = &mut self.refactor.preview {
             panel.notice_open_changes(&self.documents);
             if std::mem::take(&mut panel.focus_on_open) {
-                if std::mem::take(&mut panel.record_dock_open) {
+                if std::mem::take(&mut panel.record_dock_open)
+                    || !self.dock.visible_on(self.dock.side_of(preview))
+                {
                     self.dock.record_preview_open();
                 }
                 if !self.dock.showing(preview) {

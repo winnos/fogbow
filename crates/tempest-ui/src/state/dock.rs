@@ -728,6 +728,19 @@ mod tests {
     }
 
     #[test]
+    fn maximizing_a_preview_keeps_the_dock_open_on_close() {
+        let mut docks = Docks::new(248., 304.);
+        let mut focus = FocusState::default();
+        assert!(!docks.visible_on(Side::Bottom));
+        docks.record_preview_open();
+        docks.show(ToolWindowId::RefactorPreview, &mut focus, |_| true);
+        docks.set_maximized(true);
+        docks.close_preview(&mut focus, |_| true);
+        assert!(docks.maximized());
+        assert!(docks.showing(ToolWindowId::Terminal));
+    }
+
+    #[test]
     fn show_never_toggles_a_window_off() {
         let mut docks = Docks::new(248., 304.);
         let mut focus = FocusState::default();
