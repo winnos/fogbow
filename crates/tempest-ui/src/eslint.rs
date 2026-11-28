@@ -235,7 +235,7 @@ impl Foundation {
             let result = match ready.await {
                 Ok(worker) => worker
                     .request(move |worker| {
-                        let text = buffer.to_string();
+                        let text = buffer.serialize();
                         let mut result = worker.lint(key.path(), &text, LINT_LIMIT);
                         if matches!(result, Err(EslintWorkerError::Failed(_))) {
                             // The worker can recover once. Keep the last publish while it does.
@@ -533,7 +533,7 @@ impl Foundation {
             worker
                 .request(move |worker| {
                     let fixed = worker
-                        .fix(snapshot.key.path(), &snapshot.buffer.to_string(), FIX_LIMIT)
+                        .fix(snapshot.key.path(), &snapshot.buffer.serialize(), FIX_LIMIT)
                         .map_err(|error| match error {
                             EslintWorkerError::Unavailable(reason) => eslint_unavailable(reason),
                             EslintWorkerError::NotConfigured => {
@@ -549,7 +549,7 @@ impl Foundation {
                     Ok(ComputedEdit {
                         version,
                         changes: changed_lines(&snapshot.buffer, &fixed.formatted.text),
-                        line_ending: None,
+                        line_ending: fixed.formatted.line_ending,
                     })
                 })
                 .await

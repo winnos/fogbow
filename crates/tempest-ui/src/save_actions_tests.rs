@@ -768,6 +768,44 @@ fn a_fix_after_cancelling_a_save_reaches_eslint_while_the_first_is_held(cx: &mut
 }
 
 #[gpui::test]
+fn eslint_lint_and_fixes_preserve_the_documents_real_line_endings(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::EslintFix]);
+    let source = "const equal = a == b;\r\nconst keep = 2;\r\n";
+    let path = test.work.write("crlf.ts", source);
+    let id = test.work.open(&path);
+    let request_text = |operation: &str| {
+        fs::read_to_string(test.path.parent().unwrap().join("eslint-requests"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|row| row["op"] == operation && row["file"] == path.to_str().unwrap())
+            .map(|row| row["text"].as_str().unwrap().to_owned())
+    };
+    cx.executor().advance_clock(Duration::from_secs(1));
+    test.work
+        .until("ESLint did not lint the CRLF document", |_| {
+            request_text("lint").is_some()
+        });
+    test.work.update(|view, _, cx| {
+        view.edit(EditCommand::Insert("// dirty\n"), EditKind::Isolated, cx);
+    });
+    test.work.until("the CRLF document was not edited", |work| {
+        work.text(id).contains("// dirty")
+    });
+    let edited = test.work.text(id);
+    test.work.keys("cmd-s");
+    test.work
+        .until("ESLint did not fix the CRLF document", |_| {
+            request_text("fix").is_some()
+        });
+    assert_eq!(request_text("lint").unwrap(), source);
+    assert_eq!(request_text("fix").unwrap(), edited);
+    test.work.until("the CRLF fix was not applied", |work| {
+        work.text(id) == edited.replace(" == ", " === ")
+    });
+}
+
+#[gpui::test]
 fn a_second_cmd_s_while_running_is_ignored(cx: &mut TestAppContext) {
     let mut test = SaveTest::new(cx, true, &[Step::Reformat]);
     let hold = test.held("format");
