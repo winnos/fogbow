@@ -549,6 +549,95 @@ fn twenty_rapid_selections_keep_one_read_and_show_the_last_file(cx: &mut TestApp
     h.close();
 }
 
+fn assert_call_jump(h: &mut Harness, file: &str, byte: usize, origin: usize) {
+    use crate::state::navigation::Direction;
+    h.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.name() == file && doc.selections.selections[0].head == byte)
+    });
+    h.owner.update(&mut h.visual, |view, _| {
+        assert!(view.editor_focused());
+        let back = view.history.target(Direction::Back).unwrap();
+        assert!(back.key.path().ends_with("src/a.ts"));
+        assert_eq!(back.byte, origin);
+        view.history.moved(Direction::Back, None);
+        assert!(view.history.target(Direction::Back).is_none());
+    });
+}
+
+#[gpui::test]
+fn enter_opens_the_closed_caller_at_its_first_call_site_with_one_back_entry(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("down enter");
+    assert_call_jump(&mut h, "caller.ts", 10, 0);
+    h.close();
+}
+
+#[gpui::test]
+fn double_click_navigates_once_to_the_first_call_site(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    h.click("call-hierarchy-row-1");
+    let position = h
+        .visual
+        .debug_bounds("call-hierarchy-selected-row-1")
+        .unwrap()
+        .center();
+    h.visual.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    h.visual.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    assert_call_jump(&mut h, "caller.ts", 10, 0);
+    h.close();
+}
+
+#[gpui::test]
+fn enter_on_a_root_jumps_to_its_declaration(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("enter");
+    assert_call_jump(&mut h, "a.ts", 9, 0);
+    h.close();
+}
+
+#[gpui::test]
+fn a_call_site_in_node_modules_opens_read_only(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let path = h.fixture.root.join("node_modules/pkg/index.d.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "function caller(): void;\n").unwrap();
+    h.configure(
+        "incoming",
+        json!([{"from":item("caller", &path, 0), "fromRanges":[span(0)]}]),
+    );
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("down enter");
+    assert_call_jump(&mut h, "index.d.ts", 9, 0);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.documents.active().unwrap().read_only_reason.is_some());
+    });
+    h.close();
+}
+
 fn running(cx: &mut TestAppContext) -> Harness {
     Harness::new(cx, true, true, false, Duration::from_secs(5))
 }

@@ -7,7 +7,7 @@ use crate::{
         call_hierarchy::{Message, Mode, Row, Session},
         dock::{TOOL_WINDOWS, ToolWindowId},
         documents::DocumentId,
-        lsp::{Answer, CallDirection, Command, Query},
+        lsp::{Answer, CallDirection, Command, DefinitionTarget, Query},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -363,6 +363,7 @@ impl Foundation {
     pub(crate) fn call_hierarchy_key(
         &mut self,
         event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.tool_window_focused(WINDOW) || event.keystroke.modifiers != Modifiers::default() {
@@ -393,6 +394,7 @@ impl Foundation {
                     self.toggle_call_hierarchy_row(&selected, cx);
                 }
             }
+            "enter" => self.navigate_call_hierarchy_selection(window, cx),
             _ => return false,
         }
         cx.notify();
@@ -630,8 +632,12 @@ impl Foundation {
                         .child("Loading…"),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_call_hierarchy_row(stamp, &key, window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if this.select_call_hierarchy_row(stamp, &key, window, cx)
+                    && event.click_count() >= 2
+                {
+                    this.navigate_call_hierarchy_selection(window, cx);
+                }
             }))
     }
 
@@ -657,6 +663,33 @@ impl Foundation {
 }
 
 impl Foundation {
+    fn navigate_call_hierarchy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.call_hierarchy.server else {
+            return;
+        };
+        if self.call_hierarchy_server() != Some(server) {
+            return;
+        }
+        let Some(session) = &self.call_hierarchy.session else {
+            return;
+        };
+        let Some((key, position)) = session
+            .tree()
+            .selected()
+            .and_then(|key| session.target(key))
+        else {
+            return;
+        };
+        let target = DefinitionTarget {
+            key,
+            position,
+            encoding: session.encoding,
+        };
+        self.focus_editor(window, cx);
+        let request = self.navigation.checkpoint(&self.documents, server.1);
+        self.navigate_symbol_target(request, target, cx);
+    }
+
     fn call_hierarchy_path(&self, key: &DocumentKey) -> String {
         let path = key.path();
         self.canonical_file_operation_root

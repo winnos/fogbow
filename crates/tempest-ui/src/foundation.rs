@@ -2735,7 +2735,7 @@ impl Render for Foundation {
                     || this.move_dialog_key(event, window, cx)
                     || this.problems_window_key(event, window, cx)
                     || this.structure_window_key(event, window, cx)
-                    || this.call_hierarchy_key(event, cx)
+                    || this.call_hierarchy_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
