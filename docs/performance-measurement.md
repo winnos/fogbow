@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1510,5 +1510,22 @@ sets before reporting a complete run.
 |---|---|---|
 | `debug_breakpoints_scroll_frame_p95` | Draw start to submission during Breakpoints list scrolling | Report above 10 ms |
 | `debug_breakpoints_toggle_p95` | Group collapse or expand request to submission with the requested state | Report above 16 ms |
+
+## Debug console
+
+Run `scripts/perf.sh <label> perf-debug-console` with the frozen binary. An
+in-memory debug session streams 15,000 lines in batches of 50, including split
+lines and one 200,000-character line. Fifty object entries each receive an
+immediate three-child reply. The workload exercises the 10,000-row cap and
+then alternates between the top and bottom of the Console list.
+
+| Reading | What it measures | Informational threshold |
+|---|---|---|
+| `debug_console_stream_frame_p95` | Draw start to submission for a frame that paints a new batch | Report above 10 ms |
+| `debug_console_scroll_frame_p95` | Draw start to submission for a frame that paints the requested scroll position | Report above 10 ms |
+
+A valid record has at least 10,000 retained rows, 50 object entries, 200
+streaming samples and 300 scrolling samples. Streaming permits at most one
+index rebuild per object entry. Both readings are informational.
 
 Both readings are informational.

@@ -132,6 +132,10 @@ impl Foundation {
             .pt(length(s.space.step_2))
             .child(content)
             .child(self.console_input_view(a, cx))
+            .children(crate::measurement::debug_console_perf_paint(
+                console.len(),
+                &self.debug.console_scroll,
+            ))
             .into_any_element()
     }
 

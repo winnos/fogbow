@@ -3489,6 +3489,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-problems-tree" => Some(run_problems_tree),
         "perf-json-validate" => Some(run_json_validate),
         "perf-debug-breakpoints" => Some(run_debug_breakpoints),
+        "perf-debug-console" => Some(run_debug_console),
         _ => None,
     }
 }
@@ -4025,6 +4026,82 @@ fn run_debug_breakpoints<'a>(
     })
 }
 
+fn run_debug_console<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::DebugConsoleReadings as Readings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_debug_console(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Console fixture"));
+        })
+        .expect("Console perf window");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for batch in 0..Readings::STREAM_BATCHES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.stream_perf_debug_console(batch, cx),
+                || {
+                    measurement::record(|m| {
+                        m.debug_console.as_ref().unwrap().stream_ms.len() > batch
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted Console output batch",
+            )
+            .await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for step in 0..Readings::SCROLL_SAMPLES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.scroll_perf_debug_console(step % 2 == 1, cx),
+                || {
+                    measurement::record(|m| {
+                        m.debug_console.as_ref().unwrap().scroll_ms.len() > step
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted Console scroll frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_debug_console()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Console perf shutdown");
+    })
+}
+
+async fn debug_perf_frame(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+    update: impl FnOnce(&mut Foundation, &mut Window, &mut gpui::Context<Foundation>) + 'static,
+    submitted: impl Fn() -> bool,
+    waiting: &str,
+) {
+    let owner = view.clone();
+    cx.update(|window, _| {
+        window.on_next_frame(move |window, cx| {
+            require_foreground(window);
+            owner.update(cx, |view, cx| update(view, window, cx));
+        });
+    })
+    .expect("debug performance frame");
+    language_wait(view, cx, deadline, |_| submitted(), waiting).await;
+}
+
 fn debug_breakpoints_measured(
     check: impl FnOnce(&tempest_ui::state::measurement::DebugBreakpointsReadings) -> bool,
 ) -> bool {
@@ -4054,5 +4131,15 @@ fn the_in_memory_driver_routes_perf_debug_breakpoints_to_its_workload() {
     assert!(std::ptr::fn_addr_eq(
         run,
         run_debug_breakpoints as InMemoryWorkload
+    ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_debug_console_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-debug-console").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Console driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_debug_console as InMemoryWorkload
     ));
 }

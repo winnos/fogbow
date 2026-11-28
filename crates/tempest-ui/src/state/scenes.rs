@@ -2261,6 +2261,12 @@ pub const SCENES: &[Scene] = &[
             Step::DockTerminalDebuggerOffer,
         ],
     },
+    Scene {
+        name: "perf-debug-console",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2767,5 +2773,12 @@ mod tests {
         let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
         assert!(scene.tree_required && !scene.tooltip_required);
         assert!(matches!(scene.steps, [Step::ShowShell, Step::MainTree, _]));
+    }
+
+    #[test]
+    fn perf_debug_console_is_registered() {
+        let scene = find("perf-debug-console").expect("console perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
     }
 }

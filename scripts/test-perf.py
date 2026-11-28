@@ -1982,6 +1982,67 @@ class DebugBreakpointsTests(unittest.TestCase):
                     perf.debug_breakpoints_readings(record)
 
 
+class DebugConsoleTests(unittest.TestCase):
+    def record(self):
+        return {'debug_console': {
+            'complete': True, 'row_count': 10_000, 'object_entries': 50,
+            'index_rebuilds_streaming': 50,
+            'stream_ms': list(range(1, 301)), 'scroll_ms': list(range(1, 301)),
+        }}
+
+    def test_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-debug-console', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-console']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-console'])
+
+    def test_both_p95_rows(self):
+        self.assertEqual(perf.debug_console_readings(self.record()), {
+            'debug_console_stream_frame_p95': 285, 'debug_console_scroll_frame_p95': 285,
+        })
+
+    def test_incomplete_workload_is_invalid(self):
+        for field, value in [('complete', False), ('row_count', 9999), ('object_entries', 49),
+                             ('stream_ms', [2] * 199), ('scroll_ms', [2] * 299)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_console'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_console_readings(record)
+
+    def test_more_rebuilds_than_objects_is_invalid(self):
+        record = self.record()
+        record['debug_console']['index_rebuilds_streaming'] = 51
+        with self.assertRaises(RuntimeError):
+            perf.debug_console_readings(record)
+
+    def test_non_finite_samples_are_invalid(self):
+        for field in ['stream_ms', 'scroll_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                record['debug_console'][field][-1] = float('inf')
+                with self.assertRaises(RuntimeError):
+                    perf.debug_console_readings(record)
+
+    def test_threshold_is_informational(self):
+        rows, missed = perf.compare({}, perf.debug_console_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_console_')], [
+            'debug_console_stream_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'debug_console_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+        ])
+
+    def test_missing_reads_are_not_measured(self):
+        rows, missed = perf.compare({}, perf.debug_console_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_console_')], [
+            'debug_console_stream_frame_p95 | informational | n/a | NOT MEASURED',
+            'debug_console_scroll_frame_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+
 if __name__ == '__main__':
     import sys
 

@@ -1896,6 +1896,8 @@ pub struct Measurement {
     pub json_validate: Option<JsonValidateReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_breakpoints: Option<DebugBreakpointsReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug_console: Option<DebugConsoleReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2344,6 +2346,9 @@ impl Measurement {
         }
         if let Some(debug_breakpoints) = &mut self.debug_breakpoints {
             debug_breakpoints.submitted(draw_start, submitted);
+        }
+        if let Some(debug_console) = &mut self.debug_console {
+            debug_console.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
@@ -3486,4 +3491,107 @@ impl DebugBreakpointsReadings {
             self.toggling = None;
         }
     }
+}
+
+/// Readings from streaming and scrolling in the virtualized Debug console.
+#[derive(Debug, Default, Serialize)]
+pub struct DebugConsoleReadings {
+    pub complete: bool,
+    pub row_count: usize,
+    pub object_entries: usize,
+    pub index_rebuilds_streaming: usize,
+    pub stream_ms: Vec<f64>,
+    pub scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    requested: Option<(f64, Option<f32>)>,
+    #[serde(skip)]
+    painted: Option<(f64, usize, f32)>,
+}
+
+impl DebugConsoleReadings {
+    pub const STREAM_BATCHES: usize = 300;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn request_stream(&mut self, at: f64) {
+        self.requested = Some((at, None));
+    }
+
+    pub(crate) fn request_scroll(&mut self, y: f32, at: f64) {
+        self.requested = Some((at, Some(y)));
+    }
+
+    pub(crate) fn painted(&mut self, rows: usize, y: f32, at: f64) {
+        self.painted = Some((at, rows, y));
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some((painted, rows, y)) = self.painted else {
+            return;
+        };
+        if painted > submitted {
+            return;
+        }
+        self.painted = None;
+        let Some((requested, scroll_y)) = self.requested else {
+            return;
+        };
+        if painted < started || painted < requested || rows == 0 {
+            return;
+        }
+        let elapsed = submitted - started;
+        match scroll_y {
+            None => {
+                self.row_count = rows;
+                self.stream_ms.push(elapsed);
+            }
+            Some(expected) if expected == y => self.scroll_ms.push(elapsed),
+            Some(_) => return,
+        }
+        self.requested = None;
+    }
+}
+
+#[test]
+fn debug_console_samples_require_the_workload_paint_in_the_submitted_frame() {
+    let mut measurement = Measurement {
+        debug_console: Some(DebugConsoleReadings::default()),
+        ..Default::default()
+    };
+    let readings = measurement.debug_console.as_mut().unwrap();
+    readings.request_stream(1.);
+    readings.painted(50, -10., 2.);
+    measurement.submitted(3., 4., None, None);
+    assert!(
+        measurement
+            .debug_console
+            .as_ref()
+            .unwrap()
+            .stream_ms
+            .is_empty()
+    );
+    measurement
+        .debug_console
+        .as_mut()
+        .unwrap()
+        .painted(50, -10., 6.);
+    measurement.submitted(4., 5., None, None);
+    assert!(
+        measurement
+            .debug_console
+            .as_ref()
+            .unwrap()
+            .stream_ms
+            .is_empty()
+    );
+    measurement.submitted(5., 8., None, None);
+    let readings = measurement.debug_console.as_mut().unwrap();
+    assert_eq!(readings.stream_ms, [3.]);
+    readings.request_scroll(0., 9.);
+    readings.painted(10_000, -10., 11.);
+    measurement.submitted(10., 12., None, None);
+    let readings = measurement.debug_console.as_mut().unwrap();
+    assert!(readings.scroll_ms.is_empty());
+    readings.painted(10_000, 0., 14.);
+    measurement.submitted(13., 16., None, None);
+    assert_eq!(measurement.debug_console.as_ref().unwrap().scroll_ms, [3.]);
 }
