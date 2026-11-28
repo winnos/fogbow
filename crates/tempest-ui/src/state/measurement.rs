@@ -1890,6 +1890,7 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refactor: Option<RefactorReadings>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub problems_tree: Option<ProblemsTreeReadings>,
 }
 
@@ -2410,6 +2411,16 @@ impl Measurement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absent_problems_tree_and_refactor_readings_are_omitted() {
+        let record = serde_json::to_value(Measurement::default()).unwrap();
+        assert!(
+            record.get("problems_tree").is_none(),
+            "absent Problems readings should be omitted"
+        );
+        assert!(record.get("refactor").is_none());
+    }
+
     #[test]
     fn percentiles_from_known_samples() {
         let values = distribution(&(1..=100).rev().map(f64::from).collect::<Vec<_>>());
