@@ -375,6 +375,59 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_keymap_events_are_relevant() {
+        let directory = Path::new("/config");
+        for name in ["settings.json", "keymap.json"] {
+            let event = Event::new(EventKind::Any).add_path(directory.join(name));
+            assert!(relevant(directory, &event), "{name} event was ignored");
+        }
+    }
+
+    #[test]
+    fn native_change_waits_for_debounce_and_publishes_before_polling() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let settings = root.join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        let initial_targets = snapshots(root);
+        fs::write(&settings, "{ }").unwrap();
+
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Message::Changed).unwrap();
+        // This callback can run while the change is pending. Queue both messages
+        // before starting the loop so the check needs no sleep or native delivery.
+        sender
+            .send(Message::Error(notify::Error::generic("debounce barrier")))
+            .unwrap();
+
+        let mut initial = true;
+        let mut handled_barrier = false;
+        run(
+            root,
+            root,
+            initial_targets,
+            receiver,
+            |result| match result {
+                Ok(files) => {
+                    assert_eq!(files, FILES);
+                    if initial {
+                        initial = false;
+                        return;
+                    }
+                    assert!(handled_barrier, "published before the debounce barrier");
+                    assert_eq!(fs::read_to_string(&settings).unwrap(), "{ }");
+                    sender.send(Message::Stop).unwrap();
+                }
+                Err(error) => {
+                    assert!(error.to_string().contains("debounce barrier"));
+                    handled_barrier = true;
+                }
+            },
+            |_| panic!("polled before publishing the native change"),
+        );
+    }
+
+    #[test]
     #[ignore = "waits for native watcher registration, which can stall on a loaded host; run scripts/test-native-watch.sh"]
     fn initial_snapshot_resolves_retarget_after_registration() {
         let directory = tempfile::tempdir().unwrap();
