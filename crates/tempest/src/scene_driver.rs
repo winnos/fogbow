@@ -593,7 +593,7 @@ fn arrange(
     cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
 ) {
     use tempest_ui::state::scenes::Step;
-    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+    let root = || std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
     for step in scene.steps {
         if features_main(scene) && base_step(step) == overlays {
             continue;
@@ -622,7 +622,7 @@ fn arrange(
             | Step::RecentFiles
             | Step::GoToLine
             | Step::Switcher => view.arrange_picker(*step, window, cx),
-            Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
+            Step::NotFoundDocument => view.open_document(root().join("a.ts"), cx),
             Step::TreeNewFile
             | Step::TreeRename
             | Step::TreeRenameTelex
@@ -651,8 +651,8 @@ fn arrange(
             | Step::Services => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
-            Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
-            Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
+            Step::SyntaxTsx => view.open_document(root().join("src/view.tsx"), cx),
+            Step::LargeFile => view.open_document(root().join("perf/huge.js"), cx),
             Step::ProjectMenu => view.arrange_project_menu(cx),
             Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
             Step::TreeMenu => view.arrange_tree_menu(cx),
@@ -682,7 +682,7 @@ fn arrange(
             Step::Chrome(_) => {}
             Step::Refactor(_) => {}
             Step::Quality(_) => {}
-            Step::PrettierLive => view.open_document(root.join("prettier.ts"), cx),
+            Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
         }
     }
 }
@@ -1893,5 +1893,91 @@ mod tests {
                 "{name}: (notifications, frame callbacks) after ready"
             );
         }
+    }
+
+    #[gpui::test]
+    fn refactor_scenes_on_the_project_tree_reach_the_drivers_readiness(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{Step, find};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let mut stuck = Vec::new();
+        for name in [
+            "intentions-popup-eslint",
+            "intentions-popup-eslint-loading",
+            "refactor-preview",
+            "refactor-preview-conflicts",
+            "refactor-preview-stale",
+            "tree-move-dialog",
+            "tree-move-dialog-telex",
+            "tree-move-error",
+            "tree-copy-dialog",
+        ] {
+            let scene = find(name).unwrap();
+            let kind = scene
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    Step::Refactor(kind) => Some(*kind),
+                    _ => None,
+                })
+                .unwrap();
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let view = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut steps_arranged = false;
+            loop {
+                visual.executor().advance_clock(Duration::from_millis(10));
+                visual.run_until_parked();
+                // The same order as the driver: answer trust, run the steps, then arrange.
+                if !steps_arranged {
+                    steps_arranged = visual.update(|window, app| {
+                        view.update(app, |view, cx| {
+                            if view.trust_dialog_visible() {
+                                view.answer_folder_trust(features_main(scene), cx);
+                            }
+                            if view.server_trust().is_none() {
+                                return false;
+                            }
+                            arrange(scene, false, view, window, cx);
+                            view.arrange_refactor_scene(kind, window, cx);
+                            true
+                        })
+                    });
+                }
+                let state = visual.update(|_, app| {
+                    let view = view.read(app);
+                    (
+                        steps_arranged && view.refactor_scene_ready(kind),
+                        view.documents_ready(),
+                        view.active_syntax_ready(),
+                        !scene.tree_required || view.tree_scene_ready(app),
+                    )
+                });
+                if state == (true, true, true, true) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    stuck.push(format!("{name}: {state:?}"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            stuck.is_empty(),
+            "(refactor, documents, syntax, tree) readiness never settled:\n{}",
+            stuck.join("\n")
+        );
     }
 }

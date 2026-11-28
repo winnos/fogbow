@@ -1,9 +1,15 @@
 //! Context action ordering and selection, independent of the workbench.
 use super::popup::{Effect, Item, Popup};
 use std::collections::HashSet;
+use tempest_format::TextEdit;
 use tempest_lsp::code_action::Action;
 
-use crate::eslint_actions::EslintAction;
+#[derive(Clone)]
+pub(crate) struct EslintAction {
+    pub identity: String,
+    pub title: String,
+    pub fix: TextEdit,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Section {

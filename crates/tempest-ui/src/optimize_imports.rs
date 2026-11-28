@@ -2,6 +2,7 @@
 use gpui::{AsyncApp, Context, Div, Stateful, Task, WeakEntity, prelude::*};
 use tempest_lsp::{
     code_action::{Delivered, Purpose, Trigger},
+    command::Command as FollowupCommand,
     lifecycle::{Encoding, ServerId},
     rpc::Error,
     sync::path_to_uri,
@@ -104,7 +105,7 @@ impl Target {
         kind: &str,
         this: &WeakEntity<Foundation>,
         cx: &mut AsyncApp,
-    ) -> Result<ComputedEdit, StepFailure> {
+    ) -> Result<(ComputedEdit, Option<FollowupCommand>), StepFailure> {
         let (snapshot, incoming) = this
             .update(cx, |view, cx| {
                 view.sync_language_server(cx);
@@ -138,7 +139,7 @@ impl Target {
                         .is_some_and(|tail| tail.starts_with('.'))
             })
         });
-        let changes = if let Some(action) = action {
+        let (changes, followup) = if let Some(action) = action {
             // Deliver can execute a command for apply-only actions. This
             // command must inspect the edit before allowing any changes.
             if action.edit.is_none() {
@@ -173,9 +174,9 @@ impl Target {
                 .spawn(async move { local_changes(&snapshot, &uri, protocol, encoding, delivered) })
                 .await?
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
-        Ok(ComputedEdit::new(version, changes))
+        Ok((ComputedEdit::new(version, changes), followup))
     }
 }
 
@@ -196,16 +197,18 @@ fn local_changes(
     protocol_version: Option<i32>,
     encoding: Encoding,
     delivered: Delivered,
-) -> Result<Vec<Change>, StepFailure> {
-    let WorkspaceEdit {
-        operations,
-        annotations,
-    } = match delivered {
-        Delivered::Edit { edit, .. } => edit,
+) -> Result<(Vec<Change>, Option<FollowupCommand>), StepFailure> {
+    let (edit, followup) = match delivered {
+        Delivered::Edit { edit, .. } => (edit, None),
+        Delivered::EditThenCommand { edit, command, .. } => (edit, Some(command)),
         Delivered::Held | Delivered::PreviewUnavailable => {
             return Err(StepFailure::Failed(INLINE_REQUIRED.into()));
         }
     };
+    let WorkspaceEdit {
+        operations,
+        annotations,
+    } = edit;
     let mut edits = Vec::new();
     for operation in operations {
         match operation {
@@ -233,7 +236,10 @@ fn local_changes(
                 }
                 edits.extend(batch);
             }
-            Operation::Create { .. } | Operation::Rename { .. } | Operation::Delete { .. } => {
+            Operation::Create { .. }
+            | Operation::Rename { .. }
+            | Operation::Delete { .. }
+            | Operation::AnnotatedResource { .. } => {
                 return Err(StepFailure::Failed(OTHER_FILES.into()));
             }
         }
@@ -249,7 +255,7 @@ fn local_changes(
     changes.sort_by_key(|change| (change.range.start, change.range.end));
     let output = apply_text_edits(snapshot, &changes)
         .map_err(|error| StepFailure::Failed(error.to_string()))?;
-    Ok(changed_lines(snapshot, &output.to_string()))
+    Ok((changed_lines(snapshot, &output.to_string()), followup))
 }
 
 impl Foundation {
@@ -322,9 +328,10 @@ impl Foundation {
                 .into_iter()
                 .chain([ORGANIZE])
             {
-                let edit = target
+                let (edit, followup) = target
                     .organize_imports_edit(version, kind, &this, cx)
                     .await?;
+                let changed = edit.has_changes();
                 (version, group) = this
                     .update(cx, |view, cx| {
                         target.check(view, version)?;
@@ -340,6 +347,21 @@ impl Foundation {
                         Ok((version, next))
                     })
                     .map_err(|_| StepFailure::Stale)??;
+                if let Some(command) = followup.filter(|_| changed) {
+                    let incoming = this
+                        .update(cx, |view, _| {
+                            target.request(
+                                view,
+                                version,
+                                Query::Followup {
+                                    command,
+                                    owner_id: 0,
+                                },
+                            )
+                        })
+                        .map_err(|_| StepFailure::Stale)??;
+                    answer(incoming).await?;
+                }
             }
             Ok(())
         })

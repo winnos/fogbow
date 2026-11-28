@@ -1,5 +1,8 @@
 use super::{
-    history::{Direction, Entry, FileRecord, OpenRecord, ResourceRecord},
+    history::{
+        Direction, Entry, FileRecord, OpenRecord, ReplayMode, ReplayReport, ResourceRecord,
+        WorkspaceHistory,
+    },
     plan::{
         Conflict, EditPlan, FilePlan, FsOp, Target, TreeCopy, apply_to_buffer, checked_path,
         line_endings_round_trip, vacant,
@@ -251,6 +254,15 @@ impl fmt::Display for ApplyError {
 }
 impl std::error::Error for ApplyError {}
 
+pub(crate) struct PublishedSave(pub(super) Stamp);
+pub(crate) type SaveCompletion = (Option<PublishedSave>, Result<(), String>);
+
+pub(crate) struct SaveWrite {
+    result: Result<FileState, (FileState, SaveError)>,
+    published: Option<PublishedSave>,
+    durability_error: Option<SaveError>,
+}
+
 /// One cleanup-skipping, conflict-checked save. The UI can move the write to
 /// its background executor and pass the result to Documents::complete_save.
 #[derive(Clone, Debug)]
@@ -259,6 +271,7 @@ pub struct SaveRequest {
     pub history_version: u64,
     pub(super) path: PathBuf,
     pub(super) expected: Stamp,
+    pub(super) before: Arc<[u8]>,
 }
 impl SaveRequest {
     pub fn path(&self) -> &Path {
@@ -271,7 +284,9 @@ impl SaveRequest {
         buffer: &Buffer,
     ) -> Result<FileState, (FileState, SaveError)> {
         let mut disk = disk;
-        if disk.key().path() != self.path || existing_at(&self.path, &self.expected).is_err() {
+        if disk.key().path() != self.path
+            || matches_bytes(&self.path, &self.before).ok().as_ref() != Some(&self.expected)
+        {
             return Err((disk, SaveError::Conflict));
         }
         match disk.save(buffer, false) {
@@ -280,30 +295,64 @@ impl SaveRequest {
         }
     }
 
-    pub(super) fn run(&self, documents: &mut Documents) -> Result<Stamp, ApplyError> {
-        let error = |reason| ApplyError::at(&self.path, reason);
-        let doc = documents
-            .get_mut(self.id)
-            .ok_or_else(|| error("Document closed".into()))?;
-        if doc.history.version() != self.history_version
-            || doc.key().is_none_or(|key| key.path() != self.path)
-        {
-            return Err(error("Document changed before saving".into()));
+    pub(crate) fn write_tracked(&self, disk: FileState, buffer: &Buffer) -> SaveWrite {
+        let written = buffer.serialize();
+        let mut result = self.write(disk, buffer);
+        let mut published = None;
+        let mut durability_error = None;
+        if let Ok(stamp) = matches_bytes(&self.path, written.as_bytes()) {
+            if result.is_ok() {
+                published = Some(PublishedSave(stamp));
+            } else if stamp != self.expected
+                && written.as_bytes() != self.before.as_ref()
+                && let Err((_, SaveError::Io(_))) = &result
+            {
+                // The file was atomically replaced even though syncing it
+                // failed. Adopt the published baseline so rollback can save.
+                let baseline = open_file_with_limit(&self.path, stamp.len())
+                    .ok()
+                    .filter(|opened| opened.buffer.serialize() == written)
+                    .filter(|_| existing_at(&self.path, &stamp).is_ok());
+                if let Some(opened) = baseline {
+                    durability_error = result.err().map(|(_, error)| error);
+                    result = Ok(opened.disk);
+                    published = Some(PublishedSave(stamp));
+                }
+            }
         }
-        let buffer = doc
-            .buffer
-            .as_ref()
-            .ok_or_else(|| error("Document is loading".into()))?
-            .snapshot();
-        let disk = doc
-            .file
-            .take()
-            .ok_or_else(|| error("File baseline is unavailable".into()))?;
-        let result = self.write(disk, &buffer);
-        documents
-            .complete_save(self.id, self.history_version, result)
-            .map_err(|err| error(err.to_string()))?;
-        Stamp::writable(&self.path).map_err(|err| error(err.to_string()))
+        SaveWrite {
+            result,
+            published,
+            durability_error,
+        }
+    }
+
+    pub(crate) fn complete(&self, documents: &mut Documents, write: SaveWrite) -> SaveCompletion {
+        let saved = documents.complete_save(self.id, self.history_version, write.result);
+        let result = match (write.durability_error, saved) {
+            (Some(error), _) | (None, Err(error)) => Err(error.to_string()),
+            (None, Ok(true)) if write.published.is_some() => Ok(()),
+            _ => Err("The document or its disk baseline changed before saving".into()),
+        };
+        (write.published, result)
+    }
+
+    pub(super) fn run(&self, documents: &mut Documents) -> SaveCompletion {
+        let loaded = (|| {
+            let doc = documents.get_mut(self.id).ok_or("Document closed")?;
+            if doc.history.version() != self.history_version
+                || doc.key().is_none_or(|key| key.path() != self.path)
+            {
+                return Err("Document changed before saving");
+            }
+            let buffer = doc.buffer.as_ref().ok_or("Document is loading")?.snapshot();
+            let disk = doc.file.take().ok_or("File baseline is unavailable")?;
+            Ok((disk, buffer))
+        })();
+        match loaded {
+            Ok((disk, buffer)) => self.complete(documents, self.write_tracked(disk, &buffer)),
+            Err(error) => (None, Err(error.into())),
+        }
     }
 }
 
@@ -323,9 +372,16 @@ impl Application {
             .filter(|item| item.blocking)
             .cloned()
             .collect::<Vec<_>>();
+        conflicts.extend(plan.resource_confirmations.iter().map(|confirmation| {
+            Conflict::blocking(
+                &confirmation.path,
+                format!("Confirmation required: {}", confirmation.reason),
+            )
+        }));
         for file in &plan.files {
             let path = file.key.path();
             let check = (|| -> io::Result<()> {
+                check_merge_paths(documents, path)?;
                 match &file.target {
                     Target::Open { id, version } => {
                         let doc = documents
@@ -373,6 +429,7 @@ impl Application {
             let (path, to) = op.paths();
             let check = (|| -> io::Result<()> {
                 if let Some(to) = to {
+                    check_merge_paths(documents, to)?;
                     check_rename_destination(&plan.root, path, to)?;
                     let stamp = plan
                         .rename_stamps
@@ -381,6 +438,7 @@ impl Application {
                     existing_at(path, stamp)?;
                     check_open_paths(documents, path)?;
                 } else {
+                    check_merge_paths(documents, path)?;
                     check_destination(&plan.root, path)?;
                     if let Some(copy) = &plan.tree_copy {
                         existing_at(&copy.from, &copy.stamp)?;
@@ -401,10 +459,10 @@ impl Application {
         Ok(())
     }
 
-    /// Check exact unopened bytes before starting a previewed transaction.
+    /// Check exact disk baselines before starting a previewed transaction.
     pub(crate) fn validate_disk(plan: &EditPlan) -> Result<(), ApplyError> {
         for file in &plan.files {
-            if let Target::Disk { .. } = file.target {
+            if file.stamp.is_some() {
                 let path = file.key.path();
                 matches_bytes(path, file.before.serialize().as_bytes())
                     .map_err(|error| ApplyError::at(path, error))?;
@@ -506,6 +564,7 @@ impl Application {
                     history_version: open.after,
                     path: file.path.clone(),
                     expected: file.prior.clone().unwrap(),
+                    before: file.before.clone(),
                 })
             })
             .collect()
@@ -521,11 +580,11 @@ impl Application {
             .ok_or_else(|| ApplyError::at(&request.path, "Save is not part of this refactoring"))?;
         let stamp = matches_bytes(&request.path, &file.after)
             .map_err(|reason| ApplyError::at(&request.path, reason))?;
-        self.record_saved(request, stamp);
+        self.record_saved(request, PublishedSave(stamp));
         Ok(())
     }
 
-    fn record_saved(&mut self, request: &SaveRequest, stamp: Stamp) {
+    pub(crate) fn record_saved(&mut self, request: &SaveRequest, published: PublishedSave) {
         if let Some(file) = self
             .entry
             .files
@@ -536,7 +595,7 @@ impl Application {
             && open.after == request.history_version
         {
             open.saved = true;
-            file.disk = Some(stamp);
+            file.disk = Some(published.0);
         }
     }
 
@@ -628,10 +687,33 @@ impl Application {
         });
     }
 
-    pub fn rollback(mut self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
-        self.entry
-            .replay(documents, Direction::Undo, true, now)
+    pub fn rollback(self, documents: &mut Documents, now: Duration) -> Vec<Conflict> {
+        self.rollback_report(documents, now)
             .map_or_else(|error| error.conflicts, |report| report.conflicts)
+    }
+
+    pub(crate) fn rollback_with_history(
+        self,
+        documents: &mut Documents,
+        history: &mut WorkspaceHistory,
+        now: Duration,
+    ) -> Vec<Conflict> {
+        self.rollback_report(documents, now).map_or_else(
+            |error| error.conflicts,
+            |report| {
+                history.rebind_baselines(&report);
+                report.conflicts
+            },
+        )
+    }
+
+    fn rollback_report(
+        mut self,
+        documents: &mut Documents,
+        now: Duration,
+    ) -> Result<ReplayReport, ApplyError> {
+        self.entry
+            .replay(documents, Direction::Undo, ReplayMode::Rollback, now)
     }
 
     fn rollback_error(
@@ -655,8 +737,11 @@ impl Application {
         let result = (|| {
             application.write_disk()?;
             for request in application.pending_saves() {
-                let stamp = request.run(documents)?;
-                application.record_saved(&request, stamp);
+                let (published, saved) = request.run(documents);
+                if let Some(published) = published {
+                    application.record_saved(&request, published);
+                }
+                saved.map_err(|error| ApplyError::at(request.path(), error))?;
             }
             application.apply_ops()?;
             application.retarget_documents(documents)
@@ -698,7 +783,7 @@ fn map_selections(selections: &SelectionSet, changes: &[Change]) -> SelectionSet
             }
             new += change.range.start - old + change.text().len();
             old = change.range.end;
-            if point <= old {
+            if !change.range.is_empty() && point <= old {
                 return new;
             }
         }
@@ -714,6 +799,7 @@ fn map_selections(selections: &SelectionSet, changes: &[Change]) -> SelectionSet
 }
 
 pub(super) fn check_open_paths(documents: &Documents, from: &Path) -> io::Result<()> {
+    check_merge_paths(documents, from)?;
     for doc in &documents.tabs {
         let Some(key) = doc
             .key()
@@ -728,6 +814,17 @@ pub(super) fn check_open_paths(documents: &Documents, from: &Path) -> io::Result
         if Stamp::at(key.path())?.modified() != disk.known_mtime() {
             return Err(io::Error::other(SaveError::Conflict));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_merge_paths(documents: &Documents, path: &Path) -> io::Result<()> {
+    if documents.tabs.iter().any(|doc| {
+        doc.merge().is_some()
+            && (doc.path.starts_with(path)
+                || doc.key().is_some_and(|key| key.path().starts_with(path)))
+    }) {
+        return Err(io::Error::other("File is open in a merge resolution tab"));
     }
     Ok(())
 }
@@ -896,6 +993,7 @@ pub(super) fn retarget<'a>(
     direction: Direction,
 ) -> Result<(), ApplyError> {
     let mut files = Vec::new();
+    let mut moved = Vec::new();
     for op in ops {
         let FsOp::Rename { from, to } = op else {
             continue;
@@ -905,6 +1003,7 @@ pub(super) fn retarget<'a>(
         } else {
             (from, to)
         };
+        moved.push((old, new));
         for doc in &documents.tabs {
             let Some(key) = doc.key().filter(|_| doc.view.is_none()) else {
                 continue;
@@ -933,6 +1032,9 @@ pub(super) fn retarget<'a>(
         documents
             .retarget(id, disk)
             .ok_or_else(|| ApplyError::at(&path, "Could not retarget the document"))?;
+    }
+    for (old, new) in moved {
+        documents.breakpoints.rekey(old, new);
     }
     Ok(())
 }

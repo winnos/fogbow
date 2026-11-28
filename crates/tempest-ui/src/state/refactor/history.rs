@@ -1,8 +1,8 @@
 use super::{
     apply::{
-        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_open_paths,
-        check_rename_destination, copy_tabs, existing_at, matches_bytes, retarget, write_bytes,
-        write_new,
+        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_merge_paths,
+        check_open_paths, check_rename_destination, copy_tabs, existing_at, matches_bytes,
+        retarget, write_bytes, write_new,
     },
     plan::{Conflict, FsOp},
 };
@@ -118,6 +118,13 @@ struct Checked {
     steps: Vec<Step>,
     conflicts: Vec<Conflict>,
 }
+
+pub(super) enum ReplayMode {
+    All,
+    Others,
+    Rollback,
+}
+
 impl Entry {
     pub(super) fn new(label: String, root: PathBuf) -> Self {
         Self {
@@ -230,6 +237,7 @@ impl Entry {
             check_rename_destination(&self.root, from, to)?;
             existing_at(from, resource.stamp.as_ref().unwrap())?;
             check_open_paths(documents, from)?;
+            check_merge_paths(documents, to)?;
             for doc in documents.tabs.iter().filter(|doc| doc.view.is_none()) {
                 if doc.key().is_some_and(|key| key.path().starts_with(to)) {
                     // An interrupted apply can have moved the file before
@@ -242,6 +250,7 @@ impl Entry {
             }
             Ok(())
         } else if direction == Direction::Redo {
+            check_merge_paths(documents, path)?;
             check_destination(&self.root, path)
         } else {
             created_tab(documents, path, resource.created.as_ref().unwrap())?;
@@ -256,11 +265,13 @@ impl Entry {
         &mut self,
         documents: &mut Documents,
         direction: Direction,
-        others: bool,
+        mode: ReplayMode,
         now: Duration,
     ) -> Result<ReplayReport, ApplyError> {
-        let checked = self.checked(documents, direction);
-        if !checked.conflicts.is_empty() && (!others || checked.steps.is_empty()) {
+        let mut checked = self.checked(documents, direction);
+        if !checked.conflicts.is_empty()
+            && (matches!(mode, ReplayMode::All) || checked.steps.is_empty())
+        {
             return Err(ApplyError {
                 conflicts: checked.conflicts,
             });
@@ -270,6 +281,11 @@ impl Entry {
             .iter()
             .map(|file| (file.disk.clone(), file.prior.clone()))
             .collect();
+        let previous_resources: Vec<_> = self
+            .resources
+            .iter()
+            .map(|resource| resource.stamp.clone())
+            .collect();
         let mut completed = Vec::new();
         for mut step in checked.steps {
             let result = self.run(&mut step, documents, direction, now);
@@ -278,6 +294,12 @@ impl Entry {
             } else if let Err((mut error, changed)) = result {
                 if changed {
                     completed.push(step);
+                }
+                if matches!(mode, ReplayMode::Rollback) {
+                    // A failed apply has no committed state to return to.
+                    // Finish restoring the remaining independent members.
+                    checked.conflicts.extend(error.conflicts);
+                    continue;
                 }
                 for mut done in completed.into_iter().rev() {
                     if let Err((rollback, _)) =
@@ -300,6 +322,18 @@ impl Entry {
                 Step::Resource(index) => {
                     kept_resources[index] = true;
                     self.refresh_rename(index, direction);
+                    let resource = &self.resources[index];
+                    if direction == Direction::Redo
+                        && resource.created.is_some()
+                        && let (Some(before), Some(after)) =
+                            (&previous_resources[index], &resource.stamp)
+                    {
+                        baselines.push(BaselineChange {
+                            path: resource.op.paths().0.to_owned(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        });
+                    }
                     if direction == Direction::Undo
                         && let FsOp::Create { path } = &self.resources[index].op
                     {
@@ -438,7 +472,7 @@ impl Entry {
                     let _destination = crate::trash::move_to_trash(path).map_err(unmodified)?;
                     #[cfg(test)]
                     TRASHED.with(|path| path.replace(_destination));
-                    resource.stamp = None;
+                    // Keep the last publication stamp to rebind dependent entries on redo.
                 } else {
                     let bytes = resource.created.as_ref().unwrap();
                     resource.stamp = Some(write_new(&self.root, path, bytes).map_err(unmodified)?);
@@ -508,6 +542,7 @@ fn replay_copied_item(
 }
 
 fn created_tab(documents: &Documents, path: &Path, bytes: &[u8]) -> io::Result<Option<DocumentId>> {
+    check_merge_paths(documents, path)?;
     let Some(doc) = documents
         .tabs
         .iter()
@@ -532,6 +567,7 @@ fn check_file(
     documents: &Documents,
     direction: Direction,
 ) -> io::Result<Member> {
+    check_merge_paths(documents, path)?;
     if let Some(open) = &file.open
         && let Some(doc) = documents.get(open.id)
     {
@@ -625,16 +661,17 @@ fn replay_open(
             history_version: version,
             path: file.path.clone(),
             expected: file.disk.clone().unwrap(),
+            before: match direction {
+                Direction::Undo => file.after.clone(),
+                Direction::Redo => file.before.clone(),
+            },
         };
-        match request.run(documents) {
-            Ok(stamp) => file.disk = Some(stamp),
-            Err(error) => {
-                // The text replay completed but the save did not. Roll the
-                // text back without writing over a newer disk state.
-                *save = false;
-                return Err((error, true));
-            }
+        let (published, result) = request.run(documents);
+        *save = published.is_some();
+        if let Some(published) = published {
+            file.disk = Some(published.0);
         }
+        result.map_err(|error| (ApplyError::at(&file.path, error), true))?;
     }
     Ok(())
 }
@@ -656,6 +693,42 @@ impl WorkspaceHistory {
             self.redo.clear();
             self.revision += 1;
         }
+    }
+
+    pub(crate) fn can_continue_plan(
+        &self,
+        revision: u64,
+        plan: &super::EditPlan,
+        documents: &Documents,
+    ) -> bool {
+        self.revision == revision
+            && self.undo.last().is_some_and(|previous| {
+                previous.root == plan.root
+                    && previous.resources.is_empty()
+                    && plan.ops.is_empty()
+                    && plan.files.iter().all(|file| {
+                        let Some(old) = previous
+                            .files
+                            .iter()
+                            .find(|old| old.path == file.key.path())
+                        else {
+                            return true;
+                        };
+                        let before = file.before.serialize();
+                        old.after.as_ref() == before.as_bytes()
+                            && match (&old.open, &file.target) {
+                                (Some(old), super::Target::Open { id, .. }) => {
+                                    old.id == *id
+                                        && old.saved == file.open_mtime.is_some()
+                                        && documents
+                                            .get(*id)
+                                            .is_some_and(|doc| old.after == doc.history.version())
+                                }
+                                (None, super::Target::Disk { .. }) => true,
+                                _ => false,
+                            }
+                    })
+            })
     }
 
     /// Continue the last transaction (extract followed immediately by rename).
@@ -710,7 +783,11 @@ impl WorkspaceHistory {
         history_version: u64,
         direction: Direction,
     ) -> Option<&Entry> {
-        self.newest(direction).filter(|entry| {
+        let stack = match direction {
+            Direction::Undo => &self.undo,
+            Direction::Redo => &self.redo,
+        };
+        stack.iter().rev().find(|entry| {
             entry.files.iter().any(|file| {
                 file.open.as_ref().is_some_and(|open| {
                     open.id == doc && open.version(direction) == history_version
@@ -733,9 +810,21 @@ impl WorkspaceHistory {
         let Some(entry) = from.last_mut() else {
             return Ok(Vec::new());
         };
-        let report = entry.replay(documents, direction, others, now)?;
+        let mode = if others {
+            ReplayMode::Others
+        } else {
+            ReplayMode::All
+        };
+        let report = entry.replay(documents, direction, mode, now)?;
+        to.push(from.pop().unwrap());
+        self.rebind_baselines(&report);
+        self.revision += 1;
+        Ok(report.conflicts)
+    }
+
+    pub(super) fn rebind_baselines(&mut self, report: &ReplayReport) {
         for change in &report.baselines {
-            for entry in from.iter_mut().chain(to.iter_mut()) {
+            for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {
                 for file in entry
                     .files
                     .iter_mut()
@@ -748,7 +837,8 @@ impl WorkspaceHistory {
                     }
                 }
                 for resource in &mut entry.resources {
-                    if matches!(&resource.op, FsOp::Rename { from, to } if *from == change.path || *to == change.path)
+                    let (path, to) = resource.op.paths();
+                    if (path == change.path || to == Some(change.path.as_path()))
                         && resource.stamp.as_ref() == Some(&change.before)
                     {
                         resource.stamp = Some(change.after.clone());
@@ -756,9 +846,6 @@ impl WorkspaceHistory {
                 }
             }
         }
-        to.push(from.pop().unwrap());
-        self.revision += 1;
-        Ok(report.conflicts)
     }
 }
 

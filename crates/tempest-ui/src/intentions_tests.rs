@@ -42,6 +42,13 @@ const SCRIPT: &str = r#"
                 send(dict(id='apply', method='workspace/applyEdit',
                           params=dict(label='Apply Extract', edit=json.load(source))))
     if message.get('id') == 'apply' and method is None:
+        if message['result']['applied'] and os.path.exists(log + '.second'):
+            with open(log + '.second') as source:
+                send(dict(id='second', method='workspace/applyEdit',
+                          params=dict(label='Second follow-up', edit=json.load(source))))
+        else:
+            send(dict(id=execute, result=None))
+    if message.get('id') == 'second' and method is None:
         send(dict(id=execute, result=None))
 "#;
 
@@ -54,7 +61,7 @@ fn fixture(
         let source = fs::read_to_string(&server.server).unwrap().replace(
             "capabilities=dict(executeCommandProvider=dict(commands=['_typescript.applyFixAllCodeAction']))",
             "capabilities=dict(codeActionProvider=dict(resolveProvider=True), \
-             executeCommandProvider=dict(commands=['_typescript.applyRefactoring', 'typescript.tsserverRequest']))",
+             executeCommandProvider=dict(commands=['_typescript.applyRefactoring', 'typescript.tsserverRequest', 'example.followup']))",
         );
         fs::write(&server.server, source).unwrap();
         test(work, server, &clock);
@@ -396,7 +403,7 @@ fn arrows_preview_inline_resolved_and_tsserver_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut TestAppContext) {
+fn bad_tsserver_previews_refuse_the_unsafe_command(cx: &mut TestAppContext) {
     fixture(cx, |work, server, clock| {
         let path = work.write("source.ts", TEXT);
         data(
@@ -413,7 +420,7 @@ fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut Test
             json!({"documentChanges":[edit_file(&path, 5, "let", None)]}),
         );
         let id = source(work, &path);
-        for (index, response) in [
+        for response in [
             json!({"error":{"code":-32603,"message":"Internal error"}}),
             json!({"result":null}),
             json!({"result":{"edits":"x"}}),
@@ -424,48 +431,20 @@ fn bad_tsserver_previews_only_execute_the_held_command_after_enter(cx: &mut Test
                     "start":{"line":1,"offset":7}, "end":{"line":1,"offset":10}, "newText":"local"
                 }]}]
             }}}),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             data(server, "ts", response);
             open_popup(work);
             work.keys("down");
-            work.until("preview should be unavailable", |work| {
+            work.until("preview should report the invalid reply", |work| {
                 clock.advance_clock(Duration::from_millis(15));
-                work.read(|view, _| matches!(popup(view).preview, PreviewState::Unavailable))
+                work.read(|view, _| matches!(popup(view).preview, PreviewState::Error(_)))
             });
-            assert!(work.bounds("intentions-preview-unavailable").is_some());
-            assert_eq!(commands(server, APPLY_REFACTOR).len(), index);
-            assert_eq!(work.text(id), TEXT);
             work.keys("enter");
-            work.until("held edit should open the dock preview", |work| {
-                work.read(|view, _| {
-                    view.refactor.preview.is_some()
-                        && view
-                            .dock
-                            .showing(crate::state::dock::ToolWindowId::RefactorPreview)
-                })
-            });
-            assert_eq!(commands(server, APPLY_REFACTOR).len(), index + 1);
+            assert!(work.read(|view, _| view.dialog.is_some() && view.refactor.preview.is_none()));
+            assert!(commands(server, APPLY_REFACTOR).is_empty());
             assert_eq!(work.text(id), TEXT);
-            work.click(if index == 4 {
-                "refactor-preview-apply"
-            } else {
-                "refactor-preview-cancel"
-            });
-            work.until("the held edit was not answered", |_| {
-                server
-                    .messages()
-                    .iter()
-                    .filter(|frame| {
-                        frame["id"] == "apply" && frame["result"]["applied"] == json!(index == 4)
-                    })
-                    .count()
-                    == if index == 4 { 1 } else { index + 1 }
-            });
+            work.keys("escape");
         }
-        assert_eq!(work.text(id), "let old = old;\n");
     });
 }
 
@@ -758,4 +737,276 @@ fn all_four_context_action_scenes_render_in_both_squall_themes(cx: &mut TestAppC
             }
         }
     }
+}
+
+#[gpui::test]
+fn the_side_preview_leaves_no_gap_beside_the_action_list(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    let clock = cx.executor().clone();
+    let mut work = Workbench::new(&root, cx);
+    let kind = RefactorScene::Intentions;
+    work.update(|view, window, cx| view.arrange_refactor_scene(kind, window, cx));
+    work.until("intentions-popup", |work| {
+        clock.advance_clock(Duration::from_millis(10));
+        work.read(|view, _| view.refactor_scene_ready(kind))
+    });
+    let list = work.bounds("intentions-popup").unwrap();
+    let preview = work.bounds("intentions-preview").unwrap();
+    let beside = preview.left() == list.right() || preview.right() == list.left();
+    let stacked = preview.top() == list.bottom() || preview.bottom() == list.top();
+    assert!(
+        beside || stacked,
+        "editor text shows between list {list:?} and preview {preview:?}"
+    );
+}
+
+#[gpui::test]
+fn five_thousand_actions_paint_only_the_visible_rows(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, _| {
+        let path = work.write("source.ts", TEXT);
+        let actions = (0..5_000)
+            .map(|index| {
+                inline(
+                    &path,
+                    &format!("Fix declaration {index:04}"),
+                    "quickfix",
+                    "let",
+                )
+            })
+            .collect();
+        data(server, "actions", Value::Array(actions));
+        source(work, &path);
+        open_popup(work);
+        assert_eq!(titles(work).len(), 5_000);
+        let rows = work.read(|_, cx| cx.global::<ThemeAdapter>().scales.metric.picker_max_rows);
+        let painted = (0..64)
+            .filter(|index| {
+                let selector: &'static str =
+                    Box::leak(format!("intentions-action-{index}").into_boxed_str());
+                work.bounds(selector).is_some()
+            })
+            .count();
+        assert!(painted >= 1);
+        assert!(
+            painted as f32 <= rows + 2.0,
+            "painted {painted} rows for a {rows}-row list"
+        );
+        assert!(work.bounds("intentions-action-4999").is_none());
+    });
+}
+
+fn check_scope_chooser_ime(cx: &mut TestAppContext, key: &str, visible: &str, marked: bool) {
+    fixture(cx, |work, server, _| {
+        let path = work.write("source.ts", TEXT);
+        data(
+            server,
+            "actions",
+            json!([
+                ts_action(&path, "Extract in function scope", "constant_scope_0"),
+                ts_action(&path, "Extract in module scope", "constant_scope_1")
+            ]),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        work.keys("enter");
+        let scopes = ["Extract in function scope", "Extract in module scope"];
+        assert_eq!(titles(work), scopes);
+        work.mark("tiếng");
+        work.keys(key);
+        work.read(|view, _| {
+            let input = view
+                .text_target()
+                .expect("the scope filter should stay focused");
+            assert_eq!(input.text(), visible);
+            assert_eq!(input.composition().is_some(), marked);
+            assert!(view.intentions_input_focused());
+        });
+        if key == "escape" {
+            assert_eq!(titles(work), scopes);
+        }
+        assert!(commands(server, APPLY_REFACTOR).is_empty());
+        assert_eq!(work.text(id), TEXT);
+        if marked {
+            work.keys("escape");
+        }
+        work.keys("escape");
+        assert_eq!(titles(work), ["Extract Constant…"]);
+    });
+}
+
+#[gpui::test]
+fn scope_chooser_enter_commits_the_filter_mark_without_applying(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "enter", "tiếng", false);
+}
+
+#[gpui::test]
+fn scope_chooser_escape_clears_the_filter_mark_and_stays_open(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "escape", "", false);
+}
+
+#[gpui::test]
+fn scope_chooser_tab_keeps_the_filter_mark(cx: &mut TestAppContext) {
+    check_scope_chooser_ime(cx, "tab", "tiếng", true);
+}
+
+#[gpui::test]
+fn advertised_followup_runs_after_the_primary_commit_and_shares_undo(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let path = work.write("source.ts", TEXT);
+        let mut action = inline(&path, "Fix declaration", "quickfix", "let");
+        action["command"] = json!({"title":"Finish the fix","command":"example.followup"});
+        data(server, "actions", json!([action]));
+        data(
+            server,
+            "edit",
+            json!({
+                "documentChanges":[edit_file(&path, 3, "var", None)]
+            }),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        ready(work, clock);
+        assert!(commands(server, "example.followup").is_empty());
+        work.keys("enter");
+        work.until("follow-up did not stage its edit", |work| {
+            work.read(|view, _| {
+                view.refactor.preview.is_some()
+                    && view.dock.visible_on(crate::state::dock::Side::Bottom)
+            })
+        });
+        assert_eq!(work.text(id), "let old = old;\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "let old = old;\n");
+        work.keys("cmd-enter");
+        assert_eq!(work.apply_response(server), json!({"applied":true}));
+        assert_eq!(work.text(id), "var old = old;\n");
+        assert_eq!(commands(server, "example.followup").len(), 1);
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), TEXT);
+        assert_eq!(fs::read_to_string(&path).unwrap(), TEXT);
+        work.keys("shift-cmd-z");
+        assert_eq!(work.text(id), "var old = old;\n");
+    });
+}
+
+#[gpui::test]
+fn resolved_action_refuses_offsets_from_an_older_open_member(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let other = work.write("other.ts", "old;");
+        let origin = work.write("origin.ts", TEXT);
+        let other_id = source(work, &other);
+        source(work, &origin);
+        data(
+            server,
+            "actions",
+            json!([{
+                "title": "Fix other", "kind": "quickfix", "data": {"offset": 0}
+            }]),
+        );
+        data(
+            server,
+            "resolve",
+            code_action(
+                "Fix other",
+                "quickfix",
+                json!({
+                    "documentChanges": [edit_file(&other, 3, "fix", None)]
+                }),
+            ),
+        );
+        open_popup(work);
+        assert!(wire(server, "codeAction/resolve").is_empty());
+        work.update(|view, _, cx| {
+            let doc = view.documents.get_mut(other_id).unwrap();
+            let selections = doc.selections.clone();
+            let tx = Transaction::new(
+                vec![Change::new(0..0, "new;")],
+                selections.clone(),
+                selections,
+            );
+            doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+            view.sync_language_server(cx);
+        });
+        work.until("resolved action did not settle", |work| {
+            clock.advance_clock(Duration::from_millis(15));
+            work.read(|view, _| {
+                matches!(
+                    popup(view).preview,
+                    PreviewState::Ready(_) | PreviewState::Error(_)
+                )
+            })
+        });
+        work.keys("enter");
+        work.until("action confirmation did not settle", |work| {
+            work.read(|view, _| !view.file_operation)
+        });
+        assert_eq!(work.text(other_id), "new;old;");
+        assert_eq!(fs::read_to_string(other).unwrap(), "old;");
+        assert_eq!(wire(server, "codeAction/resolve").len(), 1);
+    });
+}
+
+#[gpui::test]
+fn additional_followup_is_refused_before_opening_a_preview(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, clock| {
+        let path = work.write("source.ts", TEXT);
+        let first = work.write("first.ts", "old");
+        let second = work.write("second.ts", "old");
+        let mut action = inline(&path, "Fix declaration", "quickfix", "let");
+        action["command"] = json!({"title":"Finish the fix","command":"example.followup"});
+        data(server, "actions", json!([action]));
+        data(
+            server,
+            "edit",
+            json!({"documentChanges":[edit_file(&first, 3, "new", None)]}),
+        );
+        data(
+            server,
+            "second",
+            json!({"documentChanges":[edit_file(&second, 3, "new", None)]}),
+        );
+        let id = source(work, &path);
+        open_popup(work);
+        ready(work, clock);
+        work.keys("enter");
+        work.until("first follow-up did not stage its edit", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        work.keys("cmd-enter");
+        assert_eq!(work.apply_response(server), json!({"applied": true}));
+        work.until("second follow-up was neither refused nor staged", |work| {
+            server
+                .messages()
+                .iter()
+                .any(|frame| frame["id"] == "second")
+                || work.read(|view, _| view.refactor.preview.is_some())
+        });
+        assert!(
+            work.read(|view, _| view.refactor.preview.is_none()),
+            "second follow-up opened a preview"
+        );
+        let reply = server
+            .messages()
+            .into_iter()
+            .find(|frame| frame["id"] == "second")
+            .unwrap();
+        assert_eq!(reply["result"]["applied"], false);
+        assert!(
+            reply["result"]["failureReason"]
+                .as_str()
+                .unwrap()
+                .contains("one follow-up edit")
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "old");
+        work.until("additional follow-up refusal was not shown", |work| {
+            work.read(|view, _| {
+                view.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.body.contains("one follow-up edit"))
+            })
+        });
+        work.keys("escape cmd-z");
+        assert_eq!(work.text(id), TEXT);
+        assert_eq!(fs::read_to_string(first).unwrap(), "old");
+    });
 }

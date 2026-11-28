@@ -5,7 +5,7 @@ use crate::{
     refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
     state::{
         actions::ActionId,
-        dock::ToolWindowId,
+        dock::{Side, ToolWindowId},
         focus::FocusRegion,
         refactor::{Application, Conflict, EditPlan, Row, Sources, resolve_bytes},
         refactor_scenes::RefactorScene,
@@ -267,13 +267,15 @@ fn dock_hide_cancels_held_apply_and_escape_only_returns_focus(cx: &mut TestAppCo
             .to_string(),
         )
         .unwrap();
-        let _command = work.command();
+        work.command();
         work.until("held preview did not open", |work| {
             work.read(|view, _| view.refactor.preview.is_some())
         });
         work.keys("escape");
-        assert!(work.read(|view, _| view.focus.owns(FocusRegion::Editor)
-            && view.dock.showing(ToolWindowId::RefactorPreview)));
+        assert!(
+            work.read(|view, _| view.focus.owns(FocusRegion::Editor)
+                && view.dock.visible_on(Side::Bottom))
+        );
         assert!(
             !fixture
                 .messages()
@@ -305,7 +307,7 @@ fn a_second_refactoring_replaces_the_preview_and_cancels_the_held_reply(cx: &mut
             .to_string(),
         )
         .unwrap();
-        let _command = work.command();
+        work.command();
         work.until("held preview did not open", |work| {
             work.read(|view, _| view.refactor.preview.is_some())
         });

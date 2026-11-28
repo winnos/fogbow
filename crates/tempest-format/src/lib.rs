@@ -14,7 +14,10 @@ use std::{
 
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
 pub use edit::{Formatted, TextEdit, trimmed_edit};
-pub use eslint::{Diagnostic, Fixed, LintReport, Severity, Suggestion, eslint_fix, eslint_lint};
+pub use eslint::{
+    Diagnostic, Fixed, LintReport, Severity, Suggestion, eslint_fix, eslint_fix_cancellable,
+    eslint_lint, eslint_lint_cancellable,
+};
 pub use on_save::{
     SaveOutcome, SaveRequest, Step, StepKind, StepOutcome, StepReport, run_on_save, start_on_save,
 };

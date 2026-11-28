@@ -7,9 +7,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+use url::Url;
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Command {
     pub title: String,
     pub command: String,
@@ -79,8 +83,7 @@ struct RefactorEditInfo {
 struct FileEdits {
     file_name: PathBuf,
     text_changes: Vec<RefactorTextChange>,
-    #[serde(default)]
-    is_new_file: bool,
+    is_new_file: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -144,25 +147,71 @@ pub(crate) fn convert_refactor_edit(
 
     let mut edit = WorkspaceEdit::default();
     for file in info.edits {
-        if file.is_new_file || !file.file_name.is_absolute() || file.text_changes.is_empty() {
+        if !file.file_name.is_absolute()
+            || file
+                .file_name
+                .components()
+                .any(|part| part == Component::ParentDir)
+            || file.text_changes.is_empty()
+        {
             return Err(Error::Protocol(
                 "invalid tsserver refactor file edits".into(),
             ));
         }
-        let uri = existing_file_uri(&file.file_name)?;
+        // The tsserver protocol can omit isNewFile even for new targets.
+        let existing = existing_file_uri(&file.file_name);
+        let create = file.is_new_file.unwrap_or_else(|| {
+            existing.is_err()
+                && fs::symlink_metadata(&file.file_name)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        });
+        let uri = if create {
+            Url::from_file_path(&file.file_name)
+                .map(String::from)
+                .map_err(|_| Error::Protocol("invalid tsserver refactor destination".into()))?
+        } else {
+            existing?
+        };
         let mut edits = Vec::with_capacity(file.text_changes.len());
         for change in file.text_changes {
-            let start = change.start.utf16()?;
-            let end = change.end.utf16()?;
+            // The pinned server reports (0, 0) for both ends in a new file.
+            let (start, end) = if create
+                && matches!(
+                    (&change.start, &change.end),
+                    (
+                        OneBasedPosition { line: 0, offset: 0 },
+                        OneBasedPosition { line: 0, offset: 0 }
+                    )
+                ) {
+                let start = Position {
+                    line: 0,
+                    character: 0,
+                };
+                (start, start)
+            } else {
+                (change.start.utf16()?, change.end.utf16()?)
+            };
             if (start.line, start.character) > (end.line, end.character) {
                 return Err(Error::Protocol(
                     "tsserver refactor range ends before its start".into(),
+                ));
+            }
+            if create && ((start.line, start.character) != (0, 0) || start != end) {
+                return Err(Error::Protocol(
+                    "expected insertion into an empty refactor file".into(),
                 ));
             }
             edits.push(TextEdit {
                 range: Range { start, end },
                 new_text: change.new_text,
                 annotation: None,
+            });
+        }
+        if create {
+            edit.operations.push(Operation::Create {
+                uri: uri.clone(),
+                overwrite: false,
+                ignore_if_exists: false,
             });
         }
         edit.operations.push(Operation::Edit {

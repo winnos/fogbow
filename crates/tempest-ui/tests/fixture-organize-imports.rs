@@ -119,6 +119,7 @@ fn the_pinned_server_returns_an_inline_organize_imports_edit() {
                         (edit, source)
                     }
                     Delivered::Held => panic!("{kind} was held"),
+                    Delivered::EditThenCommand { .. } => panic!("{kind} attached a follow-up"),
                     Delivered::PreviewUnavailable => panic!("{kind} was unavailable"),
                 };
                 assert_eq!(source, EditSource::Inline);
@@ -132,7 +133,8 @@ fn the_pinned_server_returns_an_inline_organize_imports_edit() {
                     }
                     Operation::Create { .. }
                     | Operation::Rename { .. }
-                    | Operation::Delete { .. } => {
+                    | Operation::Delete { .. }
+                    | Operation::AnnotatedResource { .. } => {
                         panic!("{kind} returned a resource operation")
                     }
                 }

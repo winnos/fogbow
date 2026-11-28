@@ -15,7 +15,7 @@ enum SaveKind {
     Hunk(crate::hunk_popup::WriteRequest),
     Refactor(
         crate::state::refactor::SaveRequest,
-        tokio::sync::oneshot::Sender<Result<(), String>>,
+        tokio::sync::oneshot::Sender<crate::state::refactor::SaveCompletion>,
     ),
     Pipeline {
         buffer: tempest_text::Buffer,
@@ -213,11 +213,7 @@ impl Foundation {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
     }
     pub fn close_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self
-            .documents
-            .get(id)
-            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
-        {
+        if self.refactor_document_busy(id) {
             self.refactor_busy_notice(cx);
             return;
         }
@@ -239,6 +235,7 @@ impl Foundation {
             self.dialog = Some(Dialog::dirty(id, &doc.name(), path));
             self.tooltips.hide_on_input();
         }
+        self.sync_language_server(cx);
         self.ensure_active_tab_visible();
         cx.notify();
     }
@@ -323,14 +320,6 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .documents
-            .get(id)
-            .is_some_and(|doc| self.refactor_path_busy(&doc.path))
-        {
-            self.refactor_busy_notice(cx);
-            return false;
-        }
         self.save_document_snapshot(id, close, force, SaveKind::Manual, cx)
     }
     pub(crate) fn start_hunk_save(
@@ -345,7 +334,7 @@ impl Foundation {
         &mut self,
         request: crate::state::refactor::SaveRequest,
         cx: &mut Context<Self>,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> tokio::sync::oneshot::Receiver<crate::state::refactor::SaveCompletion> {
         let (reply, saved) = tokio::sync::oneshot::channel();
         self.save_document_snapshot(
             request.id,
@@ -364,6 +353,10 @@ impl Foundation {
         kind: SaveKind,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.refactor_document_busy(id) && !matches!(kind, SaveKind::Refactor(..)) {
+            self.refactor_busy_notice(cx);
+            return false;
+        }
         if self.refuse_merge_save(id, cx) {
             return true;
         }
@@ -428,18 +421,19 @@ impl Foundation {
         let pipeline_write = matches!(kind, SaveKind::Pipeline { .. });
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
+                let write_request = request.clone();
                 let task = cx
                     .background_executor()
-                    .spawn(async move { request.write(disk, &buffer) });
+                    .spawn(async move { write_request.write_tracked(disk, &buffer) });
                 cx.spawn(async move |this, cx| {
-                    let result = task.await;
+                    let write = task.await;
                     let _ = this.update(cx, |this, cx| {
-                        let result = this.documents.complete_save(id, version, result);
-                        if result.is_ok() {
+                        let completion = request.complete(&mut this.documents, write);
+                        if completion.1.is_ok() {
                             this.language_server_saved(id, cx);
                             this.prettier_document_saved(id, cx);
                         }
-                        let _ = reply.send(result.map(|_| ()).map_err(|error| error.to_string()));
+                        let _ = reply.send(completion);
                         cx.notify();
                     });
                 })
@@ -572,6 +566,10 @@ impl Foundation {
             .into_owned()
     }
     pub(crate) fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.refactor_document_busy(id) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
         self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;

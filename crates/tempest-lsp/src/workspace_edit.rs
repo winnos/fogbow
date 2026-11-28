@@ -31,6 +31,10 @@ pub enum Operation {
     Delete {
         uri: String,
     },
+    AnnotatedResource {
+        operation: Box<Operation>,
+        annotation_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -157,26 +161,31 @@ fn operation(value: &Value) -> Result<Operation, Error> {
             edits: edit.edits,
         });
     }
-    Ok(
-        match ResourceOperation::deserialize(value).map_err(protocol)? {
-            ResourceOperation::Create { uri, options } => Operation::Create {
-                uri,
-                overwrite: options.overwrite,
-                ignore_if_exists: options.ignore_if_exists,
-            },
-            ResourceOperation::Rename {
-                old_uri,
-                new_uri,
-                options,
-            } => Operation::Rename {
-                old_uri,
-                new_uri,
-                overwrite: options.overwrite,
-                ignore_if_exists: options.ignore_if_exists,
-            },
-            ResourceOperation::Delete { uri } => Operation::Delete { uri },
+    let operation = match ResourceOperation::deserialize(value).map_err(protocol)? {
+        ResourceOperation::Create { uri, options } => Operation::Create {
+            uri,
+            overwrite: options.overwrite,
+            ignore_if_exists: options.ignore_if_exists,
         },
-    )
+        ResourceOperation::Rename {
+            old_uri,
+            new_uri,
+            options,
+        } => Operation::Rename {
+            old_uri,
+            new_uri,
+            overwrite: options.overwrite,
+            ignore_if_exists: options.ignore_if_exists,
+        },
+        ResourceOperation::Delete { uri } => Operation::Delete { uri },
+    };
+    match value.get("annotationId") {
+        Some(id) => Ok(Operation::AnnotatedResource {
+            annotation_id: String::deserialize(id).map_err(protocol)?,
+            operation: Box::new(operation),
+        }),
+        None => Ok(operation),
+    }
 }
 
 fn protocol(error: serde_json::Error) -> Error {

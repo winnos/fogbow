@@ -211,6 +211,46 @@ fn composes_sequential_edits_into_one_ordered_base_change_list() {
 }
 
 #[test]
+fn ordered_inserts_can_share_the_start_of_a_replacement() {
+    let project = Project::new();
+    let path = project.write("ordered.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(
+                &path,
+                vec![
+                    replace(0, 0, 0, "first "),
+                    replace(0, 0, 0, "second "),
+                    replace(0, 0, 3, "new"),
+                ],
+            )],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    let mut preview = Preview::new(plan.clone());
+    assert!(preview.toggle(2));
+    let selected = preview.plan();
+    assert_eq!(
+        selected.files[0].changes,
+        [Change::new(0..0, "first "), Change::new(0..3, "new")]
+    );
+    let mut history = record(plan, &mut documents);
+    assert_eq!(open_text(&documents, id), "first second new");
+    assert_eq!(fs::read(&path).unwrap(), b"first second new");
+    history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    history
+        .replay(&mut documents, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"first second new");
+}
+
+#[test]
 fn overlapping_edits_reject_the_entire_plan() {
     let project = Project::new();
     let path = project.write("overlap.ts", "a b c");
@@ -456,7 +496,7 @@ fn refute_endings(bytes: &[u8]) {
     assert!(
         plan.conflicts[0]
             .reason
-            .contains("Open the file to refactor it")
+            .contains("Save with consistent line endings")
     );
     assert!(Application::apply(plan, &mut Documents::default(), NOW).is_err());
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -468,6 +508,25 @@ fn mixed_line_endings_are_refused_without_writing() {
 #[test]
 fn lone_cr_line_endings_are_refused_without_writing() {
     refute_endings(b"a\rb\rc");
+}
+
+#[test]
+fn clean_open_mixed_line_endings_are_refused_without_writing() {
+    let project = Project::new();
+    let original = b"a\r\nb\nc\r\n";
+    let path = project.write("endings.ts", original);
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 1, "x")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    assert!(Application::apply(plan, &mut documents, NOW).is_err());
+    assert_eq!(open_text(&documents, id), "a\nb\nc\n");
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]
@@ -557,6 +616,82 @@ fn write_failure_partway_rolls_back_open_and_exact_earlier_disk_bytes() {
     assert_eq!(fs::read(first).unwrap(), b"a\r\nb\r\n");
     assert_eq!(fs::read(second).unwrap(), b"b");
     assert_eq!(open_text(&docs, id), "before");
+}
+
+#[cfg(unix)]
+fn with_parent_sync_denied(path: &Path, test: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = path.parent().unwrap();
+    let original = fs::metadata(parent).unwrap().permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Privileged test runners cannot trigger the permission error.
+        if fs::File::open(parent).is_err() {
+            let probe = parent.join("sync-probe");
+            assert!(tempest_project::atomic::write(&probe, b"published").is_err());
+            assert_eq!(fs::read(&probe).unwrap(), b"published");
+            fs::remove_file(probe).unwrap();
+            test();
+        }
+    }));
+    fs::set_permissions(parent, original).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn autosave_parent_sync_failure_restores_the_published_open_file() {
+    let project = Project::new();
+    let path = project.write("apply.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 3, "new")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    with_parent_sync_denied(&path, || {
+        assert!(Application::apply(plan, &mut documents, NOW).is_err());
+        assert_eq!(open_text(&documents, id), "old");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(!documents.get(id).unwrap().dirty);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_and_redo_parent_sync_failure_restore_the_published_open_file() {
+    let project = Project::new();
+    let path = project.write("replay.ts", "old");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let plan = project
+        .resolve_with(
+            vec![edit(&path, vec![replace(0, 0, 3, "new")])],
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    let mut history = record(plan, &mut documents);
+    for (direction, text) in [(Direction::Undo, "new"), (Direction::Redo, "old")] {
+        with_parent_sync_denied(&path, || {
+            assert!(
+                history
+                    .replay(&mut documents, direction, false, NOW)
+                    .is_err()
+            );
+            assert_eq!(open_text(&documents, id), text);
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+            assert!(!documents.get(id).unwrap().dirty);
+        });
+        history
+            .replay(&mut documents, direction, false, NOW)
+            .unwrap();
+    }
 }
 
 #[test]
@@ -760,6 +895,80 @@ fn extract_and_rename_can_continue_the_same_workspace_entry() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn merge_resolution_tabs_block_workspace_writes_and_renames() {
+    use crate::state::{git_view::GitView, merge::MergeTab};
+    use tempest_git::{ConflictKind, Entry as GitEntry};
+
+    let project = Project::new();
+    let path = project.write("conflicted.ts", "old");
+    let edits = || vec![edit(&path, vec![replace(0, 0, 3, "new")])];
+    let mut documents = Documents::default();
+    let mut history = record(project.resolve(edits()), &mut documents);
+    let apply_plan = project.resolve(vec![edit(&path, vec![replace(0, 0, 3, "different")])]);
+    let rename_plan = project.resolve(vec![rename(&path, &project.root.join("moved.ts"))]);
+    let (buffer, merge) = MergeTab::from_sides(
+        GitEntry::Conflicted {
+            path: "conflicted.ts".into(),
+            kind: ConflictKind::BothModified,
+            stages: Default::default(),
+        },
+        b"ours".to_vec(),
+        b"theirs".to_vec(),
+    );
+    let id = documents.open_view(path.clone(), GitView::Merge(merge));
+    documents.get_mut(id).unwrap().buffer = Some(buffer);
+    let captured = project
+        .resolve_with(
+            edits(),
+            Encoding::Utf16,
+            &Sources::capture(&documents, |_| None),
+        )
+        .unwrap();
+    assert!(captured.has_blocking_conflict());
+    let write_error = Application::apply(apply_plan, &mut documents, NOW)
+        .err()
+        .expect("merge tab should block applying edits");
+    let rename_error = Application::apply(rename_plan, &mut documents, NOW)
+        .err()
+        .expect("merge tab should block the rename");
+    let undo_error = history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap_err();
+    for error in [write_error, rename_error, undo_error] {
+        assert!(
+            error.to_string().contains("merge resolution tab"),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read(path).unwrap(), b"new");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn renamed_files_carry_parked_breakpoints_through_undo_and_redo() {
+    let project = Project::new();
+    let old = project.write("old.ts", "before");
+    let new = project.root.join("new.ts");
+    let mut documents = Documents::default();
+    let mut breakpoints = crate::state::breakpoints::Lines::default();
+    breakpoints.toggle(0);
+    documents.breakpoints.park(old.clone(), breakpoints);
+    let mut history = record(project.resolve(vec![rename(&old, &new)]), &mut documents);
+    let parked_path =
+        |documents: &Documents| documents.breakpoints.parked().next().unwrap().0.to_owned();
+    assert_eq!(parked_path(&documents), new);
+    history
+        .replay(&mut documents, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(parked_path(&documents), old);
+    history
+        .replay(&mut documents, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(parked_path(&documents), new);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn rename_and_text_edits_replay_with_the_open_document_retargeted() {
     let project = Project::new();
     let old = project.write("old.ts", "before");
@@ -849,6 +1058,54 @@ fn unchanged_create_is_trashed_on_undo_and_recreated_on_redo() {
         .replay(&mut docs, Direction::Redo, false, NOW)
         .unwrap();
     assert_eq!(fs::read(path).unwrap(), b"created");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn staged_create_can_be_undone_and_redone_after_a_later_edit() {
+    let project = Project::new();
+    let name = format!(
+        "tempest-refactor-{}.ts",
+        project.root.file_name().unwrap().to_str().unwrap()
+    );
+    let path = project.root.join(name);
+    let source = project.write("source.ts", "before");
+    let mut docs = Documents::default();
+    let plan = project.resolve(vec![
+        edit(&source, vec![replace(0, 0, 6, "after")]),
+        create(&path),
+        Operation::Edit {
+            uri: future_uri(&path),
+            version: None,
+            edits: vec![replace(0, 0, 0, "export {};")],
+        },
+    ]);
+    let mut history = record(plan, &mut docs);
+    let later = project.resolve(vec![edit(
+        &path,
+        vec![replace(0, 0, 10, "export const x = 1;")],
+    )]);
+    history.record(Application::apply(later, &mut docs, NOW).unwrap());
+    history
+        .replay(&mut docs, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export {};");
+    history
+        .replay(&mut docs, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&source).unwrap(), b"before");
+    assert!(!path.exists());
+    let trashed = super::history::TRASHED.with(|path| path.take()).unwrap();
+    fs::remove_file(trashed).unwrap();
+    history
+        .replay(&mut docs, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export {};");
+    history
+        .replay(&mut docs, Direction::Redo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export const x = 1;");
+    assert_eq!(fs::read(source).unwrap(), b"after");
 }
 
 #[cfg(target_os = "macos")]
@@ -1087,4 +1344,39 @@ fn preview_scale_resolves_once_per_file_and_indexes_rows_once_per_lookup() {
             start.elapsed()
         );
     }
+}
+
+#[test]
+fn annotated_resource_requires_confirmation_before_the_public_apply_path() {
+    let project = Project::new();
+    let old = project.write("old.ts", "a");
+    let new = project.root.join("new.ts");
+    let created = project.root.join("created.ts");
+    let edit = tempest_lsp::workspace_edit::parse(&serde_json::json!({
+        "documentChanges":[
+            {"kind":"rename","oldUri":uri(&old),"newUri":future_uri(&new),"annotationId":"review"},
+            {"kind":"create","uri":future_uri(&created),"annotationId":"review"}
+        ],
+        "changeAnnotations":{"review":{"label":"Check external callers","needsConfirmation":true}}
+    }))
+    .unwrap();
+    let plan = resolve(&edit, Encoding::Utf16, &Sources::default(), &project.root).unwrap();
+    let mut documents = Documents::default();
+    assert!(
+        Application::apply(plan.clone(), &mut documents, NOW).is_err(),
+        "unconfirmed resources were applied"
+    );
+    assert!(old.exists() && !new.exists() && !created.exists());
+    let preview = Preview::new(plan);
+    assert_eq!(
+        preview
+            .rows()
+            .iter()
+            .filter(|row| matches!(row, Row::Conflict(_)))
+            .count(),
+        2
+    );
+    assert!(Application::apply(preview.plan(), &mut documents, NOW).is_err());
+    Application::apply(preview.confirm_resource_changes(), &mut documents, NOW).unwrap();
+    assert!(!old.exists() && new.exists() && created.exists());
 }

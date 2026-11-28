@@ -91,7 +91,10 @@ pub(crate) struct TreeRename {
     warn_imports: bool,
 }
 
-type RenameResult = Result<crate::state::refactor::CompletedRename, String>;
+type RenameResult = (
+    Option<crate::state::refactor::CompletedRename>,
+    Result<(), String>,
+);
 type RenameReply = futures::channel::oneshot::Sender<RenameResult>;
 type RefactorRename = (crate::state::refactor::RenameBaseline, RenameReply);
 
@@ -696,13 +699,13 @@ impl Foundation {
                 this.restore_locked_files(locked);
                 let result = result.map(|(aliases, reopened, old, target, completed)| {
                     this.documents.breakpoints.rekey(&old, &target);
-                    this.finish_rename(aliases, reopened, cx);
+                    let retargeted = this.finish_rename(aliases, reopened, reply.is_some(), cx);
                     if old_path.parent() != new.parent() {
                         this.refresh_file_parent(&old_path, None, cx);
                     }
                     let directory = target.is_dir();
                     this.refresh_file_parent(&new, Some((new.clone(), directory)), cx);
-                    completed
+                    (completed, retargeted)
                 });
                 this.complete_tree_rename(reply, result, warn_imports, cx);
             });
@@ -714,8 +717,9 @@ impl Foundation {
         &mut self,
         mut aliases: HashMap<DocumentKey, DocumentKey>,
         reopened: Vec<(DocumentId, ReopenedFile)>,
+        rollback_on_error: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         self.sync_navigation_history();
         let mut errors = Vec::new();
         let mut conflict = None;
@@ -731,17 +735,10 @@ impl Foundation {
             };
             let new = disk.key().clone();
             let Some(old) = self.documents.retarget(id, disk) else {
-                if self
-                    .documents
-                    .tabs
-                    .iter()
-                    .any(|doc| doc.id != id && doc.key() == Some(&new))
-                {
-                    errors.push(format!(
-                        "{}: The destination is already open",
-                        new.path().display()
-                    ));
-                }
+                errors.push(format!(
+                    "{}: Could not retarget the document",
+                    new.path().display()
+                ));
                 continue;
             };
             if changed_on_disk {
@@ -765,8 +762,10 @@ impl Foundation {
             }
             aliases.insert(old, new);
         }
-        self.documents.recent.rekey(|key| aliases.get(key).cloned());
-        self.history.rekey(|key| aliases.get(key).cloned());
+        if errors.is_empty() || !rollback_on_error {
+            self.documents.recent.rekey(|key| aliases.get(key).cloned());
+            self.history.rekey(|key| aliases.get(key).cloned());
+        }
         self.sync_language_server(cx);
         if self.dialog.is_none()
             && self.save_batch.is_none()
@@ -774,15 +773,10 @@ impl Foundation {
         {
             self.show_save_conflict(id, false);
         }
-        if !errors.is_empty() {
-            self.file_operation_notice(
-                "Renamed on disk but could not retarget open files",
-                errors.join(
-                    "
-",
-                ),
-                cx,
-            );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
         }
     }
 
@@ -1144,7 +1138,7 @@ impl Foundation {
         use crate::state::{
             lsp::{Answer, Command, Query},
             move_dialog::Transfer,
-            refactor::{EditPlan, Sources, resolve},
+            refactor::{EditPlan, resolve},
         };
         use tempest_lsp::{
             capabilities::FileOperationKind, code_action::EditSource, file_ops::FileRename,
@@ -1206,12 +1200,8 @@ impl Foundation {
         if generation.is_some() {
             self.sync_language_server(cx);
         }
-        let server = self.lsp_status.server;
         let epoch = self.lsp_epoch;
         let project = self.project.clone();
-        let sources = Sources::capture(&self.documents, |key| {
-            self.lsp_versions.get(&(server?, key.clone())).copied()
-        });
         let executor = cx.background_executor().clone();
         let validated = executor.spawn(async move {
             let mut rename =
@@ -1250,8 +1240,9 @@ impl Foundation {
                 let Some((generation, request)) = request else {
                     return Ok(plan);
                 };
-                let reply = this
+                let (reply, versions) = this
                     .update(cx, |this, _| {
+                        let versions = this.refactor_sources().versions();
                         let (send, reply) = tokio::sync::oneshot::channel();
                         if let Some(session) = &this.lsp_session {
                             session.send(Command::Request {
@@ -1264,7 +1255,7 @@ impl Foundation {
                                 reply: send,
                             });
                         }
-                        reply
+                        (reply, versions)
                     })
                     .map_err(|error| error.to_string())?;
                 let answer = reply
@@ -1275,6 +1266,11 @@ impl Foundation {
                     return Err("The TypeScript server changed while updating imports".into());
                 };
                 if let Some(edit) = edit {
+                    let sources = this
+                        .update(cx, |this, _| {
+                            this.refactor_sources().at_request(&versions, None)
+                        })
+                        .map_err(|error| error.to_string())?;
                     if !copying
                         && edit
                             .operations
@@ -1327,7 +1323,7 @@ impl Foundation {
     fn complete_tree_rename(
         &mut self,
         reply: Option<RenameReply>,
-        result: Result<Option<crate::state::refactor::CompletedRename>, String>,
+        result: Result<RenameResult, String>,
         warn_imports: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1335,6 +1331,8 @@ impl Foundation {
             self.file_operation = false;
         }
         self.release_rename_destination(cx);
+        let renamed_on_disk = result.is_ok();
+        let (completed, result) = result.unwrap_or_else(|error| (None, Err(error)));
         if result.is_ok() {
             self.navigation.invalidate();
             if warn_imports {
@@ -1342,9 +1340,14 @@ impl Foundation {
             }
         }
         if let Some(reply) = reply {
-            let _ = reply.send(result.map(|rename| rename.expect("checked tree rename")));
+            let _ = reply.send((completed, result));
         } else if let Err(error) = result {
-            self.file_operation_notice("Could not rename item", error, cx);
+            let title = if renamed_on_disk {
+                "Renamed on disk but could not retarget open files"
+            } else {
+                "Could not rename item"
+            };
+            self.file_operation_notice(title, error, cx);
         }
     }
 

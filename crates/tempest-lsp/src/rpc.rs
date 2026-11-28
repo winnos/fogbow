@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fmt,
     sync::{Arc, Mutex, Weak},
+    time::Instant,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -289,6 +290,7 @@ impl Router {
                     Responder {
                         state: Arc::downgrade(state),
                         pending: Some((id, on_drop.clone())),
+                        received_at: Instant::now(),
                     },
                 );
                 Ok(())
@@ -379,6 +381,7 @@ mod tests;
 pub struct Responder {
     state: Weak<State>,
     pending: Option<(Value, Result<Value, ResponseError>)>,
+    received_at: Instant,
 }
 
 impl PartialEq for Responder {
@@ -388,6 +391,16 @@ impl PartialEq for Responder {
 }
 
 impl Responder {
+    /// Check whether the responder came from this exact transport.
+    pub fn belongs_to(&self, router: &Router) -> bool {
+        self.state.ptr_eq(&Arc::downgrade(&router.state))
+    }
+
+    /// When the deferred request reached its transport's handler.
+    pub fn received_at(&self) -> Instant {
+        self.received_at
+    }
+
     pub fn respond(mut self, result: Result<Value, ResponseError>) {
         if let Some((id, _)) = self.pending.take()
             && let Some(state) = self.state.upgrade()

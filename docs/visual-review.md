@@ -1174,7 +1174,6 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 
 | Scene | Surface |
 |---|---|
-| `refactor-conflicts` | Refactoring conflicts with two affected paths and Refactor Anyway |
 | `refactor-undo-conflict` | Workspace undo conflict with the affected path and Undo Others |
 | `refactor-preview` | Three files with a collapsed group, an excluded edit and the selected file diff |
 | `refactor-preview-conflicts` | Two conflicts before the edits, with Refactor Anyway disabled |
@@ -1184,7 +1183,6 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 
 | Surface | Check in Squall Dark and Squall Light | Result |
 |---|---|---|
-| Refactoring conflicts | Both paths and reasons are legible. The buttons stay visible and Cancel has focus initially. | pending-manager |
 | Workspace undo conflict | The edited path and the Undo Others label are legible. The focus ring moves between the two choices. | pending-manager |
 | Refactor Preview | Check file and edit checkboxes, collapse arrows, and the selected file's addition and removal rows. | pending-manager |
 | Refactor Preview conflicts | Check the blocking and confirmation rows, conflict details, and disabled Refactor Anyway. | pending-manager |
@@ -1196,7 +1194,7 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 |---|---|
 | Apply a language-server edit across an open file and unopened files. Press ⌘Z once and confirm every file is restored, then press ⇧⌘Z and confirm the changes return on disk. | pending-user |
 | Toggle preview checkboxes with the mouse and Space, resize the dock, then switch themes while it is open. Check the selection, exclusions and diff. | pending-user |
-| Open a conflict prompt. Press Escape to cancel, then reopen it and use Tab and Enter to confirm the selected choice. | pending-user |
+| Open a workspace undo conflict. Press Escape to cancel. Reopen it and use Tab and Enter to choose Undo Others. | pending-user |
 
 ### Context actions
 
@@ -1269,6 +1267,12 @@ Capture these scenes in Squall Dark and Squall Light.
 | --- | --- |
 | `intentions-popup-eslint` | The ESLint section follows the TypeScript rows and shows a fix, a suggestion and Fix all. The selected fix's diff appears beside the list. |
 | `intentions-popup-eslint-loading` | The TypeScript action and its preview remain visible while the ESLint… row shows that linting is in progress. |
+
+### Refactoring performance scene
+
+| Scene in Squall Dark and Squall Light | Check | Result |
+|---|---|---|
+| `perf-refactor` | Check the populated action list and Refactor Preview with `TEMPEST_SCENE=perf-refactor`, `TEMPEST_MEASURE=1` and `TEMPEST_APPEARANCE` set to `dark` and `light` in turn. Use the [measurement guide](performance-measurement.md#refactoring-and-intentions) to record the five readings. | pending-manager |
 
 ## M3 code quality review — 2026-11-27
 

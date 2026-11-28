@@ -219,6 +219,7 @@ pub struct Foundation {
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
     pub(crate) refactor: crate::refactor::RefactorState,
     pub(crate) intentions: Option<crate::intentions::IntentionsPopup>,
+    pub(crate) intentions_eslint: crate::intentions::IntentionsEslint,
     pub(crate) intention_bulb: crate::intention_bulb::IntentionBulb,
     pub(crate) rename: crate::rename::Rename,
     pub(crate) move_dialog: Option<crate::move_dialog::Form>,
@@ -414,6 +415,7 @@ impl Foundation {
             workspace_history: Default::default(),
             refactor: Default::default(),
             intentions: None,
+            intentions_eslint: Default::default(),
             intention_bulb: Default::default(),
             rename: Default::default(),
             move_dialog: None,
@@ -1567,6 +1569,7 @@ impl Foundation {
                     .active()
                     .is_some_and(|d| d.read_only_reason.is_some()),
             document_writable: !trash_locked
+                && !self.active_refactor_document_busy()
                 && self
                     .documents
                     .active()

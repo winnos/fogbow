@@ -25,6 +25,7 @@ pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
 impl Foundation {
     pub(crate) fn sync_language_server(&mut self, cx: &mut Context<Self>) {
         self.validate_symbol_rename(cx);
+        self.invalidate_held_preview();
         if self.lsp_shutdown_started {
             return;
         }
@@ -126,6 +127,7 @@ impl Foundation {
             return;
         }
         self.lsp_status.update(&event);
+        self.invalidate_held_preview();
         match event {
             Event::Synced {
                 server,
@@ -169,8 +171,9 @@ impl Foundation {
                     ))
                 });
             }
-            Event::ApplyEdit { .. } => self.receive_apply_edit(event, cx),
-            Event::RenameRequest { .. } => self.receive_refactor_rename_request(event),
+            Event::ApplyEdit { .. } | Event::HeldApplyEdit { .. } => {
+                self.receive_apply_edit(event, cx)
+            }
             _ => (),
         }
         self.restart_for_pending_tsdk(cx);

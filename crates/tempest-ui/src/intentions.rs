@@ -3,10 +3,10 @@ use crate::{
     actions,
     anchored::{AnchoredLayer, CaretOverlays},
     diff_view::RowStyle,
-    eslint_actions::{self, EslintAction},
+    eslint_actions,
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
-    refactor::{ExtractRename, Origin},
+    refactor::{ExtractRename, Origin, PendingAction},
     refactor_popup::Mode,
     state::{
         actions::{ActionContext, ActionId},
@@ -15,11 +15,13 @@ use crate::{
         documents::DocumentId,
         focus::FocusRegion,
         intention_bulb::Target,
-        intentions::{ActionList, Row, Section},
+        intentions::{ActionList, EslintAction, Row, Section},
         line_input::LineInput,
-        lsp::{Answer, Command, Query},
+        lsp::{Answer, Command, Query, REFACTOR_PREVIEW_WAITING},
         measurement,
-        refactor::{EditPlan, FsOp, Preview, Sources, resolve, resolve_bytes},
+        refactor::{
+            EditPlan, FsOp, Preview, SourceVersions, Sources, resolve_bytes, resolve_with_source,
+        },
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -31,9 +33,13 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -59,13 +65,46 @@ pub(crate) struct IntentionsPopup {
     parent: Option<(LineInput, ActionList)>,
     pub(crate) preview: PreviewState,
     fetch: Option<Task<()>>,
-    eslint_fetch: Option<Task<()>>,
+    versions: Option<Rc<SourceVersions>>,
     delivery: Option<Task<()>>,
     accept_after_preview: bool,
     scroll: UniformListScrollHandle,
     query_scroll: Cell<f32>,
     bounds: Rc<Cell<Rect>>,
     preview_bounds: Rc<Cell<Rect>>,
+}
+
+#[derive(Default)]
+pub(crate) struct IntentionsEslint {
+    cached: HashMap<DocumentId, (EslintVersion, eslint_actions::Actions)>,
+    running: Option<EslintRun>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct EslintVersion {
+    epoch: u64,
+    key: tempest_project::DocumentKey,
+    version: u64,
+}
+
+struct EslintRun {
+    document: DocumentId,
+    version: EslintVersion,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for EslintRun {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl IntentionsEslint {
+    fn cancel(&self) {
+        if let Some(run) = &self.running {
+            run.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +120,7 @@ pub(crate) enum PreviewState {
 
 pub(crate) struct Prepared {
     rename: Option<ExtractRename>,
+    followup: Option<(Target, tempest_lsp::command::Command)>,
     pub(crate) plan: EditPlan,
     pub(crate) model: Option<RefCell<Preview>>,
     offsets: Vec<usize>,
@@ -124,6 +164,7 @@ impl Prepared {
         };
         Self {
             rename: None,
+            followup: None,
             plan,
             model,
             offsets,
@@ -136,6 +177,7 @@ impl Prepared {
         let mut origin = Origin::new(&self.plan.label);
         origin.preview = open_dock || self.needs_dock();
         origin.continuation = self.rename.clone();
+        origin.followup = self.followup.clone();
         origin
     }
 
@@ -157,7 +199,7 @@ impl IntentionsPopup {
             parent: None,
             preview: PreviewState::Empty,
             fetch: None,
-            eslint_fetch: None,
+            versions: None,
             delivery: None,
             accept_after_preview: false,
             scroll: UniformListScrollHandle::new(),
@@ -174,6 +216,7 @@ impl IntentionsPopup {
     pub(crate) fn numbered(&self) -> bool {
         self.mode == Mode::Refactor
             && !self.list.is_scope()
+            && self.input.buffer.len_bytes() == 0
             && self.list.loaded
             && self.fetch.is_none()
             && !self.list.eslint_loading
@@ -192,6 +235,10 @@ impl IntentionsPopup {
 
     pub(crate) fn scene_ready(&self) -> bool {
         self.bounds.get().width > 0. && self.preview_bounds.get().width > 0.
+    }
+
+    pub(crate) fn measurement_scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
     }
 }
 
@@ -307,6 +354,8 @@ impl Foundation {
         self.request_intentions(target.clone(), cx);
         if !matches!(mode, Mode::Family(_)) {
             self.request_eslint(target, cx);
+        } else {
+            self.intentions_eslint.cancel();
         }
     }
 
@@ -323,9 +372,44 @@ impl Foundation {
         ) else {
             return;
         };
+        let version = EslintVersion {
+            epoch: target.epoch,
+            key: target.key,
+            version: target.version,
+        };
+        self.intentions_eslint.cached.retain(|id, (cached, _)| {
+            cached.epoch == self.lsp_epoch
+                && self
+                    .documents
+                    .get(*id)
+                    .is_some_and(|doc| doc.version == cached.version)
+        });
+        if let Some((cached, actions)) = self.intentions_eslint.cached.get(&target.document)
+            && cached == &version
+        {
+            let actions = actions.for_line(buffer.byte_to_line(target.selection.head));
+            self.install_eslint_actions(actions, cx);
+            return;
+        }
+        let list = popup
+            .parent
+            .as_mut()
+            .map_or(&mut popup.list, |(_, list)| list);
+        if !list.eslint_loading {
+            list.begin_eslint();
+        }
+        if let Some(run) = &self.intentions_eslint.running {
+            if run.document != target.document || run.version != version {
+                self.intentions_eslint.cancel();
+            }
+            // A cancelled child must finish terminating before another run starts.
+            return;
+        }
         let buffer = buffer.snapshot();
         let path_env = self.lsp_environment.path.clone();
-        let input = target.clone();
+        let path = version.key.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
         let (reply, incoming) = oneshot::channel();
         // Keep a slow process off the executor that serves editor work.
         if thread::Builder::new()
@@ -334,44 +418,65 @@ impl Foundation {
                 let actions = eslint_actions::load(
                     &tempest_format::Document {
                         project_root: &root,
-                        path: input.key.path(),
+                        path: path.path(),
                         text: &buffer.serialize(),
                         trusted: true,
                         path_env: Some(&path_env),
                     },
                     &buffer,
-                    input.selection.head,
-                    || reply.is_closed(),
+                    &worker_cancelled,
                 );
                 let _ = reply.send(actions);
             })
             .is_err()
         {
+            self.install_eslint_actions(Vec::new(), cx);
             return;
         }
-        popup.list.begin_eslint();
-        popup.eslint_fetch = Some(cx.spawn(async move |this, cx| {
+        self.intentions_eslint.running = Some(EslintRun {
+            document: target.document,
+            version,
+            cancelled,
+        });
+        cx.spawn(async move |this, cx| {
             let actions = incoming.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if this
+                if let Some(run) = this.intentions_eslint.running.take()
+                    && !run.cancelled.load(Ordering::Relaxed)
+                {
+                    this.intentions_eslint
+                        .cached
+                        .insert(run.document, (run.version.clone(), actions));
+                }
+                let waiting = this
                     .intentions
                     .as_ref()
-                    .and_then(|popup| popup.target.as_ref())
-                    != Some(&target)
-                    || !this.ensure_current_intentions(cx)
+                    .filter(|popup| {
+                        popup.list.eslint_loading
+                            || popup
+                                .parent
+                                .as_ref()
+                                .is_some_and(|(_, list)| list.eslint_loading)
+                    })
+                    .and_then(|popup| popup.target.clone());
+                if let Some(target) = waiting
+                    && this.ensure_current_intentions(cx)
                 {
-                    return;
+                    this.request_eslint(target, cx);
                 }
-                let popup = this.intentions.as_mut().unwrap();
-                popup.eslint_fetch = None;
-                if let Some((input, list)) = &mut popup.parent {
-                    list.replace_eslint(actions, &input.text());
-                } else if popup.list.replace_eslint(actions, &popup.input.text()) {
-                    this.preview_intention(cx);
-                }
-                cx.notify();
             });
-        }));
+        })
+        .detach();
+    }
+
+    fn install_eslint_actions(&mut self, actions: Vec<EslintAction>, cx: &mut Context<Self>) {
+        let popup = self.intentions.as_mut().unwrap();
+        if let Some((input, list)) = &mut popup.parent {
+            list.replace_eslint(actions, &input.text());
+        } else if popup.list.replace_eslint(actions, &popup.input.text()) {
+            self.preview_intention(cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn intentions_request(
@@ -401,16 +506,17 @@ impl Foundation {
             },
             trigger: Trigger::Invoked,
         };
+        let versions = Rc::new(self.refactor_sources().versions());
         let Some(incoming) = self.intentions_request(&target, query) else {
             self.close_intentions(cx);
             return;
         };
         let popup = self.intentions.as_mut().unwrap();
+        popup.versions = Some(versions);
         if let Some((input, list)) = popup.parent.take() {
             popup.input = input;
             popup.list = list;
         }
-        popup.eslint_fetch = None;
         if popup.list.has_eslint() {
             popup.list.replace_eslint(Vec::new(), &popup.input.text());
         }
@@ -508,6 +614,7 @@ impl Foundation {
             return false;
         }
         if current != *previous {
+            self.intentions_eslint.cancel();
             self.intentions.as_mut().unwrap().at_bulb = false;
             self.sync_language_server(cx);
             self.request_intentions(current, cx);
@@ -549,22 +656,26 @@ impl Foundation {
             return;
         }
         let action = entry.choices[0].clone();
+        let listing_versions = popup.versions.clone();
         popup.preview = PreviewState::Loading;
         popup.delivery = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
-            let Some(incoming) = this
+            let Some((incoming, versions)) = this
                 .update(cx, |this, cx| {
-                    this.ensure_current_intentions(cx)
-                        .then(|| {
-                            this.intentions_request(
-                                &target,
-                                Query::Deliver {
-                                    action: action.clone(),
-                                    purpose: Purpose::Preview,
-                                },
-                            )
-                        })
-                        .flatten()
+                    if !this.ensure_current_intentions(cx) {
+                        return None;
+                    }
+                    let versions = listing_versions
+                        .filter(|_| uses_listing_versions(&action))
+                        .unwrap_or_else(|| Rc::new(this.refactor_sources().versions()));
+                    let incoming = this.intentions_request(
+                        &target,
+                        Query::Deliver {
+                            action: action.clone(),
+                            purpose: Purpose::Preview,
+                        },
+                    )?;
+                    Some((incoming, versions))
                 })
                 .ok()
                 .flatten()
@@ -572,26 +683,27 @@ impl Foundation {
                 return;
             };
             let answer = incoming.await;
-            let task = this
-                .update(cx, |this, cx| {
-                    if !this.ensure_current_intentions(cx) {
-                        return None;
+            let preview = match answer {
+                Ok(Ok(Answer::Delivered(delivered))) => {
+                    let task = this
+                        .update(cx, |this, cx| {
+                            if !this.ensure_current_intentions(cx) {
+                                return None;
+                            }
+                            this.resolve_intention(delivered, &target, &action.title, &versions, cx)
+                        })
+                        .ok()
+                        .flatten();
+                    match task {
+                        Some(task) => match task.await {
+                            Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
+                            Err(error) => PreviewState::Error(error),
+                        },
+                        None => PreviewState::Unavailable,
                     }
-                    match answer {
-                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
-                            this.resolve_intention(delivered, &target, &action.title, cx)
-                        }
-                        _ => None,
-                    }
-                })
-                .ok()
-                .flatten();
-            let preview = match task {
-                Some(task) => match task.await {
-                    Ok(prepared) => PreviewState::Ready(Rc::new(prepared)),
-                    Err(error) => PreviewState::Error(error),
-                },
-                None => PreviewState::Unavailable,
+                }
+                Ok(Err(error)) => PreviewState::Error(error.to_string()),
+                _ => PreviewState::Unavailable,
             };
             let _ = this.update(cx, |this, cx| {
                 this.finish_intention_preview(&target, preview, cx);
@@ -656,19 +768,24 @@ impl Foundation {
         delivered: Delivered,
         target: &Target,
         label: &str,
+        versions: &SourceVersions,
         cx: &Context<Self>,
     ) -> Option<Task<Result<Prepared, String>>> {
-        let Delivered::Edit {
-            edit,
-            source,
-            rename,
-        } = delivered
-        else {
-            return None;
+        let (edit, source, rename, followup) = match delivered {
+            Delivered::Edit {
+                edit,
+                source,
+                rename,
+            } => (edit, source, rename, None),
+            Delivered::EditThenCommand {
+                edit,
+                source,
+                command,
+            } => (edit, source, None, Some((target.clone(), command))),
+            _ => return None,
         };
         let connection = self.lsp_status.connection.as_ref()?;
         let root = self.canonical_file_operation_root.clone()?;
-        let server = self.lsp_status.server?;
         let encoding = match source {
             EditSource::TsserverRequest => Encoding::Utf16,
             _ => connection.encoding,
@@ -676,19 +793,20 @@ impl Foundation {
         if self.intentions_target().as_ref() != Some(target) {
             return None;
         }
-        let sources = Sources::capture(&self.documents, |key| {
-            self.lsp_versions.get(&(server, key.clone())).copied()
-        });
+        let sources = self.refactor_sources().at_request(versions, None);
         let label = label.to_owned();
         let target = target.clone();
         Some(cx.background_executor().spawn(async move {
-            let mut plan =
-                resolve(&edit, encoding, &sources, &root).map_err(|error| error.to_string())?;
-            plan.source = source;
+            let mut plan = resolve_with_source(&edit, encoding, &sources, &root, source)
+                .map_err(|error| error.to_string())?;
+            if followup.is_some() && !plan.ops.is_empty() {
+                return Err("A follow-up command for resource changes is unsupported".into());
+            }
             plan.label = label;
             let rename = rename.and_then(|position| ExtractRename::new(target, position, &plan));
             let mut prepared = Prepared::new(plan);
             prepared.rename = rename;
+            prepared.followup = followup;
             Ok(prepared)
         }))
     }
@@ -753,47 +871,130 @@ impl Foundation {
         action: Action,
         cx: &mut Context<Self>,
     ) {
+        let versions = self
+            .intentions
+            .as_ref()
+            .and_then(|popup| popup.versions.clone())
+            .filter(|_| uses_listing_versions(&action))
+            .unwrap_or_else(|| Rc::new(self.refactor_sources().versions()));
         self.close_intentions(cx);
+        let title = action.title.clone();
+        self.start_intention_delivery(
+            target,
+            versions,
+            title,
+            Query::Deliver {
+                action,
+                purpose: Purpose::Apply,
+            },
+            None,
+            cx,
+        );
+    }
+
+    pub(crate) fn run_intention_followup(
+        &mut self,
+        mut target: Target,
+        command: tempest_lsp::command::Command,
+        revision: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.action_document_is_live(&target) {
+            self.intention_failed(
+                "The follow-up command's document is no longer open".into(),
+                cx,
+            );
+            return;
+        }
+        target.version = self.documents.get(target.document).unwrap().version;
+        let versions = Rc::new(self.refactor_sources().versions());
+        let title = command.title.clone();
+        self.start_intention_delivery(
+            target,
+            versions,
+            title,
+            Query::Followup {
+                command,
+                owner_id: 0,
+            },
+            revision,
+            cx,
+        );
+    }
+
+    pub(crate) fn start_intention_delivery(
+        &mut self,
+        target: Target,
+        versions: Rc<SourceVersions>,
+        title: String,
+        query: Query,
+        continue_history: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refactor.pending_action.is_some() {
+            self.intention_failed(REFACTOR_PREVIEW_WAITING.into(), cx);
+            return;
+        }
         if self.file_operation || self.save_batch.is_some() {
             self.refactor_busy_notice(cx);
             return;
         }
         self.refactor.cancel_pending_preview();
-        let title = action.title.clone();
-        let Some(incoming) = self.intentions_request(
-            &target,
-            Query::Deliver {
+        let id = self.refactor.request_id;
+        let query = match query {
+            Query::Deliver { action, .. } => Query::ApplyAction {
                 action,
-                purpose: Purpose::Apply,
+                owner_id: id,
             },
-        ) else {
+            Query::Followup { command, .. } => Query::Followup {
+                command,
+                owner_id: id,
+            },
+            _ => unreachable!("expected a code action request"),
+        };
+        let Some(incoming) = self.intentions_request(&target, query) else {
             return;
         };
-        cx.spawn(async move |this, cx| {
+        let target = Rc::new(target);
+        let request_target = target.clone();
+        let request_versions = versions.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let target = request_target;
             let result = incoming.await;
             let task = this
                 .update(cx, |this, cx| {
-                    if this.intentions_target().as_ref() != Some(&target) {
+                    if !this.is_current_intention_delivery(&target) {
                         return None;
                     }
-                    match result {
-                        Ok(Ok(Answer::Delivered(Delivered::Held))) => None,
-                        Ok(Ok(Answer::Delivered(delivered @ Delivered::Edit { .. }))) => {
-                            this.resolve_intention(delivered, &target, &title, cx)
-                        }
+                    let task = match result {
+                        Ok(Ok(Answer::Delivered(delivered))) => this.resolve_intention(
+                            delivered,
+                            &target,
+                            &title,
+                            &request_versions,
+                            cx,
+                        ),
                         Ok(Err(error)) => {
                             this.intention_failed(error.to_string(), cx);
                             None
                         }
                         _ => None,
+                    };
+                    if task.is_none() {
+                        this.finish_intention_delivery();
                     }
+                    task
                 })
                 .ok()
                 .flatten();
             if let Some(task) = task {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.intentions_target().as_ref() == Some(&target) {
+                    if !this.is_current_intention_delivery(&target) {
+                        return;
+                    }
+                    this.finish_intention_delivery();
+                    if this.intentions_target().as_ref() == Some(target.as_ref()) {
                         match result {
                             Ok(prepared) => {
                                 let origin = prepared.origin(false);
@@ -804,8 +1005,28 @@ impl Foundation {
                     }
                 });
             }
-        })
-        .detach();
+        });
+        self.refactor.pending_action = Some(PendingAction {
+            id,
+            target,
+            versions,
+            continue_history,
+            task,
+        });
+    }
+
+    fn is_current_intention_delivery(&self, target: &Rc<Target>) -> bool {
+        self.refactor
+            .pending_action
+            .as_ref()
+            .is_some_and(|pending| Rc::ptr_eq(&pending.target, target))
+    }
+
+    fn finish_intention_delivery(&mut self) {
+        if let Some(pending) = self.refactor.pending_action.take() {
+            pending.task.detach();
+        }
+        self.invalidate_held_preview();
     }
 
     fn intention_failed(&mut self, message: String, cx: &mut Context<Self>) {
@@ -867,6 +1088,7 @@ impl Foundation {
 
     pub(crate) fn close_intentions(&mut self, cx: &mut Context<Self>) {
         if let Some(popup) = self.intentions.take() {
+            self.intentions_eslint.cancel();
             if popup.input.composition().is_some() {
                 self.input.composition_generation += 1;
             }
@@ -936,11 +1158,13 @@ impl Foundation {
                 }
                 "tab" => (),
                 _ if event.keystroke.modifiers == Modifiers::default()
+                    && !composing
                     && matches!(key, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-                    && self
-                        .intentions
-                        .as_ref()
-                        .is_some_and(|p| p.mode == Mode::Refactor && !p.list.is_scope()) =>
+                    && self.intentions.as_ref().is_some_and(|p| {
+                        p.mode == Mode::Refactor
+                            && !p.list.is_scope()
+                            && p.input.buffer.len_bytes() == 0
+                    }) =>
                 {
                     self.accept_refactor_number(usize::from(key.as_bytes()[0] - b'1'), window, cx);
                 }
@@ -1065,7 +1289,17 @@ impl Foundation {
                                 }),
                             )
                             .size_full()
-                            .track_scroll(&popup.scroll),
+                            .track_scroll(&popup.scroll)
+                            .when(
+                                crate::measurement::refactor_measurement_active(),
+                                |list| {
+                                    list.with_decoration(
+                                        crate::measurement::RefactorListPaint::actions(
+                                            popup.input.revision,
+                                        ),
+                                    )
+                                },
+                            ),
                         )
                     })
                     .when(count == 0, |el| {
@@ -1098,7 +1332,7 @@ impl Foundation {
             }),
             documentation: self.render_intention_preview(popup, a, cx),
             documentation_bounds: popup.preview_bounds.clone(),
-            panel_gap: s.space.step_1,
+            panel_gap: s.space.step_0,
         })
     }
 
@@ -1358,4 +1592,9 @@ fn filter_input(owner: Entity<Foundation>) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+// An inline or resolved edit may carry offsets calculated when the action was listed.
+fn uses_listing_versions(action: &Action) -> bool {
+    action.edit.is_some() || action.command.is_none() || !action.raw["data"].is_null()
 }

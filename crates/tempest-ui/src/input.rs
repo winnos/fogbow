@@ -184,10 +184,11 @@ impl Foundation {
         let mut changed = false;
         if let Some(input) = self.text_target_mut() {
             changed = input.edit(command, kind, now);
-        } else if let Some(doc) = self
-            .documents
-            .active
-            .and_then(|id| self.documents.get_mut(id))
+        } else if !self.active_refactor_document_busy()
+            && let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
             && let Some(buffer) = &doc.buffer
             && let Ok(tx) = edit_selections(buffer, &doc.selections, command)
         {
@@ -209,10 +210,11 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let start = self.input_started();
-        if let Some(doc) = self
-            .documents
-            .active
-            .and_then(|id| self.documents.get_mut(id))
+        if !self.active_refactor_document_busy()
+            && let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
         {
             let changed = doc
                 .apply(&tx, kind, self.input.epoch.elapsed())

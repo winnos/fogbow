@@ -1,4 +1,4 @@
-use super::apply::{Stamp, check_destination};
+use super::apply::{Stamp, check_destination, existing_at, read_bytes};
 use crate::state::{
     completion::grapheme_boundary,
     documents::{DocumentId, Documents},
@@ -34,6 +34,7 @@ pub struct EditPlan {
     pub(super) root: PathBuf,
     pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
     pub(super) tree_copy: Option<TreeCopy>,
+    pub(super) resource_confirmations: Vec<Conflict>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +116,7 @@ impl Conflict {
 pub enum PlanError {
     Root(String),
     InvalidUri(String),
+    InvalidResourceAnnotation,
     Stale(PathBuf),
     InvalidRange(PathBuf),
     Overlap(PathBuf),
@@ -125,6 +127,9 @@ impl fmt::Display for PlanError {
         match self {
             Self::Root(error) => write!(f, "Project root: {error}"),
             Self::InvalidUri(uri) => write!(f, "Expected a local file URI: {uri}"),
+            Self::InvalidResourceAnnotation => {
+                f.write_str("Expected an annotated resource operation")
+            }
             Self::Stale(path) => write!(f, "Document version is stale: {}", path.display()),
             Self::InvalidRange(path) => {
                 write!(f, "Edit is not on grapheme boundaries: {}", path.display())
@@ -154,7 +159,31 @@ struct OpenSource {
 #[derive(Default)]
 pub struct Sources {
     open: HashMap<PathBuf, OpenSource>,
+    merging: HashSet<PathBuf>,
+    stale: HashSet<PathBuf>,
 }
+
+#[derive(Default)]
+pub(crate) struct SourceVersions(HashMap<PathBuf, OpenVersion>);
+
+struct OpenVersion {
+    id: DocumentId,
+    local: u64,
+    protocol: Option<(u64, i32)>,
+}
+
+impl OpenVersion {
+    fn matches(&self, current: &Self) -> bool {
+        self.id == current.id
+            && self.local == current.local
+            // Acknowledgement may catch up with the text already queued
+            // before the request. Compare versions for the captured text.
+            && self.protocol.is_none_or(|version| {
+                version.0 != self.local || Some(version) == current.protocol
+            })
+    }
+}
+
 impl Sources {
     pub fn capture(
         documents: &Documents,
@@ -187,7 +216,55 @@ impl Sources {
                 ))
             })
             .collect();
-        Self { open }
+        let merging = documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.merge().is_some())
+            .map(|doc| {
+                doc.key()
+                    .map(|key| key.path().to_owned())
+                    .or_else(|| doc.path.canonicalize().ok())
+                    .unwrap_or_else(|| doc.path.clone())
+            })
+            .collect();
+        Self {
+            open,
+            merging,
+            stale: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn versions(&self) -> SourceVersions {
+        SourceVersions(
+            self.open
+                .iter()
+                .map(|(path, source)| {
+                    (
+                        path.clone(),
+                        OpenVersion {
+                            id: source.id,
+                            local: source.version,
+                            protocol: source.protocol,
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn at_request(mut self, request: &SourceVersions, rebased: Option<&Path>) -> Self {
+        let current = self.versions();
+        self.stale = request
+            .0
+            .keys()
+            .chain(current.0.keys())
+            .filter(|path| {
+                Some(path.as_path()) != rebased
+                    && !matches!((request.0.get(*path), current.0.get(*path)), (Some(requested), Some(current)) if requested.matches(current))
+            })
+            .cloned()
+            .collect();
+        self
     }
 }
 
@@ -224,6 +301,7 @@ impl EditPlan {
             conflicts: Vec::new(),
             rename_stamps: HashMap::new(),
             tree_copy: None,
+            resource_confirmations: Vec::new(),
         })
     }
 
@@ -475,7 +553,18 @@ pub fn resolve(
     sources: &Sources,
     root: &Path,
 ) -> Result<EditPlan, PlanError> {
-    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    resolve_with_source(edit, encoding, sources, root, EditSource::Inline)
+}
+
+/// Resolve a delivered edit against the snapshot used by its producer.
+pub fn resolve_with_source(
+    edit: &WorkspaceEdit,
+    encoding: Encoding,
+    sources: &Sources,
+    root: &Path,
+    source: EditSource,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", source, root)?;
     let mut slots = HashMap::new();
     let mut resolved: Vec<Composition> = Vec::new();
     let mut blocked = HashSet::new();
@@ -483,7 +572,18 @@ pub fn resolve(
     let mut confirmations = HashSet::new();
     for op in &edit.operations {
         check_budget(count, bytes)?;
+        let (op, resource_annotation) = match op {
+            Operation::AnnotatedResource {
+                operation,
+                annotation_id,
+            } => (operation.as_ref(), Some(annotation_id)),
+            op => (op, None),
+        };
+        let previous_ops = plan.ops.len();
         match op {
+            Operation::AnnotatedResource { .. } => {
+                return Err(PlanError::InvalidResourceAnnotation);
+            }
             Operation::Delete { uri } => {
                 plan.conflicts.push(Conflict::blocking(
                     &uri_path(uri)?,
@@ -517,6 +617,9 @@ pub fn resolve(
                 version,
                 edits,
             } => {
+                if resource_annotation.is_some() {
+                    return Err(PlanError::InvalidResourceAnnotation);
+                }
                 count = count.saturating_add(edits.len());
                 bytes = edits
                     .iter()
@@ -573,10 +676,49 @@ pub fn resolve(
                     }
                 };
                 let composer = &mut resolved[slot];
+                // Language servers read unopened files without the UTF-8
+                // signature. Keep it in the buffer and on disk, but exclude
+                // it from the server's first-line coordinate space.
+                let bom = composer.bom_width(encoding);
+                let with_bom = |mut point: tempest_lsp::sync::Position| {
+                    if point.line == 0 {
+                        point.character = point.character.saturating_add(bom);
+                    }
+                    point
+                };
+                let disk = matches!(composer.file.target, Target::Disk { .. });
+                let buffer = composer.current()?;
+                let edit_end = |point| {
+                    let mut point = with_bom(point);
+                    if source == EditSource::TsserverRequest
+                        && point.line.checked_add(2) == Some(buffer.line_count())
+                        && buffer.line_to_byte(point.line + 1) == buffer.len_bytes()
+                        && let Some(line) = buffer.line(point.line)
+                    {
+                        // The pinned server can report EOF after the final newline
+                        // as an offset on the preceding line.
+                        let cr = usize::from(
+                            disk && buffer.line_ending() == tempest_text::LineEnding::Crlf,
+                        );
+                        let after_newline = cr
+                            + line
+                                .chunks()
+                                .map(|chunk| chunk.encode_utf16().count())
+                                .sum::<usize>();
+                        if point.character == after_newline {
+                            point.line += 1;
+                            point.character = 0;
+                        }
+                    }
+                    point
+                };
                 let offsets = workspace_edit_offsets(
-                    composer.current()?,
+                    buffer,
                     encoding,
-                    edits.iter().map(|edit| edit.range),
+                    edits.iter().map(|edit| tempest_lsp::sync::Range {
+                        start: with_bom(edit.range.start),
+                        end: edit_end(edit.range.end),
+                    }),
                 )
                 .ok_or_else(|| PlanError::InvalidRange(original.clone()))?;
                 let mut annotated = Vec::with_capacity(offsets.len());
@@ -607,6 +749,31 @@ pub fn resolve(
                 composer.add(annotated)?;
             }
         }
+        if let Some(id) = resource_annotation
+            && let Some(op) = plan.ops.get(previous_ops)
+        {
+            let (from, to) = op.paths();
+            let path = to.unwrap_or(from);
+            match edit.annotations.get(id) {
+                Some(annotation) if annotation.needs_confirmation => {
+                    let confirmation = Conflict {
+                        blocking: false,
+                        path: path.to_owned(),
+                        reason: annotation
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| annotation.label.clone()),
+                    };
+                    plan.conflicts.push(confirmation.clone());
+                    plan.resource_confirmations.push(confirmation);
+                }
+                Some(_) => (),
+                None => plan.conflicts.push(Conflict::blocking(
+                    path,
+                    "Missing resource change annotation",
+                )),
+            }
+        }
     }
     plan.files = resolved
         .into_iter()
@@ -632,7 +799,8 @@ fn plan_resource(plan: &mut EditPlan, op: FsOp, ignore_exists: bool) {
 
 fn check_version(sources: &Sources, path: &Path, expected: Option<i32>) -> Result<(), PlanError> {
     let open = sources.open.get(path);
-    if open.is_some_and(|source| source.pending)
+    if sources.stale.contains(path)
+        || open.is_some_and(|source| source.pending)
         || expected.is_some_and(|expected| {
             open.is_none_or(|source| source.protocol != Some((source.version, expected)))
         })
@@ -703,6 +871,9 @@ thread_local! {
 fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::Result<FilePlan> {
     #[cfg(test)]
     FILE_RESOLVES.with(|count| count.set(count.get() + 1));
+    if sources.merging.contains(path) {
+        return Err(io::Error::other("File is open in a merge resolution tab"));
+    }
     let mut stamp = None;
     let mut open_mtime = None;
     let (key, target, before) = if created {
@@ -715,19 +886,29 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         if let Some(reason) = &open.read_only {
             return Err(io::Error::other(reason.clone()));
         }
-        if open.clean {
-            let disk = Stamp::at_canonical(path)?.require_writable()?;
-            if Some(disk.modified()) != open.mtime {
-                return Err(io::Error::other("Open file changed on disk"));
-            }
-            open_mtime = open.mtime;
-            stamp = Some(disk);
-        }
         let buffer = open
             .buffer
             .as_ref()
             .ok_or_else(|| io::Error::other("File is still loading"))?
             .snapshot();
+        if open.clean {
+            let disk = Stamp::at_canonical(path)?.require_writable()?;
+            if Some(disk.modified()) != open.mtime {
+                return Err(io::Error::other("Open file changed on disk"));
+            }
+            if disk.len() > remaining as u64 {
+                return Err(io::Error::other("Workspace edit exceeds the byte limit"));
+            }
+            let bytes = read_bytes(path, disk.len())?;
+            existing_at(path, &disk)?;
+            if !line_endings_round_trip(&buffer, &bytes) {
+                return Err(io::Error::other(
+                    "The open buffer cannot reproduce the exact bytes on disk",
+                ));
+            }
+            open_mtime = open.mtime;
+            stamp = Some(disk);
+        }
         (
             FileKey::Existing(open.key.clone()),
             Target::Open {
@@ -760,7 +941,7 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         // byte count in one direction. Lone CRs survive and need their own check.
         if serialized.len() as u64 != opened.size_bytes || has_lone_cr(serialized.as_bytes()) {
             return Err(io::Error::other(
-                "Mixed or lone-CR line endings. Open the file to refactor it",
+                "Mixed or lone-CR line endings. Save with consistent line endings before refactoring",
             ));
         }
         stamp = Some(before_load);
@@ -833,14 +1014,30 @@ impl Composition {
         Ok(&self.current)
     }
 
+    fn bom_width(&self, encoding: Encoding) -> usize {
+        if matches!(self.file.target, Target::Disk { .. })
+            && self
+                .file
+                .before
+                .slice(0..3)
+                .is_ok_and(|text| text.chunks().any(|chunk| chunk == "\u{feff}"))
+        {
+            match encoding {
+                Encoding::Utf8 => 3,
+                Encoding::Utf16 => 1,
+            }
+        } else {
+            0
+        }
+    }
+
     fn add(&mut self, mut next: Vec<(Change, Option<String>)>) -> Result<(), PlanError> {
         let path = self.file.key.path();
         next.retain(|(change, _)| !change.range.is_empty() || !change.text().is_empty());
-        next.sort_by_key(|(change, _)| (change.range.start, change.range.end));
-        if next
-            .windows(2)
-            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
-        {
+        // Keep the server's order within a position: inserts may precede
+        // one replacement at that position in a single batch.
+        next.sort_by_key(|(change, _)| change.range.start);
+        if next.windows(2).any(batch_overlap) {
             return Err(PlanError::Overlap(path.to_owned()));
         }
         if next.is_empty() {
@@ -885,16 +1082,19 @@ impl Composition {
             combined.push(item);
         }
         combined.extend(prior);
-        if combined
-            .windows(2)
-            .any(|pair| edits_conflict(&pair[0].0.range, &pair[1].0.range))
-        {
+        if combined.windows(2).any(batch_overlap) {
             return Err(PlanError::Overlap(path.to_owned()));
         }
         (self.file.changes, self.file.annotations) = combined.into_iter().unzip();
         self.file.annotation = self.file.annotations.iter().find_map(Clone::clone);
         Ok(())
     }
+}
+
+fn batch_overlap(pair: &[(Change, Option<String>)]) -> bool {
+    let left = &pair[0].0.range;
+    let right = &pair[1].0.range;
+    !(left.is_empty() && left.start == right.start) && edits_conflict(left, right)
 }
 
 fn map_gap(range: &Range<usize>, original: usize, current: usize) -> Range<usize> {
@@ -909,4 +1109,44 @@ pub(super) fn apply_to_buffer(
     Transaction::new(changes, selections.clone(), selections.clone())
         .apply(buffer, &mut selections)?;
     Ok(())
+}
+
+impl EditPlan {
+    pub(crate) fn synthetic_for_measurement(root: &Path) -> Self {
+        use crate::state::measurement::RefactorReadings;
+
+        let edits_per_file = RefactorReadings::PREVIEW_EDITS / RefactorReadings::PREVIEW_FILES;
+        let source = "const original = calculate();\n";
+        let before = Buffer::new(&source.repeat(edits_per_file));
+        let changes = before
+            .to_string()
+            .match_indices("original")
+            .map(|(start, name)| Change::new(start..start + name.len(), "renamed"))
+            .collect::<Vec<_>>();
+        let files = (0..RefactorReadings::PREVIEW_FILES)
+            .map(|file| FilePlan {
+                key: FileKey::Created(root.join(format!("measure-refactor/file-{file:03}.ts"))),
+                target: Target::Created,
+                before: before.snapshot(),
+                changes: changes.clone(),
+                annotations: vec![None; changes.len()],
+                annotation: None,
+                stamp: None,
+                open_mtime: None,
+            })
+            .collect();
+        Self {
+            label: "Rename original to renamed".into(),
+            source: EditSource::Inline,
+            files,
+            ops: Vec::new(),
+            // These snapshots exist only for display. The normal apply guard
+            // must refuse the plan even if it is taken out of the preview.
+            conflicts: vec![Conflict::blocking(root, "Synthetic measurement snapshots")],
+            root: root.to_owned(),
+            rename_stamps: HashMap::new(),
+            tree_copy: None,
+            resource_confirmations: Vec::new(),
+        }
+    }
 }

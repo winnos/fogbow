@@ -167,14 +167,31 @@ fn frame(messages: &[Value], method: &str) -> Value {
     message["params"].clone()
 }
 
-async fn apply_event(events: &mut mpsc::UnboundedReceiver<Event>) -> (Responder, bool) {
+enum ObservedApply {
+    Unsolicited(Responder),
+    Held(ApplyResponder),
+}
+
+impl ObservedApply {
+    fn respond(self, result: Result<Value, ResponseError>) {
+        match self {
+            Self::Unsolicited(responder) => responder.respond(result),
+            Self::Held(responder) => responder.respond(result),
+        }
+    }
+}
+
+async fn apply_event(events: &mut mpsc::UnboundedReceiver<Event>) -> (ObservedApply, bool) {
     loop {
         match next(events).await {
             Event::ApplyEdit {
                 responder,
                 unsolicited,
                 ..
-            } => return (responder, unsolicited),
+            } => return (ObservedApply::Unsolicited(responder), unsolicited),
+            Event::HeldApplyEdit { responder, .. } => {
+                return (ObservedApply::Held(responder), false);
+            }
             Event::Error(error) => panic!("{error}"),
             _ => (),
         }
@@ -349,24 +366,36 @@ fn apply_edit_holds_the_command_and_forwards_the_followup_rename() {
             deliver(action),
         );
         let (responder, server) = loop {
-            if let Event::ApplyEdit {
+            if let Event::HeldApplyEdit {
                 server,
-                generation,
                 encoding,
                 label,
                 edit,
                 responder,
-                unsolicited,
+                owner,
             } = next(&mut events).await
             {
-                assert!(!unsolicited);
-                assert_eq!(generation, connection.generation);
+                assert_eq!(owner.generation, connection.generation);
+                assert_eq!(owner.key, key);
+                assert_eq!(owner.version, VERSION);
+                assert_ne!(owner.request_id, 0);
                 assert_eq!(encoding, Encoding::Utf16);
                 assert_eq!(label.as_deref(), Some("Fix all"));
                 assert_eq!(edit, workspace_edit::parse(&json!({"changes":{}})).unwrap());
                 break (responder, server);
             }
         };
+        let blocked = send(
+            &session,
+            Some(&key),
+            connection.generation,
+            VERSION,
+            deliver(fetch(&session, &key, &connection).await),
+        );
+        assert_eq!(
+            answer(blocked).await.unwrap_err(),
+            Error::Protocol(REFACTOR_PREVIEW_WAITING.into())
+        );
         assert!(
             tokio::time::timeout(
                 fixture.environment.request_timeout + Duration::from_millis(200),
@@ -579,9 +608,12 @@ fn stale_action_delivery_sends_no_tsserver_request() {
         for (version, stale) in [(VERSION, true), (VERSION + 1, false)] {
             let result = answer(send(&session, Some(&key), connection.generation, version, Query::Deliver {
                 action: action.clone(), purpose: code_action::Purpose::Preview,
-            })).await.unwrap();
-            assert!(if stale { matches!(result, Answer::Stale) }
-            else { matches!(result, Answer::Delivered(code_action::Delivered::PreviewUnavailable)) });
+            })).await;
+            if stale {
+                assert!(matches!(result, Ok(Answer::Stale)));
+            } else {
+                assert!(matches!(result, Err(Error::Protocol(_))));
+            }
         }
         session.shutdown().await;
         assert_eq!(frame(&fixture.messages(), "workspace/executeCommand"), json!({
@@ -614,5 +646,84 @@ fn an_unsolicited_apply_edit_reaches_the_consumer_flagged_for_refusal() {
         assert!(fixture.messages().contains(&json!({
             "jsonrpc":"2.0","id":"unsolicited","result":{"applied":false}
         })));
+    });
+}
+
+#[test]
+fn a_command_that_stalls_after_the_held_reply_times_out() {
+    tests::runtime().block_on(async {
+        let fixture = fixture(&format!("{ACTIONS}\n    if method == 'workspace/executeCommand':\n        send(dict(id='apply', method='workspace/applyEdit', params=dict(edit=dict(changes={{}}))))\n"));
+        let (session, mut events, key, connection) = open(&fixture).await;
+        let action = fetch(&session, &key, &connection).await;
+        let result = send(&session, Some(&key), connection.generation, VERSION, deliver(action));
+        let (responder, unsolicited) = apply_event(&mut events).await;
+        assert!(!unsolicited);
+        responder.respond(Ok(json!({"applied":false})));
+        let result = tokio::time::timeout(fixture.environment.request_timeout * 3, result).await;
+        assert_eq!(result.expect("answered preview holds the command slot indefinitely").unwrap().unwrap_err(),
+            Error::Protocol("Language request timed out".into()));
+        session.shutdown().await;
+    });
+}
+
+#[test]
+fn a_delayed_push_after_the_origin_closes_is_refused() {
+    tests::runtime().block_on(async {
+        let fixture = fixture(&format!("{ACTIONS}\n    if method == 'workspace/executeCommand':\n        execute = message['id']\n    if method == 'test/push':\n        send(dict(id='apply', method='workspace/applyEdit', params=dict(edit=dict(changes={{}}))))\n"));
+        let (session, mut events, key, connection) = open(&fixture).await;
+        let action = fetch(&session, &key, &connection).await;
+        let _result = send(&session, Some(&key), connection.generation, VERSION, deliver(action));
+        // Ensure the frame is sent while the origin is open.
+        loop {
+            if fixture.messages().iter().any(|message| message["method"] == "workspace/executeCommand") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        session.send(Command::Close(key));
+        loop {
+            if fixture.messages().iter().any(|message| message["method"] == "textDocument/didClose") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        connection.router.notify("test/push", Value::Null).await.unwrap();
+        let (_, unsolicited) = apply_event(&mut events).await;
+        assert!(unsolicited, "closed origin's delayed edit still owns a preview");
+        session.shutdown().await;
+    });
+}
+
+#[test]
+fn a_cancelled_command_that_does_not_drain_restarts_the_transport() {
+    tests::runtime().block_on(async {
+        let fixture = fixture(&format!(
+            "{ACTIONS}\n    if method == 'workspace/executeCommand':\n        send(dict(id='apply', method='workspace/applyEdit', params=dict(edit=dict(changes={{}}))))\n"
+        ));
+        let (session, mut events, key, connection) = open(&fixture).await;
+        let action = fetch(&session, &key, &connection).await;
+        let result = send(
+            &session,
+            Some(&key),
+            connection.generation,
+            VERSION,
+            deliver(action),
+        );
+        let (responder, unsolicited) = apply_event(&mut events).await;
+        assert!(!unsolicited);
+        drop(responder);
+        drop(result);
+        let fresh = loop {
+            if let Event::State {
+                connection: Some(fresh),
+                ..
+            } = next(&mut events).await
+            {
+                break fresh;
+            }
+        };
+        assert_eq!(fresh.generation, connection.generation + 1);
+        assert_eq!(fetch(&session, &key, &fresh).await.title, "Fix all");
+        session.shutdown().await;
     });
 }

@@ -73,7 +73,7 @@ def main_display(snapshot):
                 # upper refresh rate even when the current cadence is unknown.
                 rate = re.search(r'@\s*([0-9.]+)Hz', display.get('spdisplays_resolution', ''))
                 hz = float(rate[1]) if rate else None
-                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 0),
+                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 16),
                         'hz': hz if hz and hz > 0 else None}
     raise RuntimeError('main display is unavailable')
 
@@ -784,6 +784,13 @@ SEARCH_INFORMATIONAL_ROWS = {
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
+REFACTOR_INFORMATIONAL_ROWS = {
+    'code_action_open_ms': 100,
+    'code_action_filter_keystroke_p95': 10,
+    'code_action_scroll_frame_p95': 10,
+    'refactor_preview_open_ms': 500,
+    'refactor_preview_scroll_frame_p95': 10,
+}
 PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'problems_tree_update_ms': None}
 
 def fold_readings(record):
@@ -984,6 +991,34 @@ def test_tree_readings(record):
         if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
                    and math.isfinite(value) for value in samples):
             raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def refactor_readings(record):
+    if record is None:
+        return dict.fromkeys(REFACTOR_INFORMATIONAL_ROWS)
+    refactor = record.get('refactor') if isinstance(record, dict) else None
+    if not isinstance(refactor, dict) or refactor.get('complete') is not True:
+        raise RuntimeError('perf-refactor requires a completed workload record')
+    for field, minimum in [('action_count', 5_000), ('preview_edit_count', 10_000),
+                           ('preview_file_count', 500)]:
+        count = refactor.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-refactor requires {field} to be at least {minimum}')
+    values = {}
+    for name in ('code_action_open_ms', 'refactor_preview_open_ms'):
+        timing = refactor.get(name)
+        if not search_timing(timing):
+            raise RuntimeError(f'{name} has invalid timing')
+        values[name] = timing
+    for name, field, minimum in [
+            ('code_action_filter_keystroke_p95', 'code_action_filter_ms', 100),
+            ('code_action_scroll_frame_p95', 'code_action_scroll_ms', 300),
+            ('refactor_preview_scroll_frame_p95', 'refactor_preview_scroll_ms', 300)]:
+        samples = refactor.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum or not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
@@ -1315,6 +1350,8 @@ def compare(limits, values, snippet=None):
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
                             *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
+                            *REFACTOR_INFORMATIONAL_ROWS.items(),
+
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -1331,6 +1368,8 @@ def compare(limits, values, snippet=None):
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
+        elif name in REFACTOR_INFORMATIONAL_ROWS and name in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -1384,7 +1423,7 @@ def arguments():
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
-                                      'perf-debug-vars', 'perf-test-tree', 'perf-problems-tree'}:
+                                      'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1524,6 +1563,7 @@ def run_set(destination, scenarios, identity, window, options):
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
+    refactor = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1569,6 +1609,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-search-everywhere': everywhere = result
                 elif scenario == 'perf-debug-vars': debug_vars = result
                 elif scenario == 'perf-test-tree': test_tree = result
+                elif scenario == 'perf-refactor': refactor = result
                 elif scenario == 'perf-problems-tree': problems_tree = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1585,6 +1626,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(search_everywhere_readings(everywhere))
     values.update(debug_vars_readings(debug_vars))
     values.update(test_tree_readings(test_tree))
+    values.update(refactor_readings(refactor))
     values.update(problems_tree_readings(problems_tree))
     snippet = None
     if completion is not None:

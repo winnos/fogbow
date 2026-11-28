@@ -7348,6 +7348,7 @@ dependencies = [
  "markdown",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",

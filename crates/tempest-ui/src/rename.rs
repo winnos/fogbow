@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, App, Context, Div, ElementInputHandler, EntityInputHandler, KeyDownEvent,
     MouseButton, MouseDownEvent, Stateful, Task, Window, canvas, div, prelude::*, relative,
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::LazyLock};
 use tempest_lsp::{
     lifecycle::{Encoding, ServerId},
     rename::Prepared,
@@ -56,8 +56,159 @@ struct Linked {
     session: RenameSession,
     server: Option<ServerId>,
     protocol: i32,
+    name_kind: NameKind,
+    validation: Option<&'static str>,
     request: Option<Task<()>>,
     continue_history: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum NameKind {
+    Identifier,
+    Member,
+    Private,
+    Quoted,
+}
+
+impl NameKind {
+    fn prepared(buffer: &Buffer, range: &Range<usize>, path: &Path) -> Self {
+        if quoted_range(buffer, range) {
+            Self::Quoted
+        } else if buffer.slice(range.clone()).is_ok_and(|name| {
+            name.chunks()
+                .next()
+                .is_some_and(|part| part.starts_with('#'))
+        }) {
+            Self::Private
+        } else if member_name(buffer, range, path) {
+            Self::Member
+        } else {
+            Self::Identifier
+        }
+    }
+
+    fn accepts(self, name: &str) -> bool {
+        match self {
+            Self::Identifier => identifier(name) && !reserved(name),
+            Self::Member => identifier(name),
+            Self::Private => {
+                name != "#constructor" && name.strip_prefix('#').is_some_and(identifier)
+            }
+            Self::Quoted => {
+                !name.trim().is_empty()
+                    && !name.contains(['\r', '\n', '\u{2028}', '\u{2029}', '\\', '\'', '"'])
+            }
+        }
+    }
+}
+
+fn member_name(buffer: &Buffer, range: &Range<usize>, path: &Path) -> bool {
+    let Some(syntax) = tempest_syntax::language_for_path(path)
+        .and_then(|language| tempest_syntax::SyntaxState::new(language, buffer).ok())
+    else {
+        return false;
+    };
+    syntax
+        .tree()
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+        .is_some_and(|node| {
+            node.byte_range() == *range
+                && node.kind() == "property_identifier"
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "member_expression"
+                            | "method_definition"
+                            | "field_definition"
+                            | "public_field_definition"
+                            | "pair"
+                            | "pair_pattern"
+                            | "property_signature"
+                            | "method_signature"
+                            | "abstract_method_signature"
+                    )
+                })
+        })
+}
+
+fn identifier(name: &str) -> bool {
+    static IDENTIFIER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\A[\p{ID_Start}$_][\p{ID_Continue}$\u{200C}\u{200D}]*\z")
+            .expect("ECMAScript identifier pattern")
+    });
+    IDENTIFIER.is_match(name)
+}
+
+fn reserved(name: &str) -> bool {
+    // Use the binding rules for strict mode and modules so the spelling can
+    // be inserted into imports and other files.
+    matches!(
+        name,
+        "await"
+            | "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "interface"
+            | "let"
+            | "new"
+            | "null"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "static"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+            | "arguments"
+            | "eval"
+    )
+}
+
+fn quoted_range(buffer: &Buffer, range: &Range<usize>) -> bool {
+    let Some(left) = range.start.checked_sub(1) else {
+        return false;
+    };
+    let (Ok(before), Ok(after)) = (
+        buffer.slice(left..range.start),
+        buffer.slice(range.end..range.end.saturating_add(1)),
+    ) else {
+        return false;
+    };
+    ["'", "\""]
+        .into_iter()
+        .any(|quote| before.chunks().eq([quote]) && after.chunks().eq([quote]))
 }
 
 struct NameDialog {
@@ -303,6 +454,15 @@ impl Foundation {
             .then(|| self.intentions_request(&target, Query::PrepareRename { byte }))
             .flatten();
         let highlights = self.intentions_request(&target, Query::Highlights { byte });
+        let buffer = self
+            .documents
+            .get(target.document)
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .snapshot();
+        let path = target.key.path().to_owned();
         self.rename.pending.as_mut().unwrap().task = Some(cx.spawn(async move |this, cx| {
             let prepared = if let Some(reply) = prepare {
                 match reply.await {
@@ -328,6 +488,18 @@ impl Foundation {
             } else {
                 Vec::new()
             };
+            let (primary, ranges) = cx
+                .background_executor()
+                .spawn(async move {
+                    let primary = prepared.and_then(|prepared| {
+                        let primary = prepared_range(&buffer, encoding, prepared, byte, &ranges)
+                            .ok_or_else(|| UNAVAILABLE.to_owned())?;
+                        let name_kind = NameKind::prepared(&buffer, &primary, &path);
+                        Ok((primary, name_kind))
+                    });
+                    (primary, ranges)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.rename.pending = None;
                 if !this.editor_focused()
@@ -337,18 +509,8 @@ impl Foundation {
                     return;
                 }
                 let doc = this.documents.get_mut(target.document).unwrap();
-                let primary = prepared.and_then(|prepared| {
-                    prepared_range(
-                        doc.buffer.as_ref().unwrap(),
-                        encoding,
-                        prepared,
-                        byte,
-                        &ranges,
-                    )
-                    .ok_or_else(|| UNAVAILABLE.into())
-                });
                 match primary {
-                    Ok(primary) => {
+                    Ok((primary, name_kind)) => {
                         if let Some(session) = RenameSession::start(doc, primary, ranges) {
                             let dialog_name = session.dialog_only.then(|| session.original.clone());
                             this.rename.linked = Some(Linked {
@@ -357,6 +519,8 @@ impl Foundation {
                                 session,
                                 server: Some(server),
                                 protocol,
+                                name_kind,
+                                validation: None,
                                 request: None,
                                 continue_history,
                             });
@@ -449,9 +613,24 @@ impl Foundation {
             self.cancel_symbol_rename(cx);
             return;
         }
-        if new_name.trim().is_empty() || new_name.contains(['\r', '\n']) {
+        if !linked.name_kind.accepts(&new_name) {
+            self.rename.linked.as_mut().unwrap().validation = Some(match linked.name_kind {
+                NameKind::Identifier | NameKind::Member => {
+                    "Enter a valid JavaScript or TypeScript identifier."
+                }
+                NameKind::Private => "Enter a valid private identifier other than #constructor.",
+                NameKind::Quoted => "Enter a property name without quotes or escapes.",
+            });
+            cx.notify();
             return;
         }
+        let quoted_only = matches!(linked.name_kind, NameKind::Quoted)
+            && (!identifier(&new_name) || reserved(&new_name));
+        let server = linked.server;
+        let versions = Sources::capture(&self.documents, |key| {
+            self.lsp_versions.get(&(server?, key.clone())).copied()
+        })
+        .versions();
         let Some(reply) = self.intentions_request(
             &linked.target,
             Query::Rename {
@@ -462,7 +641,7 @@ impl Foundation {
             self.cancel_symbol_rename(cx);
             return;
         };
-        self.rename.linked.as_mut().unwrap().request = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let answer = reply.await;
             let pending = this
                 .update(cx, |this, cx| {
@@ -494,7 +673,8 @@ impl Foundation {
                     let root = this.canonical_file_operation_root.clone()?;
                     let sources = Sources::capture(&this.documents, |key| {
                         this.lsp_versions.get(&(server?, key.clone())).copied()
-                    });
+                    })
+                    .at_request(&versions, Some(target.key.path()));
                     this.rename.pending = Some(Pending {
                         byte: target.selection.head,
                         target: target.clone(),
@@ -538,6 +718,18 @@ impl Foundation {
                 }
                 match result {
                     Ok(plan) => {
+                        if quoted_only
+                            && plan.files.iter().any(|file| {
+                                file.changes
+                                    .iter()
+                                    .any(|change| !quoted_range(&file.before, &change.range))
+                            })
+                        {
+                            this.rename.error =
+                                Some((current, "Some references require an identifier.".into()));
+                            cx.notify();
+                            return;
+                        }
                         let mut origin = Origin::new(label);
                         origin.preview = preview || multi_file;
                         origin.continue_history = continue_history;
@@ -549,7 +741,10 @@ impl Foundation {
                     }
                 }
             });
-        }));
+        });
+        let linked = self.rename.linked.as_mut().unwrap();
+        linked.validation = None;
+        linked.request = Some(task);
         cx.notify();
     }
 
@@ -560,6 +755,9 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         self.rename.error = None;
+        if let Some(linked) = &mut self.rename.linked {
+            linked.validation = None;
+        }
         if event.keystroke.key == "escape" && self.rename.pending.is_some() {
             self.cancel_symbol_rename(cx);
             return true;
@@ -630,8 +828,16 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnchoredLayer> {
-        let (target, message) = self.rename.error.as_ref()?;
-        let (anchor, area) = self.caret_anchor_rect(target.selection.head, window, cx)?;
+        let (byte, message) = if let Some((target, message)) = &self.rename.error {
+            (target.selection.head, message.as_str())
+        } else {
+            let linked = self.rename.linked.as_ref()?;
+            if self.rename.dialog.is_some() {
+                return None;
+            }
+            (linked.target.selection.head, linked.validation?)
+        };
+        let (anchor, area) = self.caret_anchor_rect(byte, window, cx)?;
         let s = &a.scales;
         let c = &a.theme.color;
         Some(AnchoredLayer {
@@ -652,7 +858,7 @@ impl Foundation {
                 .border_color(color(a.theme.shadow.popover.ring.color))
                 .shadow(shadow(a.theme.shadow.popover))
                 .text_color(color(c.text_primary))
-                .child(message.clone())
+                .child(message.to_owned())
                 .into_any_element(),
         })
     }
@@ -663,7 +869,8 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.rename.dialog.as_ref()?;
-        let waiting = self.rename.linked.as_ref()?.request.is_some();
+        let linked = self.rename.linked.as_ref()?;
+        let waiting = linked.request.is_some();
         let s = &a.scales;
         let c = &a.theme.color;
         let owner = cx.entity();
@@ -806,6 +1013,7 @@ impl Foundation {
                         )
                         .child(div().child("New name"))
                         .child(field)
+                        .children(linked.validation.map(|message| div().child(message)))
                         .child(
                             div()
                                 .flex()
@@ -902,6 +1110,8 @@ impl Foundation {
                 session,
                 server: None,
                 protocol: 0,
+                name_kind: NameKind::Identifier,
+                validation: None,
                 request: None,
                 continue_history: None,
             });

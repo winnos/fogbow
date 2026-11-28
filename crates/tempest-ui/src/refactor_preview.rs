@@ -168,6 +168,15 @@ impl RefactorPreview {
             self.model.borrow_mut().toggle(index);
         }
     }
+
+    pub(crate) fn measurement_scroll(&self) -> &UniformListScrollHandle {
+        &self.list_scroll
+    }
+
+    pub(crate) fn select_first_measurement_file(&mut self) {
+        // The synthetic plan begins with its blocking conflict, then the files.
+        self.select(1);
+    }
 }
 
 impl Foundation {
@@ -176,13 +185,19 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.invalidate_held_preview();
         if let Some(panel) = &mut self.refactor.preview {
             panel.notice_open_changes(&self.documents);
             if std::mem::take(&mut panel.focus_on_open) {
-                self.show_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                if !self.dock.showing(ToolWindowId::RefactorPreview) {
+                    self.toggle_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                } else {
+                    self.focus_tool_window(ToolWindowId::RefactorPreview, window, cx);
+                }
             }
         } else if self.dock.showing(ToolWindowId::RefactorPreview) {
-            self.hide_dock_side(self.dock.side_of(ToolWindowId::RefactorPreview), window, cx);
+            let side = self.dock.side_of(ToolWindowId::RefactorPreview);
+            self.hide_dock_side(side, window, cx);
         }
     }
 
@@ -247,7 +262,7 @@ impl Foundation {
         else {
             return;
         };
-        let plan = panel.model.borrow().plan();
+        let plan = panel.model.borrow().confirm_resource_changes();
         if let Err(error) = Application::validate(&plan, &self.documents) {
             panel.changed(error.to_string());
             cx.notify();
@@ -296,7 +311,7 @@ impl Foundation {
         let held = panel.origin.as_ref().is_some_and(Origin::is_held);
         let model = Rc::downgrade(&panel.model);
         let plan = if held {
-            panel.model.borrow().plan()
+            panel.model.borrow().confirm_resource_changes()
         } else {
             panel.model.borrow().baseline().clone()
         };
@@ -329,7 +344,7 @@ impl Foundation {
                     } else {
                         let mut model = panel.model.borrow_mut();
                         model.refresh_snapshots(plan);
-                        model.plan()
+                        model.confirm_resource_changes()
                     };
                     Application::validate(&candidate, &this.documents)
                         .map_err(|error| error.to_string())
@@ -408,7 +423,15 @@ impl Foundation {
             },
         )
         .size_full()
-        .track_scroll(&panel.list_scroll);
+        .track_scroll(&panel.list_scroll)
+        .when(crate::measurement::refactor_measurement_active(), |list| {
+            let model = panel.model.borrow();
+            let plan = model.baseline();
+            list.with_decoration(crate::measurement::RefactorListPaint::preview(
+                plan.files.len(),
+                plan.ops.len() + plan.conflicts.len(),
+            ))
+        });
         div()
             .id("refactor-preview")
             .debug_selector(|| "refactor-preview".into())

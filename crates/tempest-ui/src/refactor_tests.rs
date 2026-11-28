@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
     state::{
-        lsp::Answer,
         refactor_scenes::RefactorScene,
         scenes::{Step, find},
     },
@@ -10,7 +9,6 @@ use crate::{
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::fs;
-use tempest_lsp::code_action::Delivered;
 use tempest_text::{EditCommand, EditKind};
 
 fn changes(edits: Vec<Value>) -> Value {
@@ -54,8 +52,7 @@ fn buttons(work: &Workbench, expected: &[&str]) {
 fn wait_for_preview(work: &mut Workbench) {
     work.until("refactor preview did not open", |work| {
         work.read(|view, _| {
-            view.dock
-                .showing(crate::state::dock::ToolWindowId::RefactorPreview)
+            view.dock.visible_on(crate::state::dock::Side::Bottom)
                 && view.refactor.preview.is_some()
         })
     });
@@ -74,23 +71,13 @@ fn pushed_edit_undo_and_redo_restore_all_three_disk_files(cx: &mut TestAppContex
             edit_file(&second, 3, "new", None),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let mut command = work.command();
+        work.command();
         wait_for_preview(work);
         assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
         work.keys("cmd-enter");
         assert_eq!(work.apply_response(fixture), json!({"applied": true}));
-        work.until("the apply command did not finish", |_| {
-            match command.try_recv() {
-                Ok(result) => {
-                    assert!(matches!(
-                        result.unwrap(),
-                        Answer::Delivered(Delivered::Held)
-                    ));
-                    true
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
-                Err(error) => panic!("{error}"),
-            }
+        work.until("the apply command did not finish", |work| {
+            work.read(|view, _| view.refactor.pending_action.is_none())
         });
         let before = [
             (&open as &Path, b"old\n" as &[u8]),
@@ -145,6 +132,59 @@ fn unrelated_document_keeps_its_own_undo(cx: &mut TestAppContext) {
     assert_eq!(work.text(other_id), "other");
     assert_eq!(work.text(id), "new");
     assert_disk(&[(&touched, b"new"), (&unrelated, b"other")]);
+}
+
+#[gpui::test]
+fn an_older_workspace_entry_blocks_local_undo_until_the_newer_entry_is_undone(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, mut work) = fixture_project(cx);
+    let a = work.write("a.ts", "old");
+    let b = work.write("b.ts", "old");
+    let c = work.write("c.ts", "old");
+    work.open(&a);
+    work.open(&b);
+    work.apply(
+        work.plan(changes(vec![
+            edit_file(&a, 3, "new", None),
+            edit_file(&b, 3, "new", None),
+        ])),
+        "Rename A",
+    );
+    work.open(&c);
+    work.apply(
+        work.plan(changes(vec![edit_file(&c, 3, "new", None)])),
+        "Rename B",
+    );
+    let id = work.open(&a);
+    work.keys("cmd-z");
+    assert_eq!(work.text(id), "new");
+    assert_disk(&[(&a, b"new"), (&b, b"new"), (&c, b"new")]);
+    work.read(|view, _| {
+        let dialog = view
+            .dialog
+            .as_ref()
+            .expect("expected workspace undo notice");
+        assert!(dialog.title.contains("Undo 'Rename B' first"));
+    });
+}
+
+#[gpui::test]
+fn disk_only_workspace_history_yields_to_local_undo_and_redo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let disk = work.write("disk.ts", "old");
+    let local = work.write("local.ts", "other");
+    work.apply(
+        work.plan(changes(vec![edit_file(&disk, 3, "new", None)])),
+        "Rename",
+    );
+    let id = work.open(&local);
+    work.update(|view, _, cx| view.edit(EditCommand::Insert("local "), EditKind::Isolated, cx));
+    work.keys("cmd-z");
+    assert_eq!(work.text(id), "other");
+    work.keys("shift-cmd-z");
+    assert_eq!(work.text(id), "local other");
+    assert_disk(&[(&disk, b"new"), (&local, b"other")]);
 }
 
 #[gpui::test]
@@ -216,7 +256,7 @@ fn cancel_and_annotation_exclusion_leave_unchecked_members_untouched(cx: &mut Te
             request.to_string(),
         )
         .unwrap();
-        let mut command = work.command();
+        work.command();
         wait_for_preview(work);
         assert!(!fixture.messages().iter().any(|msg| msg["id"] == "apply"));
         work.click("refactor-preview-cancel");
@@ -225,8 +265,8 @@ fn cancel_and_annotation_exclusion_leave_unchecked_members_untouched(cx: &mut Te
             json!({"applied": false, "failureReason": "cancelled"})
         );
         assert_disk(&[(&open, b"old"), (&conflicted, b"old")]);
-        work.until("cancelled command did not finish", |_| {
-            command.try_recv().is_ok()
+        work.until("cancelled command did not finish", |work| {
+            work.read(|view, _| view.refactor.pending_action.is_none())
         });
 
         let plan = work.plan(request);
@@ -255,7 +295,7 @@ fn pushed_edit_refuses_disk_change_after_resolution(cx: &mut TestAppContext) {
             edit_file(&disk, 3, "new", None),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let _command = work.command();
+        work.command();
         wait_for_preview(work);
         let prior_mtime = fs::metadata(&disk).unwrap().modified().unwrap();
         let external = b"old\r\nnext \n";
@@ -311,16 +351,19 @@ fn held_preview_rejects_a_restarted_session_even_at_the_same_generation(cx: &mut
             edit_file(&annotated, 3, "new", Some("review")),
         ]);
         fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
-        let _command = work.command();
+        work.command();
         wait_for_preview(work);
         // A new session can reuse generation 1. Keep the old transport alive to
         // observe the refusal that would otherwise be dropped during shutdown.
-        work.update(|view, _, _| view.lsp_epoch += 1);
-        work.keys("cmd-enter");
+        work.update(|view, _, cx| {
+            view.lsp_epoch += 1;
+            view.sync_language_server(cx);
+        });
+        assert!(work.read(|view, _| view.refactor.preview.is_none()));
         assert_eq!(
             work.apply_response(fixture),
             json!({
-                "applied": false, "failureReason": "The language server connection changed"
+                "applied": false, "failureReason": "cancelled"
             })
         );
         assert_eq!(work.text(id), "old");
@@ -343,7 +386,7 @@ fn unsolicited_push_answers_false_and_writes_nothing(cx: &mut TestAppContext) {
         assert_eq!(
             work.apply_response(fixture),
             json!({
-                "applied": false, "failureReason": "No refactoring command is awaiting edits"
+                "applied": false, "failureReason": "No current refactoring command is awaiting edits"
             })
         );
         assert_eq!(work.text(id), "old");
@@ -365,9 +408,125 @@ fn blocking_conflict_reports_reason_without_applying_other_files(cx: &mut TestAp
         "Rename",
     );
     buttons(&work, &["OK"]);
-    work.read(|view, _| assert!(view.dialog.as_ref().unwrap().body.contains("Open the file")));
+    work.read(|view, _| {
+        assert!(
+            view.dialog
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("consistent line endings")
+        )
+    });
     assert_eq!(work.text(id), "old");
     assert_disk(&[(&open, b"old"), (&mixed, b"old\r\nline\n")]);
+}
+
+#[gpui::test]
+fn participating_tab_stays_isolated_between_disk_write_and_autosave(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "old");
+    let disk = work.write("disk.ts", "old");
+    let id = work.open(&open);
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 3, "new", None),
+        edit_file(&disk, 3, "new", None),
+    ]));
+    work.update(|view, _, _| {
+        view.refactor.after_disk_write = Some(|view, cx| {
+            view.edit(EditCommand::Insert("local"), EditKind::Typing, cx);
+        });
+    });
+    work.apply(plan, "Rename");
+    assert_eq!(work.text(id), "new");
+    assert_disk(&[(&open, b"new"), (&disk, b"new")]);
+}
+
+fn find_replace_during_refactor(cx: &mut TestAppContext, all: bool) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "old");
+    let disk = work.write("disk.ts", "old");
+    let id = work.open(&open);
+    work.keys("alt-cmd-f tab");
+    work.visual.simulate_input("replacement");
+    work.settle();
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 3, "old old", None),
+        edit_file(&disk, 3, "new", None),
+    ]));
+    work.update(|view, _, cx| {
+        view.start_refactor(plan, Origin::new("Rename"), cx);
+        assert!(view.refactor_document_busy(id));
+    });
+    if all {
+        work.visual.dispatch_action(crate::actions::ReplaceAll);
+    } else {
+        work.visual.dispatch_action(crate::actions::ReplaceOne);
+    }
+    work.until("refactor did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert_eq!(work.text(id), "old old");
+    assert_disk(&[(&open, b"old old"), (&disk, b"new")]);
+    work.keys("escape cmd-z");
+    assert_eq!(work.text(id), "old");
+    assert_disk(&[(&open, b"old"), (&disk, b"old")]);
+}
+
+#[gpui::test]
+fn find_replace_one_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+    find_replace_during_refactor(cx, false);
+}
+
+#[gpui::test]
+fn find_replace_all_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+    find_replace_during_refactor(cx, true);
+}
+
+#[gpui::test]
+fn failed_apply_keeps_the_previous_workspace_undo_available(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture_project(cx);
+    let open = work.write("open.ts", "before");
+    let disk = work.write("disk.ts", "before");
+    let id = work.open(&open);
+    work.apply(
+        work.plan(changes(vec![
+            edit_file(&open, 6, "first", None),
+            edit_file(&disk, 6, "first", None),
+        ])),
+        "First",
+    );
+    let create = work.root.join("occupied.ts");
+    let plan = work.plan(changes(vec![
+        edit_file(&open, 5, "second", None),
+        edit_file(&disk, 5, "second", None),
+        json!({"kind": "create", "uri": uri(&create)}),
+    ]));
+    work.update(|view, _, _| {
+        view.refactor.after_disk_write = Some(|view, _| {
+            let path = view
+                .documents
+                .active()
+                .unwrap()
+                .path
+                .with_file_name("occupied.ts");
+            fs::write(path, "independent").unwrap();
+        });
+    });
+    work.apply(plan, "Second");
+    buttons(&work, &["OK"]);
+    assert_eq!(work.text(id), "first");
+    assert_disk(&[
+        (&open, b"first"),
+        (&disk, b"first"),
+        (&create, b"independent"),
+    ]);
+    work.keys("enter cmd-z");
+    assert_eq!(work.text(id), "before");
+    assert_disk(&[
+        (&open, b"before"),
+        (&disk, b"before"),
+        (&create, b"independent"),
+    ]);
 }
 
 #[gpui::test]
@@ -412,11 +571,11 @@ fn failed_later_disk_write_rolls_back_an_earlier_disk_write(cx: &mut TestAppCont
         (&later, b"old"),
     ]);
     assert_eq!(work.text(id), "old");
-    assert_eq!(work.text(edited_id), "newlocal");
+    assert_eq!(work.text(edited_id), "old");
     work.read(|view, _| {
         let body = &view.dialog.as_ref().unwrap().body;
         assert!(body.contains("later.ts"));
-        assert!(body.contains("edited.ts"));
+        assert!(!body.contains("edited.ts"));
         assert!(view.workspace_history.newest(Direction::Undo).is_none());
     });
 }
@@ -635,14 +794,167 @@ fn undo_cancels_the_editor_mark_before_replaying_workspace_history(cx: &mut Test
 }
 
 #[test]
-fn conflict_scenes_are_registered_with_refactor_steps() {
-    let registered = [
-        ("refactor-conflicts", RefactorScene::Conflicts),
-        ("refactor-undo-conflict", RefactorScene::UndoConflict),
-    ]
-    .map(|(name, scene)| {
-        find(name)
-            .is_ok_and(|scene_entry| scene_entry.steps == [Step::ShowShell, Step::Refactor(scene)])
+fn conflict_preview_is_registered_without_a_separate_modal_scene() {
+    assert!(find("refactor-conflicts").is_err());
+    assert!(find("refactor-preview-conflicts").is_ok_and(|scene| {
+        scene.steps
+            == [
+                Step::ShowShell,
+                Step::MainTree,
+                Step::Refactor(RefactorScene::PreviewConflicts),
+            ]
+    }));
+}
+
+#[gpui::test]
+fn undo_conflict_scene_renders_its_dialog_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+
+    let kind = RefactorScene::UndoConflict;
+    assert!(
+        find("refactor-undo-conflict")
+            .is_ok_and(|scene| scene.steps == [Step::ShowShell, Step::Refactor(kind)])
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    let title = "Could not Undo all refactoring changes";
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(&root, cx);
+        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        work.update(|view, window, cx| view.arrange_refactor_scene(kind, window, cx));
+        work.until(title, |work| {
+            work.read(|view, _| view.refactor_scene_ready(kind))
+        });
+        assert_eq!(
+            work.read(|view, _| view.dialog.as_ref().unwrap().title.clone()),
+            title
+        );
+        buttons(&work, &["Cancel", "Undo Others"]);
+        assert!(work.bounds("modal-panel").is_some(), "{title}");
+        assert!(work.bounds("dialog-body").is_some(), "{title}");
+    }
+}
+
+#[gpui::test]
+fn closing_an_open_preview_member_refuses_the_held_edit(cx: &mut TestAppContext) {
+    with_server(cx, held_script(), |work, fixture| {
+        let sibling = work.write("sibling.ts", "old");
+        let origin = work.write("origin.ts", "old");
+        let member_id = work.open(&sibling);
+        let origin_id = work.open(&origin);
+        let edit = changes(vec![edit_file(&sibling, 3, "new", None)]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, _, cx| view.close_document(member_id, cx));
+        let result = work.apply_response(fixture);
+        assert_eq!(result["applied"], false);
+        assert!(work.read(
+            |view, _| view.refactor.preview.is_none() && view.refactor.pending_action.is_none()
+        ));
+        assert_eq!(work.text(origin_id), "old");
+        assert_disk(&[(&origin, b"old"), (&sibling, b"old")]);
     });
-    assert_eq!(registered, [true, true]);
+}
+
+fn closing_resource_member(cx: &mut TestAppContext, directory: bool) {
+    with_server(cx, held_script(), |work, fixture| {
+        let old = work.root.join(if directory { "folder" } else { "old.ts" });
+        let new = work.root.join(if directory { "renamed" } else { "new.ts" });
+        let member = if directory {
+            fs::create_dir(&old).unwrap();
+            old.join("member.ts")
+        } else {
+            old.clone()
+        };
+        fs::write(&member, "old").unwrap();
+        let origin = work.write("origin.ts", "origin");
+        let member_id = work.open(&member);
+        work.open(&origin);
+        let edit = changes(vec![
+            json!({"kind":"rename","oldUri":uri(&old),"newUri":uri(&new)}),
+        ]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, _, cx| view.close_document(member_id, cx));
+        assert!(
+            work.read(|view, _| view.refactor.preview.is_none()),
+            "rename preview survived closing {}",
+            member.display()
+        );
+        assert_eq!(work.apply_response(fixture)["applied"], false);
+        assert_eq!(fs::read_to_string(member).unwrap(), "old");
+        assert!(!new.exists());
+    });
+}
+
+#[gpui::test]
+fn closing_a_renamed_file_refuses_the_held_edit(cx: &mut TestAppContext) {
+    closing_resource_member(cx, false);
+}
+
+#[gpui::test]
+fn closing_a_descendant_of_a_renamed_folder_refuses_the_held_edit(cx: &mut TestAppContext) {
+    closing_resource_member(cx, true);
+}
+
+#[gpui::test]
+fn late_edit_from_a_cancelled_command_cannot_own_the_next_preview(cx: &mut TestAppContext) {
+    const SCRIPT: &str = r#"
+    if method == 'workspace/executeCommand':
+        def push(edit_id, label):
+            with open(log + '.edit') as edit:
+                send(dict(id=edit_id, method='workspace/applyEdit',
+                          params=dict(label=label, edit=json.load(edit))))
+        if 'first_execute' not in globals():
+            first_execute = message['id']
+            push('apply', 'First command')
+        else:
+            second_execute = message['id']
+            if 'first_drained' in globals():
+                push('next', 'Second command')
+    if message.get('id') == 'apply' and method is None:
+        import threading
+        threading.Timer(1, lambda: push('late', 'Cancelled command')).start()
+    if message.get('id') == 'late' and method is None:
+        send(dict(id=first_execute, result=None))
+        first_drained = True
+        if 'second_execute' in globals():
+            push('next', 'Second command')
+    if message.get('id') == 'next' and method is None:
+        send(dict(id=second_execute, result=None))
+"#;
+    with_server(cx, SCRIPT, |work, fixture| {
+        let path = work.write("origin.ts", "old");
+        let id = work.open(&path);
+        let edit = changes(vec![edit_file(&path, 3, "new", None)]);
+        fs::write(fixture.log.with_extension("jsonl.edit"), edit.to_string()).unwrap();
+        work.command();
+        wait_for_preview(work);
+        work.update(|view, window, cx| {
+            view.hide_dock_side(crate::state::dock::Side::Bottom, window, cx)
+        });
+        assert_eq!(work.apply_response(fixture)["applied"], false);
+        work.command();
+        wait_for_preview(work);
+        let title = work.read(|view, _| {
+            view.refactor
+                .preview
+                .as_ref()
+                .unwrap()
+                .origin
+                .as_ref()
+                .unwrap()
+                .label
+                .clone()
+        });
+        assert_eq!(title, "Second command");
+        let late = fixture
+            .messages()
+            .into_iter()
+            .find(|frame| frame["id"] == "late")
+            .unwrap();
+        assert_eq!(late["result"]["applied"], false);
+        assert_eq!(work.text(id), "old");
+    });
 }

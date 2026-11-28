@@ -55,6 +55,16 @@ pub(crate) fn register(
                 }))
             },
         )
+        .when(context.tree_item_selected, |element| {
+            element.on_action(cx.listener(|this, _: &actions::Rename, window, cx| {
+                if this.menu_target.is_some() {
+                    // The open context menu owns Rename and its guards.
+                    cx.propagate();
+                } else {
+                    this.rename_selected_tree_item(window, cx);
+                }
+            }))
+        })
         .when(
             ActionId::CopyFile.spec().enabled(context, true),
             |element| {
@@ -92,6 +102,31 @@ impl Foundation {
         let tree = self.project.as_ref()?.read(cx);
         let row = tree.state.row_for_key(tree.state.selected()?)?;
         (!tree.is_ignored(&row.path, row.is_dir)).then(|| row.path.clone())
+    }
+
+    fn rename_selected_tree_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_move_source(cx) else {
+            return;
+        };
+        let Some(target) = self.project.as_ref().and_then(|tree| {
+            let state = &tree.read(cx).state;
+            let key = state.key_for_path(&path)?;
+            Some(crate::tree::ContextMenuRequest {
+                folder: state.row_for_key(&key)?.is_dir,
+                expanded: state.is_expanded(&key),
+                key,
+                path,
+                pointer: Default::default(),
+                label: Default::default(),
+            })
+        }) else {
+            return;
+        };
+        if self.refactor.applying {
+            self.refactor_busy_notice(cx);
+        } else {
+            self.start_tree_edit(ActionId::Rename, Some(target), window, cx);
+        }
     }
 
     pub(crate) fn open_move_dialog(

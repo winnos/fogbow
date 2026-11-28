@@ -474,15 +474,6 @@ impl Docks {
         self.show(id, focus, available);
     }
 
-    pub(crate) fn replace_unavailable_on(
-        &mut self,
-        side: Side,
-        available: impl Fn(ToolWindowId) -> bool,
-    ) {
-        let layout = self.side_layout(side, &available);
-        self.restore_side(side, layout);
-    }
-
     fn side_layout(&self, side: Side, available: &impl Fn(ToolWindowId) -> bool) -> SideLayout {
         let active = self
             .active_on(side)

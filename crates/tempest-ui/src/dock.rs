@@ -249,8 +249,8 @@ impl Foundation {
     }
 
     pub(crate) fn tool_window_available(&self) -> impl Fn(ToolWindowId) -> bool + use<> {
-        let preview_open = self.refactor.preview.is_some();
-        move |id| id != ToolWindowId::RefactorPreview || preview_open
+        let preview = self.refactor.preview.is_some();
+        move |id| id != ToolWindowId::RefactorPreview || preview
     }
 
     pub(crate) fn dock_layout(&self) -> DocksLayout {
@@ -314,15 +314,18 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == ToolWindowId::RefactorPreview
+            && self.dock.showing(id)
+            && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(id))
+        {
+            self.hide_dock_side(self.dock.side_of(id), window, cx);
+            return;
+        }
         if self.is_projectless_workbench() {
             return;
         }
         let available = self.tool_window_available();
         if !available(id) {
-            return;
-        }
-        if id == ToolWindowId::RefactorPreview && self.tool_window_focused(id) {
-            self.hide_tool_window(window, cx);
             return;
         }
         let side = self.dock.side_of(id);
@@ -382,16 +385,17 @@ impl Foundation {
         let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
         let was_visible = self.dock.visible_on(side);
         self.deactivate_dock_side(side, window, cx);
+        // A switched-away preview still has a tab. Hiding it while active
+        // closes it and drops the held reply.
+        if self.dock.active_on(side) == Some(ToolWindowId::RefactorPreview)
+            && self.refactor.preview.is_some()
+        {
+            self.refactor.cancel_pending_preview();
+        }
         if self.dock.active_on(side) == Some(ToolWindowId::Project) {
             self.cancel_tree_edit(cx);
         }
-        let closing_preview = self.dock.active_on(side) == Some(ToolWindowId::RefactorPreview);
         self.dock.hide(side, &mut self.focus);
-        if closing_preview {
-            self.refactor.preview = None;
-            self.dock
-                .replace_unavailable_on(side, self.tool_window_available());
-        }
         if was_visible {
             self.mark_dock_layout_dirty(cx);
         }

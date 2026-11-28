@@ -25,7 +25,8 @@ const FILES: [(&str, &str); 3] = [
 ];
 
 pub fn prepare_problems_fixture(root: &Path) -> io::Result<()> {
-    fs::create_dir(root.join("src"))?;
+    fs::create_dir_all(root.join("src/session"))?;
+    fs::write(root.join("src/session/store.ts"), "export {};\n")?;
     for (path, source) in FILES {
         fs::write(root.join(path), source)?;
     }
@@ -68,6 +69,9 @@ impl Foundation {
             // Inject a snapshot without discovering a TypeScript server.
             self.folder_trust = None;
             self.open_project(root.to_owned(), cx);
+            if kind != QualityScene::EslintHover {
+                self.arrange_tree(crate::tree::TreeScene::Main, cx);
+            }
             window.set_window_title(&crate::project_switch::window_title(root));
             for (path, _) in FILES.into_iter().rev() {
                 if !matches!(

@@ -1611,15 +1611,6 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::Chrome(ChromeScene::DockMaximized)],
     },
     Scene {
-        name: "refactor-conflicts",
-        tree_required: false,
-        tooltip_required: false,
-        steps: &[
-            Step::ShowShell,
-            Step::Refactor(super::refactor_scenes::RefactorScene::Conflicts),
-        ],
-    },
-    Scene {
         name: "refactor-undo-conflict",
         tree_required: false,
         tooltip_required: false,
@@ -1634,6 +1625,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::Preview),
         ],
     },
@@ -1643,6 +1635,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::PreviewConflicts),
         ],
     },
@@ -1652,6 +1645,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::PreviewStale),
         ],
     },
@@ -1805,6 +1799,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialog),
         ],
     },
@@ -1814,6 +1809,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveDialogTelex),
         ],
     },
@@ -1823,6 +1819,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeMoveError),
         ],
     },
@@ -1832,6 +1829,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::TreeCopyDialog),
         ],
     },
@@ -1841,6 +1839,7 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslint),
         ],
     },
@@ -1850,66 +1849,79 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Refactor(super::refactor_scenes::RefactorScene::IntentionsEslintLoading),
         ],
     },
     Scene {
+        name: "perf-refactor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "problems-window-file",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::File),
         ],
     },
     Scene {
         name: "problems-window-project",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::Project),
         ],
     },
     Scene {
         name: "problems-window-filtered",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::Filtered),
         ],
     },
     Scene {
         name: "problems-window-empty",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::Empty),
         ],
     },
     Scene {
         name: "perf-problems-tree",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
-        steps: &[Step::ShowShell],
+        steps: &[Step::ShowShell, Step::MainTree],
     },
     Scene {
         name: "problems-window-project-errors",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::ProjectErrors),
         ],
     },
     Scene {
         name: "problems-window-untrusted",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::Untrusted),
         ],
     },
@@ -1924,10 +1936,11 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "problems-window-eslint",
-        tree_required: false,
+        tree_required: true,
         tooltip_required: false,
         steps: &[
             Step::ShowShell,
+            Step::MainTree,
             Step::Quality(super::quality_scenes::QualityScene::EslintProblems),
         ],
     },
@@ -2303,9 +2316,17 @@ mod tests {
     }
 
     #[test]
+    fn perf_refactor_is_registered() {
+        let scene = find("perf-refactor").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(scene.tree_required);
+        assert!(!scene.tooltip_required);
+    }
+
+    #[test]
     fn perf_problems_tree_is_registered() {
         let scene = find("perf-problems-tree").unwrap();
-        assert_eq!(scene.steps, &[Step::ShowShell]);
-        assert!(!scene.tree_required);
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
+        assert!(scene.tree_required);
     }
 }

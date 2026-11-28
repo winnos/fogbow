@@ -192,6 +192,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::ToggleFindCaseSensitive, "c", ALT | CMD, "Find"),
     contextual_with(ActionId::MoveFile, "f6", 0, "ProjectTree"),
     contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
+    contextual_with(ActionId::Rename, "f6", SHIFT, "ProjectTree"),
     contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
 ];
 
@@ -938,7 +939,6 @@ fn debugging_defaults_carry_their_own_modifiers() {
     );
 }
 
-#[cfg(test)]
 #[test]
 fn dock_actions_can_be_bound_and_arrows_have_dock_contexts() {
     let map = load(

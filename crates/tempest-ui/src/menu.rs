@@ -936,9 +936,11 @@ impl Foundation {
                     })),
             );
         } else if let Some(id) = id
-            && let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id)
+            && let Some(text) = crate::actions::effective_keymap(cx)
+                .effective_shortcut(id)
+                .map(|shortcut| shortcut.text())
+                .or_else(|| tree_shortcut(id))
         {
-            let text = shortcut.text();
             let selector = format!("menu-shortcut-{text}");
             el = el.child(
                 div()
@@ -1508,6 +1510,14 @@ mod tests {
             }
         });
     }
+}
+
+/// Tree menu rows also show their Project tree bindings, which are contextual defaults.
+fn tree_shortcut(id: ActionId) -> Option<String> {
+    crate::state::keymap::CONTEXT_DEFAULTS
+        .iter()
+        .find(|(action, _, context)| *action == id && *context == "ProjectTree")
+        .map(|(_, shortcut, _)| shortcut.text())
 }
 
 #[cfg(test)]

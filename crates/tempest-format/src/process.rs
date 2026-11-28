@@ -62,6 +62,7 @@ const OUTPUT_LIMITS: OutputLimits = OutputLimits {
     stderr: 1024 * 1024,
 };
 
+#[cfg(all(unix, test))]
 pub(crate) fn run(
     tool: &ResolvedTool,
     args: &[&OsStr],

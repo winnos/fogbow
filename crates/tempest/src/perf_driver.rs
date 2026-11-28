@@ -65,6 +65,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-replace-preview"
                 || scene == "perf-usages"
                 || scene == "perf-search-everywhere"
+                || scene == "perf-refactor"
             {
                 let path = if matches!(
                     scene,
@@ -80,10 +81,17 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-replace-preview"
                         | "perf-usages"
                         | "perf-search-everywhere"
+                        | "perf-refactor"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
                     std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
+                };
+                // The action picker needs an editor anchor. Markdown never starts a server.
+                let path = if scene == "perf-refactor" {
+                    "README.md".into()
+                } else {
+                    path
                 };
                 cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -106,7 +114,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     let coloured = scene == "perf-busy"
                         || path == "perf/huge.js"
                         || measurement::record(|m| m.files.iter().any(|f| f.coloured.is_some()))
-                            .unwrap_or(false);
+                            .unwrap_or(false)
+                        || scene == "perf-refactor";
                     if ready && coloured {
                         break;
                     }
@@ -149,6 +158,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-search-everywhere" {
                     run_search_everywhere(&view, cx).await;
+                    return;
+                }
+                if scene == "perf-refactor" {
+                    run_refactor(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -3681,6 +3694,96 @@ fn the_in_memory_driver_routes_perf_test_tree_to_its_workload() {
     let run = in_memory_workload(scene.name).expect("in-memory Tests driver");
     assert!(std::ptr::fn_addr_eq(run, run_test_tree as InMemoryWorkload));
     assert!(in_memory_workload("perf-tree").is_none());
+}
+
+async fn run_refactor(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::RefactorReadings;
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.begin_perf_refactor_actions(window, cx))
+            .unwrap_or_else(|| fail("the synthetic code actions and editor anchor"));
+    })
+    .expect("code action perf window");
+    wait_for_refactor_sample(view, cx, "the submitted 5,000-action picker").await;
+
+    for sample in 0..RefactorReadings::FILTER_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                owner
+                    .read(cx)
+                    .begin_perf_refactor_filter()
+                    .unwrap_or_else(|| fail("the code action filter"));
+                let stroke = if sample % 2 == 0 { "p" } else { "backspace" };
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            });
+        })
+        .expect("code action filter frame");
+        wait_for_refactor_sample(view, cx, "submitted filtered action rows").await;
+    }
+    scroll_refactor_list(view, cx, false, RefactorReadings::ACTIONS).await;
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.begin_perf_refactor_preview(cx))
+            .unwrap_or_else(|| fail("the synthetic refactor preview"));
+    })
+    .expect("refactor preview perf window");
+    wait_for_refactor_sample(view, cx, "the submitted 10,000-edit preview").await;
+    scroll_refactor_list(view, cx, true, RefactorReadings::PREVIEW_EDITS).await;
+
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        if let Err(error) = view.read(cx).finish_perf_refactor() {
+            eprintln!("tempest-perf-failed: perf-refactor {error}");
+            std::process::exit(1);
+        }
+        cx.quit();
+    })
+    .expect("refactor perf shutdown");
+}
+
+async fn scroll_refactor_list(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    preview: bool,
+    rows: usize,
+) {
+    use tempest_ui::state::measurement::RefactorReadings;
+
+    let stride = rows / (RefactorReadings::SCROLL_SAMPLES + 1);
+    for step in 1..=RefactorReadings::SCROLL_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                owner
+                    .update(cx, |view, cx| {
+                        view.scroll_perf_refactor(preview, step * stride, cx)
+                    })
+                    .unwrap_or_else(|| fail("the refactor scroll list"));
+            });
+        })
+        .expect("refactor scroll frame");
+        wait_for_refactor_sample(view, cx, "the next submitted refactor scroll position").await;
+    }
+}
+
+async fn wait_for_refactor_sample(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    waiting: &str,
+) {
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(5),
+        Foundation::perf_refactor_sample_ready,
+        waiting,
+    )
+    .await;
 }
 
 fn run_problems_tree<'a>(

@@ -1727,7 +1727,7 @@ fn rename_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContex
 
 #[cfg(target_os = "macos")]
 mod tree_import_updates {
-    use super::{Path, TestAppContext, fs};
+    use super::{Location, Path, TestAppContext, fs};
     use crate::{
         refactor_test_support::{Workbench, edit_file, uri, with_server},
         state::{actions::ActionId, focus::FocusRegion, lsp::tests::Fixture, refactor::Direction},
@@ -1935,6 +1935,121 @@ mod tree_import_updates {
             assert_bytes(&open, RENAMED);
             assert_bytes(&closed, RENAMED);
         });
+    }
+
+    #[gpui::test]
+    fn tree_rename_rolls_back_when_an_open_file_cannot_be_retargeted(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        server(cx, |work, fixture, id| {
+            let old = work.write("util.ts", "export {};");
+            let new = work.root.join("moved.ts");
+            let importer = work.root.join("open.ts");
+            work.open(&old);
+            work.update(|view, _, cx| {
+                let old = Location::active(&view.documents).unwrap();
+                view.close_document(view.documents.active.unwrap(), cx);
+                let current = Location::active(&view.documents).unwrap();
+                view.history.jumped(old, current);
+            });
+            let moved = work.open(&old);
+            set_response(
+                fixture,
+                vec![edit_file(
+                    &importer,
+                    OLD.trim_end().len() as u32,
+                    RENAMED.trim_end(),
+                    None,
+                )],
+            );
+            work.update(|view, _, _| {
+                view.test_after_rename = Some(|path| {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o200)).unwrap();
+                });
+            });
+            rename_inline(work, &old);
+            let published_path = if old.exists() { &old } else { &new };
+            fs::set_permissions(published_path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(old.is_file());
+            assert!(!new.exists());
+            assert_bytes(&old, "export {};");
+            assert_bytes(&importer, OLD);
+            assert_eq!(work.text(id), OLD);
+            work.read(|view, _| {
+                assert_eq!(view.documents.get(moved).unwrap().path, old);
+                assert!(view.documents.recent.keys().any(|key| key.path() == old));
+                assert!(!view.documents.recent.keys().any(|key| key.path() == new));
+                assert!(view.history.keys().any(|key| key.path() == old));
+                assert!(!view.history.keys().any(|key| key.path() == new));
+                assert!(
+                    view.workspace_history
+                        .newest(crate::state::refactor::Direction::Undo)
+                        .is_none()
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn vcs_reload_respects_the_refactor_reservation(cx: &mut TestAppContext) {
+        use crate::{
+            file_ops::TreeRename,
+            git_test_support::Fixture,
+            refactor::Origin,
+            state::git::{Ready, Repo},
+        };
+
+        let fixture = Fixture::new();
+        let repo = fixture.open();
+        let status = repo.status().unwrap();
+        let ready = Ready {
+            worktree: repo.worktree().to_owned(),
+            head: status.head,
+            entries: status.entries,
+            sequence: repo.sequence().unwrap(),
+        };
+        let mut work = Workbench::new(&fixture.root, cx);
+        let source = work.write("util.ts", "source");
+        let target = work.root.join("moved.ts");
+        let importer = work.write("open.ts", "old");
+        let id = work.open(&importer);
+        let plan = work.plan(json!({"documentChanges": [
+            edit_file(&importer, 3, "new", None),
+            {"kind": "rename", "oldUri": uri(&source), "newUri": uri(&target)},
+        ]}));
+        let mut origin = Origin::new("Rename");
+        origin.tree_rename = Some(TreeRename {
+            old: source.clone(),
+            new: target.clone(),
+            canonical_old: source,
+            canonical_new: target.clone(),
+            warn_imports: false,
+        });
+        let (release, gate) = futures::channel::oneshot::channel();
+        work.update(|view, _, cx| {
+            view.test_rename_gate = Some(gate);
+            view.start_refactor(plan, origin, cx);
+        });
+        work.until("rename did not reach its disk boundary", |_| {
+            target.exists()
+        });
+        assert_eq!(work.text(id), "new");
+        assert_bytes(&importer, "new");
+        work.update(|view, _, cx| {
+            assert!(view.refactor_document_busy(id));
+            assert!(!view.documents.get(id).unwrap().dirty);
+            view.git.state.repo = Repo::Ready(ready);
+            fs::write(&importer, "independent").unwrap();
+            let file = fs::File::open(&importer).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+                .unwrap();
+            view.refresh_vcs_documents(cx);
+        });
+        work.settle();
+        let during_refactor = work.text(id);
+        release.send(()).unwrap();
+        idle(&mut work);
+        assert_eq!(during_refactor, "new");
+        assert_bytes(&importer, "independent");
     }
 
     #[gpui::test]
