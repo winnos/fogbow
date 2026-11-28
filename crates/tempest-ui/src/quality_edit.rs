@@ -1,5 +1,5 @@
 use gpui::Context;
-use tempest_text::{EditKind, Transaction, UndoGroupToken};
+use tempest_text::{Transaction, UndoGroupToken};
 
 use crate::{
     foundation::Foundation,
@@ -34,16 +34,16 @@ impl Foundation {
         prepare: impl FnOnce(&Document, Transaction) -> Result<Transaction, StepFailure>,
         cx: &mut Context<Self>,
     ) -> Result<bool, StepFailure> {
-        let now = self.input_now();
         if !self.quality_edit_is_current(id, edit.version) {
             return Err(StepFailure::Stale);
         }
-        if edit.changes.is_empty() {
+        if !edit.has_changes() {
             return Ok(false);
         }
         let doc = self.documents.get_mut(id).ok_or(StepFailure::Stale)?;
+        let line_ending = edit.line_ending;
         let transaction = prepare(doc, edit.transaction(doc.selections.clone()))?;
-        doc.apply(&transaction, EditKind::Isolated, now)
+        doc.apply_joined(&transaction, None, line_ending)
             .map_err(StepFailure::Failed)?;
         self.finish_quality_edit(id, cx);
         Ok(true)
@@ -68,13 +68,14 @@ impl Foundation {
         if !self.quality_edit_is_current(id, edit.version) {
             return Err(StepFailure::Stale);
         }
-        if edit.changes.is_empty() {
+        if !edit.has_changes() {
             return Ok(group);
         }
         let doc = self.documents.get_mut(id).ok_or(StepFailure::Stale)?;
+        let line_ending = edit.line_ending;
         let transaction = edit.transaction(doc.selections.clone());
         let group = doc
-            .apply_joined(&transaction, group)
+            .apply_joined(&transaction, group, line_ending)
             .map_err(StepFailure::Failed)?;
         self.finish_quality_edit(id, cx);
         Ok(group)

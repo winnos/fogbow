@@ -175,7 +175,7 @@ impl Target {
         } else {
             Vec::new()
         };
-        Ok(ComputedEdit { version, changes })
+        Ok(ComputedEdit::new(version, changes))
     }
 }
 

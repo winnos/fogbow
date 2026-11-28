@@ -1,5 +1,5 @@
 use tempest_diff::{LineKind, diff_lines};
-use tempest_text::{Buffer, Change, SelectionSet, Transaction};
+use tempest_text::{Buffer, Change, LineEnding, SelectionSet, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditVersion {
@@ -11,6 +11,7 @@ pub(crate) struct EditVersion {
 pub(crate) struct ComputedEdit {
     pub(crate) version: EditVersion,
     pub(crate) changes: Vec<Change>,
+    pub(crate) line_ending: Option<LineEnding>,
 }
 
 #[derive(Debug)]
@@ -22,6 +23,17 @@ pub(crate) enum StepFailure {
 }
 
 impl ComputedEdit {
+    pub(crate) fn new(version: EditVersion, changes: Vec<Change>) -> Self {
+        Self {
+            version,
+            changes,
+            line_ending: None,
+        }
+    }
+
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.changes.is_empty() || self.line_ending.is_some()
+    }
     pub(crate) fn transaction(self, before: SelectionSet) -> Transaction {
         let map = |byte| {
             let (mut old_end, mut new_end) = (0, 0);
@@ -48,18 +60,6 @@ impl ComputedEdit {
     }
 }
 
-/// Leave the context lines in a diff hunk untouched, even between nearby edits.
-pub(crate) fn changed_lines(original: &Buffer, output: &str) -> Vec<Change> {
-    let before = original.to_string();
-    let after = Buffer::new(output).to_string();
-    let mut changes = Vec::new();
-    for hunk in diff_lines(before.as_bytes(), after.as_bytes()) {
-        let row = hunk.old_start as usize - usize::from(hunk.old_lines != 0);
-        let mut end = original.line_to_byte(row);
-        let mut start = end;
-        let mut inserted = Vec::new();
-        for line in hunk.lines {
-            match line.kind {
 pub(crate) fn language_request_notice(error: &tempest_lsp::rpc::Error) -> String {
     use tempest_lsp::rpc::Error;
 
@@ -78,6 +78,18 @@ pub(crate) fn language_request_notice(error: &tempest_lsp::rpc::Error) -> String
     }
 }
 
+/// Leave the context lines in a diff hunk untouched, even between nearby edits.
+pub(crate) fn changed_lines(original: &Buffer, output: &str) -> Vec<Change> {
+    let before = original.to_string();
+    let after = Buffer::new(output).to_string();
+    let mut changes = Vec::new();
+    for hunk in diff_lines(before.as_bytes(), after.as_bytes()) {
+        let row = hunk.old_start as usize - usize::from(hunk.old_lines != 0);
+        let mut end = original.line_to_byte(row);
+        let mut start = end;
+        let mut inserted = Vec::new();
+        for line in hunk.lines {
+            match line.kind {
                 LineKind::Added => inserted.extend(line.content),
                 LineKind::Removed => end += line.content.len(),
                 LineKind::Context => {
@@ -134,6 +146,7 @@ mod tests {
                 composition: 0,
             },
             changes,
+            line_ending: None,
         };
         edit.transaction(selections.clone())
             .apply(&mut buffer, &mut selections)
@@ -153,6 +166,7 @@ mod tests {
                 composition: 0,
             },
             changes,
+            line_ending: None,
         };
         edit.transaction(selections.clone())
             .apply(&mut buffer, &mut selections)

@@ -7,7 +7,8 @@ use std::{
 use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{
-    AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoGroupToken, UndoHistory,
+    AppliedTransaction, Buffer, EditKind, LineEnding, SelectionSet, Transaction, UndoGroupToken,
+    UndoHistory,
 };
 
 pub type DocumentId = u64;
@@ -22,7 +23,11 @@ pub enum DocumentEdit<'a> {
     Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
-    Joined(&'a Transaction, &'a mut Option<UndoGroupToken>),
+    Joined(
+        &'a Transaction,
+        &'a mut Option<UndoGroupToken>,
+        Option<LineEnding>,
+    ),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -192,6 +197,7 @@ impl Document {
             DocumentEdit::Accept(_, participants) => EditOrigin::Accept(participants),
             _ => EditOrigin::User,
         };
+        let before = self.history.version();
         let records = match edit {
             DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
                 .history
@@ -203,9 +209,9 @@ impl Document {
                 .map(|record| vec![record]),
             DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
-            DocumentEdit::Joined(tx, ref mut group) => self
+            DocumentEdit::Joined(tx, ref mut group, ending) => self
                 .history
-                .apply_joined(**group, tx, buffer, &mut self.selections)
+                .apply_joined_with_line_ending(**group, tx, buffer, &mut self.selections, ending)
                 .map(|(record, token)| {
                     **group = token;
                     vec![record]
@@ -213,7 +219,8 @@ impl Document {
         }
         .map_err(|e| e.to_string())?;
         self.pairs.edited(&records);
-        let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        let text_changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        let changes = text_changes.max(usize::from(self.history.version() != before));
         if changes != 0 {
             let version = self.history.version();
             if let Some(merge) = self.merge_mut() {
@@ -273,6 +280,10 @@ impl Document {
             }
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
+                // An ending-only edit still advances the version of the document.
+                if text_changes == 0 {
+                    pending.extend(records.first().cloned());
+                }
             }
             if self.mode.language_features_enabled()
                 && tempest_syntax::language_for_path(&self.path).is_some()
@@ -287,9 +298,10 @@ impl Document {
         &mut self,
         transaction: &Transaction,
         mut group: Option<UndoGroupToken>,
+        line_ending: Option<LineEnding>,
     ) -> Result<Option<UndoGroupToken>, String> {
         self.apply(
-            DocumentEdit::Joined(transaction, &mut group),
+            DocumentEdit::Joined(transaction, &mut group, line_ending),
             EditKind::Isolated,
             Duration::ZERO,
         )?;

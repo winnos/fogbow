@@ -715,6 +715,67 @@ fn prettier_selection_drops_a_rewrite_that_extends_past_the_selection(cx: &mut T
 }
 
 #[gpui::test]
+fn prettier_line_ending_and_text_are_saved_and_undone_together(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        pinned_prettier(work, fixture);
+        work.write(".prettierrc", r#"{"endOfLine":"lf"}"#);
+        let source = "const answer={value:42};\r\n";
+        let expected = "const answer = { value: 42 };\n";
+        let id = open(work, "a.ts", source);
+        ready(work);
+        work.keys("alt-cmd-l");
+        work.until("Prettier did not change the text", |work| {
+            work.text(id).replace("\r\n", "\n") == expected
+        });
+        assert_eq!(work.text(id), expected);
+        work.keys("cmd-s");
+        work.until("save did not write Prettier's line ending", |work| {
+            fs::read_to_string(work.root.join("a.ts")).unwrap() == expected
+        });
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), source);
+        work.keys("shift-cmd-z");
+        assert_eq!(work.text(id), expected);
+    });
+}
+
+#[gpui::test]
+fn prettier_on_save_can_change_only_the_line_ending(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        pinned_prettier(work, fixture);
+        work.write(".prettierrc", r#"{"endOfLine":"lf"}"#);
+        let source = "const answer = { value: 42 };\r\n";
+        let id = open(work, "a.ts", source);
+        ready(work);
+        work.update(|view, _, _| view.settings.actions_on_save_reformat = true);
+        work.keys("cmd-s");
+        let expected = source.replace("\r\n", "\n");
+        work.until("save discarded the line-ending-only edit", |work| {
+            fs::read_to_string(work.root.join("a.ts")).unwrap() == expected
+        });
+        assert_eq!(work.text(id), expected);
+        let language_server_has_current_version = |work: &Workbench| {
+            work.read(|view, _| {
+                let doc = view.documents.get(id).unwrap();
+                view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                    doc.key() == Some(key) && *version == doc.version
+                })
+            })
+        };
+        work.until(
+            "the language server did not acknowledge the line-ending edit",
+            language_server_has_current_version,
+        );
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), source);
+        work.until(
+            "the language server did not acknowledge undoing the line-ending edit",
+            language_server_has_current_version,
+        );
+    });
+}
+
+#[gpui::test]
 fn a_hung_prettier_times_out_leaves_the_buffer_unchanged_and_is_reaped(cx: &mut TestAppContext) {
     with_prettier(cx, |work, fixture| {
         work.write("package.json", DECLARED);

@@ -232,10 +232,10 @@ impl Foundation {
                 .get(id)
                 .is_some_and(|doc| !is_script_path(&doc.path))
         {
-            return Some(Pending::Edit(Task::ready(Ok(ComputedEdit {
+            return Some(Pending::Edit(Task::ready(Ok(ComputedEdit::new(
                 version,
-                changes: Vec::new(),
-            }))));
+                Vec::new(),
+            )))));
         }
         match step {
             Step::OptimizeImports => {
@@ -291,16 +291,16 @@ impl Foundation {
                 let doc = self.documents.get(id)?;
                 let Some((snapshot, config)) = doc.server_snapshot().zip(doc.editorconfig.clone())
                 else {
-                    return Some(Pending::Edit(Task::ready(Ok(ComputedEdit {
+                    return Some(Pending::Edit(Task::ready(Ok(ComputedEdit::new(
                         version,
-                        changes: Vec::new(),
-                    }))));
+                        Vec::new(),
+                    )))));
                 };
                 Some(Pending::Edit(cx.background_executor().spawn(async move {
-                    Ok(ComputedEdit {
+                    Ok(ComputedEdit::new(
                         version,
-                        changes: cleanup_changes(&snapshot.to_string(), &config),
-                    })
+                        cleanup_changes(&snapshot.to_string(), &config),
+                    ))
                 })))
             }
         }
@@ -336,7 +336,7 @@ impl Foundation {
         }
         let outcome = match result {
             Ok(None) if group.is_some() => Outcome::Applied,
-            Ok(Some(edit)) if !edit.changes.is_empty() => {
+            Ok(Some(edit)) if edit.has_changes() => {
                 match self.apply_joined_quality_edit(id, edit, group, cx) {
                     Ok(next) if next != group => {
                         self.record_save_edit(id, next);

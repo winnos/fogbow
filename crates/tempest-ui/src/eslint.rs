@@ -549,6 +549,7 @@ impl Foundation {
                     Ok(ComputedEdit {
                         version,
                         changes: changed_lines(&snapshot.buffer, &fixed.formatted.text),
+                        line_ending: None,
                     })
                 })
                 .await

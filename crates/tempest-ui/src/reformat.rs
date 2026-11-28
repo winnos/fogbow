@@ -296,11 +296,17 @@ impl Foundation {
                     })
                     .and_then(|output| {
                         let mut changes = changed_lines(&snapshot, &output.text);
+                        let line_ending =
+                            selection.is_none().then_some(output.line_ending).flatten();
                         if selection.is_some() {
                             changes = format_changes(&snapshot, changes, selection, None)
                                 .map_err(|error| StepFailure::Failed(error.to_string()))?;
                         }
-                        Ok(Some(ComputedEdit { version, changes }))
+                        Ok(Some(ComputedEdit {
+                            version,
+                            changes,
+                            line_ending,
+                        }))
                     });
                 let _ = send.send(edit);
                 let _ = finished.send(());
@@ -391,7 +397,7 @@ impl Foundation {
             };
             let changes = format_changes(&snapshot, edits, selection, config.as_ref())
                 .map_err(|error| StepFailure::Failed(error.to_string()))?;
-            Ok(ComputedEdit { version, changes })
+            Ok(ComputedEdit::new(version, changes))
         })
     }
 
