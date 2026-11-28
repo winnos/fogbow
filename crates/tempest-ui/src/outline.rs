@@ -1,0 +1,260 @@
+//! Versioned document-symbol requests. The UI retains the last answer while
+//! a debounced refresh is pending.
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        dock::TOOL_WINDOWS,
+        documents::DocumentId,
+        lsp::{Answer, Command, Query},
+        outline::{Outline, OutlineData, Outlines, Status},
+    },
+};
+use gpui::{Context, Task};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
+use tempest_lsp::lifecycle::State;
+use tempest_project::DocumentKey;
+
+const QUIET: Duration = Duration::from_millis(300);
+
+type Generation = (u64, u64);
+type Shift = (Range<usize>, Range<usize>);
+
+#[derive(Default)]
+pub(crate) struct Host {
+    generation: Option<Generation>,
+    entries: HashMap<DocumentKey, Entry>,
+    cache: Outlines,
+}
+
+struct Entry {
+    document: DocumentId,
+    version: u64,
+    attempted: Option<u64>,
+    quiet: Option<Task<()>>,
+    request: Option<Task<()>>,
+    shifts: Vec<Shift>,
+}
+
+impl Host {
+    pub(crate) fn edited(&mut self, key: &DocumentKey, old: &Range<usize>, new: &Range<usize>) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            if let Some(outline) = self.cache.get_mut(entry.document) {
+                outline.shifts.push((old.clone(), new.clone()));
+            }
+            if entry.request.is_some() {
+                entry.shifts.push((old.clone(), new.clone()));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, document: DocumentId) -> bool {
+        self.cache.get(document).is_some()
+            || self
+                .entries
+                .values()
+                .any(|entry| entry.document == document)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_pending(&self, document: DocumentId) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.document == document && entry.request.is_some())
+    }
+}
+
+impl Foundation {
+    pub(crate) fn outline_wanted(&self) -> bool {
+        TOOL_WINDOWS
+            .iter()
+            .any(|spec| spec.action == ActionId::Structure && self.dock.showing(spec.id))
+    }
+
+    fn outline_generation(&self) -> Option<Generation> {
+        self.lsp_status
+            .connection
+            .as_ref()
+            .map(|connection| (self.lsp_epoch, connection.generation))
+    }
+
+    pub(crate) fn sync_outline(&mut self, cx: &mut Context<Self>) {
+        let generation = self.outline_generation();
+        if self.outline.generation != generation {
+            self.outline = Host {
+                generation,
+                ..Host::default()
+            };
+        }
+        self.outline.entries.retain(|key, entry| {
+            let keep = self.documents.get(entry.document).and_then(|doc| doc.key()) == Some(key);
+            if !keep {
+                self.outline.cache.remove(entry.document);
+            }
+            keep
+        });
+        if !self.outline_wanted() {
+            return;
+        }
+        let Some(generation) = generation else {
+            return;
+        };
+        let Some(session) = self.lsp_session.as_ref() else {
+            return;
+        };
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(key) = self
+            .lsp_attached
+            .get(&doc.id)
+            .filter(|key| Some(*key) == doc.key())
+        else {
+            return;
+        };
+        if !self
+            .lsp_status
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.capabilities.document_symbol)
+            || self.rename.holds(doc.id)
+        {
+            return;
+        }
+
+        let document = doc.id;
+        let version = doc.version;
+        let entry = self
+            .outline
+            .entries
+            .entry(key.clone())
+            .or_insert_with(|| Entry {
+                document,
+                version,
+                attempted: None,
+                quiet: None,
+                request: None,
+                shifts: Vec::new(),
+            });
+        if entry.version != version {
+            entry.version = version;
+            let key = key.clone();
+            entry.quiet = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(QUIET).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(entry) = this.outline.entries.get_mut(&key)
+                        && entry.document == document
+                        && entry.version == version
+                    {
+                        entry.quiet = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        if entry.quiet.is_some() || entry.request.is_some() || entry.attempted == Some(version) {
+            return;
+        }
+
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        session.send(Command::Request {
+            key: Some(key.clone()),
+            generation: generation.1,
+            version,
+            query: Query::DocumentSymbols,
+            reply,
+        });
+        entry.attempted = Some(version);
+        let key = key.clone();
+        entry.request = Some(cx.spawn(async move |this, cx| {
+            let data = match incoming.await {
+                Ok(Ok(Answer::DocumentSymbols { nodes, truncated })) => Some(
+                    cx.background_executor()
+                        .spawn(async move { Arc::new(OutlineData::new(nodes, truncated)) })
+                        .await,
+                ),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.outline_generation() != Some(generation)
+                    || this.documents.get(document).and_then(|doc| doc.key()) != Some(&key)
+                {
+                    return;
+                }
+                // The reply may arrive before the next render drains edits.
+                this.sync_navigation_history();
+                let Some(entry) = this.outline.entries.get_mut(&key) else {
+                    return;
+                };
+                entry.request = None;
+                let shifts = std::mem::take(&mut entry.shifts);
+                if let Some(data) = data {
+                    this.outline.cache.insert(
+                        document,
+                        Outline {
+                            version,
+                            generation: generation.1,
+                            data,
+                            shifts,
+                        },
+                    );
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn active_outline(&self) -> (Status, Option<&Outline>) {
+        let Some(doc) = self.documents.active() else {
+            return (Status::NoLanguage, None);
+        };
+        let Some(key) = doc.key().filter(|_| {
+            crate::lsp::server_language(doc).is_some()
+                && doc.mode.language_features_enabled()
+                && doc.valid_utf8
+        }) else {
+            return (Status::NoLanguage, None);
+        };
+
+        let Some(connection) = self.lsp_status.connection.as_ref() else {
+            let status = if matches!(self.lsp_status.state, Some(State::Starting)) {
+                Status::Waiting
+            } else {
+                Status::NotRunning
+            };
+            return (status, None);
+        };
+        if !connection.capabilities.document_symbol {
+            return (Status::Unavailable, None);
+        }
+        if let Some(outline) = self.outline_for(key) {
+            return (Status::Ready, Some(outline));
+        }
+        let failed = self
+            .outline
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.attempted.is_some() && entry.request.is_none());
+        (
+            if failed {
+                Status::Unavailable
+            } else {
+                Status::Waiting
+            },
+            None,
+        )
+    }
+
+    pub(crate) fn outline_for(&self, key: &DocumentKey) -> Option<&Outline> {
+        let generation = self.outline_generation()?;
+        if self.outline.generation != Some(generation) {
+            return None;
+        }
+        let entry = self.outline.entries.get(key)?;
+        let doc = self.documents.get(entry.document)?;
+        (doc.key() == Some(key))
+            .then(|| self.outline.cache.get(entry.document))
+            .flatten()
+    }
+}

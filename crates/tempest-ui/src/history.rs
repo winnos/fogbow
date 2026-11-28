@@ -14,6 +14,7 @@ impl Foundation {
         for edit in self.documents.history_edits.borrow_mut().drain(..) {
             for (old, new) in edit.shifts {
                 self.history.edited(&edit.key, &old, &new);
+                self.outline.edited(&edit.key, &old, &new);
                 for tab in &mut self.find_window.window.sessions {
                     if let crate::state::find_results::Source::Usages(query) = &mut tab.source
                         && query.origin == edit.key
