@@ -106,6 +106,8 @@
     "test.running": "#1F64B8",
     "test.idle": "#434B5C",
     "test.duration": "#4F5B70",
+    "intention.bulb": "#995400",
+    "intention.bulb-error": "#C8303F",
     "status.schema-unavailable": "#A85A00"
   },
   "syntax": {

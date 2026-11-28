@@ -188,6 +188,11 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
         CTRL | ALT,
         "(Dock && !Terminal) || ProjectTree",
     ),
+    contextual_with(ActionId::SelectAllMatches, "enter", ALT, "Find"),
+    contextual_with(ActionId::ToggleFindCaseSensitive, "c", ALT | CMD, "Find"),
+    contextual_with(ActionId::MoveFile, "f6", 0, "ProjectTree"),
+    contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
+    contextual_with(ActionId::Rename, "f6", SHIFT, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -964,4 +969,41 @@ fn dock_actions_can_be_bound_and_arrows_have_dock_contexts() {
                 && context.contains("ProjectTree") == project_tree
         }));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
+    let scoped: Vec<_> = CONTEXT_DEFAULTS
+        .iter()
+        .filter(|(_, _, context)| *context == "Find")
+        .map(|(id, stroke, _)| (*id, stroke.keystroke()))
+        .collect();
+    assert_eq!(
+        scoped,
+        [
+            (ActionId::SelectAllMatches, "alt-enter".into()),
+            (ActionId::ToggleFindCaseSensitive, "alt-cmd-c".into()),
+        ]
+    );
+    let defaults = Keymap::default();
+    assert_eq!(
+        defaults
+            .effective_shortcut(ActionId::SelectAllMatches)
+            .unwrap()
+            .keystroke(),
+        "ctrl-cmd-g"
+    );
+    assert_eq!(
+        defaults
+            .effective_shortcut(ActionId::ShowContextActions)
+            .unwrap()
+            .keystroke(),
+        "alt-enter"
+    );
+    assert!(
+        defaults
+            .effective_shortcut(ActionId::ToggleFindCaseSensitive)
+            .is_none()
+    );
 }

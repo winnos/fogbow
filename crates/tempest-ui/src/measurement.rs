@@ -1930,6 +1930,9 @@ mod language_probe_tests {
     }
 }
 
+#[path = "refactor_perf.rs"]
+mod refactor_perf;
+pub(crate) use refactor_perf::{RefactorListPaint, refactor_measurement_active};
 pub(crate) fn json_validation_sync(
     document: crate::state::documents::DocumentId,
     version: u64,

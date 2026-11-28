@@ -113,3 +113,15 @@ pub mod breakpoints_list;
 pub mod dock_layout;
 pub mod json;
 pub mod welcome;
+
+pub mod refactor;
+pub mod refactor_scenes;
+
+pub(crate) mod intentions;
+
+pub(crate) mod intention_bulb;
+
+pub(crate) mod rename;
+
+pub(crate) mod move_dialog;
+pub(crate) mod refactor_menu;

@@ -1,0 +1,456 @@
+use crate::{
+    foundation::Foundation,
+    refactor::Origin,
+    refactor_preview::RefactorPreview,
+    refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
+    state::{
+        actions::ActionId,
+        dock::{Side, ToolWindowId},
+        focus::FocusRegion,
+        refactor::{Application, Conflict, EditPlan, Row, Sources, resolve_bytes},
+        refactor_scenes::RefactorScene,
+        scenes::{Step, find},
+        theme::Appearance,
+    },
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{ScrollStrategy, TestAppContext};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use tempest_lsp::code_action::EditSource;
+use tempest_project::DocumentKey;
+use tempest_text::{Change, EditCommand, EditKind};
+
+fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
+    let temp = tempfile::tempdir().unwrap();
+    let work = Workbench::new(temp.path(), cx);
+    (temp, work)
+}
+
+fn open_preview(work: &mut Workbench, plan: EditPlan, title: &str) {
+    work.update(|view, _, cx| {
+        let mut origin = Origin::new(title);
+        origin.preview = true;
+        view.start_refactor(plan, origin, cx);
+    });
+    work.until("preview was not drawn", |work| {
+        work.read(|view, _| view.dock.showing(ToolWindowId::RefactorPreview))
+    });
+}
+
+fn plan(work: &Workbench, edits: Vec<Value>) -> EditPlan {
+    work.plan(json!({"documentChanges": edits}))
+}
+
+fn panel(view: &Foundation) -> &RefactorPreview {
+    view.refactor.preview.as_ref().unwrap()
+}
+
+fn applied(work: &mut Workbench) {
+    work.until("apply did not finish", |work| {
+        work.read(|view, _| view.refactor.preview.is_none() && !view.file_operation)
+    });
+}
+
+#[gpui::test]
+fn mouse_excludes_only_the_checked_edit(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("open.ts", "red blue\n");
+    let id = work.open(&path);
+    let mut edit = edit_file(&path, 3, "new", None);
+    edit["edits"].as_array_mut().unwrap().push(json!({
+        "range": {"start":{"line":0,"character":4}, "end":{"line":0,"character":8}},
+        "newText":"cyan",
+    }));
+    let plan = plan(&work, vec![edit]);
+    open_preview(&mut work, plan, "Change colours");
+
+    assert!(work.bounds("dock-tab-refactor-preview").is_some());
+    assert!(work.bounds("commit-preview-line-1").is_some());
+    work.click("refactor-preview-check-1");
+    work.read(|view, _| {
+        let model = panel(view).model.borrow();
+        assert_eq!(
+            model.included(Row::Edit { file: 0, change: 0 }),
+            Some(false)
+        );
+        assert_eq!(model.included(Row::Edit { file: 0, change: 1 }), Some(true));
+        assert!(model.file_has_exclusions(0));
+    });
+    work.keys("cmd-enter");
+    applied(&mut work);
+    assert_eq!(work.text(id), "red cyan\n");
+    assert_eq!(fs::read(path).unwrap(), b"red cyan\n");
+}
+
+#[gpui::test]
+fn keyboard_collapses_files_and_excludes_a_whole_file(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let a = work.write("one.ts", "old");
+    let b = work.write("two.ts", "old");
+    let plan = plan(
+        &work,
+        vec![edit_file(&a, 3, "new", None), edit_file(&b, 3, "new", None)],
+    );
+    open_preview(&mut work, plan, "Rename");
+    work.keys("left");
+    assert_eq!(work.read(|view, _| panel(view).rows.len()), 3);
+    work.keys("right");
+    assert_eq!(work.read(|view, _| panel(view).rows.len()), 4);
+    work.keys("left down space");
+    work.read(|view, _| {
+        assert_eq!(panel(view).selected_row(), Some(Row::File(1)));
+        assert_eq!(
+            panel(view).model.borrow().included(Row::File(1)),
+            Some(false)
+        );
+    });
+    work.click("refactor-preview-apply");
+    applied(&mut work);
+    assert_eq!(fs::read(a).unwrap(), b"new");
+    assert_eq!(fs::read(b).unwrap(), b"old");
+}
+
+#[gpui::test]
+fn file_operation_rows_have_no_checkbox(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.root.join("new.ts");
+    let plan = plan(&work, vec![json!({"kind":"create", "uri":uri(&path)})]);
+    open_preview(&mut work, plan, "Create a module");
+    assert!(work.bounds("refactor-preview-row-0").is_some());
+    assert!(work.bounds("refactor-preview-check-0").is_none());
+    work.keys("space cmd-enter");
+    applied(&mut work);
+    assert_eq!(fs::read(path).unwrap(), b"");
+}
+
+#[gpui::test]
+fn conflicts_appear_first_and_block_apply(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("open.ts", "old");
+    let id = work.open(&path);
+    let mut plan = plan(&work, vec![edit_file(&path, 3, "new", None)]);
+    for (blocking, reason) in [(true, "Name already exists"), (false, "Review change")] {
+        plan.conflicts.push(Conflict {
+            blocking,
+            reason: reason.into(),
+            path: path.clone(),
+        });
+    }
+    open_preview(&mut work, plan, "Rename");
+    work.read(|view, _| {
+        let panel = panel(view);
+        let model = panel.model.borrow();
+        assert_eq!(
+            panel
+                .rows
+                .iter()
+                .map(|i| model.row(*i).unwrap())
+                .collect::<Vec<_>>(),
+            [
+                Row::Conflict(0),
+                Row::Conflict(1),
+                Row::File(0),
+                Row::Edit { file: 0, change: 0 }
+            ]
+        );
+        assert!(!panel.can_apply());
+    });
+    assert!(
+        work.bounds("refactor-preview-row-0").unwrap().top()
+            < work.bounds("refactor-preview-row-2").unwrap().top()
+    );
+    work.click("refactor-preview-apply");
+    work.keys("cmd-enter");
+    assert_eq!(work.text(id), "old");
+    assert_eq!(fs::read(path).unwrap(), b"old");
+    assert!(work.read(|view, _| view.refactor.preview.is_some()));
+}
+
+#[gpui::test]
+fn annotations_open_preview_with_their_entries_checked(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("open.ts", "old");
+    let plan = work.plan(json!({
+        "documentChanges": [edit_file(&path, 3, "new", Some("confirm"))],
+        "changeAnnotations": {"confirm": {"label":"Generated code", "needsConfirmation":true}}
+    }));
+    work.apply(plan, "Review generated code");
+    work.until("confirmation did not open the preview", |work| {
+        work.read(|view, _| view.dock.showing(ToolWindowId::RefactorPreview))
+    });
+    work.read(|view, _| {
+        assert_eq!(panel(view).selected_row(), Some(Row::Conflict(0)));
+        assert_eq!(
+            panel(view)
+                .model
+                .borrow()
+                .included(Row::Edit { file: 0, change: 0 }),
+            Some(true)
+        );
+    });
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    work.click("refactor-preview-apply");
+    applied(&mut work);
+    assert_eq!(fs::read(path).unwrap(), b"new");
+}
+
+#[gpui::test]
+fn stale_open_file_requires_refresh_and_validation_writes_nothing(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("open.ts", "old");
+    let disk = work.write("other.ts", "old");
+    let id = work.open(&path);
+    let plan = plan(
+        &work,
+        vec![
+            edit_file(&path, 3, "new", None),
+            edit_file(&disk, 3, "new", None),
+        ],
+    );
+    open_preview(&mut work, plan, "Rename");
+    work.read(|view, _| {
+        let candidate = panel(view).model.borrow().plan();
+        Application::validate(&candidate, &view.documents).unwrap();
+        Application::validate_disk(&candidate).unwrap();
+    });
+    assert_eq!(work.text(id), "old");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read(&disk).unwrap(), b"old");
+    work.keys("escape");
+    work.read(|view, _| {
+        assert!(view.focus.owns(FocusRegion::Editor));
+        assert!(view.refactor.preview.is_some());
+    });
+    work.update(|view, _, cx| view.edit(EditCommand::Insert("local "), EditKind::Isolated, cx));
+    work.settle();
+    assert!(work.bounds("refactor-preview-stale").is_some());
+    work.click("refactor-preview-apply");
+    assert_eq!(work.text(id), "local old");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read(&disk).unwrap(), b"old");
+    work.click("refactor-preview-refresh");
+    work.until("refresh did not finish", |work| {
+        work.read(|view, _| !panel(view).working)
+    });
+    assert!(work.read(|view, _| {
+        panel(view)
+            .stale
+            .as_deref()
+            .unwrap()
+            .contains("fresh edits")
+    }));
+    work.keys("escape cmd-z");
+    assert_eq!(work.text(id), "old");
+    work.click("refactor-preview-refresh");
+    work.until("refresh did not rebuild the unchanged baseline", |work| {
+        work.read(|view, _| panel(view).can_apply())
+    });
+    assert_eq!(work.text(id), "old");
+    assert_eq!(fs::read(&disk).unwrap(), b"old");
+    work.keys("cmd-enter");
+    applied(&mut work);
+    assert_eq!(work.text(id), "new");
+    assert_eq!(fs::read(&disk).unwrap(), b"new");
+}
+
+#[gpui::test]
+fn dock_hide_cancels_held_apply_and_escape_only_returns_focus(cx: &mut TestAppContext) {
+    with_server(cx, held_script(), |work, fixture| {
+        let path = work.write("source.ts", "old");
+        let id = work.open(&path);
+        fs::write(
+            fixture.log.with_extension("jsonl.edit"),
+            json!({
+                "documentChanges":[edit_file(&path, 3, "new", None)]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        work.command();
+        work.until("held preview did not open", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        work.keys("escape");
+        assert!(
+            work.read(|view, _| view.focus.owns(FocusRegion::Editor)
+                && view.dock.visible_on(Side::Bottom))
+        );
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|frame| frame["id"] == "apply")
+        );
+        work.click("dock-hide");
+        assert_eq!(
+            work.apply_response(fixture),
+            json!({"applied":false, "failureReason":"cancelled"})
+        );
+        assert!(work.bounds("dock-tab-refactor-preview").is_none());
+        assert_eq!(work.text(id), "old");
+        assert_eq!(fs::read(path).unwrap(), b"old");
+    });
+}
+
+#[gpui::test]
+fn a_second_refactoring_replaces_the_preview_and_cancels_the_held_reply(cx: &mut TestAppContext) {
+    with_server(cx, held_script(), |work, fixture| {
+        let path = work.write("source.ts", "old");
+        let next = work.write("next.ts", "old");
+        let id = work.open(&path);
+        fs::write(
+            fixture.log.with_extension("jsonl.edit"),
+            json!({
+                "documentChanges":[edit_file(&path, 3, "first", None)]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        work.command();
+        work.until("held preview did not open", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        let plan = plan(work, vec![edit_file(&next, 3, "second", None)]);
+        open_preview(work, plan, "Second refactoring");
+        assert_eq!(
+            work.apply_response(fixture),
+            json!({"applied":false, "failureReason":"cancelled"})
+        );
+        work.read(|view, _| {
+            assert_eq!(
+                panel(view).model.borrow().baseline().label,
+                "Second refactoring"
+            );
+            assert!(
+                ActionId::RefactorPreview
+                    .spec()
+                    .enabled(&view.action_context(), true)
+            );
+        });
+        work.keys("cmd-enter");
+        applied(work);
+        assert_eq!(work.text(id), "old");
+        assert_eq!(fs::read(path).unwrap(), b"old");
+        assert_eq!(fs::read(next).unwrap(), b"second");
+    });
+}
+
+#[gpui::test]
+fn command_period_cancels_the_preview(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write("source.ts", "old");
+    let plan = plan(&work, vec![edit_file(&path, 3, "new", None)]);
+    open_preview(&mut work, plan, "Rename");
+    work.keys("cmd-.");
+    assert!(work.read(|view, _| view.refactor.preview.is_none() && view.focus.owns(FocusRegion::Editor)));
+    assert_eq!(fs::read(path).unwrap(), b"old");
+}
+
+#[gpui::test]
+fn ten_thousand_edits_paint_only_visible_rows(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let mut plan = EditPlan::empty("Rename", EditSource::Inline, &work.root).unwrap();
+    for file in 0..100 {
+        let path = work.write(&format!("file-{file}.ts"), "a ".repeat(100));
+        let key = DocumentKey::new(&path).unwrap();
+        let changes = (0..100)
+            .map(|i| Change::new(i * 2..i * 2 + 1, "b"))
+            .collect();
+        plan.files.extend(
+            resolve_bytes(&key, None, changes, &Sources::default(), &work.root)
+                .unwrap()
+                .files,
+        );
+    }
+    open_preview(&mut work, plan, "Rename");
+    let list = work.bounds("refactor-preview-rows").unwrap();
+    let row = work.bounds("refactor-preview-row-0").unwrap();
+    let visible = (f32::from(list.size.height) / f32::from(row.size.height)).ceil() as usize;
+    work.read(|view, _| {
+        let panel = panel(view);
+        assert_eq!(panel.rows.len(), 10_100);
+        let model = panel.model.borrow();
+        assert!(model.diff_cached(0));
+        assert!(!model.diff_cached(99));
+        let painted = panel.painted.borrow();
+        assert!(painted.contains(&0));
+        assert!(!painted.contains(&10_099));
+        assert!(
+            painted.len() <= visible + 2,
+            "painted {} rows",
+            painted.len()
+        );
+    });
+    work.update(|view, _, cx| {
+        let panel = view.refactor.preview.as_mut().unwrap();
+        panel.select(panel.rows.len() - 1);
+        panel
+            .list_scroll
+            .scroll_to_item(panel.cursor, ScrollStrategy::Nearest);
+        cx.notify();
+    });
+    work.settle();
+    work.read(|view, _| {
+        let panel = panel(view);
+        assert!(panel.model.borrow().diff_cached(99));
+        let painted = panel.painted.borrow();
+        assert!(painted.contains(&10_099));
+        assert!(
+            painted.len() <= (visible + 2) * 2,
+            "painted {} rows",
+            painted.len()
+        );
+    });
+}
+
+#[gpui::test]
+fn all_three_preview_scenes_render_in_both_squall_themes(cx: &mut TestAppContext) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(&root, cx);
+        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        for (name, kind) in [
+            ("refactor-preview", RefactorScene::Preview),
+            (
+                "refactor-preview-conflicts",
+                RefactorScene::PreviewConflicts,
+            ),
+            ("refactor-preview-stale", RefactorScene::PreviewStale),
+        ] {
+            assert!(find(name).unwrap().steps.contains(&Step::Refactor(kind)));
+            work.update(|view, window, cx| view.arrange_refactor_scene(kind, window, cx));
+            work.until(name, |work| {
+                work.read(|view, _| view.refactor_scene_ready(kind))
+            });
+            assert!(work.bounds("refactor-preview").is_some());
+            match kind {
+                RefactorScene::Preview => {
+                    work.read(|view, _| {
+                        let panel = panel(view);
+                        assert_eq!(panel.model.borrow().baseline().files.len(), 3);
+                        assert!(panel.collapsed[1]);
+                        assert_eq!(
+                            panel
+                                .model
+                                .borrow()
+                                .included(Row::Edit { file: 0, change: 1 }),
+                            Some(false)
+                        );
+                    });
+                    assert!(work.bounds("commit-preview-line-1").is_some());
+                }
+                RefactorScene::PreviewConflicts => {
+                    assert_eq!(
+                        work.read(|view, _| panel(view).selected_row()),
+                        Some(Row::Conflict(0))
+                    );
+                }
+                RefactorScene::PreviewStale => {
+                    assert!(work.bounds("refactor-preview-refresh").is_some());
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}

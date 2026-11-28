@@ -249,7 +249,8 @@ impl Foundation {
     }
 
     pub(crate) fn tool_window_available(&self) -> impl Fn(ToolWindowId) -> bool + use<> {
-        |_| true
+        let preview = self.refactor.preview.is_some();
+        move |id| id != ToolWindowId::RefactorPreview || preview
     }
 
     pub(crate) fn dock_layout(&self) -> DocksLayout {
@@ -313,6 +314,13 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == ToolWindowId::RefactorPreview
+            && self.dock.showing(id)
+            && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(id))
+        {
+            self.hide_dock_side(self.dock.side_of(id), window, cx);
+            return;
+        }
         if self.is_projectless_workbench() {
             return;
         }
@@ -377,6 +385,13 @@ impl Foundation {
         let owned_focus = self.dock.focused_side(&self.focus) == Some(side);
         let was_visible = self.dock.visible_on(side);
         self.deactivate_dock_side(side, window, cx);
+        // A switched-away preview still has a tab. Hiding it while active
+        // closes it and drops the held reply.
+        if self.dock.active_on(side) == Some(ToolWindowId::RefactorPreview)
+            && self.refactor.preview.is_some()
+        {
+            self.refactor.cancel_pending_preview();
+        }
         if self.dock.active_on(side) == Some(ToolWindowId::Project) {
             self.cancel_tree_edit(cx);
         }
@@ -886,6 +901,8 @@ impl Foundation {
                             && !self.active_document_is_trashing()
                             && self.dialog.is_none()
                             && self.menu.is_none()
+                            && self.intentions.is_none()
+                            && !self.rename.dialog_open()
                             && self.line_input.is_none();
                         if let Some(merge) = self.merge_view(focused, a, window, cx) {
                             el.child(merge)
@@ -894,6 +911,7 @@ impl Foundation {
                                 .children(self.git_view(a, cx))
                         }
                     })
+                    .children(self.render_intention_bulb(a, window, cx))
                     .children(self.problem_widget(a, cx)),
             );
         if self.is_projectless_workbench() {

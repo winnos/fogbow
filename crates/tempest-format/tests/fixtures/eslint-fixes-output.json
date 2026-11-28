@@ -1,0 +1,37 @@
+[
+  {
+    "messages": [
+      {
+        "ruleId": "unicode-bom",
+        "severity": 2,
+        "message": "Unexpected Unicode BOM (Byte Order Mark).",
+        "line": 1,
+        "column": 1,
+        "fix": { "range": [-1, 0], "text": "" }
+      },
+      {
+        "ruleId": "no-undef",
+        "severity": 2,
+        "message": "'x' is not defined.",
+        "line": 1,
+        "column": 6,
+        "endLine": 1,
+        "endColumn": 7,
+        "suggestions": [
+          { "desc": "Replace x with y", "fix": { "range": [5, 6], "text": "y" } },
+          { "desc": "Delete x", "fix": { "range": [5, 6], "text": "" } }
+        ]
+      },
+      {
+        "ruleId": "prefer-const",
+        "severity": 2,
+        "message": "'tiếng' is never reassigned.",
+        "line": 2,
+        "column": 5,
+        "endLine": 2,
+        "endColumn": 10,
+        "fix": { "range": [8, 11], "text": "const" }
+      }
+    ]
+  }
+]

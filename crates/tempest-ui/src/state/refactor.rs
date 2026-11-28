@@ -1,0 +1,18 @@
+//! Snapshot-based workspace edits and their undo history, independent of the UI.
+mod apply;
+mod history;
+mod plan;
+mod preview;
+
+pub use apply::{Application, ApplyError, SaveRequest};
+pub(crate) use apply::{CompletedRename, RenameBaseline, SaveCompletion};
+pub use history::{Direction, Entry, WorkspaceHistory};
+pub(crate) use plan::SourceVersions;
+pub use plan::{
+    Conflict, EditPlan, FileKey, FilePlan, FsOp, PlanError, Sources, Target,
+    line_endings_round_trip, resolve, resolve_bytes, resolve_with_source,
+};
+pub use preview::{Preview, PreviewDiff, Row};
+
+#[cfg(test)]
+mod tests;

@@ -1,11 +1,20 @@
 //! Session commands own snapshots; all I/O and serialization runs on its runtime thread.
-use futures::future::{Either, select};
+use futures::{
+    FutureExt,
+    future::{Either, select},
+};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     ffi::OsString,
     io::Write,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
+};
+use tempest_lsp::rpc::{Direction, Error, Responder, ResponseError};
+use tempest_lsp::sync::{Position, Range};
+use tempest_lsp::{
+    code_action, diagnostics::Diagnostic, file_ops, rename, workspace_edit::WorkspaceEdit,
 };
 use tempest_lsp::{
     completion, highlight, hover,
@@ -18,7 +27,9 @@ use tempest_lsp::{
 };
 use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
+use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 pub enum Command {
     Open {
@@ -64,6 +75,8 @@ pub struct UsageTarget {
 
 pub use tempest_lsp::references::REFERENCE_LIMIT as USAGE_LIMIT;
 pub(crate) const LANGUAGE_REQUEST_TIMEOUT: &str = "Language request timed out";
+pub(crate) const REFACTOR_PREVIEW_WAITING: &str = "A refactoring preview is waiting";
+const FOLLOWUP_EDIT_LIMIT: &str = "Only one follow-up edit is supported per command";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
     pub list: u64,
@@ -391,6 +404,33 @@ pub enum Query {
     References {
         byte: usize,
     },
+    CodeActions {
+        range: std::ops::Range<usize>,
+        only: Vec<String>,
+        trigger: code_action::Trigger,
+    },
+    Deliver {
+        action: code_action::Action,
+        purpose: code_action::Purpose,
+    },
+    ApplyAction {
+        action: code_action::Action,
+        owner_id: u64,
+    },
+    Followup {
+        command: tempest_lsp::command::Command,
+        owner_id: u64,
+    },
+    PrepareRename {
+        byte: usize,
+    },
+    Rename {
+        byte: usize,
+        new_name: String,
+    },
+    WillRenameFiles {
+        renames: Vec<file_ops::FileRename>,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -436,6 +476,13 @@ pub enum Answer {
         answered: std::time::Instant,
     },
     Stale,
+    CodeActions(Vec<code_action::Action>),
+    Delivered(code_action::Delivered),
+    PrepareRename(Option<rename::Prepared>),
+    WorkspaceEdit {
+        edit: Option<WorkspaceEdit>,
+        encoding: Encoding,
+    },
 }
 pub enum Event {
     State {
@@ -464,6 +511,31 @@ pub enum Event {
     },
     TsdkWarning(String),
     Error(String),
+    ApplyEdit {
+        server: ServerId,
+        generation: u64,
+        encoding: Encoding,
+        label: Option<String>,
+        edit: WorkspaceEdit,
+        responder: Responder,
+        unsolicited: bool,
+    },
+    HeldApplyEdit {
+        server: ServerId,
+        encoding: Encoding,
+        label: Option<String>,
+        edit: WorkspaceEdit,
+        responder: ApplyResponder,
+        owner: ApplyOwner,
+    },
+    RenameRequest {
+        server: ServerId,
+        generation: u64,
+        encoding: Encoding,
+        uri: String,
+        position: Position,
+        responder: Responder,
+    },
 }
 
 /// Read once per app window. Never accesses the filesystem on the UI thread.
@@ -590,6 +662,15 @@ async fn run(
             let _ = events.send(Event::Error(format!("trace log: {error}")));
         }
     }
+    let apply_commands = Arc::new(ApplyCommands::default());
+    let command_observer = apply_commands.clone();
+    let sink = options.trace.take();
+    options.trace = Some(Arc::new(move |record| {
+        command_observer.observe(&record);
+        if let Some(sink) = &sink {
+            sink(record);
+        }
+    }));
     let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
         &root,
         trusted,
@@ -606,6 +687,7 @@ async fn run(
         incoming,
         events,
         environment.request_timeout,
+        apply_commands,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
         // Give queued save notifications time to reach the server. Keep most
@@ -621,9 +703,11 @@ async fn sync_documents(
     mut incoming: mpsc::UnboundedReceiver<ServerEvent>,
     events: mpsc::UnboundedSender<Event>,
     request_timeout: std::time::Duration,
+    apply_commands: Arc<ApplyCommands>,
 ) {
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
+    let mut diagnostics = HashMap::<DocumentKey, Vec<Diagnostic>>::new();
     let acknowledge = |documents: &Documents, key: &DocumentKey, local| {
         if let Some(protocol) = documents.version(key) {
             let _ = events.send(Event::Synced {
@@ -649,6 +733,7 @@ async fn sync_documents(
                         version,
                     } => {
                         versions.insert(key.clone(), version);
+                        diagnostics.remove(&key);
                         let result = documents
                             .open(key.clone(), language, buffer)
                             .await
@@ -670,6 +755,7 @@ async fn sync_documents(
                             }
                         }
                         versions.insert(key.clone(), version);
+                        diagnostics.remove(&key);
                         acknowledge(&documents, &key, version);
                         result
                     }
@@ -743,28 +829,79 @@ async fn sync_documents(
                                 .then(|| documents.buffer(key).map(Buffer::snapshot))
                                 .flatten()
                         });
-                        let workspace =
-                            matches!(query, Query::WorkspaceSymbols { .. }) && key.is_none();
+                        let workspace = matches!(
+                            query,
+                            Query::WorkspaceSymbols { .. } | Query::WillRenameFiles { .. }
+                        ) && key.is_none();
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
                         {
                             let timeout = request_timeout;
+                            let apply_commands = apply_commands.clone();
+                            let followup = matches!(query, Query::Followup { .. });
+                            let owner_id = match &query {
+                                Query::ApplyAction { owner_id, .. }
+                                | Query::Followup { owner_id, .. } => Some(*owner_id),
+                                Query::Deliver {
+                                    purpose: code_action::Purpose::Apply,
+                                    ..
+                                } => Some(0),
+                                _ => None,
+                            };
+                            let origin =
+                                key.clone().zip(owner_id).map(|(key, owner_id)| ApplyOwner {
+                                    key,
+                                    version,
+                                    generation,
+                                    owner_id,
+                                    request_id: 0,
+                                });
+                            let diagnostics = match (&query, &key, &snapshot) {
+                                (Query::CodeActions { range, .. }, Some(key), Some(buffer)) => {
+                                    let line = buffer.byte_to_line(range.start);
+                                    diagnostics
+                                        .get(key)
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(|diagnostic| {
+                                            intersects_line(diagnostic.range, line)
+                                        })
+                                        .cloned()
+                                        .collect()
+                                }
+                                _ => Vec::new(),
+                            };
                             tokio::spawn(async move {
-                                let request =
-                                    request_at_version(connection, key, snapshot, query, version);
-                                let result = match select(
-                                    Box::pin(tokio::time::timeout(timeout, request)),
-                                    Box::pin(reply.closed()),
-                                )
-                                .await
-                                {
-                                    Either::Left((Ok(result), _)) => result,
-                                    Either::Left((Err(_), _)) => {
-                                        Err(tempest_lsp::rpc::Error::Protocol(
-                                            LANGUAGE_REQUEST_TIMEOUT.into(),
-                                        ))
+                                if reply.is_closed() {
+                                    return;
+                                }
+                                let request = request_at_version(
+                                    connection.clone(),
+                                    key,
+                                    snapshot,
+                                    query,
+                                    version,
+                                    &diagnostics,
+                                );
+                                let result = if let Some(origin) = origin {
+                                    apply_commands
+                                        .deliver(
+                                            &connection,
+                                            timeout,
+                                            origin,
+                                            request,
+                                            reply.closed(),
+                                            followup,
+                                        )
+                                        .await
+                                } else {
+                                    let timed = tokio::time::timeout(timeout, request);
+                                    match select(Box::pin(timed), Box::pin(reply.closed())).await {
+                                        Either::Left((result, _)) => {
+                                            result.unwrap_or_else(|_| Err(request_timeout_error()))
+                                        }
+                                        Either::Right(_) => return,
                                     }
-                                    Either::Right(_) => return,
                                 };
                                 let _ = reply.send(result);
                             });
@@ -775,7 +912,9 @@ async fn sync_documents(
                     }
                     Command::Save(key) => documents.save(&key).await,
                     Command::Close(key) => {
+                        apply_commands.refuse(|pending| pending.owner.key == key);
                         versions.remove(&key);
+                        diagnostics.remove(&key);
                         documents.close(&key).await
                     }
                 };
@@ -810,7 +949,13 @@ async fn sync_documents(
                                 continue;
                             }
                         }
-                        _ => documents.disconnected(),
+                        _ => {
+                            apply_commands.refuse(|_| true);
+                            documents.disconnected();
+                        }
+                    }
+                    if connection.is_none() {
+                        diagnostics.clear();
                     }
                     let _ = events.send(Event::State {
                         server: id,
@@ -820,6 +965,61 @@ async fn sync_documents(
                 }
                 ServerEvent::Progress(progress) => {
                     let _ = events.send(Event::Progress(progress));
+                }
+                ServerEvent::ApplyEdit {
+                    server: id,
+                    label,
+                    edit,
+                    responder,
+                } => {
+                    if let Some(connection) = current_connection(&documents, server)
+                        && responder.belongs_to(&connection.router)
+                    {
+                        let event = match apply_commands.hold(
+                            responder,
+                            connection.generation,
+                            &versions,
+                        ) {
+                            ApplyReply::Owned(owner, responder) => Event::HeldApplyEdit {
+                                server: id,
+                                encoding: connection.encoding,
+                                label,
+                                edit,
+                                responder,
+                                owner,
+                            },
+                            ApplyReply::Refused => continue,
+                            ApplyReply::Unsolicited(responder) => Event::ApplyEdit {
+                                server: id,
+                                generation: connection.generation,
+                                encoding: connection.encoding,
+                                label,
+                                edit,
+                                responder,
+                                unsolicited: true,
+                            },
+                        };
+                        let _ = events.send(event);
+                    }
+                }
+                ServerEvent::RenameRequest {
+                    server: id,
+                    uri,
+                    position,
+                    responder,
+                } => {
+                    if let Some(connection) = current_connection(&documents, server)
+                        && responder.belongs_to(&connection.router)
+                    {
+                        let _ = events.send(Event::RenameRequest {
+                            server: id,
+                            generation: connection.generation,
+                            encoding: connection.encoding,
+                            uri,
+                            position,
+                            responder,
+                        });
+                    }
                 }
                 ServerEvent::TypeScriptVersion { server, params } => {
                     if let (Some(version), Some(source)) =
@@ -843,6 +1043,7 @@ async fn sync_documents(
                             .version
                             .is_none_or(|v| Some(v) == documents.version(&key))
                     {
+                        diagnostics.insert(key.clone(), batch.diagnostics.clone());
                         let _ = events.send(Event::Diagnostics {
                             batch,
                             key,
@@ -859,6 +1060,7 @@ async fn sync_documents(
                 // later UI commands are consumed and dropped until the owner quits.
                 drop(documents);
                 drop(versions);
+                drop(diagnostics);
                 while commands.recv().await.is_some() {}
                 break;
             }
@@ -956,7 +1158,7 @@ async fn request(
     buffer: Option<Buffer>,
     query: Query,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
-    request_at_version(connection, key, buffer, query, 0).await
+    request_at_version(connection, key, buffer, query, 0, &[]).await
 }
 
 async fn request_at_version(
@@ -965,6 +1167,7 @@ async fn request_at_version(
     buffer: Option<Buffer>,
     query: Query,
     version: u64,
+    diagnostics: &[Diagnostic],
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
     let encoding = connection.encoding;
     if let Query::WorkspaceSymbols { text } = query {
@@ -987,6 +1190,12 @@ async fn request_at_version(
             })
             .collect();
         return Ok(Answer::WorkspaceSymbols { rows, truncated });
+    }
+    if let Query::WillRenameFiles { renames } = query {
+        return Ok(Answer::WorkspaceEdit {
+            edit: file_ops::will_rename_files(connection, &renames).await?,
+            encoding,
+        });
     }
     let (Some(key), Some(buffer)) = (key, buffer) else {
         return Ok(Answer::Stale);
@@ -1120,6 +1329,38 @@ async fn request_at_version(
                 answered,
             }
         }
+        Query::CodeActions {
+            range,
+            only,
+            trigger,
+        } => {
+            let range = Range {
+                start: position(range.start),
+                end: position(range.end),
+            };
+            let only = only.iter().map(String::as_str).collect::<Vec<_>>();
+            Answer::CodeActions(
+                code_action::request(connection, &uri, range, diagnostics, &only, trigger).await?,
+            )
+        }
+        Query::Deliver { action, purpose } => {
+            Answer::Delivered(code_action::deliver(connection, &uri, &action, purpose).await?)
+        }
+        Query::ApplyAction { action, .. } => Answer::Delivered(
+            code_action::deliver(connection, &uri, &action, code_action::Purpose::Apply).await?,
+        ),
+        Query::Followup { command, .. } => {
+            code_action::execute_followup(connection, &command).await?;
+            Answer::Delivered(code_action::Delivered::Held)
+        }
+        Query::PrepareRename { byte } => {
+            Answer::PrepareRename(rename::prepare(connection, &uri, position(byte)).await?)
+        }
+        Query::Rename { byte, new_name } => Answer::WorkspaceEdit {
+            edit: rename::request(connection, &uri, position(byte), &new_name).await?,
+            encoding,
+        },
+        Query::WillRenameFiles { .. } => unreachable!(),
     })
 }
 
@@ -1217,3 +1458,374 @@ impl Status {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod refactor_tests;
+
+/// Convert workspace edit ranges against a single immutable buffer snapshot.
+pub(crate) fn workspace_edit_offsets(
+    buffer: &Buffer,
+    encoding: Encoding,
+    ranges: impl Iterator<Item = tempest_lsp::sync::Range>,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut converter = EditConverter::new(buffer, encoding);
+    let mut ascii_lines = HashMap::new();
+    let mut point = |position: tempest_lsp::sync::Position| {
+        let ascii = ascii_lines.entry(position.line).or_insert_with(|| {
+            let text = buffer.line(position.line)?.to_string();
+            let content = text.strip_suffix('\n').unwrap_or(&text);
+            // Plain ASCII bytes are also UTF-16 units and grapheme boundaries.
+            // Cache the line extent so bulk edits avoid repeated rope traversals.
+            (content.is_ascii() && !content.contains('\r'))
+                .then(|| (buffer.line_to_byte(position.line), content.len()))
+        });
+        match *ascii {
+            Some((start, len)) => (position.character <= len).then(|| start + position.character),
+            None => converter.point(position),
+        }
+    };
+    ranges
+        .map(|range| {
+            let start = point(range.start)?;
+            let end = point(range.end)?;
+            (start <= end).then_some(start..end)
+        })
+        .collect()
+}
+
+fn current_connection(documents: &Documents, server: &Server) -> Option<Connection> {
+    let current = server.connection()?;
+    (documents.connection()?.generation == current.generation).then_some(current)
+}
+
+fn intersects_line(range: Range, line: usize) -> bool {
+    range.start.line <= line
+        && (range.end.line > line
+            || (range.end.line == line && (range.end.character != 0 || range.start.line == line)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyOwner {
+    pub key: DocumentKey,
+    pub version: u64,
+    pub generation: u64,
+    pub request_id: u64,
+    pub owner_id: u64,
+}
+
+/// Owns an applyEdit response while the corresponding command is waiting.
+pub struct ApplyResponder(Arc<Mutex<Option<Responder>>>, ApplyWait);
+
+struct ApplyWait {
+    phase: watch::Sender<ApplyPhase>,
+    timeout: std::time::Duration,
+    followup: bool,
+}
+
+enum ApplyReply {
+    Refused,
+    Owned(ApplyOwner, ApplyResponder),
+    Unsolicited(Responder),
+}
+
+impl ApplyResponder {
+    pub fn respond(self, result: Result<Value, ResponseError>) {
+        if let Some(responder) = self.0.lock().unwrap().take() {
+            let wait = &self.1;
+            if wait.followup && result.as_ref().is_ok_and(|value| value["applied"] == true) {
+                wait.phase.send_if_modified(|phase| {
+                    if matches!(phase, ApplyPhase::Held) {
+                        *phase = ApplyPhase::Followup {
+                            deadline: Instant::now() + wait.timeout,
+                            refused: false,
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            responder.respond(result);
+        }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+
+impl Drop for ApplyResponder {
+    fn drop(&mut self) {
+        let abandoned = self.0.lock().unwrap().take().is_some();
+        let wait = &self.1;
+        wait.phase.send_if_modified(|phase| {
+            if matches!(phase, ApplyPhase::Held) {
+                let deadline = Instant::now() + wait.timeout;
+                *phase = if abandoned {
+                    ApplyPhase::Refused(deadline)
+                } else {
+                    ApplyPhase::Waiting(deadline)
+                };
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ApplyPhase {
+    Waiting(Instant),
+    Held,
+    Followup { deadline: Instant, refused: bool },
+    Refused(Instant),
+}
+
+#[derive(Default)]
+struct ApplyCommands {
+    serial: tokio::sync::Mutex<()>,
+    pending: Mutex<Option<PendingApply>>,
+}
+
+struct ExecuteFrame {
+    id: u64,
+    sent_at: std::time::Instant,
+    completed: bool,
+}
+
+struct PendingApply {
+    execute: Option<ExecuteFrame>,
+    owner: ApplyOwner,
+    timeout: std::time::Duration,
+    followup: bool,
+    phase: watch::Sender<ApplyPhase>,
+    responder: Option<Weak<Mutex<Option<Responder>>>>,
+}
+
+impl PendingApply {
+    fn drop_response(&self) {
+        if let Some(response) = self.responder.as_ref().and_then(Weak::upgrade) {
+            drop(response.lock().unwrap().take());
+        }
+    }
+}
+
+struct ApplySlot<'a>(&'a Mutex<Option<PendingApply>>);
+
+impl Drop for ApplySlot<'_> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.0.lock().unwrap().take() {
+            pending.drop_response();
+        }
+    }
+}
+
+fn request_timeout_error() -> Error {
+    Error::Protocol(LANGUAGE_REQUEST_TIMEOUT.into())
+}
+
+impl ApplyCommands {
+    fn observe(&self, record: &TraceRecord) {
+        let TraceRecord::Message { direction, message } = record else {
+            return;
+        };
+        let Some(id) = message.get("id").and_then(Value::as_u64) else {
+            return;
+        };
+        let method = message.get("method").and_then(Value::as_str);
+        let executing = *direction == Direction::Sent
+            && method == Some("workspace/executeCommand")
+            && message["params"]["command"] != "typescript.tsserverRequest";
+        let completed = *direction == Direction::Received
+            && method.is_none()
+            && (message.get("result").is_some() || message.get("error").is_some());
+        if !executing && !completed {
+            return;
+        }
+        // Resolve and tsserver lookups cannot own an applyEdit.
+        if let Some(pending) = self.pending.lock().unwrap().as_mut() {
+            if executing {
+                pending.execute = Some(ExecuteFrame {
+                    id,
+                    sent_at: std::time::Instant::now(),
+                    completed: false,
+                });
+            } else if completed
+                && let Some(execute) = pending.execute.as_mut().filter(|execute| execute.id == id)
+            {
+                execute.completed = true;
+            }
+        }
+    }
+
+    fn hold(
+        &self,
+        response: Responder,
+        generation: u64,
+        versions: &HashMap<DocumentKey, u64>,
+    ) -> ApplyReply {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(pending) = pending.as_mut() else {
+            return ApplyReply::Unsolicited(response);
+        };
+        // The event can wait in the session queue past its command's response.
+        let Some(execute) = pending.execute.as_ref().filter(|execute| {
+            !execute.completed
+                && response.received_at() > execute.sent_at
+                && pending.owner.generation == generation
+        }) else {
+            return ApplyReply::Unsolicited(response);
+        };
+        let phase = *pending.phase.borrow();
+        if let ApplyPhase::Followup { deadline, .. } = phase {
+            pending.phase.send_replace(ApplyPhase::Followup {
+                deadline,
+                refused: true,
+            });
+            response.respond(Ok(serde_json::json!({
+                "applied": false, "failureReason": FOLLOWUP_EDIT_LIMIT,
+            })));
+            return ApplyReply::Refused;
+        }
+        if matches!(phase, ApplyPhase::Waiting(deadline) if Instant::now() < deadline)
+            && versions.get(&pending.owner.key) == Some(&pending.owner.version)
+        {
+            let response = Arc::new(Mutex::new(Some(response)));
+            pending.responder = Some(Arc::downgrade(&response));
+            pending.phase.send_replace(ApplyPhase::Held);
+            let mut owner = pending.owner.clone();
+            owner.request_id = execute.id;
+            let wait = ApplyWait {
+                phase: pending.phase.clone(),
+                timeout: pending.timeout,
+                followup: pending.followup,
+            };
+            return ApplyReply::Owned(owner, ApplyResponder(response, wait));
+        }
+        ApplyReply::Unsolicited(response)
+    }
+
+    fn refuse(&self, belongs: impl FnOnce(&PendingApply) -> bool) {
+        if let Some(pending) = self.pending.lock().unwrap().as_ref()
+            && belongs(pending)
+        {
+            pending.phase.send_if_modified(|phase| {
+                if matches!(phase, ApplyPhase::Refused(_)) {
+                    return false;
+                }
+                *phase = ApplyPhase::Refused(Instant::now() + pending.timeout);
+                true
+            });
+            pending.drop_response();
+        }
+    }
+
+    fn preview_waiting(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|pending| matches!(*pending.phase.borrow(), ApplyPhase::Held))
+    }
+
+    async fn deliver<T>(
+        &self,
+        connection: &Connection,
+        timeout: std::time::Duration,
+        owner: ApplyOwner,
+        request: impl Future<Output = Result<T, Error>>,
+        cancelled: impl Future<Output = ()>,
+        followup: bool,
+    ) -> Result<T, Error> {
+        // applyEdit carries no parent ID. Keep one executeCommand in flight.
+        let mut cancelled = std::pin::pin!(cancelled.fuse());
+        let deadline = Instant::now() + timeout;
+        let _serial = match self.serial.try_lock() {
+            Ok(slot) => slot,
+            Err(_) => {
+                let waiting = || Error::Protocol(REFACTOR_PREVIEW_WAITING.into());
+                if self.preview_waiting() {
+                    return Err(waiting());
+                }
+                let lock = tokio::time::timeout_at(deadline, self.serial.lock());
+                match select(&mut cancelled, Box::pin(lock)).await {
+                    Either::Left(_) => return Err(Error::Closed),
+                    Either::Right((slot, _)) => slot.map_err(|_| {
+                        if self.preview_waiting() {
+                            waiting()
+                        } else {
+                            request_timeout_error()
+                        }
+                    })?,
+                }
+            }
+        };
+        let (phase_sender, mut state) = watch::channel(ApplyPhase::Waiting(deadline));
+        *self.pending.lock().unwrap() = Some(PendingApply {
+            execute: None,
+            owner,
+            timeout,
+            followup,
+            phase: phase_sender.clone(),
+            responder: None,
+        });
+        let _pending = ApplySlot(&self.pending);
+        let mut request = std::pin::pin!(request);
+        let result = loop {
+            let phase = *state.borrow_and_update();
+            let changed = async {
+                match phase {
+                    ApplyPhase::Held => {
+                        let _ = state.changed().await;
+                        Ok(())
+                    }
+                    ApplyPhase::Waiting(deadline)
+                    | ApplyPhase::Refused(deadline)
+                    | ApplyPhase::Followup { deadline, .. } => {
+                        tokio::time::timeout_at(deadline, state.changed())
+                            .await
+                            .map(|_| ())
+                            .map_err(|_| request_timeout_error())
+                    }
+                }
+            };
+            let wait = select(Box::pin(changed), &mut cancelled);
+            match select(&mut request, wait).await {
+                Either::Left((result, _)) => break result,
+                Either::Right((Either::Left((Ok(()), _)), _)) => {}
+                Either::Right((Either::Left((Err(error), _)), _)) => {
+                    if matches!(phase, ApplyPhase::Refused(_)) {
+                        connection.router.close();
+                    }
+                    break Err(error);
+                }
+                Either::Right((Either::Right(_), _)) => {
+                    self.refuse(|_| true);
+                    // A command can still send edits after its UI waiter drops.
+                    // Keep an observed execute request alive until its response.
+                    // Without a sent frame, the request may still be queued, so
+                    // retire the transport before relinquishing ownership.
+                    if self
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_none_or(|pending| pending.execute.is_none())
+                    {
+                        connection.router.close();
+                        return Err(Error::Closed);
+                    }
+                }
+            }
+        };
+        if matches!(
+            *phase_sender.borrow(),
+            ApplyPhase::Followup { refused: true, .. }
+        ) {
+            Err(Error::Protocol(FOLLOWUP_EDIT_LIMIT.into()))
+        } else {
+            result
+        }
+    }
+}

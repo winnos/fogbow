@@ -13,6 +13,10 @@ pub struct ServerCapabilities {
     pub signature_help: Option<SignatureOptions>,
     pub completion: Option<CompletionOptions>,
     pub references: bool,
+    pub code_action: Option<CodeActionOptions>,
+    pub rename: Option<RenameOptions>,
+    pub execute_commands: Vec<String>,
+    pub will_rename: Vec<FileOperationFilter>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionOptions {
@@ -75,6 +79,20 @@ impl ServerCapabilities {
             signature_help,
             completion,
             references: supported("referencesProvider"),
+            code_action: supported("codeActionProvider").then(|| CodeActionOptions {
+                resolve: value["codeActionProvider"]["resolveProvider"] == true,
+            }),
+            rename: supported("renameProvider").then(|| RenameOptions {
+                prepare: value["renameProvider"]["prepareProvider"] == true,
+            }),
+            execute_commands: serde_json::from_value(
+                value["executeCommandProvider"]["commands"].clone(),
+            )
+            .unwrap_or_default(),
+            will_rename: serde_json::from_value(
+                value["workspace"]["fileOperations"]["willRename"]["filters"].clone(),
+            )
+            .unwrap_or_default(),
         }
     }
 }
@@ -109,9 +127,32 @@ pub fn client() -> Value {
             "implementation":{"linkSupport":true},
             "documentHighlight":{},
             "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
-            "references":{}
+            "references":{},
+            "codeAction":{
+                "codeActionLiteralSupport":{"codeActionKind":{"valueSet":[
+                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"
+                ]}},
+                "isPreferredSupport":true,
+                "disabledSupport":true,
+                "dataSupport":true,
+                "resolveSupport":{"properties":["edit"]},
+                "honorsChangeAnnotations":true
+            },
+            "rename":{"prepareSupport":true,"honorsChangeAnnotations":true}
         },
-        "workspace":{"symbol":{}},
+        "workspace":{
+            "symbol":{},
+            "applyEdit":true,
+            "workspaceEdit":{
+                "documentChanges":true,
+                "resourceOperations":["create","rename"],
+                "failureHandling":"undo",
+                "changeAnnotationSupport":{"groupsOnLabel":false}
+            },
+            "fileOperations":{"willRename":true},
+            "executeCommand":{}
+        },
         "window":{"workDoneProgress":true}
     })
 }
@@ -254,7 +295,6 @@ mod tests {
                 Value::Object(map) => {
                     for (key, value) in map {
                         assert_ne!(key, "dynamicRegistration");
-                        assert_ne!(key, "resolveSupport");
                         check(value);
                     }
                 }
@@ -273,4 +313,82 @@ mod tests {
     fn the_client_advertises_references() {
         assert_eq!(client()["textDocument"]["references"], json!({}));
     }
+
+    #[test]
+    fn refactor_server_options_keep_commands_and_file_operation_filters() {
+        let caps = ServerCapabilities::parse(&json!({
+            "codeActionProvider":{"resolveProvider":true},
+            "renameProvider":{"prepareProvider":true},
+            "executeCommandProvider":{"commands":["example"]},
+            "workspace":{"fileOperations":{"willRename":{"filters":[
+                {"scheme":"file","pattern":{"glob":"**/*.ts","matches":"file","options":{"ignoreCase":true}}},
+                {"pattern":{"glob":"**","matches":"folder"}}
+            ]}}}
+        }));
+        assert_eq!(caps.code_action, Some(CodeActionOptions { resolve: true }));
+        assert_eq!(caps.rename, Some(RenameOptions { prepare: true }));
+        assert_eq!(caps.execute_commands, ["example"]);
+        assert_eq!(
+            caps.will_rename,
+            [
+                FileOperationFilter {
+                    scheme: Some("file".into()),
+                    pattern: FileOperationPattern {
+                        glob: "**/*.ts".into(),
+                        matches: Some(FileOperationKind::File),
+                        options: Some(FileOperationPatternOptions { ignore_case: true }),
+                    }
+                },
+                FileOperationFilter {
+                    scheme: None,
+                    pattern: FileOperationPattern {
+                        glob: "**".into(),
+                        matches: Some(FileOperationKind::Folder),
+                        options: None,
+                    }
+                },
+            ]
+        );
+        let caps =
+            ServerCapabilities::parse(&json!({"codeActionProvider":true,"renameProvider":true}));
+        assert_eq!(caps.code_action, Some(CodeActionOptions::default()));
+        assert_eq!(caps.rename, Some(RenameOptions::default()));
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeActionOptions {
+    pub resolve: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenameOptions {
+    pub prepare: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct FileOperationFilter {
+    pub scheme: Option<String>,
+    pub pattern: FileOperationPattern,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct FileOperationPattern {
+    pub glob: String,
+    pub matches: Option<FileOperationKind>,
+    pub options: Option<FileOperationPatternOptions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOperationKind {
+    File,
+    Folder,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOperationPatternOptions {
+    #[serde(default)]
+    pub ignore_case: bool,
 }

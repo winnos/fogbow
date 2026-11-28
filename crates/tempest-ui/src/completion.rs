@@ -1258,6 +1258,9 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::state::completion_accept::AcceptItem;
+        if self.active_refactor_document_busy() {
+            return false;
+        }
         self.flush_pending_command(cx);
         if self.composition().is_some() {
             return false;

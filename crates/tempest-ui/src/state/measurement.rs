@@ -1888,6 +1888,8 @@ pub struct Measurement {
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub refactor: Option<RefactorReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub json_validate: Option<JsonValidateReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_breakpoints: Option<DebugBreakpointsReadings>,
@@ -2397,6 +2399,9 @@ impl Measurement {
                 }
                 self.previous_scroll_signal = Some(signal);
             }
+        }
+        if let Some(refactor) = &mut self.refactor {
+            refactor.submitted(draw_start, submitted);
         }
     }
     pub fn memory(&mut self, name: String, resident_mb: f64) {
@@ -2957,6 +2962,258 @@ mod language_tests {
         assert_eq!(tree.row_count, rows);
         assert_eq!(tree.apply_ms, [9.]);
         assert_eq!(tree.scroll_ms, [3.]);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefactorSurface {
+    Actions { revision: u64 },
+    Preview { files: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RefactorOperation {
+    OpenActions,
+    Filter { revision: u64 },
+    ScrollActions { previous: f64 },
+    OpenPreview,
+    ScrollPreview { previous: f64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RefactorFrame {
+    surface: RefactorSurface,
+    rows: usize,
+    offset: f64,
+    at: f64,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct RefactorReadings {
+    pub complete: bool,
+    pub action_count: usize,
+    pub preview_edit_count: usize,
+    pub preview_file_count: usize,
+    pub code_action_open_ms: Option<f64>,
+    pub code_action_filter_ms: Vec<f64>,
+    pub code_action_scroll_ms: Vec<f64>,
+    pub refactor_preview_open_ms: Option<f64>,
+    pub refactor_preview_scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    pending: Option<(RefactorOperation, f64)>,
+    #[serde(skip)]
+    paints: Vec<RefactorFrame>,
+}
+
+impl RefactorReadings {
+    pub const ACTIONS: usize = 5_000;
+    pub const PREVIEW_FILES: usize = 500;
+    pub const PREVIEW_EDITS: usize = 10_000;
+    pub const FILTER_SAMPLES: usize = 100;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn start(&mut self, operation: RefactorOperation, at: f64) {
+        assert!(
+            self.pending.is_none(),
+            "previous refactor sample is unsubmitted"
+        );
+        self.pending = Some((operation, at));
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn painted(&mut self, surface: RefactorSurface, rows: usize, offset: f64, at: f64) {
+        if self.waiting() {
+            self.paints.push(RefactorFrame {
+                surface,
+                rows,
+                offset,
+                at,
+            });
+        }
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let frame = self
+            .pending
+            .filter(|(_, requested)| *requested <= started)
+            .and_then(|(operation, _)| {
+                self.paints.iter().copied().find(|frame| {
+                    (started..=submitted).contains(&frame.at) && operation.matches(*frame)
+                })
+            });
+        self.paints.retain(|frame| frame.at > submitted);
+        let Some(frame) = frame else { return };
+        let (operation, requested) = self.pending.take().unwrap();
+        match operation {
+            RefactorOperation::OpenActions => {
+                self.action_count = frame.rows;
+                self.code_action_open_ms = Some(submitted - requested);
+            }
+            RefactorOperation::Filter { .. } => {
+                self.code_action_filter_ms.push(submitted - requested)
+            }
+            RefactorOperation::ScrollActions { .. } => {
+                self.code_action_scroll_ms.push(submitted - started)
+            }
+            RefactorOperation::OpenPreview => {
+                let RefactorSurface::Preview { files } = frame.surface else {
+                    unreachable!()
+                };
+                self.preview_file_count = files;
+                self.preview_edit_count = frame.rows;
+                self.refactor_preview_open_ms = Some(submitted - requested);
+            }
+            RefactorOperation::ScrollPreview { .. } => {
+                self.refactor_preview_scroll_ms.push(submitted - started)
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), &'static str> {
+        if self.waiting()
+            || self.code_action_open_ms.is_none()
+            || self.refactor_preview_open_ms.is_none()
+            || self.action_count < Self::ACTIONS
+            || self.preview_file_count < Self::PREVIEW_FILES
+            || self.preview_edit_count < Self::PREVIEW_EDITS
+            || self.code_action_filter_ms.len() < Self::FILTER_SAMPLES
+            || self.code_action_scroll_ms.len() < Self::SCROLL_SAMPLES
+            || self.refactor_preview_scroll_ms.len() < Self::SCROLL_SAMPLES
+        {
+            return Err("insufficient refactor rows or submitted samples");
+        }
+        self.complete = true;
+        Ok(())
+    }
+}
+
+impl RefactorOperation {
+    fn matches(self, frame: RefactorFrame) -> bool {
+        use RefactorSurface::{Actions, Preview};
+        match (self, frame.surface) {
+            (Self::OpenActions, Actions { revision: 0 }) => frame.rows >= RefactorReadings::ACTIONS,
+            (Self::Filter { revision }, Actions { revision: painted }) => {
+                let expected_rows = RefactorReadings::ACTIONS / (1 + (revision % 2) as usize);
+                revision == painted && frame.rows == expected_rows
+            }
+            (Self::ScrollActions { previous }, Actions { .. }) => {
+                frame.rows >= RefactorReadings::ACTIONS && frame.offset != previous
+            }
+            (Self::OpenPreview | Self::ScrollPreview { .. }, Preview { files }) => {
+                frame.rows >= RefactorReadings::PREVIEW_EDITS
+                    && files >= RefactorReadings::PREVIEW_FILES
+                    && !matches!(self, Self::ScrollPreview { previous } if previous == frame.offset)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    #[test]
+    fn action_open_and_filter_require_the_matching_submitted_list() {
+        let mut m = Measurement {
+            refactor: Some(Default::default()),
+            ..Default::default()
+        };
+        let actions = RefactorSurface::Actions { revision: 0 };
+        let readings = m.refactor.as_mut().unwrap();
+        readings.start(RefactorOperation::OpenActions, 1.);
+        readings.painted(actions, 4_999, 0., 3.);
+        m.submitted(2., 4., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.code_action_open_ms.is_none());
+        readings.painted(actions, 5_000, 0., 6.);
+        m.submitted(5., 7., None, None);
+
+        let readings = m.refactor.as_mut().unwrap();
+        assert_eq!(readings.code_action_open_ms, Some(6.));
+        assert_eq!(readings.action_count, 5_000);
+        readings.start(RefactorOperation::Filter { revision: 1 }, 8.);
+        readings.painted(actions, 2_500, 0., 10.);
+        m.submitted(9., 11., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.code_action_filter_ms.is_empty());
+        readings.painted(RefactorSurface::Actions { revision: 1 }, 2_500, 0., 12.);
+        m.submitted(13., 14., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.code_action_filter_ms.is_empty());
+        readings.painted(RefactorSurface::Actions { revision: 1 }, 2_500, 0., 16.);
+        m.submitted(15., 17., None, None);
+        assert_eq!(m.refactor.unwrap().code_action_filter_ms, [9.]);
+    }
+
+    #[test]
+    fn scrolling_requires_changed_offsets_and_preview_open_requires_edit_rows_and_files() {
+        let mut m = Measurement {
+            refactor: Some(Default::default()),
+            ..Default::default()
+        };
+        let preview = RefactorSurface::Preview { files: 500 };
+        let readings = m.refactor.as_mut().unwrap();
+        readings.start(RefactorOperation::ScrollActions { previous: 0. }, 1.);
+        readings.painted(RefactorSurface::Actions { revision: 100 }, 5_000, 0., 3.);
+        m.submitted(2., 4., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.code_action_scroll_ms.is_empty());
+        readings.painted(RefactorSurface::Actions { revision: 100 }, 5_000, -96., 6.);
+        m.submitted(5., 7., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert_eq!(readings.code_action_scroll_ms, [2.]);
+        readings.start(RefactorOperation::OpenPreview, 8.);
+        readings.painted(preview, 9_999, 0., 9.);
+        readings.painted(RefactorSurface::Preview { files: 499 }, 10_000, 0., 10.);
+        m.submitted(9., 11., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.refactor_preview_open_ms.is_none());
+        readings.painted(preview, 10_000, 0., 13.);
+        m.submitted(12., 14., None, None);
+
+        let readings = m.refactor.as_mut().unwrap();
+        assert_eq!(readings.refactor_preview_open_ms, Some(6.));
+        assert_eq!(
+            (readings.preview_edit_count, readings.preview_file_count),
+            (10_000, 500)
+        );
+        readings.start(RefactorOperation::ScrollPreview { previous: 0. }, 15.);
+        readings.painted(preview, 10_000, 0., 17.);
+        m.submitted(16., 18., None, None);
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.refactor_preview_scroll_ms.is_empty());
+        readings.painted(preview, 10_000, -96., 20.);
+        m.submitted(19., 22., None, None);
+        assert_eq!(m.refactor.unwrap().refactor_preview_scroll_ms, [3.]);
+    }
+
+    #[test]
+    fn the_record_serializes_only_after_initialization_and_finishes_with_all_samples() {
+        let mut m = Measurement::default();
+        assert!(serde_json::to_value(&m).unwrap().get("refactor").is_none());
+        m.refactor = Some(RefactorReadings {
+            action_count: 5_000,
+            preview_file_count: 500,
+            preview_edit_count: 10_000,
+            code_action_open_ms: Some(5.),
+            refactor_preview_open_ms: Some(8.),
+            code_action_filter_ms: vec![2.; 100],
+            code_action_scroll_ms: vec![3.; 300],
+            refactor_preview_scroll_ms: vec![4.; 299],
+            ..Default::default()
+        });
+        let readings = m.refactor.as_mut().unwrap();
+        assert!(readings.finish().is_err());
+        assert!(!readings.complete);
+        readings.refactor_preview_scroll_ms.push(4.);
+        readings.finish().unwrap();
+        let json = serde_json::to_value(m).unwrap();
+        assert_eq!(json["refactor"]["complete"], true);
+        assert_eq!(json["refactor"]["preview_edit_count"], 10_000);
     }
 }
 

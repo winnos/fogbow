@@ -1,9 +1,9 @@
-use std::{ffi::OsStr, fmt, time::Duration};
+use std::{ffi::OsStr, fmt, sync::atomic::AtomicBool, time::Duration};
 
 #[cfg(all(unix, test))]
 use std::{io, thread, time::Instant};
 
-use tempest_process::{Limits, ProcessError, Spec, Termination, collect};
+use tempest_process::{Limits, ProcessError, Spec, Termination, collect_cancellable};
 
 use crate::{ResolvedTool, Unavailable};
 
@@ -66,7 +66,17 @@ pub(crate) fn run(
     stdin: &[u8],
     timeout: Duration,
 ) -> Result<Output, ToolError> {
-    run_with_limits(tool, args, stdin, timeout, OUTPUT_LIMITS)
+    run_cancellable(tool, args, stdin, timeout, &AtomicBool::new(false))
+}
+
+pub(crate) fn run_cancellable(
+    tool: &ResolvedTool,
+    args: &[&OsStr],
+    stdin: &[u8],
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Output, ToolError> {
+    run_with_limits(tool, args, stdin, timeout, OUTPUT_LIMITS, cancelled)
 }
 
 fn run_with_limits(
@@ -75,6 +85,7 @@ fn run_with_limits(
     stdin: &[u8],
     timeout: Duration,
     limits: OutputLimits,
+    cancelled: &AtomicBool,
 ) -> Result<Output, ToolError> {
     let spec = Spec {
         program: tool.bin.clone(),
@@ -87,15 +98,21 @@ fn run_with_limits(
         stdout: limits.stdout,
         stderr: limits.stderr,
     };
-    let output = collect(&spec, stdin, timeout, limits, Termination::Immediate).map_err(
-        |error| match error {
-            ProcessError::TimedOut => ToolError::TimedOut,
-            error => ToolError::Failed {
-                code: None,
-                message: error.to_string(),
-            },
+    let output = collect_cancellable(
+        &spec,
+        stdin,
+        timeout,
+        limits,
+        Termination::Immediate,
+        cancelled,
+    )
+    .map_err(|error| match error {
+        ProcessError::TimedOut => ToolError::TimedOut,
+        error => ToolError::Failed {
+            code: None,
+            message: error.to_string(),
         },
-    )?;
+    })?;
     Ok(Output {
         code: output.code,
         stdout: output.stdout,
@@ -179,7 +196,14 @@ mod tests {
             stdout: 32,
             stderr: 64,
         };
-        let result = run_with_limits(&tool, &args, &[], Duration::from_secs(3), limits);
+        let result = run_with_limits(
+            &tool,
+            &args,
+            &[],
+            Duration::from_secs(3),
+            limits,
+            &AtomicBool::new(false),
+        );
         assert!(
             descendant_is_gone(child_pid(dir.path())),
             "process group descendant survived"

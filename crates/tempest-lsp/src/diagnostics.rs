@@ -2,15 +2,20 @@ use crate::{lifecycle::ServerId, sync::Range};
 use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 pub struct Diagnostic {
     pub range: Range,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub severity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub message: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
