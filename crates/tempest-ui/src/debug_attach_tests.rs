@@ -38,12 +38,21 @@ const PORT: u16 = 9330;
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn start_attach(fixture: &Fixture, cx: &mut TestAppContext, port: u16) -> Result<(), &'static str> {
+    start_attach_to(fixture, cx, HOST, port)
+}
+
+fn start_attach_to(
+    fixture: &Fixture,
+    cx: &mut TestAppContext,
+    host: &str,
+    port: u16,
+) -> Result<(), &'static str> {
     let view = fixture.view(cx);
     fixture
         .window
         .update(cx, |_, window, cx| {
             view.update(cx, |view, cx| {
-                view.start_attach(HOST.into(), port, window, cx)
+                view.start_attach(host.into(), port, window, cx)
             })
         })
         .unwrap()
@@ -570,6 +579,22 @@ fn an_attach_session_sends_the_attach_request_with_address_and_port(cx: &mut Tes
         |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
         READY_TIMEOUT,
     );
+}
+
+#[gpui::test]
+fn an_ipv6_attach_session_sends_a_bracketed_address(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    install_adapter(&fixture, cx, ADAPTER);
+    start_attach_to(&fixture, cx, "::1", PORT).unwrap();
+    wait_for_output(&fixture, cx, "attach received");
+    let adapter = Adapter::pid(&fixture.project);
+    let request = read_json(&fixture.project, "attach.json");
+    assert_eq!(request["type"], "pwa-node");
+    assert_eq!(request["request"], "attach");
+    assert_eq!(request["address"], "[::1]");
+    assert_eq!(request["port"], json!(PORT));
+    let started = stop_stub(&fixture, cx);
+    adapter.assert_reaped(started);
 }
 
 struct Target(Child);

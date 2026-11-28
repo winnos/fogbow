@@ -2,6 +2,7 @@ use crate::protocol::SourceBreakpoint;
 use crate::session::{CANCELLATION_POLL, Start, Transport, check_cancelled};
 use crate::{JsDebug, Session, SessionError, SessionEvent};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
@@ -127,9 +128,14 @@ impl Session {
         let project_root = trusted_root(config.project_root, trust)?;
         let node = find_executable_in(OsStr::new("node"), config.path_env, &project_root)
             .ok_or(SessionError::NodeNotFound)?;
+        let address = if config.host.contains(':') && !config.host.starts_with('[') {
+            Cow::Owned(format!("[{}]", config.host))
+        } else {
+            Cow::Borrowed(config.host)
+        };
         let arguments = json!({
             "type": "pwa-node", "request": "attach", "name": "Tempest",
-            "address": config.host, "port": config.port,
+            "address": address, "port": config.port,
         });
         start_adapter(
             js_debug,
