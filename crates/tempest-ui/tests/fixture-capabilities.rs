@@ -80,5 +80,6 @@ fn the_pinned_server_advertises_every_capability_the_features_need() {
                 Some(tempest_lsp::capabilities::FileOperationKind::Folder)
             );
             assert_eq!(filters[1].pattern.glob, "**");
+            assert!(capabilities.call_hierarchy);
         });
 }
