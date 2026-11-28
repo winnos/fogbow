@@ -206,11 +206,11 @@ impl Foundation {
                 self.call_hierarchy.preparing = false;
                 match answer {
                     Ok(Answer::CallHierarchyItems { items, encoding }) if !items.is_empty() => {
-                        let mut session =
-                            Session::new(items, encoding, self.call_hierarchy.generation);
-                        let first = session.tree().rows().first().map(|row| row.key.clone());
-                        session.tree_mut().select(first);
-                        self.call_hierarchy.session = Some(session);
+                        self.call_hierarchy.session = Some(Session::new(
+                            items,
+                            encoding,
+                            self.call_hierarchy.generation,
+                        ));
                         self.set_call_hierarchy_mode(Mode::Callers, cx);
                     }
                     Ok(Answer::CallHierarchyItems { .. }) => {
@@ -253,7 +253,16 @@ impl Foundation {
         let Some(session) = self.call_hierarchy.session.as_mut() else {
             return;
         };
-        for (node, item) in session.set_mode(mode) {
+        let changed = session.mode != mode;
+        let requests = session.set_mode(mode);
+        let tree = session.tree_mut();
+        if tree.selected().is_none() {
+            tree.move_selection(1);
+        }
+        if changed {
+            self.scroll_call_hierarchy_selection();
+        }
+        for (node, item) in requests {
             self.request_calls(mode, node, item, cx);
         }
     }
@@ -365,23 +374,69 @@ impl Foundation {
                 )
                 .into_any_element();
         };
-        view.child(
-            uniform_list(
-                "call-hierarchy-list",
-                session.tree().len(),
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range
-                        .map(|index| this.call_hierarchy_row(index, cx))
-                        .collect()
-                }),
+        view.child(self.call_hierarchy_header(session, a, cx))
+            .child(
+                uniform_list(
+                    "call-hierarchy-list",
+                    session.tree().len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range
+                            .map(|index| this.call_hierarchy_row(index, cx))
+                            .collect()
+                    }),
+                )
+                .debug_selector(|| "call-hierarchy-list".into())
+                .flex_1()
+                .min_h(length(s.space.step_0))
+                .w_full()
+                .track_scroll(&self.call_hierarchy.scroll),
             )
-            .debug_selector(|| "call-hierarchy-list".into())
-            .flex_1()
-            .min_h(length(s.space.step_0))
-            .w_full()
-            .track_scroll(&self.call_hierarchy.scroll),
-        )
-        .into_any_element()
+            .into_any_element()
+    }
+
+    fn call_hierarchy_header(
+        &self,
+        session: &Session,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Div {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let button = |mode, id: &'static str, label| {
+            let selected = session.mode == mode;
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .h(length(s.metric.toolbar_button_height))
+                .px(length(s.space.step_2))
+                .rounded(length(s.radius.sm))
+                .cursor_pointer()
+                .when(selected, |el| {
+                    el.bg(color(c.fill_active))
+                        .text_color(color(c.text_primary))
+                })
+                .when(!selected, |el| {
+                    el.text_color(color(c.text_muted))
+                        .hover(|el| el.bg(color(c.fill_hover)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus_tool_window(WINDOW, window, cx);
+                    this.set_call_hierarchy_mode(mode, cx);
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(length(s.space.step_1))
+            .px(length(s.metric.dock_tab_padding_x))
+            .child(button(Mode::Callers, "call-hierarchy-callers", "Callers"))
+            .child(button(Mode::Callees, "call-hierarchy-callees", "Callees"))
     }
 
     fn call_hierarchy_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {

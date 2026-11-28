@@ -4,6 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
+        call_hierarchy::Mode,
         dock::{Side, ToolWindowId},
         lsp::tests::{Fixture, process_group_alive, runtime},
         menus::{MENUS, Row},
@@ -282,6 +283,32 @@ fn expanding_a_caller_sends_its_raw_item_only_once(cx: &mut TestAppContext) {
     h.click("call-hierarchy-disclosure-1");
     h.settled();
     assert_eq!(h.requests(INCOMING).len(), 2);
+    h.close();
+}
+
+#[gpui::test]
+fn header_switches_directions_and_retains_each_tree(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    h.open();
+    h.settled();
+    h.click("call-hierarchy-disclosure-1");
+    h.settled();
+    h.click("call-hierarchy-callees");
+    h.settled();
+    assert_eq!(h.names(), ["first", "callee"]);
+    assert_eq!(h.requests(OUTGOING)[0]["params"]["item"]["name"], "first");
+    h.click("call-hierarchy-callers");
+    h.settled();
+    assert_eq!(h.names(), ["first", "caller"]);
+    h.owner.read_with(&h.visual, |v, _| {
+        let session = v.call_hierarchy.session.as_ref().unwrap();
+        assert_eq!(session.mode, Mode::Callers);
+        assert!(session.tree().rows()[1].expanded);
+    });
+    h.click("call-hierarchy-callees");
+    h.settled();
+    assert_eq!(h.requests(INCOMING).len(), 2);
+    assert_eq!(h.requests(OUTGOING).len(), 1);
     h.close();
 }
 
