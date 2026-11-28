@@ -1046,3 +1046,64 @@ fn changing_the_document_schema_hides_stale_completion_and_hover(cx: &mut TestAp
 fn the_reserved_json_and_eslint_server_ids_differ() {
     assert_ne!(JSON_SERVER, crate::eslint::ESLINT_SERVER);
 }
+
+#[gpui::test]
+fn json_schema_errors_list_in_both_problems_tabs_with_a_project_relative_path(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::problems_window::{ProblemNode, Tab};
+
+    let (_temp, owner, mut visual) = setup(cx, b"");
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-json-problems-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path().to_owned();
+    assert_ne!(root.canonicalize().unwrap(), root);
+    owner.update(&mut visual, |view, cx| view.open_project(root.clone(), cx));
+    open_json(
+        &owner,
+        &mut visual,
+        &root,
+        "app/package.json",
+        r#"{"name":"tiếng","private":3}"#,
+    );
+    settle(&mut visual);
+    visual.simulate_keystrokes("cmd-6");
+    visual.run_until_parked();
+    let rows = |visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            let tree = view.problems_window.model.tree();
+            tree.rows()
+                .iter()
+                .map(|row| match tree.get(&row.key).unwrap() {
+                    ProblemNode::File { label, .. } => format!("file {label}"),
+                    ProblemNode::Problem(problem) => {
+                        assert_eq!(problem.diagnostic.server, JSON_SERVER);
+                        format!("problem {:?}", problem.diagnostic.severity)
+                    }
+                    ProblemNode::Compiler(_) => "compiler".into(),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    owner.read_with(&visual, |view, _| {
+        assert!(view.problems_window_showing());
+        assert_eq!(view.problems_window.model.tab, Tab::File);
+    });
+    assert_eq!(rows(&visual).len(), 1, "{:?}", rows(&visual));
+    assert!(rows(&visual)[0].starts_with("problem "));
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+    assert!(visual.debug_bounds("problems-waiting").is_none());
+
+    owner.update(&mut visual, |view, cx| {
+        view.problems_window.model.tab = Tab::Project;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let project = rows(&visual);
+    assert_eq!(project.len(), 2, "{project:?}");
+    assert_eq!(project[0], "file app/package.json");
+    assert!(project[1].starts_with("problem "));
+    assert!(visual.debug_bounds("problems-row-1").is_some());
+}
