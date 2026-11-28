@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io,
+    os::unix::fs::MetadataExt,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
@@ -36,12 +37,17 @@ impl Scene {
             eprintln!("skipped: the prepared TypeScript fixture is missing");
             return None;
         }
+        Some(Self::start_fixture(name, &sample))
+    }
+
+    fn start_fixture(name: &str, sample: &Path) -> Self {
         // The scene driver waits for the native window to be active.
         let window = SCENE_WINDOW
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let temp = tempfile::tempdir().unwrap();
-        let fixture = temp.path().join("ts-sample");
+        let fixture = temp.path().join(sample.file_name().unwrap());
+        let projectless = matches!(name, "welcome" | "welcome-search" | "welcome-empty");
         let mut command = Command::new(env!("CARGO_BIN_EXE_tempest"));
         if !projectless {
             assert!(
@@ -60,8 +66,12 @@ impl Scene {
         let log = temp.path().join("scene.log");
         let output = File::create(&log).unwrap();
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let path =
-            std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path))).unwrap();
+        let path = std::env::join_paths(
+            [sample.join("node_modules/.bin")]
+                .into_iter()
+                .chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
         let child = command
             .env("TEMPEST_SCENE", name)
             .env("TEMPEST_APPEARANCE", "dark")
@@ -73,14 +83,14 @@ impl Scene {
             .stderr(output)
             .spawn()
             .unwrap();
-        Some(Self {
+        Self {
             child,
             groups: BTreeSet::new(),
             log,
             runtime,
             _temp: temp,
             _window: window,
-        })
+        }
     }
 
     fn log(&self) -> String {
@@ -331,4 +341,167 @@ fn a_launch_with_no_folder_reaches_the_welcome_scene() {
         0
     );
     assert!(scene.wait_for_exit().success());
+}
+
+#[test]
+fn signal_quit_reaps_the_eslint_worker_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/eslint-flat");
+    assert!(
+        fixture.join("node_modules/.bin/eslint").is_file()
+            && fixture.join("eslint.config.mjs").is_file()
+            && fixture.join("flat.js").is_file(),
+        "ESLint fixture is missing: run fixtures/ts-sample/prepare.sh"
+    );
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let mut scene = Scene::start_fixture("quality-worker-live", &fixture);
+        scene.wait_ready();
+        let pid = scene
+            .log()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("tempest-scene-eslint-worker pid=")?
+                    .parse::<i32>()
+                    .ok()
+            })
+            .expect("live scene must report the ESLint worker PID");
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "ESLint must lead its own process group");
+        scene.record_groups();
+        assert!(
+            scene.groups.contains(&group),
+            "ESLint must belong to this app instance"
+        );
+        // A stopped worker cannot exit on app EOF alone.
+        assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+        assert_eq!(unsafe { libc::kill(scene.child.id() as i32, signal) }, 0);
+        let status = scene.wait_for_exit();
+        assert!(
+            status.success(),
+            "signal {signal}: {status}\n{}",
+            scene.log()
+        );
+        assert!(
+            !group_exists(group),
+            "signal {signal}: ESLint process group {group} survived"
+        );
+    }
+}
+
+#[test]
+fn problems_scene_fixtures_outlive_the_ready_line() {
+    for name in [
+        "problems-window-file",
+        "problems-window-project",
+        "problems-window-filtered",
+        "problems-window-empty",
+        "problems-window-project-errors",
+        "problems-window-untrusted",
+        "eslint-diagnostic-hover",
+        "problems-window-eslint",
+        "quality-notice",
+    ] {
+        let Some(mut scene) = Scene::start(name) else {
+            return;
+        };
+        scene.wait_ready();
+        let root = fs::read_dir(&scene.runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("tempest-problems-")
+            })
+            .unwrap_or_else(|| panic!("{name}: fixture root missing at ready\n{}", scene.log()));
+        assert!(root.join("src").is_dir(), "{name}: fixture has no sources");
+
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            root.join("src").is_dir(),
+            "{name}: fixture disappeared after ready"
+        );
+        let log = scene.log();
+        assert!(!log.contains("tempest-scene-failed"), "{name}\n{log}");
+
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+        assert!(!root.exists(), "{name}: fixture survived quit");
+        fs::remove_dir_all(&scene.runtime).unwrap();
+    }
+}
+
+#[test]
+fn sigterm_reaps_a_running_prettier_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("prettier-project");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"prettier":"3.9.10"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("prettier.ts"), "let a=1;\n").unwrap();
+    for (name, script) in [
+        ("node", "#!/bin/sh\nexit 0\n"),
+        (
+            "prettier",
+            "#!/bin/sh\n/bin/sleep 60 &\nprintf '%s %s\\n' \"$$\" \"$!\" > pids\nwait\n",
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut scene = Scene::start_fixture("quality-prettier-live", &root);
+    scene.wait_ready();
+    let pids = scene._temp.path().join("prettier-project/pids");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let (leader, descendant): (i32, i32) = loop {
+        if let Ok(pids) = fs::read_to_string(&pids)
+            && let Some((leader, descendant)) = pids
+                .strip_suffix("\n")
+                .and_then(|line| line.split_once(' '))
+        {
+            break (leader.parse().unwrap(), descendant.parse().unwrap());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Prettier did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&leader));
+    assert_eq!(unsafe { libc::getpgid(descendant) }, leader);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(leader),
+        "Prettier process group {leader} survived SIGTERM"
+    );
 }

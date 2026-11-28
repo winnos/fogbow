@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1463,3 +1463,20 @@ counts before reporting readings.
 
 All five readings are informational and appear as `NOT MEASURED` when the
 scenario is omitted.
+
+## Problems tree
+
+Run `scripts/perf.sh <label> perf-problems-tree` on the frozen release. The
+Problems dock opens Project Errors with 200 expanded file groups of 50
+diagnostics each. The driver advances by the list's viewport height and
+records 300 submitted frames that move the viewport. It then returns to
+the first file and replaces that file's 50 diagnostics in one publish.
+
+| Reading | What it measures |
+|---|---|
+| `problems_tree_scroll_frame_p95` | Draw start to submission for the paging frames |
+| `problems_tree_update_ms` | Diagnostic batch arrival to submission of the updated list |
+
+The harness requires a completed record with all 200 expanded groups,
+10,000 diagnostic rows, 300 paging samples and one update sample. Both
+readings are informational.

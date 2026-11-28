@@ -59,6 +59,7 @@ pub enum Command {
     },
     Save(DocumentKey),
     Close(DocumentKey),
+    Trace(String),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -431,6 +432,10 @@ pub enum Query {
     WillRenameFiles {
         renames: Vec<file_ops::FileRename>,
     },
+    Formatting {
+        range: Option<std::ops::Range<usize>>,
+        options: tempest_lsp::formatting::FormattingOptions,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -483,6 +488,7 @@ pub enum Answer {
         edit: Option<WorkspaceEdit>,
         encoding: Encoding,
     },
+    TextEdits(Vec<tempest_text::Change>),
 }
 pub enum Event {
     State {
@@ -631,6 +637,7 @@ fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
                 serde_json::json!({"direction":format!("{direction:?}"), "message":message})
             }
             TraceRecord::Stderr(text) => serde_json::json!({"stderr":text}),
+            TraceRecord::Client(text) => serde_json::json!({"client":text}),
         };
         if let Err(error) = writeln!(file.lock().unwrap(), "{value}") {
             eprintln!("tempest-lsp-log-failed: {error}");
@@ -665,6 +672,7 @@ async fn run(
     let apply_commands = Arc::new(ApplyCommands::default());
     let command_observer = apply_commands.clone();
     let sink = options.trace.take();
+    let command_trace = sink.clone();
     options.trace = Some(Arc::new(move |record| {
         command_observer.observe(&record);
         if let Some(sink) = &sink {
@@ -688,6 +696,7 @@ async fn run(
         events,
         environment.request_timeout,
         apply_commands,
+        command_trace,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
         // Give queued save notifications time to reach the server. Keep most
@@ -704,6 +713,7 @@ async fn sync_documents(
     events: mpsc::UnboundedSender<Event>,
     request_timeout: std::time::Duration,
     apply_commands: Arc<ApplyCommands>,
+    command_trace: Option<TraceSink>,
 ) {
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
@@ -916,6 +926,12 @@ async fn sync_documents(
                         versions.remove(&key);
                         diagnostics.remove(&key);
                         documents.close(&key).await
+                    }
+                    Command::Trace(text) => {
+                        if let Some(trace) = &command_trace {
+                            trace(TraceRecord::Client(text));
+                        }
+                        Ok(())
                     }
                 };
                 if let Err(error) = result {
@@ -1361,6 +1377,25 @@ async fn request_at_version(
             encoding,
         },
         Query::WillRenameFiles { .. } => unreachable!(),
+        Query::Formatting { range, options } => {
+            let range = range.map(|range| Range {
+                start: position(range.start),
+                end: position(range.end),
+            });
+            let edits = tempest_lsp::formatting::request(connection, &uri, range, options).await?;
+            let offsets =
+                workspace_edit_offsets(&buffer, encoding, edits.iter().map(|edit| edit.range))
+                    .ok_or_else(|| {
+                        tempest_lsp::rpc::Error::Protocol("Invalid formatting edit range".into())
+                    })?;
+            Answer::TextEdits(
+                offsets
+                    .into_iter()
+                    .zip(edits)
+                    .map(|(range, edit)| tempest_text::Change::new(range, edit.new_text))
+                    .collect(),
+            )
+        }
     })
 }
 

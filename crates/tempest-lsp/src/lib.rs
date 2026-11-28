@@ -24,3 +24,5 @@ pub mod workspace_edit;
 pub mod test_support;
 
 pub mod references;
+
+pub mod formatting;

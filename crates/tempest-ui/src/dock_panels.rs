@@ -86,6 +86,7 @@ pub(crate) fn panel(
             .when(view.project.is_none(), |el| el.child(empty_panel(id, a)))
             .into_any_element(),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
+        ToolWindowId::Problems => view.problems_window_view(a, cx),
     }
 }
 
@@ -104,6 +105,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Tests => {}
         ToolWindowId::Project => {}
         ToolWindowId::RefactorPreview => {}
+        ToolWindowId::Problems => {}
     }
 }
 
@@ -127,7 +129,8 @@ pub(crate) fn console_key(
             | ToolWindowId::Debug
             | ToolWindowId::Tests
             | ToolWindowId::Project
-            | ToolWindowId::RefactorPreview,
+            | ToolWindowId::RefactorPreview
+            | ToolWindowId::Problems,
         )
         | None => None,
     };

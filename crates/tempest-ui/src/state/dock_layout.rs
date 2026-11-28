@@ -229,7 +229,7 @@ mod tests {
         let (writer, _) = load(temp.path(), &root);
         seed(
             &writer,
-            br#"{"version":1,"moved":{"problems":"right","run":"right"}}"#,
+            br#"{"version":1,"moved":{"future-tool-window":"right","run":"right"}}"#,
         );
         let (_, saved) = load(temp.path(), &root);
         let mut restored = docks();
@@ -246,7 +246,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let (writer, _) = load(temp.path(), &root);
-        seed(&writer, br#"{"version":1,"moved":{"problems":"right"},"docks":{"right":{"active":"problems","visible":true}}}"#);
+        seed(&writer, br#"{"version":1,"moved":{"future-tool-window":"right"},"docks":{"right":{"active":"future-tool-window","visible":true}}}"#);
         let (writer, saved) = load(temp.path(), &root);
         let mut restored = docks();
         restored.restore(saved.unwrap(), |_| true);
@@ -254,8 +254,8 @@ mod tests {
         restored.hide(Side::Left, &mut FocusState::default());
         writer.write(1, &restored.layout(|_| true)).unwrap();
         let contents: Value = serde_json::from_slice(&fs::read(&writer.path).unwrap()).unwrap();
-        assert_eq!(contents["moved"]["problems"], "right");
-        assert_eq!(contents["docks"]["right"]["active"], "problems");
+        assert_eq!(contents["moved"]["future-tool-window"], "right");
+        assert_eq!(contents["docks"]["right"]["active"], "future-tool-window");
         assert_eq!(contents["docks"]["left"]["visible"], false);
     }
 
@@ -312,7 +312,7 @@ mod tests {
         let (writer, _) = load(temp.path(), &root);
         seed(
             &writer,
-            br#"{"version":1,"docks":{"right":{"active":"problems","visible":true}}}"#,
+            br#"{"version":1,"docks":{"right":{"active":"future-tool-window","visible":true}}}"#,
         );
         let (writer, saved) = load(temp.path(), &root);
         let mut restored = docks();

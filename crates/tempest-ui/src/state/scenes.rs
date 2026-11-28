@@ -77,6 +77,8 @@ pub enum Step {
     Tests(TestScene),
     Chrome(ChromeScene),
     Refactor(super::refactor_scenes::RefactorScene),
+    Quality(super::quality_scenes::QualityScene),
+    PrettierLive,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -1857,6 +1859,168 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "problems-window-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::File),
+        ],
+    },
+    Scene {
+        name: "problems-window-project",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::Project),
+        ],
+    },
+    Scene {
+        name: "problems-window-filtered",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::Filtered),
+        ],
+    },
+    Scene {
+        name: "problems-window-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::Empty),
+        ],
+    },
+    Scene {
+        name: "perf-problems-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "problems-window-project-errors",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::ProjectErrors),
+        ],
+    },
+    Scene {
+        name: "problems-window-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::Untrusted),
+        ],
+    },
+    Scene {
+        name: "eslint-diagnostic-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::EslintHover),
+        ],
+    },
+    Scene {
+        name: "problems-window-eslint",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Quality(super::quality_scenes::QualityScene::EslintProblems),
+        ],
+    },
+    Scene {
+        name: "quality-notice",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::Notice),
+        ],
+    },
+    Scene {
+        name: "quality-worker-live",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::WorkerLive),
+        ],
+    },
+    Scene {
+        name: "quality-prettier-notice",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::PrettierNotice),
+        ],
+    },
+    Scene {
+        name: "quality-prettier-live",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::PrettierLive, Step::FocusEditor],
+    },
+    Scene {
+        name: "save-actions-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Running,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-failed",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Failed,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-stopped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Stopped,
+            )),
+        ],
+    },
+    Scene {
+        name: "save-actions-report",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Quality(super::quality_scenes::QualityScene::SaveActions(
+                super::quality_scenes::SaveActionsScene::Report,
+            )),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2157,5 +2321,12 @@ mod tests {
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(scene.tree_required);
         assert!(!scene.tooltip_required);
+    }
+
+    #[test]
+    fn perf_problems_tree_is_registered() {
+        let scene = find("perf-problems-tree").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
+        assert!(scene.tree_required);
     }
 }

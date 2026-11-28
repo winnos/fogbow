@@ -388,6 +388,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        Problems,
     ]
     .into_iter()
     .collect();
@@ -428,6 +429,7 @@ fn enabled_rule_table() {
         SearchEverywhere,
         Debug,
         Tests,
+        Problems,
     ]
     .into_iter()
     .collect();
@@ -1017,6 +1019,7 @@ fn enabled_rule_table() {
                     InlineSymbol,
                     ConvertExport,
                     ConvertParametersToObject,
+                    OptimizeImports,
                 ])
                 .collect(),
         ),
@@ -1033,6 +1036,32 @@ fn enabled_rule_table() {
                 ..ready()
             },
             live.iter().copied().chain([MoveFile, CopyFile]).collect(),
+        ),
+        (
+            ActionContext {
+                eslint_active: true,
+                ..ready()
+            },
+            live.iter().copied().chain([FixAllEslintProblems]).collect(),
+        ),
+        (
+            ActionContext {
+                can_reformat: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ReformatCode]).collect(),
+        ),
+        (
+            ActionContext {
+                selection_count: 1,
+                save_actions_running: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .filter(|id| !matches!(id, CollapseSelections | UnselectLastOccurrence))
+                .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
+                .collect(),
         ),
     ];
     assert_eq!(
@@ -1131,6 +1160,10 @@ fn enabled_rule_table() {
             ConvertParametersToObject,
             MoveFile,
             CopyFile,
+            FixAllEslintProblems,
+            ReformatCode,
+            OptimizeImports,
+            CancelActionsOnSave,
         ]))
         .copied()
         .collect()
@@ -1189,8 +1222,8 @@ fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
     assert_eq!(
-        ActionId::Problems.spec().tooltip_lines(),
-        ["Problems (⌘6)", "Coming in milestone 3"]
+        ActionId::Structure.spec().tooltip_lines(),
+        ["Structure (⌘7)", "Coming in milestone 4"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -1437,6 +1470,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ConvertParametersToObject,
         MoveFile,
         CopyFile,
+        FixAllEslintProblems,
+        ReformatCode,
+        OptimizeImports,
+        CancelActionsOnSave,
     ]
     .into_iter()
     .collect();

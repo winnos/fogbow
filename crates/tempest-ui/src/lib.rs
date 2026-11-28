@@ -240,3 +240,33 @@ mod rename;
 mod eslint_actions;
 mod move_dialog;
 pub(crate) mod refactor_popup;
+
+mod problems_window;
+#[cfg(test)]
+mod problems_window_tests;
+pub mod quality_scenes;
+
+mod code_quality;
+mod project_errors;
+#[cfg(all(test, unix))]
+mod project_errors_tests;
+
+mod eslint;
+#[cfg(all(test, unix))]
+mod eslint_tests;
+mod quality_edit;
+
+mod reformat;
+#[cfg(all(test, unix))]
+mod reformat_tests;
+
+#[cfg(all(test, unix))]
+mod prettier_tests;
+
+mod optimize_imports;
+#[cfg(all(test, unix))]
+mod optimize_imports_tests;
+
+mod save_actions;
+
+mod save_actions_status;

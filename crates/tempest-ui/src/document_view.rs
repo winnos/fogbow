@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::Context;
 use std::path::PathBuf;
-use tempest_text::{Change, Selection, SelectionSet, Transaction};
+use tempest_text::{Selection, SelectionSet, Transaction};
 
 enum SaveKind {
     Manual,
@@ -17,6 +17,10 @@ enum SaveKind {
         crate::state::refactor::SaveRequest,
         tokio::sync::oneshot::Sender<crate::state::refactor::SaveCompletion>,
     ),
+    Pipeline {
+        buffer: tempest_text::Buffer,
+        version: u64,
+    },
 }
 
 fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> {
@@ -24,44 +28,11 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
         return None;
     }
     let config = doc.editorconfig.as_ref()?;
-    let trim = config.trim_trailing_whitespace == Some(true);
-    if !trim && config.insert_final_newline.is_none() {
+    if config.trim_trailing_whitespace != Some(true) && config.insert_final_newline.is_none() {
         return None;
     }
     let source = doc.buffer.as_ref()?.to_string();
-    let end = if config.insert_final_newline == Some(false) {
-        source
-            .trim_end_matches(|ch: char| ch == '\n' || trim && ch.is_whitespace())
-            .len()
-    } else {
-        source.len()
-    };
-    let mut changes = Vec::new();
-    if trim {
-        let mut offset = 0;
-        for line in source[..end].split_inclusive('\n') {
-            let content = line.strip_suffix('\n').unwrap_or(line);
-            let trimmed = content.trim_end().len();
-            if trimmed < content.len() {
-                changes.push(Change::new(offset + trimmed..offset + content.len(), ""));
-            }
-            offset += line.len();
-        }
-    }
-    if end < source.len() {
-        changes.push(Change::new(end..source.len(), ""));
-    }
-    let final_content = if trim {
-        source.trim_end_matches(|ch: char| ch != '\n' && ch.is_whitespace())
-    } else {
-        &source
-    };
-    if config.insert_final_newline == Some(true)
-        && !final_content.is_empty()
-        && !final_content.ends_with('\n')
-    {
-        changes.push(Change::new(source.len()..source.len(), "\n"));
-    }
+    let changes = crate::state::reformat::cleanup_changes(&source, config);
     if changes.is_empty() {
         return None;
     }
@@ -223,6 +194,7 @@ impl Foundation {
                 this.advance_document_scene(cx);
                 this.request_syntax(request.id, Vec::new(), cx);
                 this.sync_language_server(cx);
+                this.refresh_prettier_declarations(false, cx);
                 cx.notify();
             });
         })
@@ -324,11 +296,22 @@ impl Foundation {
         cx.notify();
     }
     pub fn save_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() {
+        if self.dialog.is_some() || self.save_batch.is_some() || self.saving_with_actions(id) {
             return;
         }
         self.break_edit_run();
-        self.start_save(id, false, false, cx);
+        if !self.start_save_actions(id, cx) {
+            self.start_save(id, false, false, cx);
+        }
+    }
+    pub(crate) fn write_save_actions(
+        &mut self,
+        id: DocumentId,
+        buffer: tempest_text::Buffer,
+        version: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_document_snapshot(id, false, false, SaveKind::Pipeline { buffer, version }, cx);
     }
     pub(crate) fn start_save(
         &mut self,
@@ -377,6 +360,9 @@ impl Foundation {
         if self.refuse_merge_save(id, cx) {
             return true;
         }
+        if !matches!(kind, SaveKind::Pipeline { .. }) {
+            self.abandon_save_actions(id);
+        }
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
@@ -413,18 +399,26 @@ impl Foundation {
         } else {
             Vec::new()
         };
-        let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
-            return false;
+        let (buffer, version) = match &kind {
+            SaveKind::Pipeline { buffer, version } => (buffer.snapshot(), *version),
+            _ => {
+                let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
+                    return false;
+                };
+                (buffer, doc.history.version())
+            }
         };
         let Some(mut disk) = doc.file.take() else {
             return false;
         };
-        let version = doc.history.version();
-        doc.history.break_group();
+        if !matches!(kind, SaveKind::Pipeline { .. }) {
+            doc.history.break_group();
+        }
         if !records.is_empty() {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
+        let pipeline_write = matches!(kind, SaveKind::Pipeline { .. });
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
                 let write_request = request.clone();
@@ -437,6 +431,7 @@ impl Foundation {
                         let completion = request.complete(&mut this.documents, write);
                         if completion.1.is_ok() {
                             this.language_server_saved(id, cx);
+                            this.prettier_document_saved(id, cx);
                         }
                         let _ = reply.send(completion);
                         cx.notify();
@@ -446,7 +441,7 @@ impl Foundation {
                 return true;
             }
             SaveKind::Hunk(request) => Some(request),
-            SaveKind::Manual => None,
+            SaveKind::Manual | SaveKind::Pipeline { .. } => None,
         };
         let batch_save = self.save_batch.is_some();
         let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
@@ -470,7 +465,12 @@ impl Foundation {
                     Ok(clean) => {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
+                        this.eslint_document_saved(id, cx);
+                        this.prettier_document_saved(id, cx);
                         this.request_git_status();
+                        if clean && !pipeline_write {
+                            this.clear_save_actions_report(id);
+                        }
                         if close && clean {
                             this.documents.close(id);
                         }

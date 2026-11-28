@@ -168,6 +168,10 @@ pub struct ActionContext {
     pub refactor_families: Option<u8>,
     pub tree_item_selected: bool,
     pub move_dialog_text: bool,
+    pub problems_window_focused: bool,
+    pub eslint_active: bool,
+    pub can_reformat: bool,
+    pub save_actions_running: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -641,4 +645,20 @@ fn convert_parameters(c: &ActionContext) -> bool {
 
 fn tree_item_selected(context: &ActionContext) -> bool {
     context.tree_item_selected
+}
+
+fn eslint_fix(c: &ActionContext) -> bool {
+    text_command(c) && c.eslint_active
+}
+
+fn reformat(c: &ActionContext) -> bool {
+    text_command(c) && c.can_reformat && !c.symbol_rename_active
+}
+
+fn optimize_imports(c: &ActionContext) -> bool {
+    text_command(c) && c.server_ready && c.can_code_action
+}
+
+fn save_actions_running(c: &ActionContext) -> bool {
+    caret_plain(c) && c.save_actions_running
 }

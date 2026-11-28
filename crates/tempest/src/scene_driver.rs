@@ -155,6 +155,28 @@ pub fn start(
         }
         let mut refactor_arranged = false;
         let mut refactor_ready_frame = None;
+        let quality_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Quality(kind) => Some(*kind),
+            _ => None,
+        });
+        let live_worker_root = (quality_scene == Some(tempest_ui::state::quality_scenes::QualityScene::WorkerLive)).then(|| {
+            let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("ESLint scene fixture root"));
+            if !root.join("node_modules/.bin/eslint").is_file() || !root.join("eslint.config.mjs").is_file() || !root.join("flat.js").is_file() {
+                eprintln!("tempest-scene-failed: run fixtures/ts-sample/prepare.sh and pass fixtures/eslint-flat as the project root");
+                std::process::exit(1);
+            }
+            root
+        });
+        let quality_fixture = if let Some(kind) = quality_scene && live_worker_root.is_none() {
+            Some(executor.spawn(async move { quality_fixture(kind) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: code quality fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut quality_ready_frame = None;
+        let prettier_live = scene.steps.contains(&Step::PrettierLive);
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -211,8 +233,12 @@ pub fn start(
                     {
                         view.answer_folder_trust(true, cx);
                     }
+                    if prettier_live && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                        return false;
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(features_main(scene), cx);
+                        view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
@@ -472,6 +498,33 @@ pub fn start(
             });
             let arranged = arranged && chrome_ready;
             let arranged = arranged && refactor_ready;
+            let quality_root = live_worker_root.as_ref().or_else(|| quality_fixture.as_ref().map(|(_, root)| root));
+            let quality_ready = quality_scene.zip(quality_root).is_none_or(|(kind, root)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.quality_scene_ready(kind) {
+                        view.arrange_quality_scene(kind, root, window, cx);
+                    }
+                    view.quality_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    quality_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *quality_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && quality_ready;
+            let arranged = arranged && (!prettier_live || cx.update(|_, cx| {
+                let view = view.read(cx);
+                view.documents_ready() && view.active_syntax_ready()
+            }).unwrap_or(false));
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -486,7 +539,7 @@ pub fn start(
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
                 }
-                let mut project_fixtures = [debug_fixture, test_fixture]
+                let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
                 if project_fixtures.iter().any(Option::is_some)
                     && cx.update(|_, cx| {
@@ -498,7 +551,20 @@ pub fn start(
                     }).is_err() {
                     break;
                 }
+                if live_worker_root.is_some() {
+                    let pid = cx.update(|_, cx| view.read(cx).eslint_worker_pid()).ok().flatten()
+                        .expect("ESLint worker exited before the ready frame");
+                    eprintln!("tempest-scene-eslint-worker pid={pid}");
+                }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
+                if prettier_live {
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_action(
+                            tempest_ui::actions::action(tempest_ui::state::actions::ActionId::ReformatCode),
+                            cx,
+                        );
+                    });
+                }
                 break;
             }
             if started.elapsed() >= Duration::from_secs(30) {
@@ -615,6 +681,8 @@ fn arrange(
             Step::Tests(_) => {}
             Step::Chrome(_) => {}
             Step::Refactor(_) => {}
+            Step::Quality(_) => {}
+            Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
         }
     }
 }
@@ -1001,6 +1069,33 @@ fn header_fixture(kind: ChromeScene) -> io::Result<(tempfile::TempDir, PathBuf)>
     )?;
     Ok((temporary, root))
 }
+
+fn quality_fixture(
+    kind: tempest_ui::state::quality_scenes::QualityScene,
+) -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    if matches!(
+        kind,
+        tempest_ui::state::quality_scenes::QualityScene::SaveActions(_)
+    ) {
+        return save_actions_fixture();
+    }
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-problems-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    tempest_ui::quality_scenes::prepare_problems_fixture(&root)?;
+    Ok((temporary, root))
+}
+
+fn save_actions_fixture() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-save-actions-")
+        .tempdir()?;
+    let root = temporary.path().canonicalize()?;
+    tempest_ui::quality_scenes::prepare_save_actions_fixture(&root)?;
+    Ok((temporary, root))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

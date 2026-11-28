@@ -75,6 +75,12 @@ settings_schema! {
     camel_humps: bool, "editor.camelHumps", Boolean, false, None, "Word movement, deletion and selection stop inside camelCase and snake_case names.";
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
     typescript_tsdk: String, "typescript.tsdk", String, String::new(), None, "Directory containing tsserver.js; leave empty to select TypeScript automatically.";
+    project_errors: bool, "problems.projectErrors", Boolean, true, None, "Check the whole project with the TypeScript compiler for the Project Errors tab.";
+    eslint_enabled: bool, "eslint.enabled", Boolean, true, None, "Run the project's ESLint automatically when it is detected.";
+    prettier_enabled: bool, "prettier.enabled", Boolean, true, None, "Use the project's Prettier for Reformat Code and on-save reformat when the project declares it.";
+    actions_on_save_optimize_imports: bool, "actionsOnSave.optimizeImports", Boolean, false, None, "Organize imports when saving with ⌘S.";
+    actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
+    actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -294,6 +300,12 @@ mod tests {
             "editor.autoClosingBrackets",
             "editor.autoClosingQuotes",
             "typescript.tsdk",
+            "problems.projectErrors",
+            "eslint.enabled",
+            "prettier.enabled",
+            "actionsOnSave.optimizeImports",
+            "actionsOnSave.eslintFix",
+            "actionsOnSave.reformat",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

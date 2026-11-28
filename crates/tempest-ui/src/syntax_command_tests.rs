@@ -1247,12 +1247,24 @@ fn config_identity_filesystem_calls_are_confined_to_counted_boundary() {
     for commands in [
         include_str!("editor_commands.rs"),
         include_str!("state/syntax.rs"),
+        include_str!("reformat.rs"),
     ] {
         assert!(
             identity_io_is_confined(syntax, context, commands),
             "identity filesystem calls must stay inside the counted resolution module"
         );
     }
+    let reformat = include_str!("reformat.rs")
+        .split_once("fn reformat_action_context(")
+        .unwrap()
+        .1
+        .split_once("fn format_edit(")
+        .unwrap()
+        .0;
+    assert!(
+        !reformat.contains("formatter(") && !reformat.contains("prettier_declared("),
+        "Reformat action context must use the cached Prettier declaration"
+    );
     // Direct filesystem probes must be rejected in every inspected surface.
     for method in [
         "canonicalize",

@@ -1273,3 +1273,80 @@ Capture these scenes in Squall Dark and Squall Light.
 | Scene in Squall Dark and Squall Light | Check | Result |
 |---|---|---|
 | `perf-refactor` | Check the populated action list and Refactor Preview with `TEMPEST_SCENE=perf-refactor`, `TEMPEST_MEASURE=1` and `TEMPEST_APPEARANCE` set to `dark` and `light` in turn. Use the [measurement guide](performance-measurement.md#refactoring-and-intentions) to record the five readings. | pending-manager |
+
+## M3 code quality review — 2026-11-27
+
+### Problems scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `problems-window-file` | pending-manager | pending-manager | The selected diagnostic fills the row. Check severity icon, message, source and code, and line and column. |
+| `problems-window-project` | pending-manager | pending-manager | The file groups show disclosure chevrons, relative paths and severity counts. |
+| `problems-window-filtered` | pending-manager | pending-manager | Warnings is off. The warning row is hidden and the count stays visible. |
+| `problems-window-empty` | pending-manager | pending-manager | The File tab shows “No problems in this file”. |
+
+### Problems bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Problems tree | Check selected and hovered rows across the full width, the indentation under file groups, and the contrast of each severity icon. | pending-manager |
+
+### Problems live input checklist
+
+| Input | Action | State |
+|---|---|---|
+| Problems and the editor | Open Problems with ⌘6, select a diagnostic, and jump with Enter, F4, and double-click. Compose tiếng in the editor with Problems visible. Check that Enter, Escape and Tab act only on the composition and that double-click commits it before jumping. | pending-user |
+
+### Project Errors scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `problems-window-project-errors` | pending-manager | pending-manager | Check the Project group, unopened-file paths and live diagnostics from the open file. |
+| `problems-window-untrusted` | pending-manager | pending-manager | The Project Errors tab explains how to trust the folder. |
+
+### ESLint scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `eslint-diagnostic-hover` | pending-manager | pending-manager | The diagnostic card shows `eslint · no-unused-vars`. |
+| `problems-window-eslint` | pending-manager | pending-manager | `src/cart.ts` groups TypeScript and ESLint messages with source and code. |
+| `quality-notice` | pending-manager | pending-manager | The status bar explains why a fix was discarded. |
+
+| Input | Action | State |
+|---|---|---|
+| Fix All ESLint Problems | Invoke Fix All with a Gõ Nhanh mark active and confirm the mark commits before the fix. Start a new mark while ESLint is running and confirm the fix leaves the mark and the file intact. | pending-user |
+
+### Prettier scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `quality-prettier-notice` | pending-manager | pending-manager | The status bar reports that project-local Prettier could not be found. |
+### Debug workbench baseline after the chrome merge
+
+Use a 1440×900 pt workbench for the Problems, ESLint, quality notice and
+Prettier scenes in both Squall themes. With the right dock closed, the editor
+ends at the inside edge of the 40 pt right stripe. The Project tree lives
+in the left dock. The Problems button is the last button in the bottom
+tool window group. Wait for the native scene-ready line before recording the
+settled view.
+
+### Actions on save scene inventory
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `save-actions-running` | pending-manager | pending-manager | The status bar shows “Running actions on save…” and a close icon. The scene reaches idle. |
+| `save-actions-failed` | pending-manager | pending-manager | A warning appears in the status bar while the editor stays open. |
+| `save-actions-stopped` | pending-manager | pending-manager | The warning explains that the file changed. |
+| `save-actions-report` | pending-manager | pending-manager | The notice lists the steps in order with an outcome and a duration for each. |
+
+### Actions on save bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Actions on save segment | Check that the close icon remains legible beside the running label and that the warning text uses the warning color in both themes. | pending-manager |
+
+### Actions on save live input
+
+| Input | Action | State |
+|---|---|---|
+| Editor and status bar | During a slow save, cancel with × and repeat with the Command Palette. During another run, open completion and press Escape to close it. Compose tiếng with Gõ Nhanh and press Escape during a held step to check that the input method receives the key. Run a failing step and click its warning to see the report. | pending-user |

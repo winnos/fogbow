@@ -1,7 +1,7 @@
-use std::{ffi::OsStr, fmt, sync::atomic::AtomicBool, time::Duration};
+use std::{ffi::OsStr, fmt, io, sync::atomic::AtomicBool, time::Duration};
 
 #[cfg(all(unix, test))]
-use std::{io, thread, time::Instant};
+use std::{thread, time::Instant};
 
 use tempest_process::{Limits, ProcessError, Spec, Termination, collect_cancellable};
 
@@ -14,6 +14,7 @@ pub enum ToolError {
     Failed { code: Option<i32>, message: String },
     Unsupported(String),
     Output(String),
+    Cancelled,
 }
 
 impl fmt::Display for ToolError {
@@ -31,6 +32,7 @@ impl fmt::Display for ToolError {
             }
             | Self::Unsupported(message)
             | Self::Output(message) => f.write_str(message),
+            Self::Cancelled => f.write_str("Tool cancelled"),
         }
     }
 }
@@ -60,6 +62,7 @@ const OUTPUT_LIMITS: OutputLimits = OutputLimits {
     stderr: 1024 * 1024,
 };
 
+#[cfg(all(unix, test))]
 pub(crate) fn run(
     tool: &ResolvedTool,
     args: &[&OsStr],
@@ -108,6 +111,9 @@ fn run_with_limits(
     )
     .map_err(|error| match error {
         ProcessError::TimedOut => ToolError::TimedOut,
+        ProcessError::Io(error) if error.kind() == io::ErrorKind::Interrupted => {
+            ToolError::Cancelled
+        }
         error => ToolError::Failed {
             code: None,
             message: error.to_string(),

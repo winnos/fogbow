@@ -1074,7 +1074,7 @@ fn clicking_the_visible_fallback_tab_persists_its_id_on_quit(cx: &mut TestAppCon
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(
         &file,
-        br#"{"version":1,"docks":{"right":{"visible":true,"active":"problems"}}}"#,
+        br#"{"version":1,"docks":{"right":{"visible":true,"active":"future-tool-window"}}}"#,
     )
     .unwrap();
     let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
