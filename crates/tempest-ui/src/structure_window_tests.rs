@@ -790,3 +790,129 @@ fn fields_toggle_hides_fields_and_properties_and_preserves_the_selected_symbol(
     });
     h.close();
 }
+
+#[gpui::test]
+fn plain_typing_in_the_tree_reaches_its_registered_input_client(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    h.visual.simulate_input("ret");
+    assert!(
+        h.owner
+            .read_with(&h.visual, |view, _| view.structure_filter_focused())
+    );
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.structure.filter.text(), "ret");
+        assert!(view.structure_filter_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn composition_started_in_the_tree_finishes_in_the_filter(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+
+    let mut h = open_filter_fixture(cx);
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let origin = method_start(view);
+            view.select_at(origin, false, false, cx);
+            assert_eq!(
+                view.selected_text_range(false, window, cx).unwrap().range,
+                0..0
+            );
+            view.set_selected_text_range(0..0, window, cx);
+            assert_eq!(caret(view), origin);
+        });
+    });
+    mark_filter(&mut h, "a");
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            assert!(view.structure_filter_focused());
+            assert_eq!(view.structure.filter.composition().unwrap().text, "a");
+            view.replace_text_in_range(None, "â", window, cx);
+        });
+    });
+    h.until(|view| names(view) == ["ân"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.structure.filter.buffer.serialize(), "â");
+        assert!(view.structure.filter.composition().is_none());
+        assert!(view.structure_filter_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn arrows_in_the_tree_move_selection_without_starting_a_filter(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    h.press("down");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"));
+        assert!(view.structure_tree_focused());
+        assert!(view.text_target().is_none());
+    });
+    h.press("cmd-a up");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("Shelf"));
+        assert!(view.structure.filter.text().is_empty());
+        assert!(view.structure_tree_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn arrows_in_the_filter_move_tree_selection_without_editing_the_document(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    h.press("down");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"))
+    });
+    h.press("up");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("Shelf"));
+        assert_eq!(caret(view), origin);
+        assert_eq!(view.documents.active().unwrap().version, 0);
+        assert_eq!(view.structure.filter.text(), "ret");
+        assert!(view.structure_filter_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn enter_in_the_filter_navigates_to_the_selected_symbol_and_focuses_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    h.press("down enter");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+        assert!(view.editor_focused());
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn escape_clears_the_filter_then_returns_focus_to_the_tree(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    h.press("escape");
+    h.until(|view| names(view).len() == 6);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.structure.filter.text(), "");
+        assert!(view.structure_filter_focused());
+    });
+    h.press("escape");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.structure_tree_focused());
+        assert!(view.text_target().is_none());
+    });
+    h.close();
+}

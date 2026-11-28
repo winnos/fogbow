@@ -208,6 +208,16 @@ impl Foundation {
                     structure.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
                 structure.model.adopt(built, filtered);
+                if filtered {
+                    let tree = structure.model.visible_mut();
+                    if tree.selected().is_none() {
+                        let first_match = tree.rows().iter().find(|row| {
+                            tree.get(&row.key)
+                                .is_some_and(|symbol| !symbol.positions.is_empty())
+                        });
+                        tree.select(first_match.map(|row| row.key.clone()));
+                    }
+                }
                 structure.adopted = Some(stamp);
                 structure.presented = requested;
                 cx.notify();
@@ -272,7 +282,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
-        if !self.tool_window_focused(ToolWindowId::Structure)
+        if !self.structure_tree_focused()
             || event.keystroke.modifiers != Modifiers::default()
             || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape")
         {
@@ -282,12 +292,17 @@ impl Foundation {
             self.focus_editor(window, cx);
             return true;
         }
+        self.structure_row_key(key, window, cx);
+        true
+    }
+
+    fn structure_row_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .structure
             .adopted
             .is_some_and(|stamp| self.structure_rows_match(stamp))
         {
-            return true;
+            return;
         }
         let model = &mut self.structure.model;
         let selected = model.visible().selected().cloned();
@@ -296,7 +311,7 @@ impl Foundation {
                 if let Some(selected) = selected {
                     self.activate_structure_row(&selected, true, window, cx);
                 }
-                return true;
+                return;
             }
             "up" | "down" => {
                 let tree = model.visible_mut();
@@ -333,7 +348,6 @@ impl Foundation {
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
         cx.notify();
-        true
     }
 
     pub(crate) fn structure_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
@@ -355,6 +369,7 @@ impl Foundation {
         div()
             .id("structure-window")
             .debug_selector(|| "structure-window".into())
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -397,6 +412,9 @@ impl Foundation {
                         .track_scroll(&self.structure.scroll)
                     }),
             )
+            .when(self.structure_tree_focused(), |view| {
+                view.child(self.structure_tree_input(cx))
+            })
             .into_any_element()
     }
 
@@ -627,8 +645,15 @@ impl Foundation {
 
 impl Foundation {
     pub(crate) fn structure_filter_focused(&self) -> bool {
-        self.structure.filter_focused
-            && self.tool_window_focused(ToolWindowId::Structure)
+        self.structure.filter_focused && self.structure_input_focused()
+    }
+
+    pub(crate) fn structure_tree_focused(&self) -> bool {
+        !self.structure.filter_focused && self.structure_input_focused()
+    }
+
+    fn structure_input_focused(&self) -> bool {
+        self.tool_window_focused(ToolWindowId::Structure)
             && self.clone_dialog.is_none()
             && !self.project_prompt_open
     }
@@ -650,6 +675,25 @@ impl Foundation {
             self.structure.filter.composition = None;
             self.input.line_bounds = None;
         }
+    }
+
+    fn structure_tree_input(&self, cx: &Context<Self>) -> impl IntoElement {
+        let owner = cx.entity();
+        let focus = self.focus_handle.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let bounds = owner
+                    .read(cx)
+                    .structure
+                    .filter_bounds
+                    .get()
+                    .unwrap_or(bounds);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, owner), cx);
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     fn structure_filter_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
@@ -741,12 +785,25 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         let marked = self.structure.filter.composition().is_some();
+        let plain = event.keystroke.modifiers == Modifiers::default();
         match event.keystroke.key.as_str() {
             "enter" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
             _ if event.keystroke.modifiers.platform => return false,
-            "enter" | "escape" => {
-                self.focus_tool_window(ToolWindowId::Structure, window, cx);
+            "enter" | "up" | "down" if plain => {
+                if self.structure_presentation_ready() {
+                    self.structure_row_key(event.keystroke.key.as_str(), window, cx);
+                }
+                return true;
+            }
+            "escape" if plain => {
+                let input = &self.structure.filter.buffer;
+                let end = input.byte_to_utf16_offset(input.len_bytes());
+                if end == 0 {
+                    self.focus_tool_window(ToolWindowId::Structure, window, cx);
+                } else {
+                    self.replace_text_in_range(Some(0..end), "", window, cx);
+                }
             }
             _ if !self.line_input_key(event, cx) => return false,
             _ => {}
@@ -754,6 +811,12 @@ impl Foundation {
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.structure.filter_focus);
         true
+    }
+
+    fn structure_presentation_ready(&self) -> bool {
+        self.structure.adopted.is_some()
+            && self.structure.adopted == self.structure_stamp()
+            && self.structure.presented == self.structure.presentation()
     }
 }
 

@@ -1917,9 +1917,7 @@ impl Render for Foundation {
         };
         let key_context = if self.terminal_focused() {
             "Tempest Dock Terminal"
-        } else if self.tests_search_focused() {
-            "Tempest Dock DockText"
-        } else if self.structure_filter_focused() {
+        } else if self.tests_search_focused() || self.structure_filter_focused() {
             "Tempest Dock DockText"
         } else if self.commit_message_focused() {
             "Tempest Dock CommitMessage"
