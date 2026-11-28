@@ -2,9 +2,14 @@ use crate::{
     foundation::Foundation,
     input::tests::setup,
     recent_locations::{READ_GATE, Session, Snippet},
-    state::navigation::{Direction, Location},
+    state::{
+        focus::FocusRegion,
+        navigation::{Direction, Location},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Entity, EntityInputHandler, TestAppContext, VisualTestContext, point, size};
+use std::path::Path;
 use tempest_project::DocumentKey;
 
 struct Work {
@@ -63,6 +68,15 @@ impl Work {
         self.owner.read_with(&self.visual, |view, _| {
             read(view.recent_locations().unwrap())
         })
+    }
+
+    fn mark(&mut self, text: &str) {
+        self.visual.update(|window, app| {
+            self.owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+        self.visual.run_until_parked();
     }
 }
 
@@ -326,4 +340,120 @@ fn switching_to_another_popup_discards_a_pending_load(cx: &mut TestAppContext) {
     work.press("escape");
     work.open();
     work.session(|session| assert!(matches!(session.entries[0].snippet, Snippet::Lines { .. })));
+}
+
+fn with_query_fixture(cx: &mut TestAppContext) -> Work {
+    let mut work = Work::new(cx, "active");
+    let matches = work.file("ledger.ts", "bộ nhớ", 0);
+    let other = work.file("other.ts", "other", 0);
+    work.seed(&[matches, other]);
+    work.open();
+    work
+}
+
+#[gpui::test]
+fn marked_text_paints_an_underline_and_filters_before_commit(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.mark("ộ");
+    work.session(|session| {
+        assert_eq!(session.shown.len(), 1);
+        assert!(
+            session.entries[session.shown[0]]
+                .path
+                .ends_with("ledger.ts")
+        );
+    });
+    work.visual.update(|window, app| {
+        work.owner.update(app, |view, cx| {
+            let input = view.line_input.as_ref().unwrap();
+            assert_eq!(input.buffer.serialize(), "");
+            assert_eq!(input.text(), "ộ");
+            let mark = view
+                .bounds_for_range(0..1, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap();
+            let adapter = cx.global::<ThemeAdapter>();
+            let hairline = length(adapter.scales.border.hairline);
+            let underline = Bounds::new(
+                point(mark.origin.x, mark.bottom() - hairline),
+                size(mark.size.width, hairline),
+            );
+            let snapped = Bounds::from_corners(
+                window.pixel_snap_point(underline.origin),
+                window.pixel_snap_point(underline.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|quad| {
+                quad.background == color(adapter.theme.color.text_primary).into()
+                    && quad.bounds == snapped
+            }));
+        });
+    });
+}
+
+#[gpui::test]
+fn enter_while_composing_commits_only_the_query(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    let origin = work.active();
+    work.mark("ộ");
+    work.press("enter");
+    assert_eq!(work.active(), origin);
+    work.owner.read_with(&work.visual, |view, _| {
+        assert!(view.recent_locations().is_some());
+        let input = view.line_input.as_ref().unwrap();
+        assert_eq!(input.buffer.serialize(), "ộ");
+        assert!(input.composition().is_none());
+    });
+    work.press("enter");
+    assert!(work.active().key.path().ends_with(Path::new("ledger.ts")));
+}
+
+#[gpui::test]
+fn escape_while_composing_clears_only_the_mark(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.visual.simulate_input("led");
+    work.mark("ộ");
+    assert!(work.visual.debug_bounds("No matching locations").is_some());
+    work.press("escape");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.recent_locations().unwrap().shown.len(), 1);
+        let input = view.line_input.as_ref().unwrap();
+        assert_eq!(input.text(), "led");
+        assert!(input.composition().is_none());
+    });
+}
+
+#[gpui::test]
+fn tab_while_composing_keeps_the_mark_and_query_focus(cx: &mut TestAppContext) {
+    let mut work = with_query_fixture(cx);
+    work.mark("ộ");
+    work.press("tab");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert!(view.recent_locations().is_some());
+        assert!(view.focus.owns(FocusRegion::Query));
+        assert_eq!(
+            view.line_input
+                .as_ref()
+                .unwrap()
+                .composition()
+                .unwrap()
+                .text,
+            "ộ"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_filtered_out_pending_file_is_reconsidered_when_its_code_loads(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "active");
+    let place = work.file("closed.ts", "const credit = 7;", 0);
+    work.seed(&[place]);
+    let (release, wait) = tokio::sync::oneshot::channel();
+    READ_GATE.with(|gate| *gate.borrow_mut() = Some(wait));
+    work.open();
+    work.visual.simulate_input("credit");
+    work.session(|session| assert!(session.shown.is_empty()));
+    release.send(()).unwrap();
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown, [0]));
+    assert!(work.visual.debug_bounds("recent-locations-row-0").is_some());
 }

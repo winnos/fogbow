@@ -2,10 +2,14 @@
 use crate::{
     actions, code_preview,
     foundation::Foundation,
+    popup::{QueryPaint, paint_query},
     state::{
         actions::{ActionContext, ActionId},
+        fuzzy::{Match, RankedMatch},
+        measurement::Target,
         navigation::{Location, Recent},
         popup::{Effect, Item},
+        recent_locations::shown,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -32,6 +36,8 @@ pub(crate) fn register(
 
 pub(crate) struct Session {
     pub entries: Vec<Entry>,
+    pub changed_only: bool,
+    applied_changed_only: Option<bool>,
     pub shown: Vec<usize>,
     generation: u64,
     load: Option<Task<()>>,
@@ -58,6 +64,16 @@ pub(crate) enum Snippet {
 }
 
 impl Snippet {
+    fn text(&self) -> String {
+        match self {
+            Self::Lines { buffer, lines, .. } => buffer
+                .slice(buffer.line_to_byte(lines.start)..buffer.line_to_byte(lines.end))
+                .unwrap()
+                .to_string(),
+            _ => String::new(),
+        }
+    }
+
     fn from_buffer(buffer: &Buffer, byte: usize, line_count: usize) -> Self {
         let caret_line = buffer.byte_to_line(byte);
         let start = caret_line
@@ -181,7 +197,7 @@ impl Foundation {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
-        self.begin_popup(false, window, cx);
+        self.begin_popup(true, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let mut popup = crate::popup::Session::empty(max);
         popup.state.set_items(
@@ -197,6 +213,8 @@ impl Foundation {
         self.recent_locations = Some(Session {
             shown: (0..entries.len()).collect(),
             entries,
+            changed_only: false,
+            applied_changed_only: Some(false),
             generation: self.popup_generation,
             load: None,
         });
@@ -240,9 +258,72 @@ impl Foundation {
                 for (index, snippet) in snippets {
                     session.entries[index].snippet = snippet;
                 }
+                session.applied_changed_only = None;
+                this.sync_recent_locations(cx);
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn sync_recent_locations(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(input), Some(popup)) = (
+            &mut self.recent_locations,
+            &self.line_input,
+            &mut self.popup,
+        ) else {
+            return;
+        };
+        let query = input.text();
+        let query_changed = popup.state.query() != query;
+        if !query_changed && session.applied_changed_only == Some(session.changed_only) {
+            return;
+        }
+        session.applied_changed_only = Some(session.changed_only);
+        let snippets: Vec<_> = if query.is_empty() {
+            Vec::new()
+        } else {
+            session
+                .entries
+                .iter()
+                .map(|entry| entry.snippet.text())
+                .collect()
+        };
+        let rows: Vec<_> = session
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                (
+                    entry.path.as_str(),
+                    entry.crumb.as_str(),
+                    snippets.get(index).map_or("", String::as_str),
+                    entry.recent.changed,
+                )
+            })
+            .collect();
+        let matches = shown(&rows, &query, session.changed_only);
+        if !query_changed && session.shown == matches {
+            return;
+        }
+        session.shown = matches;
+        popup.state.set_ranked(
+            &query,
+            session
+                .shown
+                .iter()
+                .map(|&index| RankedMatch {
+                    index,
+                    matched: Match {
+                        score: 0,
+                        positions: Vec::new(),
+                    },
+                })
+                .collect(),
+        );
+        if !session.shown.is_empty() {
+            popup.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
     }
 
     pub(crate) fn recent_locations_key(
@@ -258,6 +339,23 @@ impl Foundation {
         ) {
             return false;
         }
+        if self
+            .line_input
+            .as_ref()
+            .is_some_and(|input| input.composition().is_some())
+        {
+            match key {
+                "enter" => self.commit_composition(),
+                "escape" => self.clear_composition(),
+                "tab" => return self.line_input_key(event, cx),
+                _ => return true,
+            }
+            self.reset_caret(cx);
+            self.sync_recent_locations(cx);
+            window.notify_text_input_changed(&self.focus_handle);
+            return true;
+        }
+        self.sync_recent_locations(cx);
         let popup = self.popup.as_mut().unwrap();
         match popup.state.key(key) {
             Effect::Move => {
@@ -406,6 +504,72 @@ impl Foundation {
             .child(label)
     }
 
+    fn recent_location_query(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &a.scales;
+        let owner = cx.entity();
+        div()
+            .id("recent-locations-filter")
+            .debug_selector(|| "recent-locations-filter".into())
+            .relative()
+            .h(length(s.metric.picker_input_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(a.theme.color.border_default))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.query_pointer(
+                        event.position,
+                        event.modifiers.shift,
+                        event.click_count,
+                        window,
+                        cx,
+                    );
+                    if let Some(popup) = &mut this.popup {
+                        popup.query_dragging = true;
+                    }
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let Some((bounds, focus)) = owner.update(cx, |view, cx| {
+                            let (popup, input) = (view.popup.as_ref()?, view.line_input.as_ref()?);
+                            let bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input,
+                                    placeholder: "Filter recent locations",
+                                    scroll: &popup.query_scroll,
+                                    target: Target::LineInput {
+                                        session: view.popup_generation,
+                                        revision: input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            view.input.line_bounds = Some(bounds);
+                            Some((bounds, view.focus_handle.clone()))
+                        }) else {
+                            return;
+                        };
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, owner.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
     pub(crate) fn render_recent_locations(
         &self,
         popup: &crate::popup::Session,
@@ -423,8 +587,14 @@ impl Foundation {
         let margin = length(s.space.step_2);
         let width = length(s.metric.recent_locations_width).min(size.width - margin * 2.);
         let top = length((f32::from(size.height) * s.metric.picker_top_fraction).round());
-        let fit = ((size.height - top - inset * 2.) / row_height) as usize;
+        let fit = ((size.height - top - length(s.metric.picker_input_height) - inset * 2.)
+            / row_height) as usize;
         let count = session.shown.len();
+        let message = if session.entries.is_empty() {
+            "No recent locations"
+        } else {
+            "No matching locations"
+        };
         let rows = count
             .max(1)
             .min(fit.max(1))
@@ -443,19 +613,20 @@ impl Foundation {
             .border_color(color(a.theme.shadow.popover.ring.color))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(self.recent_location_query(a, cx))
             .child(
                 div()
                     .p(inset)
                     .when(count == 0, |el| {
                         el.child(
                             div()
-                                .debug_selector(|| "No recent locations".into())
+                                .debug_selector(move || message.into())
                                 .h(length(s.metric.picker_row_height))
                                 .px(length(s.metric.menu_row_padding_x))
                                 .flex()
                                 .items_center()
                                 .text_color(color(c.text_muted))
-                                .child("No recent locations"),
+                                .child(message),
                         )
                     })
                     .when(count > 0, |el| {

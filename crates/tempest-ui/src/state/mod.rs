@@ -142,3 +142,5 @@ pub mod outline;
 pub mod structure;
 
 pub mod call_hierarchy;
+
+pub mod recent_locations;

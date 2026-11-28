@@ -708,6 +708,7 @@ impl Foundation {
             return;
         }
         if self.recent_locations().is_some() {
+            self.sync_recent_locations(cx);
             return;
         }
         self.sync_symbol_query(cx);
