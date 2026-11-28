@@ -662,3 +662,112 @@ fn a_terminal_offer_hides_the_duplicate_process_row(cx: &mut TestAppContext) {
         assert_eq!(items[3].text, "node other.js");
     });
 }
+
+#[gpui::test]
+fn attach_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext) {
+    use crate::state::scenes::{Step, find};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    for name in [
+        "debug-attach-picker",
+        "debug-attach-picker-telex",
+        "debug-attach-picker-empty",
+        "debug-attached",
+    ] {
+        let [Step::ShowShell, Step::Debug(kind)] = find(name).expect(name).steps else {
+            panic!("{name} should drive the Debug scene directly");
+        };
+        let fixture = node_fixture(cx, true);
+        fs::write(fixture.project.join("server.js"), "function start() {\n  const port = 3000;\n  console.log(port);\n  return port;\n}\n\nstart();\n").unwrap();
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            visual.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+            for _ in 0..3 {
+                visual.update(|window, app| {
+                    owner.update(app, |view, cx| {
+                        view.arrange_debug_scene(*kind, &fixture.project, window, cx);
+                    });
+                });
+                visual.run_until_parked();
+            }
+            visual.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+            });
+            owner.read_with(&visual, |view, app| {
+                assert!(view.debug_scene_ready(*kind), "{name}");
+                if name == "debug-attached" {
+                    assert!(view.debug.controller.attached());
+                    assert_eq!(view.debug.controller.phase, Phase::Stopped);
+                    assert!(!view.debug.controller.scopes_pending);
+                    return;
+                }
+                let state = &view.popup.as_ref().unwrap().state;
+                let input = view.line_input.as_ref().unwrap();
+                assert!(view.caret_visible(app));
+                match name {
+                    "debug-attach-picker" => {
+                        assert_eq!(state.items.len(), 7);
+                        assert_eq!(state.selected, Some(0));
+                        assert_eq!(state.items[0].text, "Attach to 127.0.0.1:9229");
+                        assert!(state.items[1].text.contains("127.0.0.1:9333"));
+                        assert_eq!(state.items[2].text, "node --inspect server.js");
+                        assert!(!state.items[6].enabled);
+                        assert_eq!(state.filtered.len(), 7);
+                    }
+                    "debug-attach-picker-telex" => {
+                        assert_eq!(input.composition().unwrap().text, "tiếng");
+                        assert!(input.buffer.is_empty());
+                        assert_eq!(state.query(), "tiếng");
+                    }
+                    "debug-attach-picker-empty" => {
+                        assert_eq!(state.items.len(), 2);
+                        assert_eq!(state.items[0].text, "Attach to 127.0.0.1:9229");
+                        assert_eq!(
+                            state.items[1].text,
+                            "No Node.js processes with --inspect found"
+                        );
+                        assert!(!state.items[1].enabled);
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            if name == "debug-attached" {
+                assert!(visual.debug_bounds("debug-detach").is_some());
+                assert!(visual.debug_bounds("debug-stop").is_none());
+            } else {
+                assert!(visual.debug_bounds("picker-input").is_some());
+                assert!(visual.debug_bounds("picker-row-0").is_some());
+            }
+            if name == "debug-attach-picker" {
+                assert!(
+                    visual
+                        .debug_bounds("attach-picker-detail-pid 4242 · :9229")
+                        .is_some()
+                );
+                assert!(
+                    visual
+                        .debug_bounds("attach-picker-detail-random port — type host:port")
+                        .is_some()
+                );
+            }
+        }
+        visual.update(|window, app| window.simulate_next_frame(app));
+        visual.run_until_parked();
+        let redraws = Rc::new(Cell::new(0));
+        let count = redraws.clone();
+        visual.update(|_, app| {
+            app.observe(&owner, move |_, _| count.set(count.get() + 1))
+                .detach()
+        });
+        visual.executor().advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+        let frames = visual.update(|window, app| window.simulate_next_frame(app));
+        assert_eq!(
+            (redraws.get(), frames),
+            (0, 0),
+            "{name} redraws after ready"
+        );
+    }
+}

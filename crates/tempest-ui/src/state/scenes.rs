@@ -170,6 +170,10 @@ pub enum DebugScene {
     ConsoleTelex,
     ConsoleCompletion,
     ConsoleRunning,
+    AttachPicker,
+    AttachPickerTelex,
+    AttachPickerEmpty,
+    Attached,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2222,6 +2226,30 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleRunning)],
     },
+    Scene {
+        name: "debug-attach-picker",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPicker)],
+    },
+    Scene {
+        name: "debug-attach-picker-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPickerTelex)],
+    },
+    Scene {
+        name: "debug-attach-picker-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPickerEmpty)],
+    },
+    Scene {
+        name: "debug-attached",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Attached)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2696,6 +2724,24 @@ mod tests {
             "debug-console-completion",
             "debug-console-running",
         ] {
+            let scene = find(name).expect(name);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::Debug(_)]),
+                "{name}"
+            );
+            assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_attach_scenes_are_registered() {
+        let names = [
+            "debug-attach-picker",
+            "debug-attach-picker-telex",
+            "debug-attach-picker-empty",
+            "debug-attached",
+        ];
+        for name in names {
             let scene = find(name).expect(name);
             assert!(
                 matches!(scene.steps, [Step::ShowShell, Step::Debug(_)]),

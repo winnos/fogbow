@@ -35,6 +35,10 @@ pub(crate) fn build(kind: DebugScene) -> io::Result<(tempfile::TempDir, PathBuf)
         | DebugScene::ConsoleTelex
         | DebugScene::ConsoleCompletion
         | DebugScene::ConsoleRunning => ("server.js", VARIABLES_SOURCE),
+        DebugScene::AttachPicker
+        | DebugScene::AttachPickerTelex
+        | DebugScene::AttachPickerEmpty
+        | DebugScene::Attached => ("server.js", VARIABLES_SOURCE),
     };
     fs::write(root.join(name), source)?;
     Ok((temporary, root.canonicalize()?))

@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{Context, EntityInputHandler, Window};
 use tempest_dap::{
-    OutputCategory, SessionEvent, SessionId,
+    Inspector, InspectorPort, InspectorProcess, OutputCategory, SessionEvent, SessionId,
     protocol::{
         Breakpoint, Capabilities, CompletionItem, EvaluateResult, Scope, Source, StackFrame,
         Thread, Variable,
@@ -11,6 +11,7 @@ use tempest_dap::{
 use tempest_text::SelectionSet;
 
 use crate::{
+    attach_picker::process_rows,
     debug::{Payload, Update},
     debug_panel::DebugTab,
     foundation::Foundation,
@@ -25,7 +26,9 @@ use crate::{
         git_markers::{ChangeKind, Marker},
         line_input::LineInput,
         scenes::DebugScene,
+        terminal::Emulator,
     },
+    terminal::Session,
 };
 
 impl Foundation {
@@ -54,7 +57,11 @@ impl Foundation {
             | DebugScene::ConsoleMultiline
             | DebugScene::ConsoleTelex
             | DebugScene::ConsoleCompletion
-            | DebugScene::ConsoleRunning => {
+            | DebugScene::ConsoleRunning
+            | DebugScene::AttachPicker
+            | DebugScene::AttachPickerTelex
+            | DebugScene::AttachPickerEmpty
+            | DebugScene::Attached => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -141,6 +148,15 @@ impl Foundation {
         if doc.buffer.is_none() || !self.active_syntax_ready() {
             return;
         }
+        if matches!(
+            kind,
+            DebugScene::AttachPicker
+                | DebugScene::AttachPickerTelex
+                | DebugScene::AttachPickerEmpty
+        ) {
+            self.arrange_attach_picker_scene(kind, root, window, cx);
+            return;
+        }
         let paused_line = kind == DebugScene::PausedLine;
         if test_paused && doc.breakpoints.at(2).is_none() {
             self.toggle_breakpoint_at(2, cx);
@@ -177,15 +193,23 @@ impl Foundation {
             DebugTab::Debugger
         };
         if kind != DebugScene::WindowEmpty && !self.debug.controller.live() {
-            self.debug.controller.launch(LaunchRequest {
-                name: if test_paused {
-                    "rounds fractional tax"
-                } else {
-                    "Development server"
+            let (name, target) = match kind {
+                DebugScene::Attached => (
+                    "Attach 127.0.0.1:9229",
+                    LaunchKind::Attach {
+                        host: "127.0.0.1".into(),
+                        port: 9229,
+                    },
+                ),
+                DebugScene::TestPaused => {
+                    ("rounds fractional tax", LaunchKind::Program(path.clone()))
                 }
-                .into(),
+                _ => ("Development server", LaunchKind::Program(path.clone())),
+            };
+            self.debug.controller.launch(LaunchRequest {
+                name: name.into(),
                 root: root.to_owned(),
-                target: LaunchKind::Program(path.clone()),
+                target,
                 args: Vec::new(),
                 cwd: root.to_owned(),
                 breakpoints: self.breakpoint_requests(),
@@ -279,7 +303,7 @@ impl Foundation {
             }
             let controller = &self.debug.controller;
             let ticket = controller.ticket(controller.selected_session().expect("scene stop"));
-            if console || kind == DebugScene::Variables {
+            if console || matches!(kind, DebugScene::Variables | DebugScene::Attached) {
                 let mut threads = vec![Thread {
                     id: 1,
                     name: "Main".into(),
@@ -307,7 +331,7 @@ impl Foundation {
             };
             let frames = if test_paused {
                 [("rounds fractional tax", 3), ("<module>", 1)]
-            } else if console && kind != DebugScene::Console {
+            } else if (console && kind != DebugScene::Console) || kind == DebugScene::Attached {
                 [("start", 4), ("<module>", 8)]
             } else {
                 [("start", 3), ("<module>", 7)]
@@ -340,12 +364,12 @@ impl Foundation {
             ) {
                 self.arrange_debug_variables(ticket, cx);
             }
-            if console {
+            if console || kind == DebugScene::Attached {
                 let frame = self
                     .debug
                     .controller
                     .selected_frame()
-                    .expect("console scene frame");
+                    .expect("debug scene frame");
                 self.reply_console_scene(
                     DebugReply::Scopes {
                         ticket,
@@ -354,7 +378,9 @@ impl Foundation {
                     },
                     cx,
                 );
-                self.arrange_console_content(kind, window, cx);
+                if console {
+                    self.arrange_console_content(kind, window, cx);
+                }
             }
             if matches!(kind, DebugScene::Watches | DebugScene::WatchTelex) {
                 for (expression, result) in [
@@ -579,6 +605,70 @@ impl Foundation {
             );
         }
         self.debug.controller.variables.select(Some(config));
+    }
+
+    fn arrange_attach_picker_scene(
+        &mut self,
+        kind: DebugScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attach_picker_live() {
+            return;
+        }
+        let processes = if kind == DebugScene::AttachPickerEmpty {
+            Vec::new()
+        } else {
+            [
+                (4242, "--inspect", "server.js", InspectorPort::Fixed(9229)),
+                (
+                    4241,
+                    "--inspect-brk=9230",
+                    "worker.js",
+                    InspectorPort::Fixed(9230),
+                ),
+                (4240, "--inspect=9231", "api.js", InspectorPort::Fixed(9231)),
+                (
+                    4239,
+                    "--inspect=9232",
+                    "jobs.js",
+                    InspectorPort::Fixed(9232),
+                ),
+                (4238, "--inspect=0", "task.js", InspectorPort::Random),
+            ]
+            .into_iter()
+            .map(|(pid, flag, script, port)| InspectorProcess {
+                pid,
+                argv: vec![
+                    "node".into(),
+                    flag.into(),
+                    root.join(script).display().to_string(),
+                ],
+                cwd: Some(root.to_owned()),
+                inspector: Inspector {
+                    host: "127.0.0.1".into(),
+                    port,
+                },
+            })
+            .collect()
+        };
+        if kind == DebugScene::AttachPicker {
+            self.terminal_panel(cx).update(cx, |panel, cx| {
+                panel.sessions = vec![Session::scene_with_output(
+                    "zsh",
+                    Emulator::new(10, 108, false),
+                    b"Debugger listening on ws://127.0.0.1:9333/inspector\r\n",
+                )];
+                cx.notify();
+            });
+        }
+        self.open_attach_picker_with(Some(process_rows(processes, root)), window, cx);
+        if kind == DebugScene::AttachPickerTelex {
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        }
+        self.hold_scene_caret(cx);
+        cx.notify();
     }
 
     fn arrange_console_content(
@@ -892,6 +982,28 @@ impl Foundation {
                             ..
                         })
                     )
+            }
+            DebugScene::AttachPicker | DebugScene::AttachPickerEmpty => {
+                self.attach_picker_live()
+                    && self
+                        .popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.state.selected == Some(0))
+            }
+            DebugScene::AttachPickerTelex => {
+                self.attach_picker_live()
+                    && self
+                        .line_input
+                        .as_ref()
+                        .and_then(LineInput::composition)
+                        .is_some_and(|mark| mark.text == "tiếng")
+            }
+            DebugScene::Attached => {
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && self.debug.controller.attached()
+                    && self.debug.controller.phase == Phase::Stopped
+                    && !self.debug_frames().is_empty()
+                    && !self.debug.controller.scopes_pending
             }
         }
     }

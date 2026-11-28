@@ -2121,4 +2121,29 @@ mod tests {
             assert!(!source.exists(), "{name} fixture should own its root");
         }
     }
+
+    #[test]
+    fn attach_scenes_build_their_fixture_and_steps() {
+        for name in [
+            "debug-attach-picker",
+            "debug-attach-picker-telex",
+            "debug-attach-picker-empty",
+            "debug-attached",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("function start()"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
 }
