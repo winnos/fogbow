@@ -1,14 +1,18 @@
 use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use std::{fs, path::Path};
+use tempest_dap::{Inspector, InspectorPort, InspectorProcess};
 
 use crate::{
     actions,
-    attach_picker::{items, ranked},
+    attach_picker::{AttachRow, items, process_rows, ranked},
     debug_tests::{launch, node_fixture},
     foundation::Foundation,
     state::{
         actions::ActionId,
         debug::{DebugCommand, LaunchKind, Phase},
+        theme::Appearance,
     },
+    theme_adapter::ThemeAdapter,
 };
 
 #[test]
@@ -51,9 +55,13 @@ fn dispatch_attach(visual: &mut VisualTestContext) {
 }
 
 fn open(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    open_with(owner, visual, Vec::new());
+}
+
+fn open_with(owner: &Entity<Foundation>, visual: &mut VisualTestContext, rows: Vec<AttachRow>) {
     visual.update(|window, app| {
         owner.update(app, |view, cx| {
-            view.open_attach_picker_with(Some(Vec::new()), window, cx);
+            view.open_attach_picker_with(Some(rows), window, cx);
         });
     });
     visual.run_until_parked();
@@ -262,4 +270,291 @@ fn escape_without_a_mark_closes_the_attach_picker(cx: &mut TestAppContext) {
         assert!(view.popup.is_none() && view.editor_focused());
         assert!(view.debug_commands().is_empty());
     });
+}
+
+fn scanned(pid: u32, cwd: &Path, script: &str) -> InspectorProcess {
+    InspectorProcess {
+        pid,
+        argv: [
+            "/opt/node/bin/node",
+            "--require",
+            "preload",
+            "--inspect-port",
+            "9555",
+            "--inspect",
+            script,
+        ]
+        .map(str::to_owned)
+        .into(),
+        cwd: Some(cwd.to_owned()),
+        inspector: Inspector {
+            host: "127.0.0.1".into(),
+            port: InspectorPort::Fixed(9555),
+        },
+    }
+}
+
+fn process(pid: u32, command: &str, port: Option<u16>) -> AttachRow {
+    AttachRow::Process {
+        pid,
+        command: command.into(),
+        host: "127.0.0.1".into(),
+        port,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn process_rows_show_project_relative_scripts_through_a_symlinked_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let opened = temp.path().join("opened");
+    fs::create_dir_all(project.join("pkg")).unwrap();
+    fs::write(project.join("server.js"), "").unwrap();
+    fs::write(project.join("pkg/server.js"), "").unwrap();
+    std::os::unix::fs::symlink(&project, &opened).unwrap();
+    let project = project.canonicalize().unwrap();
+    let opened_script = opened.join("server.js");
+    let rows = process_rows(
+        vec![
+            scanned(4, &project, "server.js"),
+            scanned(3, &project, opened_script.to_str().unwrap()),
+            scanned(2, &project, "./pkg/server.js"),
+            scanned(1, &project.join("pkg"), "server.js"),
+        ],
+        &opened,
+    );
+    let commands: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            AttachRow::Process { command, .. } => command.as_str(),
+            _ => panic!("expected a process"),
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            "node --require preload --inspect-port 9555 --inspect server.js",
+            "node --require preload --inspect-port 9555 --inspect server.js",
+            "node --require preload --inspect-port 9555 --inspect pkg/server.js",
+            "node --require preload --inspect-port 9555 --inspect pkg/server.js",
+        ]
+    );
+}
+
+#[test]
+fn processes_under_the_project_sort_first_then_by_descending_pid() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let script = root.join("app.js");
+    fs::write(&script, "").unwrap();
+    let outside = temp.path().join("outside.js");
+    fs::write(&outside, "").unwrap();
+    let rows = process_rows(
+        vec![
+            scanned(50, temp.path(), "outside.js"),
+            scanned(20, &root, "app.js"),
+            scanned(10, temp.path(), script.to_str().unwrap()),
+            scanned(40, &root, outside.to_str().unwrap()),
+        ],
+        &root,
+    );
+    let pids: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            AttachRow::Process { pid, .. } => *pid,
+            _ => panic!("expected a process"),
+        })
+        .collect();
+    assert_eq!(pids, [20, 10, 50, 40]);
+}
+
+#[test]
+fn a_random_port_process_is_a_disabled_row() {
+    let mut candidate = scanned(4242, Path::new("/project"), "server.js");
+    candidate.inspector.port = InspectorPort::Random;
+    let rows = process_rows(vec![candidate], Path::new("/project"));
+    assert!(matches!(rows[0], AttachRow::Process { port: None, .. }));
+    assert!(!items(&rows, "")[1].enabled);
+}
+
+#[test]
+fn an_empty_scan_shows_the_empty_note() {
+    let rows = process_rows(Vec::new(), Path::new("/project"));
+    let items = items(&rows, "");
+    assert_eq!(items[1].text, "No Node.js processes with --inspect found");
+    assert!(!items[1].enabled);
+}
+
+#[test]
+fn a_filter_keeps_the_typed_row_and_ranks_processes() {
+    let rows = [
+        process(4232, "node --inspect worker.js", Some(9229)),
+        process(4242, "node --inspect server.js", Some(9555)),
+        process(4200, "node --inspect proxy.js", None),
+    ];
+    for query in ["srv", "4242", "9555"] {
+        let indices: Vec<_> = ranked(&rows, query).iter().map(|row| row.index).collect();
+        assert_eq!(indices, [0, 2], "{query}");
+    }
+}
+
+#[gpui::test]
+fn the_picker_lists_injected_processes_with_pid_and_port(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open_with(
+        &owner,
+        &mut visual,
+        vec![
+            process(4242, "node --inspect server.js", Some(9229)),
+            process(4243, "node --inspect=0 worker.js", None),
+        ],
+    );
+    owner.read_with(&visual, |view, _| {
+        let items = &view.popup.as_ref().unwrap().state.items;
+        assert_eq!(items[1].text, "node --inspect server.js");
+        assert!(items[1].enabled && !items[2].enabled);
+    });
+    assert!(
+        visual
+            .debug_bounds("attach-picker-detail-pid 4242 · :9229")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("attach-picker-detail-random port — type host:port")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn accepting_a_process_row_attaches_to_its_port(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open_with(
+        &owner,
+        &mut visual,
+        vec![process(4242, "node --inspect server.js", Some(9555))],
+    );
+    visual.simulate_keystrokes("down enter");
+    assert_attach(&owner, &visual, 9555);
+}
+
+#[gpui::test]
+fn typing_a_listed_pid_selects_that_process(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open_with(
+        &owner,
+        &mut visual,
+        vec![process(4242, "node --inspect server.js", Some(9555))],
+    );
+    for query in ["9555", "4242"] {
+        visual.simulate_keystrokes("cmd-a");
+        visual.simulate_input(query);
+        owner.read_with(&visual, |view, _| {
+            let state = &view.popup.as_ref().unwrap().state;
+            assert_eq!(state.filtered[0].index, 0);
+            assert!(state.items[0].enabled);
+            assert_eq!(state.filtered[state.selected.unwrap()].index, 1);
+        });
+    }
+    visual.simulate_keystrokes("enter");
+    assert_attach(&owner, &visual, 9555);
+}
+
+#[gpui::test]
+fn the_scan_replaces_the_loading_note_and_uses_the_current_query(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    dispatch_attach(&mut visual);
+    let generation = owner.read_with(&visual, |view, _| {
+        let state = &view.popup.as_ref().unwrap().state;
+        assert_eq!(state.items[1].text, "Looking for Node.js processes…");
+        assert!(!state.items[1].enabled);
+        view.popup_generation
+    });
+    visual.simulate_input("4242");
+    owner.update(&mut visual, |view, cx| {
+        view.apply_attach_scan(
+            generation,
+            vec![process(4242, "node --inspect server.js", Some(9555))],
+            cx,
+        );
+        let state = &view.popup.as_ref().unwrap().state;
+        assert_eq!(state.query(), "4242");
+        assert_eq!(state.filtered[state.selected.unwrap()].index, 1);
+    });
+    visual.simulate_keystrokes("enter");
+    assert_attach(&owner, &visual, 9555);
+}
+
+#[gpui::test]
+fn a_late_scan_result_is_dropped_after_the_picker_closes(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&owner, &mut visual);
+    let generation = owner.read_with(&visual, |view, _| view.popup_generation);
+    visual.simulate_keystrokes("escape");
+    owner.update(&mut visual, |view, cx| {
+        view.apply_attach_scan(generation, vec![process(42, "old", Some(9555))], cx);
+        assert!(view.popup.is_none());
+    });
+    open_with(&owner, &mut visual, vec![process(43, "new", Some(9777))]);
+    owner.update(&mut visual, |view, cx| {
+        view.apply_attach_scan(generation, vec![process(42, "old", Some(9555))], cx);
+        assert_eq!(view.popup.as_ref().unwrap().state.items[1].text, "new");
+    });
+}
+
+#[gpui::test]
+fn the_picker_renders_only_the_visible_rows_of_five_thousand(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let rows = (1..=5000)
+        .map(|id| process(id, "node --inspect server.js", Some(9555)))
+        .collect();
+    open_with(&owner, &mut visual, rows);
+    owner.read_with(&visual, |view, _| {
+        let state = &view.popup.as_ref().unwrap().state;
+        assert_eq!(state.filtered.len(), 5001);
+        let painted = view.debug.attach_picker.as_ref().unwrap().rendered_rows();
+        assert!(
+            (state.visible.len()..=state.visible.len() * 8).contains(&painted),
+            "{painted}"
+        );
+    });
+    assert!(visual.debug_bounds("picker-row-0").is_some());
+    assert!(visual.debug_bounds("picker-row-4999").is_none());
+}
+
+#[gpui::test]
+fn the_attach_picker_paints_in_both_themes(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+        open_with(
+            &owner,
+            &mut visual,
+            vec![process(4242, "node --inspect server.js", Some(9229))],
+        );
+        assert!(visual.debug_bounds("picker-input").is_some());
+        assert!(visual.debug_bounds("picker-row-0").is_some());
+        assert!(
+            visual
+                .debug_bounds("attach-picker-detail-pid 4242 · :9229")
+                .is_some()
+        );
+        visual.simulate_keystrokes("escape");
+    }
 }

@@ -1,4 +1,7 @@
-use gpui::{Context, KeyDownEvent, ScrollStrategy, Window};
+use std::{cmp::Reverse, path::Path};
+
+use gpui::{Context, Div, KeyDownEvent, ScrollStrategy, Window, div, prelude::*};
+use tempest_dap::{InspectorPort, InspectorProcess};
 
 use crate::{
     foundation::Foundation,
@@ -7,16 +10,34 @@ use crate::{
         fuzzy::{Match, RankedMatch, rank},
         popup::{Item, Popup},
     },
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color},
 };
 
 pub(crate) struct AttachPicker {
     generation: u64,
     rows: Vec<AttachRow>,
+    #[cfg(test)]
+    rendered_rows: std::cell::Cell<usize>,
+}
+
+#[cfg(test)]
+impl AttachPicker {
+    pub(crate) fn rendered_rows(&self) -> usize {
+        self.rendered_rows.get()
+    }
 }
 
 pub(crate) enum AttachRow {
-    Typed { target: Option<(String, u16)> },
+    Typed {
+        target: Option<(String, u16)>,
+    },
+    Process {
+        pid: u32,
+        command: String,
+        host: String,
+        port: Option<u16>,
+    },
+    Note(&'static str),
 }
 
 impl AttachRow {
@@ -43,14 +64,83 @@ impl AttachRow {
                 },
                 enabled: target.is_some(),
             },
+            Self::Process { command, port, .. } => Item {
+                text: command.clone(),
+                enabled: port.is_some(),
+            },
+            Self::Note(text) => Item {
+                text: (*text).into(),
+                enabled: false,
+            },
         }
     }
 
     fn target(&self) -> Option<(String, u16)> {
         match self {
             Self::Typed { target } => target.clone(),
+            Self::Process { host, port, .. } => port.map(|port| (host.clone(), port)),
+            Self::Note(_) => None,
         }
     }
+}
+
+pub(crate) fn process_rows(scan: Vec<InspectorProcess>, project_root: &Path) -> Vec<AttachRow> {
+    if scan.is_empty() {
+        return vec![AttachRow::Note("No Node.js processes with --inspect found")];
+    }
+
+    let canonical_root = project_root.canonicalize().ok();
+    let project_relative = |path: &Path| {
+        canonical_root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .or_else(|| path.strip_prefix(project_root).ok())
+            .map(Path::to_path_buf)
+    };
+    let mut rows = Vec::with_capacity(scan.len());
+    for mut process in scan {
+        let mut in_project = process
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| project_relative(cwd).is_some());
+        if let Some(index) = process.script_arg_index() {
+            let script = Path::new(&process.argv[index]);
+            let resolved = if script.is_absolute() {
+                Some(script.to_path_buf())
+            } else {
+                process.cwd.as_ref().map(|cwd| cwd.join(script))
+            };
+            if let Some(resolved) = resolved {
+                let resolved = resolved.canonicalize().unwrap_or(resolved);
+                let relative = project_relative(&resolved);
+                in_project = relative.is_some();
+                if let Some(relative) = relative {
+                    process.argv[index] = relative.to_string_lossy().into_owned();
+                }
+            }
+        }
+        if let Some(executable) = process.argv.first_mut()
+            && let Some(basename) = Path::new(executable).file_name()
+        {
+            *executable = basename.to_string_lossy().into_owned();
+        }
+        let port = match process.inspector.port {
+            InspectorPort::Fixed(port) => Some(port),
+            InspectorPort::Random => None,
+        };
+        rows.push((
+            in_project,
+            process.pid,
+            AttachRow::Process {
+                pid: process.pid,
+                command: process.argv.join(" "),
+                host: process.inspector.host,
+                port,
+            },
+        ));
+    }
+    rows.sort_by_key(|(in_project, pid, _)| (Reverse(*in_project), Reverse(*pid)));
+    rows.into_iter().map(|(_, _, row)| row).collect()
 }
 
 pub(crate) fn items(rows: &[AttachRow], query: &str) -> Vec<Item> {
@@ -60,7 +150,21 @@ pub(crate) fn items(rows: &[AttachRow], query: &str) -> Vec<Item> {
 }
 
 pub(crate) fn ranked(rows: &[AttachRow], query: &str) -> Vec<RankedMatch> {
-    let labels: Vec<_> = rows.iter().map(|row| row.item().text).collect();
+    let query = query.trim();
+    let numeric_query = bare_number(query).map(|number| number.to_string());
+    let query = numeric_query.as_deref().unwrap_or(query);
+    let labels: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            AttachRow::Process {
+                command, pid, port, ..
+            } => match port {
+                Some(port) => format!("{command} {pid} {port}"),
+                None => format!("{command} {pid}"),
+            },
+            row => row.item().text,
+        })
+        .collect();
     let matches = rank(query, labels.iter().map(String::as_str));
     std::iter::once(RankedMatch {
         index: 0,
@@ -70,10 +174,55 @@ pub(crate) fn ranked(rows: &[AttachRow], query: &str) -> Vec<RankedMatch> {
         },
     })
     .chain(matches.into_iter().map(|mut matched| {
+        if let AttachRow::Process { command, .. } = &rows[matched.index] {
+            // PID and port are searchable but painted in a separate element.
+            matched
+                .matched
+                .positions
+                .retain(|range| range.end <= command.len());
+        }
         matched.index += 1;
         matched
     }))
     .collect()
+}
+
+fn bare_number(query: &str) -> Option<u32> {
+    query
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| query.parse().ok())
+        .flatten()
+}
+
+fn refresh_rows(popup: &mut Session, rows: &[AttachRow], query: &str) {
+    popup.state.items = items(rows, query).into();
+    popup.state.set_ranked(query, ranked(rows, query));
+    if let Some(number) = bare_number(query.trim()) {
+        let mut matching_port = None;
+        for (row, matched) in popup.state.filtered.iter().enumerate().skip(1) {
+            if let AttachRow::Process {
+                pid,
+                port: Some(port),
+                ..
+            } = &rows[matched.index - 1]
+            {
+                if *pid == number {
+                    matching_port = Some(row);
+                    break;
+                }
+                if u32::from(*port) == number {
+                    matching_port.get_or_insert(row);
+                }
+            }
+        }
+        if let Some(row) = matching_port {
+            popup.state.select(row);
+        }
+    }
+    if let Some(row) = popup.state.selected {
+        popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
+    }
 }
 
 impl Foundation {
@@ -98,16 +247,51 @@ impl Foundation {
             self.close_popup(window, cx);
         }
         self.begin_popup(true, window, cx);
-        let rows = rows.unwrap_or_default();
+        let scan = rows.is_none();
+        let rows = rows.unwrap_or_else(|| vec![AttachRow::Note("Looking for Node.js processes…")]);
+        let generation = self.popup_generation;
         let max_rows = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(Session {
             state: Popup::new(items(&rows, ""), max_rows),
             ..Session::empty(max_rows)
         });
         self.debug.attach_picker = Some(AttachPicker {
-            generation: self.popup_generation,
+            generation,
             rows,
+            #[cfg(test)]
+            rendered_rows: Default::default(),
         });
+        // Tests exercise the action and inject scan results without reading host processes.
+        if scan
+            && !cfg!(test)
+            && let Some(root) = self.project_root.clone()
+        {
+            let task = cx
+                .background_executor()
+                .spawn(async move { process_rows(tempest_dap::scan(), &root) });
+            cx.spawn(async move |this, cx| {
+                let rows = task.await;
+                let _ = this.update(cx, |this, cx| this.apply_attach_scan(generation, rows, cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_attach_scan(
+        &mut self,
+        generation: u64,
+        rows: Vec<AttachRow>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.popup_generation || !self.attach_picker_live() {
+            return;
+        }
+        let picker = self.debug.attach_picker.as_mut().unwrap();
+        let popup = self.popup.as_mut().unwrap();
+        let query = self.line_input.as_ref().unwrap().text();
+        picker.rows = rows;
+        refresh_rows(popup, &picker.rows, &query);
         cx.notify();
     }
 
@@ -130,11 +314,34 @@ impl Foundation {
         if popup.state.query() == query {
             return;
         }
-        popup.state.items = items(&picker.rows, &query).into();
-        popup.state.set_ranked(&query, ranked(&picker.rows, &query));
-        if let Some(row) = popup.state.selected {
-            popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
-        }
+        refresh_rows(popup, &picker.rows, &query);
+    }
+
+    pub(crate) fn attach_picker_detail(&self, index: usize, a: &ThemeAdapter) -> Option<Div> {
+        let picker = self.debug.attach_picker.as_ref()?;
+        #[cfg(test)]
+        picker.rendered_rows.set(picker.rendered_rows.get() + 1);
+        let AttachRow::Process { pid, port, .. } = picker.rows.get(index.checked_sub(1)?)? else {
+            return None;
+        };
+        let text = match port {
+            Some(port) => format!("pid {pid} · :{port}"),
+            None => "random port — type host:port".into(),
+        };
+        let colors = &a.theme.color;
+        let selector = format!("attach-picker-detail-{text}");
+        Some(
+            div()
+                .debug_selector(move || selector.clone())
+                .flex_shrink_0()
+                .font_features(crate::theme_adapter::tabular_figures())
+                .text_color(color(if port.is_some() {
+                    colors.text_muted
+                } else {
+                    colors.text_disabled
+                }))
+                .child(text),
+        )
     }
 
     pub(crate) fn attach_picker_key(

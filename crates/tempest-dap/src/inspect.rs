@@ -35,6 +35,19 @@ pub struct InspectorProcess {
     pub inspector: Inspector,
 }
 
+impl InspectorProcess {
+    /// Index of the script in argv, if Node was invoked with a script file.
+    pub fn script_arg_index(&self) -> Option<usize> {
+        apply_flags(
+            self.argv.iter().skip(1),
+            &mut false,
+            &mut (None, DEFAULT_PORT),
+        )
+        .flatten()
+        .map(|index| index + 1)
+    }
+}
+
 /// Read Node inspector flags from `NODE_OPTIONS` and argv, including argv[0].
 pub fn inspector(argv: &[OsString], node_options: Option<&OsStr>) -> Option<Inspector> {
     let mut active = false;
@@ -66,14 +79,24 @@ pub fn inspector(argv: &[OsString], node_options: Option<&OsStr>) -> Option<Insp
 }
 
 fn apply_flags(
-    mut options: impl Iterator<Item = impl AsRef<str>>,
+    options: impl Iterator<Item = impl AsRef<str>>,
     active: &mut bool,
     address: &mut (Option<String>, u16),
-) -> Option<()> {
-    while let Some(option) = options.next() {
+) -> Option<Option<usize>> {
+    let mut options = options.enumerate();
+    let mut inline_script = false;
+    while let Some((index, option)) = options.next() {
         let option = option.as_ref();
-        if matches!(option, "--" | "-") || !option.starts_with('-') {
-            break;
+        if option == "--" {
+            return Some(options.next().and_then(|(index, argument)| {
+                (!inline_script && argument.as_ref() != "-").then_some(index)
+            }));
+        }
+        if option == "-" {
+            return Some(None);
+        }
+        if !option.starts_with('-') {
+            return Some((!inline_script).then_some(index));
         }
         let (flag, value) = option
             .split_once('=')
@@ -87,14 +110,16 @@ fn apply_flags(
             }
             "--inspect-port" | "--debug-port" => match value {
                 Some(value) => apply_address(address, value)?,
-                None => apply_address(address, options.next()?.as_ref())?,
+                None => apply_address(address, options.next()?.1.as_ref())?,
             },
-            "-e"
-            | "-p"
-            | "-r"
+            "-e" | "-p" | "--eval" | "--print" => {
+                inline_script = true;
+                if value.is_none() {
+                    options.next();
+                }
+            }
+            "-r"
             | "--require"
-            | "--eval"
-            | "--print"
             | "--import"
             | "--loader"
             | "--env-file"
@@ -112,7 +137,7 @@ fn apply_flags(
             _ => {}
         }
     }
-    Some(())
+    Some(None)
 }
 
 fn apply_address(address: &mut (Option<String>, u16), value: &str) -> Option<()> {
