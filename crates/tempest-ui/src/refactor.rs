@@ -162,7 +162,7 @@ impl Origin {
 #[derive(Default)]
 pub(crate) struct RefactorState {
     prompt: Option<Prompt>,
-    applying: bool,
+    pub(crate) applying: bool,
     paths: Vec<PathBuf>,
     documents: Vec<DocumentId>,
     pub(crate) pending_action: Option<PendingAction>,

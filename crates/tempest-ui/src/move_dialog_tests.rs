@@ -395,3 +395,110 @@ fn three_move_scenes_render_in_both_squall_themes(cx: &mut TestAppContext) {
         }
     }
 }
+
+fn select_in_focused_tree(work: &mut Workbench, source: &std::path::Path) {
+    work.until("tree did not list source", |work| {
+        work.read(|view, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(source)
+                .is_some()
+        })
+    });
+    work.update(|view, window, cx| {
+        view.focus_region(FocusRegion::Tree, window, cx);
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.state.select(tree.state.key_for_path(source).unwrap());
+            cx.notify();
+        });
+    });
+    work.settle();
+}
+
+fn bound_to(work: &mut Workbench, key: &'static str) -> Vec<ActionId> {
+    work.update(|_, window, cx| {
+        let stroke = Keystroke::parse(key).unwrap();
+        let (matches, _) = cx
+            .key_bindings()
+            .borrow()
+            .bindings_for_input(&[stroke], &window.context_stack());
+        crate::state::actions::ACTIONS
+            .iter()
+            .map(|spec| spec.id)
+            .filter(|&id| {
+                matches
+                    .first()
+                    .is_some_and(|binding| actions::action(id).partial_eq(binding.action()))
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn shift_f6_renames_the_selected_tree_item_and_symbols_in_the_editor(cx: &mut TestAppContext) {
+    let (_temp, mut work, source) = setup(cx);
+    work.open(&source);
+    assert_eq!(bound_to(&mut work, "shift-f6"), [ActionId::RenameSymbol]);
+    select_in_focused_tree(&mut work, &source);
+    assert_eq!(bound_to(&mut work, "shift-f6"), [ActionId::Rename]);
+    work.keys("shift-f6");
+    work.read(|view, _| {
+        let edit = view
+            .tree_edit
+            .as_ref()
+            .expect("Shift+F6 starts the tree rename");
+        assert_eq!(edit.original.as_ref(), Some(&source));
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "util.ts");
+    });
+    work.keys("escape");
+    work.update(|view, window, cx| view.focus_editor(window, cx));
+    work.settle();
+    assert!(work.read(|view, _| view.tree_edit.is_none()));
+    assert_eq!(bound_to(&mut work, "shift-f6"), [ActionId::RenameSymbol]);
+}
+
+#[gpui::test]
+fn tree_menu_rename_move_and_copy_rows_show_their_tree_shortcuts(cx: &mut TestAppContext) {
+    let (_temp, mut work, source) = setup(cx);
+    select_in_focused_tree(&mut work, &source);
+    work.update(|view, _, cx| {
+        assert!(
+            view.project
+                .as_ref()
+                .unwrap()
+                .update(cx, |tree, cx| tree.request_context_path(&source, cx))
+        );
+    });
+    work.settle();
+    for (row, shortcut) in [
+        ("menu-row-0-8", "menu-shortcut-⇧F6"),
+        ("menu-row-0-9", "menu-shortcut-F6"),
+        ("menu-row-0-10", "menu-shortcut-F5"),
+    ] {
+        let row_bounds = work.bounds(row).unwrap_or_else(|| panic!("missing {row}"));
+        let hint = work
+            .bounds(shortcut)
+            .unwrap_or_else(|| panic!("{row} shows no {shortcut}"));
+        assert!(
+            row_bounds.top() <= hint.top() && hint.bottom() <= row_bounds.bottom(),
+            "{shortcut} is not on {row}"
+        );
+    }
+    let titles: Vec<_> = work.read(|view, _| {
+        view.menu.as_ref().unwrap().state.levels[0].rows[8..11]
+            .iter()
+            .map(|row| row.action)
+            .collect()
+    });
+    assert_eq!(
+        titles,
+        [
+            Some(ActionId::Rename),
+            Some(ActionId::MoveFile),
+            Some(ActionId::CopyFile)
+        ]
+    );
+}

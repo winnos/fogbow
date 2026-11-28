@@ -424,8 +424,8 @@ from 1 through 9 once the results arrive. When a refactoring has several scopes,
 constant scope, and ⌥⌘M opens the function scope chooser when there are several
 choices. ⌥⌘N inlines a variable when the language server supplies the edit.
 
-With focus on the Project Tree, F6 opens Move and F5 opens Copy for the selected
-file or folder. Enter an existing destination folder inside the project. Copy
+With focus on the Project Tree, ⇧F6 renames the selected file or folder in
+place, F6 opens Move and F5 opens Copy for it. Enter an existing destination folder inside the project. Copy
 also lets you change the name and applies TypeScript import edits only inside
 the copy. Undo sends the copy to the Trash if it is unchanged.
 
