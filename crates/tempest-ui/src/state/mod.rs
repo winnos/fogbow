@@ -138,3 +138,5 @@ pub(crate) mod reformat;
 
 pub(crate) mod debug_console;
 pub(crate) mod save_actions;
+
+pub(crate) mod inspector_offer;
