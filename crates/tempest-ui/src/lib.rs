@@ -289,3 +289,8 @@ mod breakpoints_list;
 mod breakpoints_list_tests;
 
 mod outline;
+#[cfg(test)]
+mod outline_tests;
+mod structure_window;
+#[cfg(test)]
+mod structure_window_tests;

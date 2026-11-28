@@ -201,8 +201,8 @@ mod tests {
         assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
         assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
         assert_eq!(
-            ActionId::Structure.spec().tooltip_lines(),
-            ["Structure (⌘7)", "Coming in milestone 4"]
+            ActionId::Git.spec().tooltip_lines(),
+            ["Git (⌘9)", "Coming in milestone 4"]
         );
     }
 }

@@ -1964,6 +1964,7 @@ impl Render for Foundation {
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .map(|el| crate::save_actions_status::register(el, &context, cx))
+            .map(|el| crate::structure_window::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2993,10 +2994,10 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let structure = visual.debug_bounds("stripe-structure").unwrap();
-        visual.simulate_mouse_down(structure.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(structure.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-7");
+        let git = visual.debug_bounds("stripe-git").unwrap();
+        visual.simulate_mouse_down(git.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(git.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-9");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| {
             shell

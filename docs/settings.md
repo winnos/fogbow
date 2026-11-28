@@ -294,7 +294,7 @@ expanded when recent projects are available.
 | `FoldAll` | Fold All | `alt-cmd-{` | Built |
 | `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
-| `Structure` | Structure | `cmd-7` | Not built |
+| `Structure` | Structure | `cmd-7` | Built |
 | `Git` | Git | `cmd-9` | Not built |
 | `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |

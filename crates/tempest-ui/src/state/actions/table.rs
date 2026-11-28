@@ -84,7 +84,7 @@ macro_rules! action_table {
             FoldAll, "FoldAll", "Fold All", None, key("{", ALT | CMD), 2, Some(caret_command), true;
             UnfoldAll, "UnfoldAll", "Unfold All", None, key("}", ALT | CMD), 2, Some(caret_command), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
-            Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
+            Structure, "Structure", "Structure", None, key("7", CMD), 4, Some(always), true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;
             Problems, "Problems", "Problems", None, key("6", CMD), 3, Some(always), true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;

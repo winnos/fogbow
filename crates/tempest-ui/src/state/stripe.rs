@@ -171,12 +171,12 @@ mod tests {
     #[test]
     fn an_action_without_a_tool_window_stays_a_disabled_placeholder() {
         let group = entries(&[], BUTTONS, &[], Side::Left, |_| true);
-        let structure = group
+        let git = group
             .iter()
-            .find(|entry| entry.button.action == ActionId::Structure)
+            .find(|entry| entry.button.action == ActionId::Git)
             .unwrap();
-        assert_eq!(structure.button.target, "stripe-structure");
-        assert_eq!(structure.window, None);
+        assert_eq!(git.button.target, "stripe-git");
+        assert_eq!(git.window, None);
     }
 
     #[test]

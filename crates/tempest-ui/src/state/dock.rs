@@ -17,6 +17,7 @@ pub enum ToolWindowId {
     Project,
     RefactorPreview,
     Problems,
+    Structure,
 }
 
 pub struct ToolWindowSpec {
@@ -104,6 +105,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Problems",
         target: "dock-tab-problems",
         empty: "No problems found",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Structure,
+        action: ActionId::Structure,
+        title: "Structure",
+        target: "dock-tab-structure",
+        empty: "No structure for this file",
     },
 ];
 
@@ -213,6 +221,7 @@ impl Side {
 const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::Project, Side::Left),
     (ToolWindowId::NpmScripts, Side::Right),
+    (ToolWindowId::Structure, Side::Left),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -630,7 +639,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 11);
+        assert_eq!(TOOL_WINDOWS.len(), 12);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

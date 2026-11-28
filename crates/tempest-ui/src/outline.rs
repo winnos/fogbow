@@ -3,8 +3,7 @@
 use crate::{
     foundation::Foundation,
     state::{
-        actions::ActionId,
-        dock::TOOL_WINDOWS,
+        dock::ToolWindowId,
         documents::DocumentId,
         lsp::{Answer, Command, Query},
         outline::{Outline, OutlineData, Outlines, Status},
@@ -67,9 +66,7 @@ impl Host {
 
 impl Foundation {
     pub(crate) fn outline_wanted(&self) -> bool {
-        TOOL_WINDOWS
-            .iter()
-            .any(|spec| spec.action == ActionId::Structure && self.dock.showing(spec.id))
+        self.dock.showing(ToolWindowId::Structure)
     }
 
     fn outline_generation(&self) -> Option<Generation> {
