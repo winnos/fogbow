@@ -687,6 +687,34 @@ fn saving_package_json_refreshes_the_prettier_declaration_for_open_tabs(cx: &mut
 }
 
 #[gpui::test]
+fn prettier_selection_drops_a_rewrite_that_extends_past_the_selection(cx: &mut TestAppContext) {
+    with_prettier(cx, |work, fixture| {
+        pinned_prettier(work, fixture);
+        let source = "const first={a:1,b:2};\n";
+        let id = open(work, "a.ts", source);
+        let start = source.find('1').unwrap();
+        let result = work.update(|view, _, cx| view.format_edit(id, Some(start..start + 1), cx).0);
+        let mut result = Box::pin(result);
+        work.until("the Prettier range request did not complete", |_| {
+            use std::future::Future;
+            use std::task::{Context, Poll, Waker};
+            let Poll::Ready(edit) = result
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                return false;
+            };
+            assert!(
+                edit.unwrap().changes.is_empty(),
+                "edit escaped the selection"
+            );
+            true
+        });
+        assert_eq!(work.text(id), source);
+    });
+}
+
+#[gpui::test]
 fn a_hung_prettier_times_out_leaves_the_buffer_unchanged_and_is_reaped(cx: &mut TestAppContext) {
     with_prettier(cx, |work, fixture| {
         work.write("package.json", DECLARED);

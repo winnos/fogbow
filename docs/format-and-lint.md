@@ -108,8 +108,8 @@ When `prettier.enabled` is true, Tempest uses the project's Prettier if a
 `package.json` between the file's directory and the project root declares
 `prettier` with a string version in `dependencies` or `devDependencies`.
 Prettier reads the project's configuration, if present, and honors
-`.prettierignore`. With a selection, Tempest passes the selected range to
-Prettier. An ignored file stays unchanged.
+`.prettierignore`. With a selection, Tempest applies only changes inside that
+selection. An ignored file stays unchanged.
 
 Prettier requires a trusted project, Node.js on PATH and an installed
 project-local Prettier. When Prettier is unavailable or fails, Tempest keeps

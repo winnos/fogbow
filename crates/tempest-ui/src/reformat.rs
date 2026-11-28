@@ -250,7 +250,7 @@ impl Foundation {
             .name("tempest-prettier".into())
             .spawn(move || {
                 let text = snapshot.serialize();
-                let stdin_range = selection.map(|range| match snapshot.line_ending() {
+                let stdin_range = selection.clone().map(|range| match snapshot.line_ending() {
                     LineEnding::Lf => range,
                     LineEnding::Crlf => {
                         range.start + snapshot.byte_to_line(range.start)
@@ -294,11 +294,13 @@ impl Foundation {
                             StepFailure::Failed(reason.lines().collect::<Vec<_>>().join(" "))
                         }
                     })
-                    .map(|output| {
-                        Some(ComputedEdit {
-                            version,
-                            changes: changed_lines(&snapshot, &output.text),
-                        })
+                    .and_then(|output| {
+                        let mut changes = changed_lines(&snapshot, &output.text);
+                        if selection.is_some() {
+                            changes = format_changes(&snapshot, changes, selection, None)
+                                .map_err(|error| StepFailure::Failed(error.to_string()))?;
+                        }
+                        Ok(Some(ComputedEdit { version, changes }))
                     });
                 let _ = send.send(edit);
                 let _ = finished.send(());
