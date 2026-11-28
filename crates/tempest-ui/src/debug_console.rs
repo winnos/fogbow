@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use tempest_dap::OutputCategory;
-use tempest_text::{EditCommand, EditKind};
+use tempest_text::{Buffer, Change, EditCommand, EditKind, Selection, SelectionSet, Transaction};
 
 use crate::{
     debug_panel::DebugTab,
@@ -8,7 +8,7 @@ use crate::{
     foundation::Foundation,
     state::{
         debug::ConsoleInputState, debug_console::RowView, dock::ToolWindowId, evaluate::History,
-        line_input::LineInput, virtual_tree::Key,
+        line_input::LineInput, popup::Effect, virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -20,6 +20,16 @@ pub(crate) struct ConsoleInput {
     pub(crate) scroll: Point<Pixels>,
     bounds: Option<Bounds<Pixels>>,
     history: History,
+}
+
+struct ConsoleInputLayout {
+    buffer: Buffer,
+    selection: Selection,
+    viewport: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    caret: Point<Pixels>,
+    caret_row: usize,
+    caret_line: ShapedLine,
 }
 
 impl ConsoleInput {
@@ -303,6 +313,7 @@ impl Foundation {
         }
         let console = &mut self.debug.console_input;
         if console.focused {
+            self.debug.console_completion = None;
             console.focused = false;
             console.input.composition = None;
             self.input.line_bounds = None;
@@ -324,6 +335,37 @@ impl Foundation {
         }
     }
 
+    fn sync_console_completion(&mut self) {
+        let debug = &mut self.debug;
+        if debug.console_completion.as_mut().is_some_and(|completion| {
+            !completion.sync(
+                debug.controller.console_completion_target(),
+                &debug.console_input.input,
+            )
+        }) {
+            debug.console_completion = None;
+        }
+    }
+
+    fn accept_console_completion(&mut self, index: usize) {
+        let now = self.input_now();
+        let completion = self
+            .debug
+            .console_completion
+            .take()
+            .expect("open completion");
+        let input = &mut self.debug.console_input.input;
+        let (range, text) = completion.replacement(input, index);
+        let change = Change::new(range, text);
+        let caret = change.range.start + change.text().len();
+        let transaction = Transaction::new(
+            vec![change],
+            input.selections.clone(),
+            SelectionSet::caret(caret),
+        );
+        input.apply(&transaction, EditKind::Isolated, now);
+    }
+
     fn debug_console_key(
         &mut self,
         event: &KeyDownEvent,
@@ -332,12 +374,24 @@ impl Foundation {
     ) -> bool {
         let key = &event.keystroke;
         let marked = self.debug.console_input.input.composition().is_some();
+        let ctrl_space = key.key == "space"
+            && key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && !key.modifiers.shift;
+        self.sync_console_completion();
         match key.key.as_str() {
             "up" | "down" if marked => return true,
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
-            "escape" => return false,
+            _ if marked && ctrl_space => return true,
             _ if key.modifiers.platform => return false,
+            _ if ctrl_space => self.debug.request_console_completion(),
+            key_name if self.console_completion_key(key_name, key.modifiers) => {}
+            "escape" => {
+                self.debug.console_completion = None;
+                return false;
+            }
             arrow @ ("up" | "down")
                 if !key.modifiers.modified() && self.debug.console_input.walk_history(arrow) => {}
             "enter" if key.modifiers.shift => self.edit(EditCommand::Newline, EditKind::Typing, cx),
@@ -356,15 +410,40 @@ impl Foundation {
                     self.send_debug_commands(commands, cx);
                 }
             }
-            "tab" => return true,
+            "tab" => self.debug.request_console_completion(),
             _ => {
                 if !self.line_input_key(event, cx) {
                     return false;
                 }
             }
         }
+        self.sync_console_completion();
         self.reset_caret(cx);
         window.notify_text_input_changed(&self.debug.console_input.focus);
+        true
+    }
+
+    fn console_completion_key(&mut self, key: &str, modifiers: Modifiers) -> bool {
+        let Some(list) = self
+            .debug
+            .console_completion
+            .as_mut()
+            .and_then(|completion| completion.list.as_mut())
+        else {
+            return false;
+        };
+        match key {
+            "escape" => self.debug.console_completion = None,
+            "up" | "down" if !modifiers.modified() => {
+                list.key(key);
+            }
+            "tab" | "enter" if key == "tab" || !modifiers.shift => {
+                if let Effect::Accept(index) = list.key("enter") {
+                    self.accept_console_completion(index);
+                }
+            }
+            _ => return false,
+        }
         true
     }
 
@@ -383,6 +462,7 @@ impl Foundation {
         let line_height = length(s.typography.ui_md.line);
         let border = length(s.border.hairline);
         let owner = cx.entity();
+        let layout_owner = owner.clone();
 
         div()
             .id("debug-console-input")
@@ -419,6 +499,7 @@ impl Foundation {
                                 event.click_count,
                             );
                         }
+                        this.sync_console_completion();
                         this.reset_caret(cx);
                         window.notify_text_input_changed(&this.debug.console_input.focus);
                         cx.stop_propagation();
@@ -445,10 +526,23 @@ impl Foundation {
                     .min_w(length(s.space.step_0))
                     .child(
                         canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, cx| {
+                            move |bounds, window, cx| {
+                                layout_owner.update(cx, |view, cx| {
+                                    let layout = view.layout_console_input(bounds, window, cx);
+                                    if view.debug_console_focused() {
+                                        view.sync_console_completion();
+                                        view.defer_console_completion(
+                                            layout.origin + layout.caret,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    layout
+                                })
+                            },
+                            move |_, layout, window, cx| {
                                 let registration = owner.update(cx, |view, cx| {
-                                    view.paint_console_input(bounds, window, cx)
+                                    view.paint_console_input(layout, window, cx)
                                 });
                                 if let Some((focus, bounds)) = registration {
                                     window.handle_input(
@@ -465,28 +559,17 @@ impl Foundation {
             )
     }
 
-    fn paint_console_input(
+    fn layout_console_input(
         &mut self,
         bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<(FocusHandle, Bounds<Pixels>)> {
-        let enabled = self.console_input_enabled();
-        let focused = self.debug_console_focused();
-        let caret_visible = focused && self.caret_visible(cx);
-        let placeholder = self.console_input_placeholder();
-        let a = cx.global::<ThemeAdapter>();
-        let c = &a.theme.color;
-        let s = &a.scales;
+        window: &Window,
+        cx: &App,
+    ) -> ConsoleInputLayout {
+        let s = &cx.global::<ThemeAdapter>().scales;
         let zero = Pixels::ZERO;
         let padding = length(s.space.step_2);
         let line_height = length(s.typography.ui_md.line);
         let caret_width = length(s.metric.caret_width);
-        let mark_height = length(s.border.hairline);
-        let placeholder_ink = color(c.text_muted);
-        let selection_ink = color(c.editor_selection);
-        let mark_ink = color(c.text_primary);
-        let caret_ink = color(c.editor_caret);
         let viewport = Bounds::new(
             bounds.origin + point(zero, padding),
             size(
@@ -498,9 +581,6 @@ impl Foundation {
         let input = &console.input;
         let (buffer, selections) = input.visible_snapshot();
         let selection = selections.selections[0];
-        let mark = input
-            .composition()
-            .map(|mark| mark.range.start..mark.range.start + mark.text.len());
         let caret_row = buffer.byte_to_line(selection.head);
         let caret_line = crate::ime::shape_field_row(&buffer, caret_row, window, cx);
         let caret_x = caret_line.x_for_index(selection.head - buffer.line_to_byte(caret_row));
@@ -517,6 +597,158 @@ impl Foundation {
             .max(caret_y + line_height - viewport.size.height)
             .max(zero);
         let origin = viewport.origin - *scroll;
+        ConsoleInputLayout {
+            buffer,
+            selection,
+            viewport,
+            origin,
+            caret: point(caret_x, caret_y),
+            caret_row,
+            caret_line,
+        }
+    }
+
+    fn defer_console_completion(
+        &self,
+        caret: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(completion) = &self.debug.console_completion else {
+            return;
+        };
+        let Some(list) = &completion.list else { return };
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let row_height = length(s.metric.completion_row_height);
+        let margin = length(s.space.step_2);
+        let gap = margin + length(s.metric.anchored_gap);
+        let inset = length(s.metric.menu_inset);
+        let border = length(a.theme.shadow.popover.ring.width);
+        let chrome = (inset + border) * 2.;
+        let viewport = window.viewport_size();
+        let bottom = (caret.y - gap).min(viewport.height - margin);
+        let available_rows =
+            (f32::from(bottom - margin - chrome) / f32::from(row_height)).max(0.) as usize;
+        let rows = list.visible.len().max(1).min(available_rows);
+        let width = length(s.metric.completion_width_min).min(viewport.width - margin * 2.);
+        if rows == 0 || width <= chrome {
+            return;
+        }
+        let height = row_height * rows as f32 + chrome;
+        let x = caret.x.min(viewport.width - margin - width).max(margin);
+        let start = list.visible.start.max(
+            list.selected
+                .map_or(0, |row| (row + 1).saturating_sub(rows)),
+        );
+        let mut panel = div()
+            .id("debug-console-completion")
+            .debug_selector(|| "debug-console-completion".into())
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .w(width)
+            .h(height)
+            .bg(color(c.surface_raised))
+            .border(border)
+            .border_color(color(a.theme.shadow.popover.ring.color))
+            .rounded(length(s.radius.md))
+            .shadow(crate::theme_adapter::shadow(a.theme.shadow.popover))
+            .p(inset)
+            .font_family(a.code_family())
+            .text_size(length(s.typography.code_sm.size))
+            .line_height(row_height)
+            .text_color(color(c.text_primary))
+            .when(list.filtered.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(color(c.text_muted))
+                        .child("No suggestions"),
+                )
+            })
+            .children((start..(start + rows).min(list.visible.end)).map(|row| {
+                let item = &completion.items[list.filtered[row].index];
+                let (glyph, ink) = crate::completion::kind_glyph(
+                    crate::state::debug_console::completion_kind(item.kind.as_deref()),
+                );
+                let ink = if ink == "text.secondary" {
+                    c.text_secondary
+                } else {
+                    a.theme.syntax.color_for(ink)
+                };
+                div()
+                    .debug_selector(move || format!("debug-console-completion-row-{row}"))
+                    .flex()
+                    .items_center()
+                    .h(row_height)
+                    .w_full()
+                    .gap(length(s.space.step_1_5))
+                    .when(list.selected == Some(row), |el| {
+                        el.bg(color(c.fill_selected))
+                    })
+                    .child(
+                        svg()
+                            .path(format!("icons/{glyph}.svg"))
+                            .size(length(s.metric.completion_kind_icon))
+                            .flex_shrink_0()
+                            .text_color(color(ink)),
+                    )
+                    .child(
+                        div()
+                            .min_w(Pixels::ZERO)
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .child(item.label.clone()),
+                    )
+            }))
+            .into_any_element();
+        panel.layout_as_root(
+            size(
+                AvailableSpace::Definite(width),
+                AvailableSpace::Definite(height),
+            ),
+            window,
+            cx,
+        );
+        window.defer_draw(panel, point(x, bottom - height), 0, None);
+    }
+
+    fn paint_console_input(
+        &mut self,
+        layout: ConsoleInputLayout,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(FocusHandle, Bounds<Pixels>)> {
+        let enabled = self.console_input_enabled();
+        let focused = self.debug_console_focused();
+        let caret_visible = focused && self.caret_visible(cx);
+        let placeholder = self.console_input_placeholder();
+        let a = cx.global::<ThemeAdapter>();
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let zero = Pixels::ZERO;
+        let line_height = length(s.typography.ui_md.line);
+        let caret_width = length(s.metric.caret_width);
+        let mark_height = length(s.border.hairline);
+        let placeholder_ink = color(c.text_muted);
+        let selection_ink = color(c.editor_selection);
+        let mark_ink = color(c.text_primary);
+        let caret_ink = color(c.editor_caret);
+        let ConsoleInputLayout {
+            buffer,
+            selection,
+            viewport,
+            origin,
+            caret,
+            caret_row,
+            caret_line,
+        } = layout;
+        let console = &mut self.debug.console_input;
+        let scroll = console.scroll;
+        let mark = console
+            .input
+            .composition()
+            .map(|mark| mark.range.start..mark.range.start + mark.text.len());
         let input_bounds = Bounds::new(origin, viewport.size);
         console.bounds = Some(input_bounds);
         window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
@@ -583,7 +815,7 @@ impl Foundation {
                 if caret_visible && row == caret_row {
                     window.paint_quad(fill(
                         Bounds::new(
-                            row_origin + point(caret_x, zero),
+                            row_origin + point(caret.x, zero),
                             size(caret_width, line_height),
                         ),
                         caret_ink,

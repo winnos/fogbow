@@ -355,6 +355,10 @@ submit the entire expression with Enter. Output produced during evaluation
 is shown as it arrives, and the reply appears as a value or an error.
 Click a chevron to inspect an object result while its scope is available.
 
+When the adapter supports completions, press Tab or Ctrl+Space to request
+suggestions at the caret. Keep typing to narrow the list. Use ↑ and ↓ to
+select a suggestion, Enter or Tab to insert it, and Escape to close the list.
+
 During Vietnamese text composition, Enter, Shift+Enter and Tab commit the
-marked text. Escape cancels the mark and keeps the field focused. Otherwise,
-Escape returns focus to the editor.
+marked text. Escape cancels the mark and keeps the field focused. Escape
+returns focus to the editor when the input has no mark or open suggestions.

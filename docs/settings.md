@@ -568,6 +568,10 @@ move the caret. During text composition, ↑ and ↓ leave the input in place.
 The console remembers the last 50 distinct expressions across debug sessions
 until you switch projects or quit. The Evaluate dialog has its own history.
 
+When the adapter supports completions, Tab and Ctrl+Space request suggestions.
+While the list is open, ↑ and ↓ select a suggestion, Enter and Tab insert it,
+and Escape closes the list. Ctrl+Space has no effect during text composition.
+
 ## Welcome screen and project layout
 
 Start Tempest without a folder argument to see the welcome screen. Search up

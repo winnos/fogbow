@@ -2036,3 +2036,73 @@ fn real_js_debug_console_evaluates_while_paused_and_while_running(cx: &mut TestA
         WORKER_TIMEOUT,
     );
 }
+
+#[gpui::test]
+fn real_js_debug_completes_a_member_in_a_multiline_console_input(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
+    let name = "real_js_debug_completes_a_member_in_a_multiline_console_input";
+    let source = DEBUGGEE
+        .replace(
+            "  const sum",
+            "  const o = {alpha: 1, 'alpha-key': 2, atom: 3};\n  const sum",
+        )
+        .replace("return sum;", "return sum + o.alpha - 1;");
+    let Some(fixture) = start_real_with_source(cx, name, &source) else {
+        return;
+    };
+    let view = fixture.view(cx);
+    // Astral characters precede the member on both lines. The suffix after
+    // the caret distinguishes a one-based UTF-16 column from adjacent offsets.
+    let text = "const marker = '😀';\n/*😀*/o.alZ";
+    let dot = text.rfind(".alZ").unwrap();
+    let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let _subscription = cx.update(|app| {
+        let completed = completed.clone();
+        app.observe(&view, move |view, app| {
+            completed.set(
+                view.read(app)
+                    .debug
+                    .console_completion
+                    .as_ref()
+                    .is_none_or(|request| request.list.is_some()),
+            );
+        })
+    });
+    view.update(cx, |view, cx| {
+        let input = &mut view.debug.console_input.input;
+        *input = crate::state::line_input::LineInput::multiline(text);
+        input.selections = tempest_text::SelectionSet::caret(dot + ".al".len());
+        view.debug.request_console_completion();
+        assert!(view.debug.console_completion.is_some());
+        cx.notify();
+    });
+    Foundation::debug_wait_for(&view, cx, |_| completed.get(), WORKER_TIMEOUT);
+    let items = view.read_with(cx, |view, _| {
+        view.debug
+            .console_completion
+            .as_ref()
+            .map(|request| request.items.clone())
+    });
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        WORKER_TIMEOUT,
+    );
+    let items = items.expect("js-debug should return member completions in the paused frame");
+    assert!(items.iter().any(|item| item.label == "alpha"), "{items:?}");
+    assert!(!items.iter().any(|item| item.label == "atom"), "{items:?}");
+    let bracketed = items
+        .iter()
+        .find(|item| item.label == "alpha-key")
+        .expect("bracketed member");
+    assert_eq!(
+        bracketed.start,
+        Some(text[..dot].encode_utf16().count() as u32)
+    );
+    assert_eq!(
+        tempest_dap::completion_range(text, bracketed),
+        Some(dot..dot + 1)
+    );
+}

@@ -427,6 +427,323 @@ fn running_input(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, Visua
     (fixture, view, visual)
 }
 
+fn completion_input(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let (fixture, view, mut visual) = running_input(cx);
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Capabilities {
+            session: SessionId::ROOT,
+            capabilities: tempest_dap::protocol::Capabilities {
+                completions: true,
+                ..Default::default()
+            },
+        },
+    );
+    (fixture, view, visual)
+}
+
+fn completion_request(view: &Entity<Foundation>, visual: &VisualTestContext) -> u64 {
+    view.read_with(visual, |view, _| {
+        let Some(DebugCommand::Completions {
+            request,
+            text,
+            caret,
+            frame: None,
+            ..
+        }) = view.debug_commands().last()
+        else {
+            panic!("expected a running console completion request");
+        };
+        assert_eq!(text, &view.debug.console_input.input.text());
+        assert_eq!(
+            *caret,
+            view.debug.console_input.input.selections.selections[0].head
+        );
+        *request
+    })
+}
+
+fn completion_reply(request: u64) -> DebugReply {
+    DebugReply::Completions {
+        request,
+        result: Ok(["alpha", "atom", "tiếng"]
+            .map(|label| tempest_dap::protocol::CompletionItem {
+                label: label.into(),
+                text: None,
+                sort_text: None,
+                kind: Some("property".into()),
+                start: None,
+                length: None,
+            })
+            .into()),
+    }
+}
+
+fn show_completion(view: &Entity<Foundation>, visual: &mut VisualTestContext, key: &str) {
+    visual.simulate_keystrokes(key);
+    let request = completion_request(view, visual);
+    reply(view, visual, completion_reply(request));
+    assert!(
+        visual
+            .debug_bounds("debug-console-completion-row-0")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn tab_opens_the_completion_list_above_the_input(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.a");
+    show_completion(&view, &mut visual, "tab");
+    let panel = visual.debug_bounds("debug-console-completion").unwrap();
+    let input = visual.debug_bounds("debug-console-input").unwrap();
+    assert!(panel.bottom() <= input.top());
+    assert!(view.read_with(&visual, |view, _| view.debug_console_focused()));
+}
+
+#[gpui::test]
+fn ctrl_space_opens_it_too(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "ctrl-space");
+    assert_console_text(&view, &visual, "o.");
+}
+
+#[gpui::test]
+fn only_the_latest_completion_request_can_open_the_list(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "tab");
+    let old_request = completion_request(&view, &visual);
+    visual.simulate_keystrokes("ctrl-space");
+    let current = completion_request(&view, &visual);
+    assert_ne!(old_request, current);
+    reply(&view, &mut visual, completion_reply(old_request));
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+    reply(&view, &mut visual, completion_reply(current));
+    assert!(visual.debug_bounds("debug-console-completion").is_some());
+}
+
+#[gpui::test]
+fn tab_is_consumed_and_sends_nothing_without_the_capability(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = running_input(cx);
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_keystrokes("tab ctrl-space");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug_console_focused());
+        assert_eq!(view.debug_commands().len(), sent);
+        assert!(view.debug.console_input.input.buffer.is_empty());
+    });
+}
+
+#[gpui::test]
+fn arrows_move_the_completion_selection_not_the_history(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    submit_expression(&mut visual, "17");
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "tab");
+    visual.simulate_keystrokes("down down up");
+    assert_console_text(&view, &visual, "o.");
+    visual.simulate_keystrokes("enter");
+    assert_console_text(&view, &visual, "o.atom");
+    visual.simulate_keystrokes("up");
+    assert_console_text(&view, &visual, "17");
+}
+
+#[gpui::test]
+fn enter_accepts_the_selected_completion_and_does_not_submit(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.a");
+    show_completion(&view, &mut visual, "tab");
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_keystrokes("enter");
+    paint(&mut visual);
+    assert_console_text(&view, &visual, "o.alpha");
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.debug_commands().len()),
+        sent
+    );
+}
+
+#[gpui::test]
+fn tab_accepts_while_the_list_is_open(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.a");
+    show_completion(&view, &mut visual, "tab");
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_keystrokes("tab");
+    assert_console_text(&view, &visual, "o.alpha");
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.debug_commands().len()),
+        sent
+    );
+}
+
+#[gpui::test]
+fn escape_closes_the_list_and_keeps_the_input_focused(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "tab");
+    visual.simulate_keystrokes("escape");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+    assert!(view.read_with(&visual, |view, _| view.debug_console_focused()));
+}
+
+#[gpui::test]
+fn the_list_closes_when_the_session_resumes_or_ends(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "tab");
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Continued {
+            session: SessionId::ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        },
+    );
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+    show_completion(&view, &mut visual, "tab");
+    emit(
+        &view,
+        &mut visual,
+        SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        },
+    );
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+}
+
+#[gpui::test]
+fn tab_while_composing_commits_the_mark_and_opens_no_list(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    mark_console(&view, &mut visual);
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_keystrokes("tab");
+    paint(&mut visual);
+    view.read_with(&visual, |view, _| {
+        assert!(view.debug.console_input.input.composition().is_none());
+        assert_eq!(view.debug.console_input.input.buffer.serialize(), "tiếng");
+        assert_eq!(view.debug_commands().len(), sent);
+    });
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+}
+
+#[gpui::test]
+fn ctrl_space_while_composing_does_nothing(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    mark_console(&view, &mut visual);
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_keystrokes("ctrl-space");
+    paint(&mut visual);
+    view.read_with(&visual, |view, _| {
+        let input = &view.debug.console_input.input;
+        assert_eq!(input.composition().unwrap().text, "tiếng");
+        assert!(input.buffer.is_empty());
+        assert_eq!(view.debug_commands().len(), sent);
+    });
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+}
+
+#[gpui::test]
+fn marked_text_filters_only_after_it_is_committed_even_with_the_list_open(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.");
+    show_completion(&view, &mut visual, "tab");
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    mark_console(&view, &mut visual);
+    visual.simulate_keystrokes("down up ctrl-space");
+    paint(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("debug-console-completion-row-2")
+            .is_some()
+    );
+    view.read_with(&visual, |view, _| {
+        let list = view
+            .debug
+            .console_completion
+            .as_ref()
+            .unwrap()
+            .list
+            .as_ref()
+            .unwrap();
+        assert_eq!(list.selected, Some(0));
+        assert_eq!(list.query(), "");
+        assert!(view.debug.console_input.input.composition().is_some());
+    });
+    visual.simulate_keystrokes("enter");
+    paint(&mut visual);
+    assert_console_text(&view, &visual, "o.tiếng");
+    assert!(
+        visual
+            .debug_bounds("debug-console-completion-row-1")
+            .is_none()
+    );
+    view.read_with(&visual, |view, _| {
+        let list = view
+            .debug
+            .console_completion
+            .as_ref()
+            .unwrap()
+            .list
+            .as_ref()
+            .unwrap();
+        assert_eq!(list.query(), "tiếng");
+        assert!(view.debug.console_input.input.composition().is_none());
+        assert_eq!(view.debug_commands().len(), sent);
+    });
+}
+
+#[gpui::test]
+fn client_filtering_tracks_committed_edits_and_caret_movement(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input("o.a");
+    show_completion(&view, &mut visual, "tab");
+    let sent = view.read_with(&visual, |view, _| view.debug_commands().len());
+    visual.simulate_input("l");
+    paint(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("debug-console-completion-row-0")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("debug-console-completion-row-1")
+            .is_none()
+    );
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.debug_commands().len()),
+        sent
+    );
+    visual.simulate_keystrokes("home");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("debug-console-completion").is_none());
+}
+
+#[gpui::test]
+fn the_completion_list_stays_inside_the_window_in_both_themes(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = completion_input(cx);
+    visual.simulate_input(&format!("/*{}*/ o.a", "long".repeat(100)));
+    show_completion(&view, &mut visual, "tab");
+    visual.simulate_resize(gpui::size(length(520.), length(540.)));
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        paint(&mut visual);
+        let bounds = visual.debug_bounds("debug-console-completion").unwrap();
+        let viewport = visual.update(|window, _| window.viewport_size());
+        assert!(bounds.left() >= gpui::Pixels::ZERO && bounds.right() <= viewport.width);
+        assert!(bounds.top() >= gpui::Pixels::ZERO && bounds.bottom() <= viewport.height);
+    }
+}
+
 fn evaluation_reply(
     view: &Entity<Foundation>,
     visual: &mut VisualTestContext,
