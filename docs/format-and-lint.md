@@ -12,7 +12,7 @@ Discovery reports `Unavailable` for an untrusted root, a file outside the projec
 
 Supply the document's on-disk line-ending form in `Document.text`. Call `prettier_format`, `eslint_lint`, and `eslint_fix` from a background executor. Each runs the tool with the given timeout and an absolute filename. The runner fails the command if stdout exceeds 64 MiB or stderr exceeds 1 MiB. The fixture pins and verifies Prettier **3.9.10** and flat-config ESLint **10.14.0**. [Fixture manifest](../fixtures/ts-sample/package.json)
 
-Prettier runs with `--stdin-filepath` and reads the source on stdin. It looks for `.prettierignore` from the owning package's working directory. An ignored file comes back unchanged. Exit 0 supplies formatted text. A nonzero exit produces a `ToolError` with the exit status and leading stderr lines.
+Prettier runs with `--stdin-filepath` and reads the source on stdin. It honors `.prettierignore` in the file's directory and its ancestors through the project root. An ignored file comes back unchanged. Exit 0 supplies formatted text. A nonzero exit produces a `ToolError` with the exit status and leading stderr lines.
 
 ESLint runs with `--stdin --stdin-filename <path> --format json --no-warn-ignored`. ESLint 10 resolves flat configuration starting at the linted file's directory. Exits 0 and 1 supply a `LintReport`. An empty JSON array signals an ignored file. Exit 2 with `Invalid option` maps to an unsupported version. Other nonzero exits of 2 or higher report tool failures. Invalid JSON reports an output error.
 
@@ -27,3 +27,104 @@ Fixing adds `--fix-dry-run`. `Fixed` contains the ESLint output as `Formatted`, 
 `run_on_save` blocks on the calling thread. It observes cancellation between steps and before returning the final edit. A tool already running uses its step timeout. `start_on_save` runs the same pipeline on a worker thread and calls its completion callback once on that thread. The caller queues the `SaveOutcome` back to the editor, checks that the buffer version still matches the original snapshot, applies the edit and line-ending change, and writes the file.
 
 Real-tool tests use a 60-second per-tool timeout. Prepare the pinned dependencies with [fixtures/ts-sample/prepare.sh](../fixtures/ts-sample/prepare.sh) before the tests. See the public exports in [tempest-format](../crates/tempest-format/src/lib.rs).
+
+## Project check
+
+In a trusted folder with a root `tsconfig.json`, **Problems → Project Errors**
+checks the TypeScript project from the project root.
+Tempest runs Node from PATH and uses `node_modules/typescript/bin/tsc`, or
+`bin/tsc` next to the configured `typescript.tsdk` directory. Fileless compiler
+errors appear under **Project**. An open file's TypeScript diagnostics take
+precedence as soon as the language server publishes for it, even if the batch
+is empty.
+
+The **File** tab shows those merged results for the active file.
+
+A completed save schedules a check after one second. Saves during a check
+queue one follow-up. When a check exceeds two minutes, automatic checks pause
+until you reopen the project or turn `problems.projectErrors` off and back on.
+
+The check covers the root config and its project references. TypeScript reads
+referenced source directly, so this check needs no build outputs and writes no
+JavaScript, declarations, or incremental metadata.
+
+## ESLint worker
+
+`EslintWorker` lints unsaved text using a trusted project's local ESLint package
+and reports zero-based lines and UTF-16 columns. Fix returns the resulting text
+and diagnostics in that text's coordinates. Apply the snapshot as changed line
+hunks to preserve breakpoints and other state on unchanged lines.
+
+Detection walks from the file's directory up to the project root, so a root
+config covers nested packages. The nearest package manifest sets ESLint's
+working directory. ESLint 9 and later prefer flat config through the project
+root. ESLint 8 prefers legacy config. ESLint 10 reports a migration diagnostic
+for a project with only legacy config.
+
+A caller deadline, such as the 10-second save step, ends the wait and leaves
+the worker running. Cancelling a save during its ESLint fix restarts the
+worker so it can handle the next request. The hang watchdog allows 60 seconds for a new ESLint
+instance to load configuration and 30 seconds for later requests to that
+instance. A crash or hang kills and reaps the process group. The worker can
+restart once and logs the reason and its bounded stderr tail. Restarting the
+worker resets that allowance. Per-call tools such as `tsc` can outlive an editor
+crash or SIGKILL until they exit.
+
+The next request reloads the cached instance after a config or package manifest
+changes on disk. The editor can also invalidate it after a config save.
+Prepare the opt-in real worker tests with [prepare.sh](../fixtures/ts-sample/prepare.sh).
+
+## ESLint in the editor
+
+Tempest lints open JavaScript and TypeScript files when the trusted project
+declares and has installed ESLint and supplies a flat or legacy config. ESLint
+checks the open file on load, 400 ms after typing stops, and after a save.
+Hover a diagnostic or open **Problems** to see the rule beside the message.
+Invalid config appears as an error at line 1, column 1.
+
+Choose **Edit → Fix All ESLint Problems** to apply the project's automatic fixes
+as one undo step. If you edit the file or start composing text before the
+request returns, Tempest keeps your input. Set `eslint.enabled` to `false`
+to clear ESLint diagnostics and stop the worker.
+
+If the folder is untrusted, reopen it and choose **Trust** to enable ESLint.
+After ESLint stops following a second crash, the status bar shows the reason.
+**Restart Language Server** replaces the worker and lints the open files again.
+
+## Reformat Code
+
+Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript or
+TypeScript editor. One Undo restores the original text.
+
+The TypeScript formatter requires a ready server. With a selection, Tempest
+applies only edits inside the selection. The formatter receives the effective
+indent size, tab width and indent style
+from EditorConfig and editor settings. The pinned TypeScript server applies
+these indentation options and can trim trailing whitespace. It leaves final
+newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
+final-newline rules to the whole-file result in the same undo step.
+
+### Prettier in the editor
+
+When `prettier.enabled` is true, Tempest uses the project's Prettier if a
+`package.json` between the file's directory and the project root declares
+`prettier` with a string version in `dependencies` or `devDependencies`.
+Prettier reads the project's configuration, if present, and honors
+`.prettierignore`. With a selection, Tempest applies only changes inside that
+selection. Whole-file reformat applies Prettier's line ending in the same Undo
+step as the text changes. An ignored file stays unchanged.
+
+Prettier requires a trusted project, Node.js on PATH and an installed
+project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
+the buffer unchanged and shows the reason in the status bar. Set
+`prettier.enabled` to false to use the TypeScript formatter instead.
+
+The editor's [actions on save](settings.md#actions-on-save) share the editor's
+Optimize Imports, ESLint worker and formatter entry points. The
+`tempest-format::run_on_save` helper described above is a separate library API.
+
+The status bar shows the current step and its position, such as
+`Save: Reformat (3/4)`. Click × to skip the remaining tool steps.
+EditorConfig cleanup still runs before the write if the document is current.
+If the document changed or has an active composition, the save writes the
+last safe snapshot and leaves later edits in the editor.

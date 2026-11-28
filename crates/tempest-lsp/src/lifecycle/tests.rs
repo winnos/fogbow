@@ -112,7 +112,9 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                     "resolveSupport":{"properties":["edit"]},
                     "honorsChangeAnnotations":true
                 },
-                "rename":{"prepareSupport":true,"honorsChangeAnnotations":true}
+                "rename":{"prepareSupport":true,"honorsChangeAnnotations":true},
+                "formatting":{},
+                "rangeFormatting":{}
             },
             "workspace":{
                 "symbol":{}, "applyEdit":true,

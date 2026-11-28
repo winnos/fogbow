@@ -71,7 +71,7 @@ macro_rules! action_table {
             ToggleFindCaseSensitive, "ToggleFindCaseSensitive", "Match Case", None, None, 2, Some(find_command), true;
             ToggleFindWholeWord, "ToggleFindWholeWord", "Match Whole Word", None, key("w", ALT | CMD), 2, Some(find_command), true;
             ToggleFindRegex, "ToggleFindRegex", "Use Regular Expression", None, key("r", ALT | CMD), 2, Some(find_command), true;
-            ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, key("l", ALT | CMD), 2, Some(find_scope), true;
+            ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, None, 2, Some(find_scope), true;
             SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("g", CTRL | CMD), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, Some(find), true;
             ReplaceOne, "ReplaceOne", "Replace", None, None, 2, Some(replace_command), true;
@@ -86,7 +86,7 @@ macro_rules! action_table {
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
             Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;
-            Problems, "Problems", "Problems", None, key("6", CMD), 3, None, true;
+            Problems, "Problems", "Problems", None, key("6", CMD), 3, Some(always), true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
             Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
             Debug, "Debug", "Debug", None, key("5", CMD), 5, Some(always), true;
@@ -224,6 +224,10 @@ macro_rules! action_table {
             ConvertParametersToObject, "ConvertParametersToObject", "Convert Parameters to Destructured Object", None, None, 3, Some(convert_parameters), false;
             MoveFile, "MoveFile", "Move…", None, None, 3, Some(tree_item_selected), false;
             CopyFile, "CopyFile", "Copy…", None, None, 3, Some(tree_item_selected), false;
+            FixAllEslintProblems, "FixAllEslintProblems", "Fix All ESLint Problems", None, None, 3, Some(eslint_fix), true;
+            ReformatCode, "ReformatCode", "Reformat Code", None, key("l", ALT | CMD), 3, Some(reformat), true;
+            OptimizeImports, "OptimizeImports", "Optimize Imports", None, key("o", CTRL | ALT), 3, Some(optimize_imports), true;
+            CancelActionsOnSave, "CancelActionsOnSave", "Cancel Actions on Save", None, None, 3, Some(save_actions_running), true;
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
         }

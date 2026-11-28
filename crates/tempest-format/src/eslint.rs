@@ -123,9 +123,9 @@ struct ResultFile {
     output: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Message {
+pub(crate) struct Message {
     severity: u8,
     message: String,
     rule_id: Option<String>,
@@ -140,13 +140,13 @@ struct Message {
     suggestions: Vec<SuggestedFix>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Fix {
     range: [i64; 2],
     text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct SuggestedFix {
     desc: String,
     fix: Fix,
@@ -167,12 +167,15 @@ pub(crate) fn parse_results(
             None,
         ));
     };
-    let text = result.output.as_deref().unwrap_or(text);
+    let report = lint_report(result.messages, result.output.as_deref().unwrap_or(text))?;
+    Ok((report, result.output))
+}
+
+pub(crate) fn lint_report(messages: Vec<Message>, text: &str) -> Result<LintReport, ToolError> {
     let lines = eslint_lines(text);
     let offsets = OnceCell::new();
     let edit = |fix| offsets.get_or_init(|| FixOffsets::new(text)).edit(fix);
-    let diagnostics = result
-        .messages
+    let diagnostics = messages
         .into_iter()
         .map(|message| {
             let severity = match message.severity {
@@ -215,13 +218,10 @@ pub(crate) fn parse_results(
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok((
-        LintReport {
-            diagnostics,
-            ignored: false,
-        },
-        result.output,
-    ))
+    Ok(LintReport {
+        diagnostics,
+        ignored: false,
+    })
 }
 
 struct FixOffsets {

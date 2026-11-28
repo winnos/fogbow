@@ -14,7 +14,7 @@ use crate::{
 };
 use gpui::TestAppContext;
 use serde_json::json;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use tempest_format::TextEdit;
 use tempest_text::{Change, EditKind, Transaction};
 
@@ -43,6 +43,43 @@ case " $* " in
     ;;
 esac
 "#;
+const WORKER_SCRIPT: &str = r#"
+import json, os, sys, time
+from pathlib import Path
+
+with open("eslint-worker-pids", "a") as pids:
+    print(os.getpid(), file=pids)
+for line in sys.stdin:
+    request = json.loads(line)
+    op = request["op"]
+    with open(f"{op}-pids", "a") as pids:
+        print(os.getpid(), file=pids)
+    Path(f"{op}-input").write_bytes(request["text"].encode())
+    if op == "lint" and Path(request["file"]).name == "blocked.ts":
+        Path("lint-blocked").touch()
+        while Path("hold-live-lint").exists():
+            time.sleep(0.02)
+    if op == "actions":
+        while Path("eslint-wait").exists():
+            time.sleep(0.02)
+        if Path("eslint-action-error").exists():
+            print(json.dumps({
+                "id": request["id"], "ready": True,
+                "report": {"ignored": False, "diagnostics": []},
+            }), flush=True)
+            continue
+    result = json.loads(Path("eslint-fix.json" if op == "fix" else "eslint-lint.json").read_text())[0]
+    diagnostics = [{
+        "start": {"line": m["line"] - 1, "column": m["column"] - 1},
+        "end": {"line": m["endLine"] - 1, "column": m["endColumn"] - 1},
+        "severity": "error", "message": m["message"], "rule": m["ruleId"], "fatal": False,
+    } for m in result["messages"]]
+    print(json.dumps({
+        "id": request["id"], "ready": True,
+        "report": {"ignored": False, "diagnostics": diagnostics},
+        "messages": result["messages"], "output": result.get("output"),
+    }), flush=True)
+"#;
 
 fn declare_tool(work: &Workbench) {
     work.write(
@@ -51,7 +88,7 @@ fn declare_tool(work: &Workbench) {
     );
 }
 
-fn install_tool(work: &Workbench) {
+fn install_tool(work: &mut Workbench) {
     declare_tool(work);
     fs::create_dir_all(work.root.join("node_modules/.bin")).unwrap();
     let bin = work.write("node_modules/.bin/eslint", TOOL_SCRIPT);
@@ -74,6 +111,18 @@ fn install_tool(work: &Workbench) {
         "eslint-fix.json",
         json!([{"messages": [], "output": ALL_FIXED}]).to_string(),
     );
+    work.write("eslint.config.mjs", "export default [];\n");
+    let script = work.write("eslint-worker.py", WORKER_SCRIPT);
+    let root = work.root.clone();
+    work.update(|view, _, _| {
+        view.code_quality.eslint.command = Some(Box::new(move || tempest_process::Spec {
+            program: "/usr/bin/python3".into(),
+            args: vec![script.clone().into_os_string()],
+            cwd: root.clone(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        }));
+    });
 }
 
 fn run(cx: &mut TestAppContext, test: impl FnOnce(&mut Workbench, &Path, DocumentId)) {
@@ -136,12 +185,16 @@ fn wait_for_preview(work: &mut Workbench) {
     });
 }
 
-fn lint_pids(work: &Workbench) -> Vec<libc::pid_t> {
-    fs::read_to_string(work.root.join("eslint-lint-pids"))
+fn pids(work: &Workbench, file: &str) -> Vec<u32> {
+    fs::read_to_string(work.root.join(file))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| line.parse().ok())
         .collect()
+}
+
+fn action_pids(work: &Workbench) -> Vec<u32> {
+    pids(work, "actions-pids")
 }
 
 #[gpui::test]
@@ -151,13 +204,13 @@ fn opening_the_picker_again_reuses_pending_and_completed_lint(cx: &mut TestAppCo
         let hold = work.write("eslint-wait", "");
         work.keys("alt-enter");
         work.until("first lint process started", |work| {
-            !lint_pids(work).is_empty()
+            !action_pids(work).is_empty()
         });
         work.update(|view, window, cx| view.open_intentions(window, cx));
         fs::remove_file(hold).unwrap();
         wait_for_eslint(work);
         assert_eq!(
-            lint_pids(work).len(),
+            action_pids(work).len(),
             1,
             "reopening duplicated pending lint"
         );
@@ -173,7 +226,7 @@ fn opening_the_picker_again_reuses_pending_and_completed_lint(cx: &mut TestAppCo
                 .any(|title| title.contains("Use const for second"))
         );
         assert_eq!(
-            lint_pids(work).len(),
+            action_pids(work).len(),
             1,
             "reopening duplicated completed lint"
         );
@@ -181,19 +234,85 @@ fn opening_the_picker_again_reuses_pending_and_completed_lint(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn dismissing_the_picker_terminates_the_running_lint_process(cx: &mut TestAppContext) {
+fn reopening_the_picker_retries_failed_eslint_actions(cx: &mut TestAppContext) {
     run(cx, |work, _, _| {
         install_tool(work);
-        work.write("eslint-wait", "");
+        let failure = work.write("eslint-action-error", "");
         work.keys("alt-enter");
-        work.until("lint process started", |work| !lint_pids(work).is_empty());
-        let pid = lint_pids(work)[0];
+        wait_for_eslint(work);
+        assert_eq!(titles(work), [SERVER_TITLE]);
+        assert_eq!(action_pids(work).len(), 1);
+
+        fs::remove_file(failure).unwrap();
+        work.keys("escape alt-enter");
+        wait_for_eslint(work);
+        assert!(
+            titles(work).iter().any(|title| title == FIRST_FIX),
+            "reopening the unchanged file must retry ESLint"
+        );
+        assert_eq!(action_pids(work).len(), 2);
+    });
+}
+
+#[gpui::test]
+fn reopening_the_picker_retries_after_lint_blocks_the_worker_until_timeout(
+    cx: &mut TestAppContext,
+) {
+    let executor = cx.executor().clone();
+    run(cx, |work, path, _| {
+        install_tool(work);
+        let hold = work.write("hold-live-lint", "");
+        let blocked = work.write("blocked.ts", SOURCE);
+        work.open(&blocked);
+        executor.advance_clock(Duration::from_secs(1));
+        work.until(
+            "the other document's lint did not block the worker",
+            |work| work.root.join("lint-blocked").is_file(),
+        );
+        work.open(path);
+        work.keys("alt-enter");
+        let deadline = std::time::Instant::now() + FIX_LIMIT + Duration::from_secs(3);
+        while work.read(|view, _| {
+            let list = &view.intentions.as_ref().unwrap().list;
+            !list.loaded || list.eslint_loading
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "picker did not time out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            work.settle();
+        }
+        assert_eq!(titles(work), [SERVER_TITLE]);
+        assert!(action_pids(work).is_empty());
+
+        fs::remove_file(hold).unwrap();
+        work.keys("escape alt-enter");
+        wait_for_eslint(work);
+        assert!(
+            titles(work).iter().any(|title| title == FIRST_FIX),
+            "reopening after the timeout must retry ESLint"
+        );
+        assert_eq!(action_pids(work).len(), 1);
+    });
+}
+
+#[gpui::test]
+fn dismissing_the_picker_discards_its_request_and_keeps_the_worker(cx: &mut TestAppContext) {
+    run(cx, |work, _, _| {
+        install_tool(work);
+        let hold = work.write("eslint-wait", "");
+        work.keys("alt-enter");
+        work.until("action lint started", |work| !action_pids(work).is_empty());
+        let pid = action_pids(work)[0];
         work.keys("escape");
         assert!(work.read(|view, _| view.intentions.is_none()));
-        work.until("lint process survived picker dismissal", |_| {
-            let result = unsafe { libc::kill(pid, 0) };
-            result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        });
+        fs::remove_file(hold).unwrap();
+        work.keys("alt-enter");
+        wait_for_eslint(work);
+        assert!(titles(work).iter().any(|title| title == FIRST_FIX));
+        assert_eq!(action_pids(work), [pid, pid]);
+        assert_eq!(pids(work, "eslint-worker-pids"), [pid]);
     });
 }
 
@@ -237,7 +356,7 @@ fn eslint_loads_on_open_after_server_rows_and_only_fixes_the_caret_line(cx: &mut
     run(cx, |work, _, _| {
         install_tool(work);
         let hold = work.write("eslint-wait", "");
-        assert!(!work.root.join("lint-input").exists());
+        assert!(!work.root.join("actions-input").exists());
         work.keys("alt-enter");
         work.until("ESLint placeholder and server rows", |work| {
             work.read(|view, _| {
@@ -261,7 +380,7 @@ fn eslint_loads_on_open_after_server_rows_and_only_fixes_the_caret_line(cx: &mut
             let popup = view.intentions.as_ref().unwrap();
             assert_eq!(popup.list.selected().unwrap().title, SERVER_TITLE);
         });
-        for input in ["lint-input", "fix-input"] {
+        for input in ["actions-input", "fix-input"] {
             assert_eq!(fs::read_to_string(work.root.join(input)).unwrap(), SOURCE);
         }
     });
@@ -274,7 +393,7 @@ fn stale_eslint_snapshot_drops_its_rows_and_cannot_apply(cx: &mut TestAppContext
         let hold = work.write("eslint-wait", "");
         work.keys("alt-enter");
         work.until("server is settled while ESLint is still running", |work| {
-            work.root.join("lint-input").is_file()
+            work.root.join("actions-input").is_file()
                 && work.read(|view, _| view.intentions.as_ref().unwrap().list.loaded)
         });
         work.update(|view, _, cx| {
@@ -300,6 +419,24 @@ fn stale_eslint_snapshot_drops_its_rows_and_cannot_apply(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn disabled_eslint_offers_no_rows_and_spawns_no_process(cx: &mut TestAppContext) {
+    run(cx, |work, _, _| {
+        work.update(|view, _, cx| {
+            let mut settings = view.settings.clone();
+            settings.eslint_enabled = false;
+            view.apply_settings(Ok(settings), cx);
+        });
+        install_tool(work);
+        work.keys("alt-enter");
+        wait_for_eslint(work);
+        let started = !pids(work, "eslint-lint-pids").is_empty()
+            || !pids(work, "eslint-worker-pids").is_empty()
+            || work.read(|view, _| view.eslint_worker_pid().is_some());
+        assert_eq!((titles(work), started), (vec![SERVER_TITLE.into()], false));
+    });
+}
+
+#[gpui::test]
 fn eslint_never_starts_in_an_untrusted_project(cx: &mut TestAppContext) {
     run(cx, |work, _, _| {
         install_tool(work);
@@ -310,7 +447,8 @@ fn eslint_never_starts_in_an_untrusted_project(cx: &mut TestAppContext) {
             view.open_refactor_picker(Mode::Refactor, window, cx);
         });
         work.settle();
-        assert!(!work.root.join("lint-input").exists());
+        assert!(pids(work, "eslint-worker-pids").is_empty());
+        assert!(pids(work, "eslint-lint-pids").is_empty());
         work.read(|view, _| assert!(view.intentions.is_none()));
     });
 }
@@ -347,6 +485,46 @@ fn eslint_fix_applies_and_replays_as_one_workspace_step(cx: &mut TestAppContext)
                 work.text(id) == expected && fs::read_to_string(path).unwrap() == expected
             });
         }
+    });
+}
+
+#[gpui::test]
+fn eslint_picker_fix_and_problems_use_the_same_worker(cx: &mut TestAppContext) {
+    use crate::eslint::ESLINT_SERVER;
+    use crate::state::{dock::ToolWindowId, problems_window::ProblemNode};
+
+    run(cx, |work, _, id| {
+        install_tool(work);
+        work.keys("alt-enter");
+        wait_for_eslint(work);
+        assert!(titles(work).iter().any(|title| title == FIRST_FIX));
+        let pid = action_pids(work)[0];
+        work.keys("escape");
+        work.update(|view, window, cx| {
+            view.show_tool_window(ToolWindowId::Problems, window, cx);
+            view.eslint_document_saved(id, cx);
+        });
+        work.until("Problems should show the worker's diagnostics", |work| {
+            work.read(|view, _| {
+                let tree = view.problems_window.model.tree();
+                tree.rows().iter().any(|row| {
+                    matches!(
+                        tree.get(&row.key),
+                        Some(ProblemNode::Problem(problem))
+                            if problem.diagnostic.server == ESLINT_SERVER
+                                && problem.diagnostic.code.as_deref() == Some("prefer-const")
+                                && problem.diagnostic.message == "Use const for first."
+                    )
+                })
+            })
+        });
+        assert_eq!(pids(work, "eslint-worker-pids"), [pid]);
+        for file in ["lint-pids", "fix-pids"] {
+            let requests = pids(work, file);
+            assert!(!requests.is_empty(), "{file}");
+            assert!(requests.iter().all(|request| *request == pid), "{file}");
+        }
+        assert!(pids(work, "eslint-lint-pids").is_empty());
     });
 }
 

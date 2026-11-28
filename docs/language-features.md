@@ -181,8 +181,9 @@ such as converting an arrow function to a function expression and back.
 Inline function is unavailable. Type alias and interface extraction work
 from a type literal.
 
-In a trusted project with project-local ESLint, the action popup can show
-fixes and suggestions for the caret line after the TypeScript rows.
+When `eslint.enabled` is on in a trusted project, the action popup uses the
+same project-local ESLint worker as Problems. Fixes and suggestions for the
+caret line appear after the TypeScript rows.
 **ESLint: Fix all auto-fixable problems** previews fixes across the active file.
 
 Press ⇧F6 on a symbol to select its name and edit matching occurrences in
@@ -256,6 +257,14 @@ Usage answers keep at most 20,000 ranges. File Structure keeps at most 50,000
 symbols and adds the disabled row `First 50000 symbols` if truncated.
 Workspace search keeps at most 500 results in server order. Large-file mode
 starts above 20,000,000 bytes; see [large files](../README.md#large-projects-and-measurements).
+
+## Optimize Imports
+
+Press ⌃⌥O or choose **Edit → Optimize Imports** in a writable JavaScript or
+TypeScript editor with a ready language server. Tempest asks the server to
+remove unused imports, then sort and merge the remaining imports. With a
+server that only offers sorting and merging, Tempest runs that pass alone.
+The command edits the active file and one Undo restores the original imports.
 
 ## JSON diagnostics and schemas
 

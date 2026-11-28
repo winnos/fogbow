@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{AppliedTransaction, Buffer, SelectionSet, Transaction, TransactionError};
+use crate::{AppliedTransaction, Buffer, LineEnding, SelectionSet, Transaction, TransactionError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EditKind {
@@ -12,11 +12,16 @@ pub enum EditKind {
     Isolated,
 }
 
+/// The end version of a group of isolated edits in one history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UndoGroupToken(u64);
+
 #[derive(Debug)]
 struct Group {
     before: u64,
     after: u64,
     inverse: Vec<Transaction>,
+    line_endings: Option<(LineEnding, LineEnding)>,
 }
 
 #[derive(Debug)]
@@ -76,8 +81,62 @@ impl UndoHistory {
         kind: EditKind,
         now: Duration,
     ) -> Result<AppliedTransaction, TransactionError> {
+        self.apply_with_join(transaction, buffer, selections, kind, now, (None, None))
+    }
+
+    /// Apply an isolated edit, joining only the last group identified by `token`.
+    ///
+    /// Start with `None` and pass the returned token to each subsequent step.
+    /// A stale token starts a new group. An edit with no changes keeps the input
+    /// token. Use each token only with the history that issued it.
+    pub fn apply_joined(
+        &mut self,
+        token: Option<UndoGroupToken>,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<(AppliedTransaction, Option<UndoGroupToken>), TransactionError> {
+        self.apply_joined_with_line_ending(token, transaction, buffer, selections, None)
+    }
+
+    /// Apply an isolated text and line-ending edit as one undoable change.
+    pub fn apply_joined_with_line_ending(
+        &mut self,
+        token: Option<UndoGroupToken>,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+        line_ending: Option<LineEnding>,
+    ) -> Result<(AppliedTransaction, Option<UndoGroupToken>), TransactionError> {
+        let before = self.version;
+        let applied = self.apply_with_join(
+            transaction,
+            buffer,
+            selections,
+            EditKind::Isolated,
+            Duration::ZERO,
+            (token, line_ending),
+        )?;
+        let token = if self.version == before {
+            token
+        } else {
+            Some(UndoGroupToken(self.version))
+        };
+        Ok((applied, token))
+    }
+
+    fn apply_with_join(
+        &mut self,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+        kind: EditKind,
+        now: Duration,
+        (token, line_ending): (Option<UndoGroupToken>, Option<LineEnding>),
+    ) -> Result<AppliedTransaction, TransactionError> {
         let applied = transaction.apply(buffer, selections)?;
-        if applied.edits.is_empty() {
+        let line_ending = line_ending.filter(|ending| *ending != buffer.line_ending());
+        if applied.edits.is_empty() && line_ending.is_none() {
             self.break_group();
             return Ok(applied);
         }
@@ -89,11 +148,13 @@ impl UndoHistory {
                         .checked_sub(run.last_edit)
                         .is_some_and(|elapsed| elapsed < self.pause)
             });
-        if !continues {
+        let joins = token.is_some_and(|token| self.undo.last().is_some_and(|g| g.after == token.0));
+        if !continues && !joins {
             self.undo.push(Group {
                 before: self.version,
                 after: self.version,
                 inverse: Vec::new(),
+                line_endings: None,
             });
         }
         self.next_version += 1;
@@ -101,6 +162,13 @@ impl UndoHistory {
         let group = self.undo.last_mut().unwrap();
         group.after = self.version;
         group.inverse.push(applied.invert());
+        if let Some(ending) = line_ending {
+            let (_, after) = group
+                .line_endings
+                .get_or_insert((buffer.line_ending(), ending));
+            *after = ending;
+            buffer.set_line_ending(ending);
+        }
         self.redo.clear();
         // The whitespace belongs to the preceding word, then closes that run.
         let whitespace = applied.edits.iter().any(|edit| {
@@ -124,7 +192,7 @@ impl UndoHistory {
         let Some(group) = self.undo.last() else {
             return Ok(Vec::new());
         };
-        let (opposite, records) = replay(group, buffer, selections)?;
+        let (opposite, records) = replay(group, buffer, selections, false)?;
         self.version = group.before;
         self.undo.pop();
         self.redo.push(opposite);
@@ -140,7 +208,7 @@ impl UndoHistory {
         let Some(group) = self.redo.last() else {
             return Ok(Vec::new());
         };
-        let (opposite, records) = replay(group, buffer, selections)?;
+        let (opposite, records) = replay(group, buffer, selections, true)?;
         self.version = group.after;
         self.redo.pop();
         self.undo.push(opposite);
@@ -206,6 +274,7 @@ fn replay(
     group: &Group,
     buffer: &mut Buffer,
     selections: &mut SelectionSet,
+    redo: bool,
 ) -> Result<(Group, Vec<AppliedTransaction>), TransactionError> {
     // Stage the entire group so even a later invalid edit cannot partly undo it.
     let mut staged = buffer.snapshot();
@@ -222,6 +291,9 @@ fn replay(
         inverse.push(opposite);
         records.push(applied);
     }
+    if let Some((before, after)) = group.line_endings {
+        staged.set_line_ending(if redo { after } else { before });
+    }
     *buffer = staged;
     *selections = staged_selections;
     Ok((
@@ -229,6 +301,7 @@ fn replay(
             before: group.before,
             after: group.after,
             inverse,
+            line_endings: group.line_endings,
         },
         records,
     ))

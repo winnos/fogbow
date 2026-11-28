@@ -1889,6 +1889,9 @@ pub struct Measurement {
     previous_scroll_signal: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refactor: Option<RefactorReadings>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems_tree: Option<ProblemsTreeReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub json_validate: Option<JsonValidateReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2336,6 +2339,9 @@ impl Measurement {
         if let Some(test_tree) = &mut self.test_tree {
             test_tree.submitted(draw_start, submitted);
         }
+        if let Some(problems_tree) = &mut self.problems_tree {
+            problems_tree.submitted(draw_start, submitted);
+        }
         if let Some(debug_breakpoints) = &mut self.debug_breakpoints {
             debug_breakpoints.submitted(draw_start, submitted);
         }
@@ -2412,6 +2418,16 @@ impl Measurement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absent_problems_tree_and_refactor_readings_are_omitted() {
+        let record = serde_json::to_value(Measurement::default()).unwrap();
+        assert!(
+            record.get("problems_tree").is_none(),
+            "absent Problems readings should be omitted"
+        );
+        assert!(record.get("refactor").is_none());
+    }
+
     #[test]
     fn percentiles_from_known_samples() {
         let values = distribution(&(1..=100).rev().map(f64::from).collect::<Vec<_>>());
@@ -3214,6 +3230,88 @@ mod refactor_tests {
         let json = serde_json::to_value(m).unwrap();
         assert_eq!(json["refactor"]["complete"], true);
         assert_eq!(json["refactor"]["preview_edit_count"], 10_000);
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ProblemsTreeReadings {
+    pub complete: bool,
+    pub file_count: usize,
+    pub problem_count: usize,
+    pub scroll_ms: Vec<f64>,
+    pub update_ms: Option<f64>,
+    #[serde(skip)]
+    painted: Option<ProblemsTreePaint>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+    #[serde(skip)]
+    pub(crate) updating: Option<(usize, f64)>,
+}
+
+#[derive(Debug)]
+struct ProblemsTreePaint {
+    y: f32,
+    file_count: usize,
+    problem_count: usize,
+    revision: usize,
+    at: f64,
+}
+
+impl ProblemsTreeReadings {
+    pub const FILE_COUNT: usize = 200;
+    pub const PROBLEM_COUNT: usize = 10_000;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub fn full_tree_submitted(&self) -> bool {
+        self.file_count == Self::FILE_COUNT && self.problem_count == Self::PROBLEM_COUNT
+    }
+
+    pub(crate) fn painted(
+        &mut self,
+        y: f32,
+        file_count: usize,
+        problem_count: usize,
+        revision: usize,
+        at: f64,
+    ) {
+        self.painted = Some(ProblemsTreePaint {
+            y,
+            file_count,
+            problem_count,
+            revision,
+            at,
+        });
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some(frame) = self.painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            self.painted = Some(frame);
+            return;
+        }
+        if frame.at < started
+            || frame.file_count != Self::FILE_COUNT
+            || frame.problem_count != Self::PROBLEM_COUNT
+        {
+            return;
+        }
+        self.file_count = frame.file_count;
+        self.problem_count = frame.problem_count;
+        if self.scroll_ms.len() < Self::SCROLL_SAMPLES {
+            if self.last_scroll_y.is_some_and(|y| y != frame.y) {
+                self.scroll_ms.push(submitted - started);
+            }
+            self.last_scroll_y = Some(frame.y);
+        }
+        if let Some((revision, answered)) = self.updating
+            && revision == frame.revision
+            && answered <= frame.at
+        {
+            self.update_ms = Some(submitted - answered);
+            self.updating = None;
+        }
     }
 }
 

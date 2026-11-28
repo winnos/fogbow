@@ -144,14 +144,30 @@ fn real_prettier_returns_ignored_input_unchanged() {
 }
 
 #[test]
-fn real_prettier_resolves_the_ignore_file_from_the_owning_package() {
+fn real_prettier_honors_ancestor_ignores_from_a_nested_package() {
     let root = real_tool_project();
     let package = root.path().join("packages/app");
     fs::create_dir_all(&package).unwrap();
     fs::write(package.join("package.json"), "{}").unwrap();
-    let text = fs::read_to_string(root.path().join("ignored.js")).unwrap();
-    let result = real_format(root.path(), "packages/app/ignored.js", &text).unwrap();
-    assert!(result.edit.is_some());
+    fs::write(
+        root.path().join(".prettierignore"),
+        "/packages/app/root.js\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("packages/.prettierignore"),
+        "/app/ancestor.js\n",
+    )
+    .unwrap();
+    fs::write(package.join(".prettierignore"), "/local.js\n").unwrap();
+    let text = "const ignored={value:42};\n";
+    for name in ["root.js", "ancestor.js", "local.js"] {
+        let file = format!("packages/app/{name}");
+        let result = real_format(root.path(), &file, text).unwrap();
+        assert_eq!(result.text, text, "{file}");
+        assert!(result.edit.is_none(), "{file}");
+    }
+    let result = real_format(root.path(), "packages/app/eligible.js", text).unwrap();
     assert_eq!(result.text, "const ignored = { value: 42 };\n");
 }
 

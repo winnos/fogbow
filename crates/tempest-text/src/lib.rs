@@ -17,7 +17,7 @@ pub use commands::{
     move_selection, move_selection_with, move_selections, move_selections_with, replace_each,
     select_all, word_range_at_offset, word_range_at_offset_with_humps,
 };
-pub use history::{EditKind, UndoHistory};
+pub use history::{EditKind, UndoGroupToken, UndoHistory};
 pub use lines::line_transaction_with;
 pub use position::{BytePoint, Utf16Point};
 pub use search::{

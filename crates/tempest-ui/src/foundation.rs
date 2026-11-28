@@ -226,6 +226,12 @@ pub struct Foundation {
     pub(crate) tree_import_notice: Option<Task<()>>,
     #[cfg(test)]
     pub(crate) test_before_tree_rename: Option<fn(&std::path::Path)>,
+    pub(crate) problems_window: crate::problems_window::ProblemsWindow,
+    pub(crate) code_quality: crate::code_quality::CodeQuality,
+    pub(crate) save_actions: std::collections::HashMap<
+        crate::state::documents::DocumentId,
+        crate::state::save_actions::State<crate::save_actions::Run>,
+    >,
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
     pub(crate) json: crate::json::Host,
 }
@@ -418,6 +424,9 @@ impl Foundation {
             tree_import_notice: None,
             #[cfg(test)]
             test_before_tree_rename: None,
+            problems_window: Default::default(),
+            code_quality: Default::default(),
+            save_actions: Default::default(),
             breakpoint_popover: None,
             json: Default::default(),
         };
@@ -793,6 +802,7 @@ impl Foundation {
             |this, project, _: &crate::tree::PackageManifestChanged, cx| {
                 if this.project.as_ref() == Some(&project) {
                     this.invalidate_test_debug_availability(cx);
+                    this.refresh_prettier_declarations(true, cx);
                 }
             },
         )
@@ -1698,6 +1708,10 @@ impl Foundation {
                 context.workspace_can_redo = false;
             }
         }
+        self.problems_window_action_context(&mut context);
+        self.eslint_action_context(&mut context);
+        self.reformat_action_context(&mut context);
+        self.save_actions_action_context(&mut context);
         if self.breakpoint_popover_focused() {
             context.can_toggle_breakpoint = false;
             context.has_active_tab = self.text_target().is_some();
@@ -1833,6 +1847,10 @@ impl Render for Foundation {
         self.sync_refactor_preview_dock(window, cx);
         self.sync_intentions(cx);
         self.sync_intention_bulb(cx);
+        self.sync_project_errors(cx);
+        self.sync_eslint(cx);
+        self.sync_problems_window();
+        self.sync_save_actions();
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -1936,8 +1954,13 @@ impl Render for Foundation {
             .map(|el| crate::intentions::register(el, &context, cx))
             .map(|el| crate::rename::register(el, &context, cx))
             .map(|el| crate::refactor_popup::register(el, &context, cx))
+            .map(|el| crate::problems_window::register(el, &context, cx))
+            .map(|el| crate::eslint::register(el, &context, cx))
+            .map(|el| crate::reformat::register(el, &context, cx))
+            .map(|el| crate::optimize_imports::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
+            .map(|el| crate::save_actions_status::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2687,6 +2710,7 @@ impl Render for Foundation {
                     || this.unavailable_refactor_key(event, window, cx)
                     || this.symbol_rename_key(event, window, cx)
                     || this.move_dialog_key(event, window, cx)
+                    || this.problems_window_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();
@@ -2793,6 +2817,7 @@ impl Render for Foundation {
                                     .text_ellipsis()
                                     .child(message)
                             }))
+                            .children(self.quality_status(a, cx))
                             .children(self.test_subject_status().map(|text| {
                                 div()
                                     .debug_selector(|| "test-subject-status".into())
@@ -2965,10 +2990,10 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let problems = visual.debug_bounds("stripe-problems").unwrap();
-        visual.simulate_mouse_down(problems.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(problems.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-6");
+        let structure = visual.debug_bounds("stripe-structure").unwrap();
+        visual.simulate_mouse_down(structure.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(structure.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-7");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| {
             shell

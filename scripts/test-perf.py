@@ -704,23 +704,33 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         self.env['TEMPEST_SHOTS_BINARY'] = '/bin/sh'
         fixture = self.root / 'fixtures/ts-sample'
         fixture.mkdir(parents=True)
+        (fixture / 'a.ts').touch()
+        eslint = self.root / 'fixtures/eslint-flat'
+        eslint.mkdir()
+        (eslint / 'flat.js').touch()
         process = MagicMock(pid=42)
         process.poll.return_value = None
         expected_widths = {
             'shell': 1440, 'header-narrow': 640, 'header-overflow-menu': 640,
             'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
+            'quality-worker-live': 1440, 'quality-prettier-live': 1440,
         }
         scene = None
+        appearance = None
+        project = None
 
         def start(args, **options):
-            nonlocal scene
+            nonlocal scene, appearance, project
             self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
             scene = options['env']['TEMPEST_SCENE']
+            appearance = options['env']['TEMPEST_APPEARANCE']
+            project = None
             if scene.startswith('welcome'):
                 self.assertEqual(len(args), 1)
             else:
                 self.assertEqual(len(args), 2)
-                self.assertTrue(Path(args[1]).is_dir())
+                project = Path(args[1])
+                self.assertTrue(project.is_dir())
             options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
             options['stderr'].flush()
             return process
@@ -735,6 +745,20 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             return json.dumps({'window': 7, 'pid': 42, 'bounds': {'X': 0, 'Y': 0, 'Width': width, 'Height': 900}})
 
         def capture(args, **options):
+            with self.subTest(scene=scene, appearance=appearance):
+                if scene == 'quality-worker-live':
+                    self.assertEqual(project.name, 'eslint-flat')
+                    self.assertTrue((project / 'flat.js').is_file())
+                elif scene == 'quality-prettier-live':
+                    self.assertEqual(project.name, 'prettier-project')
+                    self.assertEqual(json.loads((project / 'package.json').read_text()),
+                                     {'devDependencies': {'prettier': '3.9.10'}})
+                    self.assertEqual((project / 'prettier.ts').read_text(), 'let a=1;\n')
+                    self.assertTrue((project / 'node_modules/.bin/node').stat().st_mode & 0o111)
+                    self.assertTrue((project / 'node_modules/.bin/prettier').stat().st_mode & 0o111)
+                elif project is not None:
+                    self.assertEqual(project.name, 'ts-sample')
+                    self.assertTrue((project / 'a.ts').is_file())
             Path(args[-1]).touch()
             return MagicMock(returncode=0)
 
@@ -745,7 +769,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                 self.patch.object(shots.subprocess, 'run', side_effect=capture), \
                 self.patch.object(shots.shutil, 'copytree', wraps=shots.shutil.copytree) as copytree:
             shots.main()
-        self.assertEqual(copytree.call_count, 6)
+        self.assertEqual(copytree.call_count, 8)
         for scene, width in expected_widths.items():
             for appearance in ['dark', 'light']:
                 path = self.root / f'target/shots/selected/{scene}-{appearance}.capture.json'
@@ -1833,6 +1857,47 @@ class RefactorReadingsTests(unittest.TestCase):
                     record['refactor'][field] = invalid
                     with self.assertRaisesRegex(RuntimeError, 'invalid timing'):
                         perf.refactor_readings(record)
+
+
+class ProblemsTreeTests(unittest.TestCase):
+    def record(self):
+        return {'problems_tree': {'complete': True, 'file_count': 200, 'problem_count': 10_000,
+                                  'scroll_ms': list(range(1, 301)), 'update_ms': 42}}
+
+    def test_perf_problems_tree_requires_a_completed_workload_record(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.problems_tree_readings({})
+        for field, value, message in [
+                ('complete', False, 'completed workload record'),
+                ('file_count', 199, 'file_count to be 200'),
+                ('problem_count', 9999, 'problem_count to be 10000'),
+                ('scroll_ms', [1] * 299, 'at least 300 submitted pages'),
+                ('scroll_ms', [1] * 299 + [float('inf')], 'invalid timings'),
+                ('update_ms', None, 'invalid timings'),
+                ('update_ms', True, 'invalid timings')]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['problems_tree'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.problems_tree_readings(record)
+
+    def test_perf_problems_tree_is_informational(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'problems', 'perf-problems-tree']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-problems-tree'])
+        self.assertNotIn('perf-problems-tree', perf.SCENARIOS)
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        values = perf.problems_tree_readings(self.record())
+        self.assertTrue(limits.keys().isdisjoint(values))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed, rows)
+        self.assertEqual([row for row in rows if row.startswith('problems_tree_')], [
+            'problems_tree_scroll_frame_p95 | informational | 285.000 ms | informational',
+            'problems_tree_update_ms | informational | 42.000 ms | informational',
+        ])
 
 
 class JsonValidateTests(unittest.TestCase):

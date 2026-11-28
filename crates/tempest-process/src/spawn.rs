@@ -495,3 +495,15 @@ pub(crate) mod apple {
         }
     }
 }
+
+impl ChildPid {
+    /// Check for exit without reaping the leader or releasing its group ID.
+    pub fn has_exited(&self) -> io::Result<bool> {
+        crate::unix::observe_exit(self.id(), libc::WNOHANG)
+    }
+
+    /// Kill the process group while this handle still owns the leader.
+    pub fn kill_group(&self) {
+        crate::unix::signal_group(self.id(), libc::SIGKILL);
+    }
+}

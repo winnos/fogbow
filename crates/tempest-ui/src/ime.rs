@@ -88,6 +88,9 @@ impl Foundation {
         if let Some(input) = self.text_target_mut() {
             input.composition = None;
         }
+        if let Some(identity) = self.input.composition.as_ref().map(|mark| mark.identity) {
+            self.note_quality_composition(identity);
+        }
         self.input.composition = None;
         self.input.composition_generation += 1;
     }
@@ -115,6 +118,7 @@ impl Foundation {
         let now = self.input_now();
         let mut changed = false;
         if let Some(composition) = self.input.composition.take() {
+            self.note_quality_composition(composition.identity);
             self.input.composition_generation += 1;
             if let Some(doc) = self
                 .documents
@@ -416,6 +420,7 @@ impl EntityInputHandler for Foundation {
         if let Some(input) = self.text_target_mut() {
             input.composition = Some(composition);
         } else {
+            self.note_quality_composition(composition.identity);
             self.input.composition = Some(composition);
         }
         self.input.composition_generation += 1;

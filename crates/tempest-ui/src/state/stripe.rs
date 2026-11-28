@@ -44,12 +44,6 @@ pub const BUTTONS: &[Button] = &[
         group: Group::Top,
     },
     Button {
-        action: ActionId::Problems,
-        icon: "icons/circle-exclamation-point.svg",
-        target: "stripe-problems",
-        group: Group::Bottom,
-    },
-    Button {
         action: ActionId::Terminal,
         icon: "icons/square-terminal.svg",
         target: "stripe-terminal",
@@ -101,6 +95,12 @@ pub const BUTTONS: &[Button] = &[
         action: ActionId::RefactorPreview,
         icon: "icons/file-code.svg",
         target: "stripe-refactor-preview",
+        group: Group::Bottom,
+    },
+    Button {
+        action: ActionId::Problems,
+        icon: "icons/circle-exclamation-point.svg",
+        target: "stripe-problems",
         group: Group::Bottom,
     },
 ];

@@ -791,6 +791,7 @@ REFACTOR_INFORMATIONAL_ROWS = {
     'refactor_preview_open_ms': 500,
     'refactor_preview_scroll_frame_p95': 10,
 }
+PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'problems_tree_update_ms': None}
 DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
     'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
 }
@@ -1403,6 +1404,7 @@ def compare(limits, values, snippet=None):
                             *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
                             *REFACTOR_INFORMATIONAL_ROWS.items(),
+                            *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
@@ -1416,7 +1418,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
-              or name in TEST_TREE_INFORMATIONAL_ROWS or name in JSON_VALIDATE_INFORMATIONAL_ROWS
+              or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
+              or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
@@ -1476,7 +1479,7 @@ def arguments():
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
-                                      'perf-debug-vars', 'perf-test-tree', 'perf-refactor',
+                                      'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
                                       'perf-debug-breakpoints'}:
         parser.error('invalid scenario')
@@ -1617,7 +1620,7 @@ def run_set(destination, scenarios, identity, window, options):
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
-    debug_vars = test_tree = None
+    debug_vars = test_tree = problems_tree = None
     refactor = None
     json_validate = debug_breakpoints = None
     files = []
@@ -1666,6 +1669,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-debug-vars': debug_vars = result
                 elif scenario == 'perf-test-tree': test_tree = result
                 elif scenario == 'perf-refactor': refactor = result
+                elif scenario == 'perf-problems-tree': problems_tree = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 else: tree = result
@@ -1684,6 +1688,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(debug_vars_readings(debug_vars))
     values.update(test_tree_readings(test_tree))
     values.update(refactor_readings(refactor))
+    values.update(problems_tree_readings(problems_tree))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     snippet = None
@@ -1698,6 +1703,27 @@ def table_header(display, hz, identity):
     return (f'{display} main {hz:g} Hz; warm second run; '
             f'binary={identity["binary"]}; sha256={identity["sha256"]}\n'
             'name | limit | measured | verdict\n')
+
+
+def problems_tree_readings(record):
+    if record is None:
+        return dict.fromkeys(PROBLEMS_TREE_INFORMATIONAL_ROWS)
+    tree = record.get('problems_tree') if isinstance(record, dict) else None
+    if not isinstance(tree, dict) or tree.get('complete') is not True:
+        raise RuntimeError('perf-problems-tree requires a completed workload record')
+    for field, count in [('file_count', 200), ('problem_count', 10_000)]:
+        actual = tree.get(field)
+        if type(actual) is not int or actual != count:
+            raise RuntimeError(f'perf-problems-tree requires {field} to be {count}')
+    scroll = tree.get('scroll_ms')
+    if not isinstance(scroll, list) or len(scroll) < 300:
+        raise RuntimeError('perf-problems-tree requires at least 300 submitted pages')
+    update = tree.get('update_ms')
+    if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+               and math.isfinite(value) for value in [*scroll, update]):
+        raise RuntimeError('perf-problems-tree has invalid timings')
+    return {'problems_tree_scroll_frame_p95': sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1],
+            'problems_tree_update_ms': update}
 
 
 if __name__ == '__main__':

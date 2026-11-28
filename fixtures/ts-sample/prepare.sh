@@ -29,3 +29,5 @@ print(f'huge.js bytes={Path("perf/huge.js").stat().st_size}')
 PYTHON
 cmp node_modules/plotly.js-dist-min/plotly.min.js perf/min.js
 shasum -a 256 perf/min.js perf/huge.js
+npm ci --prefix ../eslint-flat --ignore-scripts --no-audit --no-fund
+npm ci --prefix ../eslint-legacy --ignore-scripts --no-audit --no-fund

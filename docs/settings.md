@@ -54,6 +54,12 @@ use their defaults. For example:
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
 | `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
+| `problems.projectErrors` | `true` | Run the TypeScript project check in trusted folders. |
+| `eslint.enabled` | `true` | Run the project's ESLint in trusted JavaScript and TypeScript workspaces. |
+| `prettier.enabled` | `true` | Use the project's Prettier for Reformat Code when the project declares it. |
+| `actionsOnSave.optimizeImports` | `false` | Organize imports when saving with ⌘S. |
+| `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
+| `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 <!-- /settings -->
 
@@ -275,7 +281,7 @@ expanded when recent projects are available.
 | `ToggleFindCaseSensitive` | Match Case | `Unbound` | Built |
 | `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
-| `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
+| `ToggleFindInSelection` | Find in Selection | `Unbound` | Built |
 | `SelectAllMatches` | Select All Matches | `ctrl-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
@@ -290,7 +296,7 @@ expanded when recent projects are available.
 | `Project` | Project | `cmd-1` | Built |
 | `Structure` | Structure | `cmd-7` | Not built |
 | `Git` | Git | `cmd-9` | Not built |
-| `Problems` | Problems | `cmd-6` | Not built |
+| `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |
 | `Debug` | Debug | `cmd-5` | Built |
@@ -428,6 +434,10 @@ expanded when recent projects are available.
 | `ConvertParametersToObject` | Convert Parameters to Destructured Object | `Unbound` | Built |
 | `MoveFile` | Move… | `Unbound` | Built |
 | `CopyFile` | Copy… | `Unbound` | Built |
+| `FixAllEslintProblems` | Fix All ESLint Problems | Unbound | Built |
+| `ReformatCode` | Reformat Code | `alt-cmd-l` | Built |
+| `OptimizeImports` | Optimize Imports | `ctrl-alt-o` | Built |
+| `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 
@@ -496,6 +506,13 @@ In Refactor Preview, ↑ and ↓ select a row, Space toggles its checkbox and
 selected edits, or ⌘. to cancel. Esc returns focus to the editor while the
 preview stays open.
 
+Use ⌘6 or the Problems stripe button to toggle the Problems tool window.
+**File** shows diagnostics for the active document. **Project Errors** groups
+diagnostics from open documents by file. The severity toggles keep their total
+counts while hiding matching rows. With Problems focused, ↑ and ↓ select a row,
+← and → collapse and expand a file group, and Enter, F4, or double-click opens
+the selected diagnostic in the editor.
+
 ## Search bindings
 
 - ⌘⇧F opens Find in Files with the query focused.
@@ -561,8 +578,62 @@ action from the command palette or assign a binding in `keymap.json`.
 ## Find and context action bindings
 
 Inside a Find field, ⌥Enter selects all matches and ⌥⌘C toggles Match Case.
+⌥⌘L toggles Find in Selection.
 With the editor focused, ⌥Enter opens Show Context Actions even if Find is
 open, and ⌃⌘G selects all matches from the open Find bar. The editor reserves
 ⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
 ↓ to see the selected change, and press Enter to apply it or review its
 changes in Refactor Preview.
+
+## Project check
+
+The Problems dock's **Project Errors** tab checks the saved files in a trusted
+folder with a root `tsconfig.json`. Set `problems.projectErrors` to `false` to
+turn off the background compiler. The Problems dock continues to display live
+editor diagnostics. If a check exceeds two minutes, reopening the project or
+toggling the setting re-enables automatic checks.
+
+[Compiler selection and project limits](format-and-lint.md#project-check)
+
+## Code quality bindings
+
+Choose **Edit → Fix All ESLint Problems** or search for the action in the command
+palette while editing a file covered by the project's ESLint configuration.
+You can give it a shortcut in `keymap.json` under `FixAllEslintProblems`.
+
+In a JavaScript or TypeScript editor, press ⌥⌘L or choose **Edit → Reformat Code**.
+The command formats the whole file or the selected text.
+
+With `prettier.enabled` on, Tempest uses Prettier when a `package.json` from
+the file's folder up to the project root lists `prettier` with a string version
+in `dependencies` or `devDependencies`. A Prettier configuration file is optional.
+The TypeScript formatter handles files without a declaration and all files when
+the setting is off.
+
+Press ⌃⌥O or choose **Edit → Optimize Imports** to organize imports in the
+active JavaScript or TypeScript editor.
+
+## Actions on save
+
+The three `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
+enabled actions in order and then applies EditorConfig cleanup before writing
+the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
+undoes the changes made by the run. Save All, save-on-close and quit saves use
+the ordinary save flow.
+
+If you edit the file or start a composition during a run, Tempest discards the
+pending result and saves the snapshot from the last applied step. Your later
+edits stay in the editor for the next save. An unavailable or failed step is
+recorded and the run continues. TypeScript requests use the language server's
+request timeout. ESLint Fix and Prettier each have a 10-second limit.
+
+While the actions run, the status bar shows **Running actions on save…**.
+Click **×** there, or choose **Cancel Actions on Save** in the Command Palette
+(⇧⌘P), to stop the run for the active file. Tempest saves the snapshot from
+the last applied step. Any later edits stay in the editor for the next save.
+Escape remains available to the editor and the active input method.
+
+A failed, skipped or stopped action shows a warning in the status bar.
+Click it to see each recorded step, its outcome and how long it took.
+The next clean save clears the warning. An action that does not apply to the
+file or project leaves the status bar clear.

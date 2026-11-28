@@ -6,7 +6,10 @@ use std::{
 };
 use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
-use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
+use tempest_text::{
+    AppliedTransaction, Buffer, EditKind, LineEnding, SelectionSet, Transaction, UndoGroupToken,
+    UndoHistory,
+};
 
 pub type DocumentId = u64;
 
@@ -20,6 +23,11 @@ pub enum DocumentEdit<'a> {
     Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
+    Joined(
+        &'a Transaction,
+        &'a mut Option<UndoGroupToken>,
+        Option<LineEnding>,
+    ),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -65,6 +73,7 @@ pub struct Document {
     pub changes: super::git_markers::Markers,
     pub view: Option<super::git_view::GitView>,
     pub breakpoints: super::breakpoints::Lines,
+    pub(crate) composition_generation: u64,
 }
 pub struct Indentation {
     pub size: usize,
@@ -161,7 +170,7 @@ impl Document {
         kind: EditKind,
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
-        let edit = edit.into();
+        let mut edit = edit.into();
         let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
@@ -189,6 +198,7 @@ impl Document {
             DocumentEdit::Accept(_, participants) => EditOrigin::Accept(participants),
             _ => EditOrigin::User,
         };
+        let before = self.history.version();
         let records = match edit {
             DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
                 .history
@@ -200,10 +210,18 @@ impl Document {
                 .map(|record| vec![record]),
             DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
+            DocumentEdit::Joined(tx, ref mut group, ending) => self
+                .history
+                .apply_joined_with_line_ending(**group, tx, buffer, &mut self.selections, ending)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
         }
         .map_err(|e| e.to_string())?;
         self.pairs.edited(&records);
-        let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        let text_changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        let changes = text_changes.max(usize::from(self.history.version() != before));
         if changes != 0 {
             let version = self.history.version();
             if let Some(merge) = self.merge_mut() {
@@ -263,6 +281,10 @@ impl Document {
             }
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
+                // An ending-only edit still advances the version of the document.
+                if text_changes == 0 {
+                    pending.extend(records.first().cloned());
+                }
             }
             if self.mode.language_features_enabled()
                 && tempest_syntax::language_for_path(&self.path).is_some()
@@ -271,6 +293,20 @@ impl Document {
             }
         }
         Ok(records)
+    }
+
+    pub(crate) fn apply_joined(
+        &mut self,
+        transaction: &Transaction,
+        mut group: Option<UndoGroupToken>,
+        line_ending: Option<LineEnding>,
+    ) -> Result<Option<UndoGroupToken>, String> {
+        self.apply(
+            DocumentEdit::Joined(transaction, &mut group, line_ending),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )?;
+        Ok(group)
     }
 
     pub(crate) fn replace_merge_buffer(&mut self, buffer: Buffer) -> Result<(), String> {
@@ -358,6 +394,7 @@ pub struct Documents {
     activation: u64,
     pub recent: super::recent::Recent,
     pub(crate) breakpoints: super::breakpoints::Breakpoints,
+    successful_save_revision: u64,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -475,6 +512,7 @@ impl Documents {
             changes: Default::default(),
             view,
             breakpoints: Default::default(),
+            composition_generation: 0,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -715,6 +753,12 @@ impl Documents {
         *doc.viewport.borrow_mut() = Default::default();
         Ok(())
     }
+
+    /// Counts writes even when the saved history version stays the same or the tab closes.
+    pub(crate) fn successful_save_revision(&self) -> u64 {
+        self.successful_save_revision
+    }
+
     pub fn complete_save(
         &mut self,
         id: DocumentId,
@@ -729,7 +773,9 @@ impl Documents {
                 doc.file = Some(disk);
                 doc.saved_history_version = history_version;
                 doc.dirty = doc.history.version() != history_version;
-                Ok(!doc.dirty)
+                let clean = !doc.dirty;
+                self.successful_save_revision += 1;
+                Ok(clean)
             }
             Err((disk, error)) => {
                 doc.file = Some(disk);

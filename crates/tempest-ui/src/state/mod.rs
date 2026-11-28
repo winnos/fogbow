@@ -125,3 +125,15 @@ pub(crate) mod rename;
 
 pub(crate) mod move_dialog;
 pub(crate) mod refactor_menu;
+
+pub mod problems_window;
+pub mod quality_scenes;
+
+pub mod project_problems;
+
+pub(crate) mod eslint;
+pub(crate) mod quality_edit;
+
+pub(crate) mod reformat;
+
+pub(crate) mod save_actions;
