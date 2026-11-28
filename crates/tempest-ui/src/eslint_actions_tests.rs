@@ -55,9 +55,19 @@ for line in sys.stdin:
     with open(f"{op}-pids", "a") as pids:
         print(os.getpid(), file=pids)
     Path(f"{op}-input").write_bytes(request["text"].encode())
+    if op == "lint" and Path(request["file"]).name == "blocked.ts":
+        Path("lint-blocked").touch()
+        while Path("hold-live-lint").exists():
+            time.sleep(0.02)
     if op == "actions":
         while Path("eslint-wait").exists():
             time.sleep(0.02)
+        if Path("eslint-action-error").exists():
+            print(json.dumps({
+                "id": request["id"], "ready": True,
+                "report": {"ignored": False, "diagnostics": []},
+            }), flush=True)
+            continue
     result = json.loads(Path("eslint-fix.json" if op == "fix" else "eslint-lint.json").read_text())[0]
     diagnostics = [{
         "start": {"line": m["line"] - 1, "column": m["column"] - 1},
@@ -220,6 +230,70 @@ fn opening_the_picker_again_reuses_pending_and_completed_lint(cx: &mut TestAppCo
             1,
             "reopening duplicated completed lint"
         );
+    });
+}
+
+#[gpui::test]
+fn reopening_the_picker_retries_failed_eslint_actions(cx: &mut TestAppContext) {
+    run(cx, |work, _, _| {
+        install_tool(work);
+        let failure = work.write("eslint-action-error", "");
+        work.keys("alt-enter");
+        wait_for_eslint(work);
+        assert_eq!(titles(work), [SERVER_TITLE]);
+        assert_eq!(action_pids(work).len(), 1);
+
+        fs::remove_file(failure).unwrap();
+        work.keys("escape alt-enter");
+        wait_for_eslint(work);
+        assert!(
+            titles(work).iter().any(|title| title == FIRST_FIX),
+            "reopening the unchanged file must retry ESLint"
+        );
+        assert_eq!(action_pids(work).len(), 2);
+    });
+}
+
+#[gpui::test]
+fn reopening_the_picker_retries_after_lint_blocks_the_worker_until_timeout(
+    cx: &mut TestAppContext,
+) {
+    let executor = cx.executor().clone();
+    run(cx, |work, path, _| {
+        install_tool(work);
+        let hold = work.write("hold-live-lint", "");
+        let blocked = work.write("blocked.ts", SOURCE);
+        work.open(&blocked);
+        executor.advance_clock(Duration::from_secs(1));
+        work.until(
+            "the other document's lint did not block the worker",
+            |work| work.root.join("lint-blocked").is_file(),
+        );
+        work.open(path);
+        work.keys("alt-enter");
+        let deadline = std::time::Instant::now() + FIX_LIMIT + Duration::from_secs(3);
+        while work.read(|view, _| {
+            let list = &view.intentions.as_ref().unwrap().list;
+            !list.loaded || list.eslint_loading
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "picker did not time out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            work.settle();
+        }
+        assert_eq!(titles(work), [SERVER_TITLE]);
+        assert!(action_pids(work).is_empty());
+
+        fs::remove_file(hold).unwrap();
+        work.keys("escape alt-enter");
+        wait_for_eslint(work);
+        assert!(
+            titles(work).iter().any(|title| title == FIRST_FIX),
+            "reopening after the timeout must retry ESLint"
+        );
+        assert_eq!(action_pids(work).len(), 1);
     });
 }
 

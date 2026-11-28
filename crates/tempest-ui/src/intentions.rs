@@ -417,13 +417,18 @@ impl Foundation {
         cx.spawn(async move |this, cx| {
             let actions = actions.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(run) = this.intentions_eslint.running.take()
-                    && !run.cancelled.load(Ordering::Relaxed)
-                {
-                    this.intentions_eslint
-                        .cached
-                        .insert(run.document, (run.version.clone(), actions));
-                }
+                let failed = this.intentions_eslint.running.take().and_then(|run| {
+                    if run.cancelled.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    if let Some(actions) = actions {
+                        this.intentions_eslint
+                            .cached
+                            .insert(run.document, (run.version.clone(), actions));
+                        return None;
+                    }
+                    Some(run)
+                });
                 let waiting = this
                     .intentions
                     .as_ref()
@@ -438,7 +443,16 @@ impl Foundation {
                 if let Some(target) = waiting
                     && this.ensure_current_intentions(cx)
                 {
-                    this.request_eslint(target, cx);
+                    if failed.is_some_and(|run| {
+                        run.document == target.document
+                            && run.version.epoch == target.epoch
+                            && run.version.key == target.key
+                            && run.version.version == target.version
+                    }) {
+                        this.install_eslint_actions(Vec::new(), cx);
+                    } else {
+                        this.request_eslint(target, cx);
+                    }
                 }
             });
         })

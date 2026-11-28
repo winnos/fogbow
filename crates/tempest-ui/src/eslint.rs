@@ -523,20 +523,19 @@ impl Foundation {
         id: DocumentId,
         cancelled: Arc<AtomicBool>,
         cx: &mut Context<Self>,
-    ) -> Option<Task<eslint_actions::Actions>> {
+    ) -> Option<Task<Option<eslint_actions::Actions>>> {
         let scope = self.eslint_scope()?;
         let snapshot = Snapshot::new(self.documents.get(id)?)?;
         let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
         Some(cx.spawn(async move |_, _| {
-            let Ok(worker) = ready.await else {
-                return eslint_actions::Actions::default();
-            };
+            let worker = ready.await.ok()?;
             worker
                 .request(move |worker| {
                     eslint_actions::load(worker, snapshot.key.path(), &snapshot.buffer, &cancelled)
                 })
                 .await
-                .unwrap_or_default()
+                .ok()
+                .flatten()
         }))
     }
 

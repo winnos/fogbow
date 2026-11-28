@@ -11,7 +11,6 @@ use tempest_text::Buffer;
 
 pub(crate) const FIX_ALL: &str = "ESLint: Fix all auto-fixable problems";
 
-#[derive(Default)]
 pub(crate) struct Actions(Vec<(Option<RangeInclusive<usize>>, EslintAction)>);
 
 impl Actions {
@@ -29,14 +28,12 @@ pub(crate) fn load(
     path: &Path,
     buffer: &Buffer,
     cancelled: &AtomicBool,
-) -> Actions {
+) -> Option<Actions> {
     if cancelled.load(Ordering::Relaxed) {
-        return Actions::default();
+        return None;
     }
     let text = buffer.serialize();
-    let Ok(report) = worker.lint_actions(path, &text, FIX_LIMIT) else {
-        return Actions::default();
-    };
+    let report = worker.lint_actions(path, &text, FIX_LIMIT).ok()?;
     let has_fixes = report
         .diagnostics
         .iter()
@@ -64,14 +61,13 @@ pub(crate) fn load(
             push(Some(start..=end), suggestion.description, suggestion.fix);
         }
     }
-    if has_fixes
-        && !cancelled.load(Ordering::Relaxed)
-        && let Ok(fixed) = worker.fix(path, &text, FIX_LIMIT)
-        && let Some(edit) = fixed.formatted.edit
-    {
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
+    if has_fixes && let Some(edit) = worker.fix(path, &text, FIX_LIMIT).ok()?.formatted.edit {
         push(None, FIX_ALL.into(), edit);
     }
-    Actions(actions)
+    Some(Actions(actions))
 }
 
 #[cfg(all(test, unix))]
