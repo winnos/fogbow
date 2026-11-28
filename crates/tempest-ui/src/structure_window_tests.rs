@@ -754,3 +754,39 @@ fn tab_while_composing_leaves_the_mark_and_focus_in_the_filter(cx: &mut TestAppC
     });
     h.close();
 }
+
+#[gpui::test]
+fn sorting_reorders_siblings_and_preserves_the_selected_symbol(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    h.press("down");
+    click(&mut h, "structure-sort");
+    h.until(|view| names(view) == ["retire", "Shelf", "BField", "returnCode", "ZLimit", "ân"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"))
+    });
+    click(&mut h, "structure-sort");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "ZLimit", "BField", "retire", "ân"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"))
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn fields_toggle_hides_fields_and_properties_and_preserves_the_selected_symbol(
+    cx: &mut TestAppContext,
+) {
+    let mut h = open_filter_fixture(cx);
+    h.press("down");
+    click(&mut h, "structure-fields");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire", "ân"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"))
+    });
+    click(&mut h, "structure-fields");
+    h.until(|view| names(view).len() == 6);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"))
+    });
+    h.close();
+}

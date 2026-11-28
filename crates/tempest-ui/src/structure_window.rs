@@ -403,10 +403,10 @@ impl Foundation {
     fn structure_toolbar(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
         let c = &a.theme.color;
         let s = &a.scales;
-        div().flex().px(length(s.metric.dock_tab_padding_x)).child(
+        let button = |id: &'static str, label, pressed, toggle: fn(&mut StructureWindow)| {
             div()
-                .id("structure-autoscroll")
-                .debug_selector(|| "structure-autoscroll".into())
+                .id(id)
+                .debug_selector(move || id.into())
                 .flex()
                 .items_center()
                 .flex_shrink_0()
@@ -414,22 +414,53 @@ impl Foundation {
                 .px(length(s.space.step_2))
                 .rounded(length(s.radius.sm))
                 .cursor_pointer()
-                .when(self.structure.model.autoscroll, |el| {
+                .when(pressed, |el| {
                     el.bg(color(c.fill_active))
                         .text_color(color(c.text_primary))
                 })
-                .when(!self.structure.model.autoscroll, |el| {
+                .when(!pressed, |el| {
                     el.text_color(color(c.text_muted))
                         .hover(|el| el.bg(color(c.fill_hover)))
                 })
-                .child("Autoscroll")
-                .on_click(cx.listener(|this, _, window, cx| {
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus_tool_window(ToolWindowId::Structure, window, cx);
-                    this.structure.model.autoscroll = !this.structure.model.autoscroll;
-                    this.structure.followed_caret = None;
+                    toggle(&mut this.structure);
                     cx.notify();
-                })),
-        )
+                }))
+        };
+        let model = &self.structure.model;
+        div()
+            .flex()
+            .flex_wrap()
+            .px(length(s.metric.dock_tab_padding_x))
+            .child(button(
+                "structure-autoscroll",
+                "Autoscroll",
+                model.autoscroll,
+                |structure| {
+                    structure.model.autoscroll = !structure.model.autoscroll;
+                    structure.followed_caret = None;
+                },
+            ))
+            .child(button(
+                "structure-sort",
+                "Sort A–Z",
+                model.options.sort_alphabetically,
+                |structure| {
+                    let options = &mut structure.model.options;
+                    options.sort_alphabetically = !options.sort_alphabetically;
+                },
+            ))
+            .child(button(
+                "structure-fields",
+                "Fields",
+                model.options.show_fields,
+                |structure| {
+                    let options = &mut structure.model.options;
+                    options.show_fields = !options.show_fields;
+                },
+            ))
     }
 
     fn structure_row(&self, index: usize, stamp: Stamp, cx: &Context<Self>) -> Stateful<Div> {
@@ -630,6 +661,7 @@ impl Foundation {
             .debug_selector(|| "structure-filter".into())
             .track_focus(&self.structure.filter_focus)
             .w_full()
+            .flex_shrink_0()
             .h(length(s.metric.tree_row_height))
             .border_b(length(s.border.hairline))
             .border_color(color(if self.structure_filter_focused() {
