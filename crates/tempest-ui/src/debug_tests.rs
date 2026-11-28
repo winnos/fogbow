@@ -1831,10 +1831,9 @@ fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestApp
     let script = node_adapter(
         r#"
       if (request.command === 'initialize') {
-        response = {exceptionBreakpointFilters: [
-          {filter: 'all', label: 'Caught Exceptions'},
-          {filter: 'uncaught', label: 'Uncaught Exceptions', description: 'Stops at unhandled throws'}
-        ]};
+        response = {exceptionBreakpointFilters: connection === 0
+          ? [{filter: 'caught', label: 'Caught Exceptions'}]
+          : [{filter: 'uncaught', label: 'Uncaught Exceptions', description: 'Stops at unhandled throws'}]};
       }
       if (request.command === 'setExceptionBreakpoints') {
         const marker = `exceptions-${connection}-${++exceptionRequests}`;
@@ -1864,10 +1863,7 @@ fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestApp
     let read = |name| {
         serde_json::from_str::<serde_json::Value>(&fake_adapter_marker(&fixture, name)).unwrap()
     };
-    assert_eq!(
-        read("exceptions-0-1"),
-        serde_json::json!({"filters": ["uncaught"]})
-    );
+    assert_eq!(read("exceptions-0-1"), serde_json::json!({"filters": []}));
     assert_eq!(
         read("exceptions-1-1"),
         serde_json::json!({"filters": ["uncaught"]})
@@ -1877,18 +1873,37 @@ fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestApp
     Foundation::debug_wait_for(
         &view,
         cx,
-        |debug| debug.phase == Phase::Running && debug.state.session(SessionId(1)).is_some(),
+        |debug| {
+            debug.phase == Phase::Running
+                && debug.state.session(SessionId(1)).is_some_and(|child| {
+                    child
+                        .capabilities
+                        .exception_filters
+                        .iter()
+                        .any(|filter| filter.filter == "uncaught")
+                })
+        },
         WORKER_TIMEOUT,
     );
     let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
     visual.simulate_keystrokes("cmd-shift-f8");
     band(&mut visual);
-    let caught = visual.debug_bounds("debug-exception-filter-all").unwrap();
+    let caught = visual
+        .debug_bounds("debug-exception-filter-caught")
+        .unwrap();
+    assert!(
+        visual
+            .debug_bounds("debug-exception-filter-uncaught")
+            .is_some()
+    );
     visual.simulate_click(caught.center(), Default::default());
-    let both = serde_json::json!({"filters": ["all", "uncaught"]});
-    assert_eq!(read("exceptions-0-2"), both);
-    assert_eq!(read("exceptions-1-2"), both);
-    assert_eq!(read("exceptions-2-1"), both);
+    assert_eq!(
+        read("exceptions-0-2"),
+        serde_json::json!({"filters": ["caught"]})
+    );
+    let uncaught = serde_json::json!({"filters": ["uncaught"]});
+    assert_eq!(read("exceptions-1-2"), uncaught);
+    assert_eq!(read("exceptions-2-1"), uncaught);
     cx.quit();
     adapter.assert_stopped();
 }

@@ -347,6 +347,23 @@ impl DebugController {
         }
     }
 
+    fn refresh_exception_filters(&mut self) {
+        let mut seen = BTreeSet::new();
+        let filters: Vec<_> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|session| !session.ended)
+            .flat_map(|session| &session.capabilities.exception_filters)
+            .filter(|filter| seen.insert(filter.filter.as_str()))
+            .cloned()
+            .collect();
+        if filters != self.exception_filters() {
+            self.exception_revision = next_revision();
+        }
+        self.reported_exception_filters = Some(filters);
+    }
+
     fn exception_selection(&self) -> Vec<String> {
         self.enabled_exception_filters.iter().cloned().collect()
     }
@@ -418,15 +435,20 @@ impl DebugController {
                 .or_default()
                 .insert(session, lines);
         }
-        if let SessionEvent::Capabilities { capabilities, .. } = event
-            && !capabilities.exception_filters.is_empty()
-            && capabilities.exception_filters != self.exception_filters()
-        {
-            self.reported_exception_filters = Some(capabilities.exception_filters.clone());
-            self.exception_revision = next_revision();
-        }
         let previous_thread = self.active_thread();
         self.state.apply(event);
+        match event {
+            SessionEvent::Capabilities { session, .. }
+                if self
+                    .state
+                    .session(*session)
+                    .is_some_and(|state| !state.ended) =>
+            {
+                self.refresh_exception_filters();
+            }
+            SessionEvent::ChildEnded { .. } => self.refresh_exception_filters(),
+            _ => {}
+        }
         if reply.is_some()
             || matches!(
                 event,
@@ -2335,6 +2357,47 @@ mod tests {
             (filters[0].filter.as_str(), filters[0].label.as_str()),
             ("throw", "Throws")
         );
+    }
+
+    #[test]
+    fn live_exception_filters_are_a_root_first_union() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(
+            ROOT,
+            &[("caught", "Caught"), ("shared", "Root label")],
+        ));
+        controller.event(&advertised(
+            CHILD,
+            &[("uncaught", "Uncaught"), ("shared", "Child label")],
+        ));
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| (filter.filter.as_str(), filter.label.as_str()))
+            .collect();
+        assert_eq!(
+            filters,
+            [
+                ("caught", "Caught"),
+                ("shared", "Root label"),
+                ("uncaught", "Uncaught")
+            ]
+        );
+        assert_eq!(
+            controller.toggle_exception_filter("caught"),
+            [DebugCommand::SetExceptionFilters(vec!["caught".into()])]
+        );
+        let revision = controller.exception_revision();
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert!(controller.exception_revision() > revision);
+        assert_eq!(controller.exception_filters().len(), 2);
+        controller.event(&end());
+        assert_eq!(controller.exception_filters()[0].filter, "caught");
     }
 
     #[test]
