@@ -443,6 +443,7 @@ expanded when recent projects are available.
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
+| `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
 
 <!-- /actions -->
 

@@ -1071,6 +1071,13 @@ fn enabled_rule_table() {
                 .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_call_hierarchy: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ShowCallHierarchy]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1174,6 +1181,7 @@ fn enabled_rule_table() {
             CancelActionsOnSave,
             EditBreakpoint,
             ShowBreakpoints,
+            ShowCallHierarchy,
         ]))
         .copied()
         .collect()
@@ -1487,6 +1495,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         EditBreakpoint,
         ShowBreakpoints,
         CallHierarchyWindow,
+        ShowCallHierarchy,
     ]
     .into_iter()
     .collect();

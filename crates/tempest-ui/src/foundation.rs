@@ -237,6 +237,7 @@ pub struct Foundation {
     pub(crate) outline: crate::outline::Host,
     pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     pub(crate) structure: crate::structure_window::StructureWindow,
+    pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
 }
 
 impl Foundation {
@@ -435,6 +436,7 @@ impl Foundation {
             outline: Default::default(),
             breadcrumbs: Default::default(),
             structure: crate::structure_window::StructureWindow::new(cx),
+            call_hierarchy: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1730,6 +1732,7 @@ impl Foundation {
             context.can_toggle_breakpoint = false;
             context.has_active_tab = self.text_target().is_some();
         }
+        self.call_hierarchy_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1868,6 +1871,7 @@ impl Render for Foundation {
         self.sync_outline(cx);
         self.sync_structure_window(cx);
         self.sync_breadcrumbs();
+        self.sync_call_hierarchy(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -2731,6 +2735,7 @@ impl Render for Foundation {
                     || this.move_dialog_key(event, window, cx)
                     || this.problems_window_key(event, window, cx)
                     || this.structure_window_key(event, window, cx)
+                    || this.call_hierarchy_key(event, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();

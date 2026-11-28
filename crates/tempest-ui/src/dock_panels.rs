@@ -87,7 +87,7 @@ pub(crate) fn panel(
             .into_any_element(),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
         ToolWindowId::Problems => view.problems_window_view(a, cx),
-        ToolWindowId::CallHierarchy => view.call_hierarchy_view(a),
+        ToolWindowId::CallHierarchy => view.call_hierarchy_view(a, cx),
         ToolWindowId::Structure => view.structure_view(a, cx),
     }
 }

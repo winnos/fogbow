@@ -304,3 +304,5 @@ mod breadcrumbs_tests;
 mod code_preview;
 
 mod call_hierarchy;
+#[cfg(test)]
+mod call_hierarchy_tests;
