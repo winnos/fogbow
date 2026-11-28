@@ -344,8 +344,9 @@ Open **Console** in the Debug tool window to read program output. Click a
 chevron to expand an object logged by the program. The console follows new
 output when you are at the bottom and preserves the scroll position when you
 scroll up. Long lines scroll horizontally, and lines over 10,000 characters
-show how many characters were omitted. The console keeps up to 10,000 rows
-and clears when a new debug session starts.
+show how many characters were omitted. The console keeps up to 10,000 rows,
+trimming the oldest output lines and removing old input, result or object
+entries whole as needed. It clears when a new debug session starts.
 
 Click the input below the output and press Enter to evaluate a JavaScript
 expression. While paused, the expression uses the selected stack frame.

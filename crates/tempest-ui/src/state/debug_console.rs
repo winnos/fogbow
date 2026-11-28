@@ -1039,18 +1039,18 @@ impl Console {
 
     fn evict(&mut self) {
         while self.len() > MAX_OUTPUT_ENTRIES {
-            if self.entries.len() == 1 {
-                // Only a streaming text entry can grow beyond its own cap.
-                let Kind::Text(text) = &mut self.entries.front_mut().unwrap().kind else {
-                    unreachable!()
-                };
+            let oldest = self.entries.front_mut().unwrap();
+            if let Kind::Text(text) = &mut oldest.kind {
                 text.lines.pop_front();
                 text.first_line += 1;
                 self.index.drop_front(1);
+                if !text.lines.is_empty() {
+                    continue;
+                }
             } else {
-                let entry = self.entries.pop_front().unwrap();
-                self.index.drop_front(entry.rows().len());
+                self.index.drop_front(oldest.rows().len());
             }
+            self.entries.pop_front();
         }
     }
 
@@ -1205,12 +1205,63 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_evicts_whole_oldest_entries_and_rows_stay_consistent() {
+    fn the_cap_trims_oldest_text_lines_and_rows_stay_consistent() {
         let mut console = Console::default();
         output(&mut console, "first\nsecond\n");
         output(&mut console, &"recent\n".repeat(MAX_OUTPUT_ENTRIES - 1));
-        assert_eq!(console.len(), MAX_OUTPUT_ENTRIES - 1);
-        assert!(text_rows(&console).iter().all(|row| row == "recent"));
+        assert_eq!(console.len(), MAX_OUTPUT_ENTRIES);
+        let rows = text_rows(&console);
+        assert_eq!(rows[0], "second");
+        assert!(rows[1..].iter().all(|row| row == "recent"));
+    }
+
+    #[test]
+    fn a_large_oldest_text_entry_loses_only_the_lines_over_the_cap() {
+        use std::fmt::Write as _;
+
+        let mut console = Console::default();
+        let mut large = String::new();
+        for i in 1..=9_000 {
+            writeln!(large, "line {i}").unwrap();
+        }
+        output(&mut console, &large);
+        for _ in 0..1_001 {
+            output(&mut console, "recent\n");
+        }
+        assert_eq!(console.len(), MAX_OUTPUT_ENTRIES);
+        assert_eq!(text_rows(&console)[0], "line 2");
+
+        for _ in 0..1_000 {
+            output(&mut console, "recent\n");
+        }
+        assert_eq!(console.len(), MAX_OUTPUT_ENTRIES);
+        assert_eq!(text_rows(&console)[0], "line 1002");
+        assert_eq!(console.index_rebuilds(), 0);
+    }
+
+    #[test]
+    fn the_cap_evicts_each_structured_entry_whole() {
+        let mut input = Console::default();
+        input.push_input("first\nsecond");
+
+        let mut result = Console::default();
+        let submission = result.push_input("foo()");
+        result.push_result(submission, scope(), Ok(evaluated("Object", 3)));
+        let (seq, key) = value_key(&result, 1);
+        assert_eq!(result.toggle_node(seq, &key, true), Some(3));
+        result.children(seq, &key, Ok(vec![variable("a", "1", 0)]));
+
+        let mut object = Console::default();
+        let seq = object
+            .push_output(OutputCategory::Console, "", 1, scope())
+            .unwrap();
+        object.object_children(seq, Ok(vec![variable("a", "1", 0), variable("b", "2", 0)]));
+
+        for mut console in [input, result, object] {
+            output(&mut console, &"recent\n".repeat(MAX_OUTPUT_ENTRIES - 1));
+            assert_eq!(console.len(), MAX_OUTPUT_ENTRIES - 1);
+            assert!(text_rows(&console).iter().all(|row| row == "recent"));
+        }
     }
 
     #[test]
