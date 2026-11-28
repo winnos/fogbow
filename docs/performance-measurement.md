@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-structure-nav]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1512,3 +1512,29 @@ sets before reporting a complete run.
 | `debug_breakpoints_toggle_p95` | Group collapse or expand request to submission with the requested state | Report above 16 ms |
 
 Both readings are informational.
+
+## Structure and breadcrumbs
+
+Run `scripts/perf.sh <label> perf-structure-nav` with the frozen binary. The
+driver opens a TypeScript buffer under the disposable `ts-sample` copy with
+50,000 one-line functions and builds the outline from those same functions in
+memory. The measurement owns the outline for that document. An outbound
+`textDocument/documentSymbol` request for its URI in the LSP log fails the run.
+
+The typing phases use 100 keys each in the same buffer, first with Structure
+and breadcrumbs hidden, then with both visible and Autoscroll enabled. The
+scroll phase requires 300 submitted frames with a changed list offset. The
+driver also sends 100 filter keystrokes and 100 Down-arrow steps.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `structure_window_scroll_frame_p95` | Draw start to submission while the 50,000-symbol tree scrolls | 10 ms |
+| `structure_window_filter_results_p95` | Filter key to adoption of the requested results, confirmed by a submitted tree paint | 150 ms |
+| `structure_window_apply_ms` | Foreground adoption of the prebuilt 50,000-symbol tree | 16 ms |
+| `structure_nav_keystroke_p95` | Editor key to submission with the edit, Structure and breadcrumbs painted | 10 ms |
+| `breadcrumbs_caret_p95` | Down-arrow key to submission with the new caret's crumb painted | 10 ms |
+| `structure_nav_keystroke_delta_p95` | Typing p95 with both surfaces visible minus typing p95 with both hidden | 2 ms |
+
+The harness validates the completed workload, symbol count and minimum
+sample count for each phase. All six readings are informational and appear
+as `NOT MEASURED` when the scenario is omitted.
