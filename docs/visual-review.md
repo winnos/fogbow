@@ -1223,7 +1223,8 @@ document shows the JSON schema segment.
 | Scene | Squall Dark | Squall Light | Check |
 |---|---|---|---|
 | `debug-breakpoints-list` | pending-manager | pending-manager | Two project-relative file groups, an expanded and a collapsed chevron, condition and log summaries, a disabled checkbox and an unverified message. |
-| `debug-breakpoints-empty` | pending-manager | pending-manager | With no session, the centred message points to the gutter and ⌘F8. |
+| `debug-breakpoints-empty` | pending-manager | pending-manager | With no session, both default exception filters are off and the centred message below them points to the gutter and ⌘F8. |
+| `debug-breakpoints-exceptions` | pending-manager | pending-manager | The Exception Breakpoints group shows the adapter labels and descriptions. Uncaught Exceptions is on, Caught Exceptions is off, and one file group follows. |
 
 | Surface | Pass bar | State |
 |---|---|---|

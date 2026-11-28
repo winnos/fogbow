@@ -1809,6 +1809,45 @@ class JsonValidateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             perf.json_validate_readings(record)
 
+
+class DebugBreakpointsTests(unittest.TestCase):
+    def record(self):
+        return {'scroll_samples': [9999] * 300, 'debug_breakpoints': {
+            'complete': True, 'breakpoint_count': 5000, 'file_count': 200,
+            'scroll_ms': list(range(1, 301)), 'toggle_ms': list(range(1, 21)),
+        }}
+
+    def test_debug_breakpoints_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-breakpoints']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-breakpoints'])
+
+    def test_parse_and_report_both_informational_rows(self):
+        values = perf.debug_breakpoints_readings(self.record())
+        self.assertEqual(values, {
+            'debug_breakpoints_scroll_frame_p95': 285,
+            'debug_breakpoints_toggle_p95': 19,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_breakpoints_')], [
+            'debug_breakpoints_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'debug_breakpoints_toggle_p95 | informational | 19.000 ms | informational; above report threshold 16 ms',
+        ])
+
+    def test_rejects_incomplete_and_invalid_workloads(self):
+        for field, value in [('complete', False), ('breakpoint_count', 4999), ('file_count', 199),
+                             ('scroll_ms', [2] * 299), ('toggle_ms', [2] * 19),
+                             ('toggle_ms', [2] * 19 + [float('nan')])]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_breakpoints'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_breakpoints_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

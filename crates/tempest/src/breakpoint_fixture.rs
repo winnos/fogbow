@@ -15,7 +15,8 @@ pub(crate) fn build(kind: BreakpointScene) -> io::Result<(tempfile::TempDir, Pat
         | BreakpointScene::PopoverLogpoint
         | BreakpointScene::PopoverTelex
         | BreakpointScene::PopoverUnsupported
-        | BreakpointScene::ListEmpty => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
+        | BreakpointScene::ListEmpty
+        | BreakpointScene::ListExceptions => fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?,
         BreakpointScene::List => {
             fs::write(root.join(KINDS_FILE), KINDS_SOURCE)?;
             fs::write(

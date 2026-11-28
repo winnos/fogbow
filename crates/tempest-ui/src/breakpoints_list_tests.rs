@@ -51,6 +51,12 @@ fn open_list(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTes
     (fixture, view, visual)
 }
 
+fn open_line_list(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let (fixture, view, mut visual) = open_list(cx);
+    click(&mut visual, "debug-breakpoint-disclosure-0");
+    (fixture, view, visual)
+}
+
 fn parked(view: &mut Foundation, path: &Path, rows: impl IntoIterator<Item = usize>) {
     let mut lines = Lines::default();
     for row in rows {
@@ -87,18 +93,18 @@ fn cmd_shift_f8_shows_debug_selects_the_tab_and_focuses_the_list(cx: &mut TestAp
 
 #[gpui::test]
 fn the_list_works_without_a_debug_session(cx: &mut TestAppContext) {
-    let (_fixture, view, mut visual) = open_list(cx);
+    let (_fixture, view, mut visual) = open_line_list(cx);
     view.read_with(&visual, |view, _| {
         assert!(!view.debug.controller.live());
-        assert_eq!(view.debug.breakpoints.tree.len(), 2);
+        assert_eq!(view.debug.breakpoints.tree.len(), 3);
     });
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_some());
-    assert!(visual.debug_bounds("debug-breakpoint-check-1").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-check-2").is_some());
 }
 
 #[gpui::test]
 fn space_toggles_enabled_and_delete_removes(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     let closed = fixture.project.join("closed.js");
     view.update(&mut visual, |view, cx| {
         parked(view, &closed, [0, 1]);
@@ -119,7 +125,7 @@ fn space_toggles_enabled_and_delete_removes(cx: &mut TestAppContext) {
                 .enabled
         );
     });
-    click(&mut visual, "debug-breakpoint-check-1");
+    click(&mut visual, "debug-breakpoint-check-2");
     view.read_with(&visual, |view, _| {
         assert!(
             view.documents
@@ -143,7 +149,7 @@ fn space_toggles_enabled_and_delete_removes(cx: &mut TestAppContext) {
                 .is_empty()
         );
     });
-    click(&mut visual, "debug-breakpoint-check-1");
+    click(&mut visual, "debug-breakpoint-check-2");
     view.read_with(&visual, |view, _| {
         let (path, lines) = view.documents.breakpoints.parked().next().unwrap();
         assert_eq!(path, closed);
@@ -162,7 +168,7 @@ fn space_toggles_enabled_and_delete_removes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn enter_f4_and_double_click_jump_to_the_source_line(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     let closed = fixture.project.join("closed.js");
     fs::write(&closed, "one();\ntwo();\nthree();\n").unwrap();
     view.update(&mut visual, |view, cx| {
@@ -170,12 +176,12 @@ fn enter_f4_and_double_click_jump_to_the_source_line(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut visual);
-    click(&mut visual, "debug-breakpoint-row-1");
+    click(&mut visual, "debug-breakpoint-row-2");
     visual.simulate_keystrokes("enter");
     draw(&mut visual);
     assert_source(&view, &visual, "app.js", 2);
 
-    click(&mut visual, "debug-breakpoint-row-3");
+    click(&mut visual, "debug-breakpoint-row-4");
     assert_eq!(
         view.read_with(&visual, |view, _| view.documents.tabs.len()),
         1
@@ -185,7 +191,7 @@ fn enter_f4_and_double_click_jump_to_the_source_line(cx: &mut TestAppContext) {
     assert_source(&view, &visual, "closed.js", 1);
 
     let position = visual
-        .debug_bounds("debug-breakpoint-row-1")
+        .debug_bounds("debug-breakpoint-row-2")
         .unwrap()
         .center();
     visual.simulate_event(MouseDownEvent {
@@ -217,28 +223,28 @@ fn assert_source(view: &Entity<Foundation>, visual: &VisualTestContext, file: &s
 
 #[gpui::test]
 fn left_and_right_collapse_and_expand_groups(cx: &mut TestAppContext) {
-    let (_fixture, view, mut visual) = open_list(cx);
+    let (_fixture, view, mut visual) = open_line_list(cx);
     visual.simulate_keystrokes("down down left left");
     draw(&mut visual);
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_none());
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_none());
     assert_eq!(
         view.read_with(&visual, |view, _| view.debug.breakpoints.tree.len()),
-        1
+        2
     );
     visual.simulate_keystrokes("right right");
     draw(&mut visual);
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_some());
     view.read_with(&visual, |view, _| {
         let tree = &view.debug.breakpoints.tree;
-        assert_eq!(tree.selected(), Some(&tree.rows()[1].key));
+        assert_eq!(tree.selected(), Some(&tree.rows()[2].key));
     });
-    click(&mut visual, "debug-breakpoint-disclosure-0");
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_none());
+    click(&mut visual, "debug-breakpoint-disclosure-1");
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_none());
 }
 
 #[gpui::test]
 fn the_list_renders_only_the_visible_range(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     view.update(&mut visual, |view, cx| {
         parked(view, &fixture.project.join("closed.js"), 0..5_000);
         cx.notify();
@@ -246,26 +252,26 @@ fn the_list_renders_only_the_visible_range(cx: &mut TestAppContext) {
     draw(&mut visual);
     assert_eq!(
         view.read_with(&visual, |view, _| view.debug.breakpoints.tree.len()),
-        5_003
+        5_004
     );
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_some());
-    assert!(visual.debug_bounds("debug-breakpoint-row-100").is_none());
-    assert!(visual.debug_bounds("debug-breakpoint-row-5002").is_none());
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-row-101").is_none());
+    assert!(visual.debug_bounds("debug-breakpoint-row-5003").is_none());
     view.update(&mut visual, |view, cx| {
         view.debug
             .breakpoints
             .scroll
-            .scroll_to_item_strict(5_002, ScrollStrategy::Nearest);
+            .scroll_to_item_strict(5_003, ScrollStrategy::Nearest);
         cx.notify();
     });
     draw(&mut visual);
-    assert!(visual.debug_bounds("debug-breakpoint-row-5002").is_some());
-    assert!(visual.debug_bounds("debug-breakpoint-row-1").is_none());
+    assert!(visual.debug_bounds("debug-breakpoint-row-5003").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-row-2").is_none());
 }
 
 #[gpui::test]
 fn an_unverified_row_shows_the_adapter_message(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     let path = fixture.project.join("app.js");
     visual.update(|window, app| {
         view.update(app, |view, cx| {
@@ -310,11 +316,11 @@ fn an_unverified_row_shows_the_adapter_message(cx: &mut TestAppContext) {
     reveal(&mut visual);
     view.read_with(&visual, |view, _| {
         let tree = &view.debug.breakpoints.tree;
-        assert_eq!(tree.len(), 3);
-        assert!(matches!(tree.get(&tree.rows()[1].key), Some(Row::Line(line)) if line.message.is_none()));
-        assert!(matches!(tree.get(&tree.rows()[2].key), Some(Row::Line(line)) if line.message.as_deref() == Some("No executable code")));
+        assert_eq!(tree.len(), 4);
+        assert!(matches!(tree.get(&tree.rows()[2].key), Some(Row::Line(line)) if line.message.is_none()));
+        assert!(matches!(tree.get(&tree.rows()[3].key), Some(Row::Line(line)) if line.message.as_deref() == Some("No executable code")));
     });
-    assert!(visual.debug_bounds("debug-breakpoint-message-2").is_some());
+    assert!(visual.debug_bounds("debug-breakpoint-message-3").is_some());
 }
 
 #[gpui::test]
@@ -327,12 +333,13 @@ fn the_empty_state_names_the_gutter_and_cmd_f8(cx: &mut TestAppContext) {
         "No breakpoints. Click the gutter or press ⌘F8 to add one."
     );
     assert!(visual.debug_bounds("debug-breakpoints-empty").is_some());
+    assert!(visual.debug_bounds("debug-exception-group").is_some());
     assert!(visual.debug_bounds("dock-empty").is_none());
 }
 
 #[gpui::test]
 fn the_list_rebuilds_once_per_revision(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     let count = |visual: &VisualTestContext| {
         view.read_with(visual, |view, _| view.debug.breakpoints.rebuilds)
     };
@@ -364,7 +371,7 @@ fn the_list_rebuilds_once_per_revision(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext) {
-    let (fixture, view, mut visual) = open_list(cx);
+    let (fixture, view, mut visual) = open_line_list(cx);
     let old = fixture.project.join("closed.js");
     let new = fixture.project.join("renamed.js");
     visual.update(|window, app| {
@@ -377,13 +384,13 @@ fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext
     });
     draw(&mut visual);
     let path_key = view.read_with(&visual, |view, _| {
-        view.debug.breakpoints.tree.rows()[2].key.clone()
+        view.debug.breakpoints.tree.rows()[3].key.clone()
     });
     visual.simulate_keystrokes("enter");
     draw(&mut visual);
     view.read_with(&visual, |view, _| {
         let tree = &view.debug.breakpoints.tree;
-        assert!(matches!(tree.get(&tree.rows()[1].key), Some(Row::Line(line)) if line.row == 3));
+        assert!(matches!(tree.get(&tree.rows()[2].key), Some(Row::Line(line)) if line.row == 3));
     });
     view.update(&mut visual, |view, cx| {
         view.documents.breakpoints.rekey(&old, &new);
@@ -393,7 +400,7 @@ fn a_line_shift_from_typing_and_a_rename_update_the_list(cx: &mut TestAppContext
     view.read_with(&visual, |view, _| {
         let tree = &view.debug.breakpoints.tree;
         assert!(tree.get(&path_key).is_none());
-        assert!(matches!(tree.get(&tree.rows()[2].key), Some(Row::File { path, .. }) if path == Path::new("renamed.js")));
+        assert!(matches!(tree.get(&tree.rows()[3].key), Some(Row::File { path, .. }) if path == Path::new("renamed.js")));
     });
 }
 
@@ -428,7 +435,7 @@ fn the_list_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
             }
             assert!(view.read_with(&visual, |view, _| view.breakpoint_scene_ready(*kind)));
             if populated {
-                let row = visual.debug_bounds("debug-breakpoint-row-1").unwrap();
+                let row = visual.debug_bounds("debug-breakpoint-row-2").unwrap();
                 assert_eq!(
                     row.size.width,
                     visual
@@ -437,12 +444,116 @@ fn the_list_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
                         .size
                         .width
                 );
-                assert!(visual.debug_bounds("debug-breakpoint-message-1").is_some());
-                assert!(visual.debug_bounds("debug-breakpoint-row-5").is_some());
-                assert!(visual.debug_bounds("debug-breakpoint-row-6").is_none());
+                assert!(visual.debug_bounds("debug-breakpoint-message-2").is_some());
+                assert!(visual.debug_bounds("debug-breakpoint-row-6").is_some());
+                assert!(visual.debug_bounds("debug-breakpoint-row-7").is_none());
             } else {
                 assert!(visual.debug_bounds("debug-breakpoints-empty").is_some());
             }
         }
+    }
+}
+
+#[gpui::test]
+fn the_exception_group_is_first_and_space_toggles_a_filter(cx: &mut TestAppContext) {
+    let (_fixture, view, mut visual) = open_list(cx);
+    assert!(
+        visual.debug_bounds("debug-exception-group").unwrap().top()
+            < visual.debug_bounds("debug-breakpoint-row-3").unwrap().top()
+    );
+    click(&mut visual, "debug-exception-filter-uncaught");
+    assert!(view.read_with(&visual, |view, _| {
+        view.debug.controller.exception_enabled("uncaught")
+    }));
+    visual.simulate_keystrokes("space");
+    draw(&mut visual);
+    assert!(!view.read_with(&visual, |view, _| {
+        view.debug.controller.exception_enabled("uncaught")
+    }));
+}
+
+#[gpui::test]
+fn exception_rows_show_with_no_breakpoints_and_no_session(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    reveal(&mut visual);
+    assert!(!view.read_with(&visual, |view, _| view.debug.controller.live()));
+    let empty = visual.debug_bounds("debug-breakpoints-empty").unwrap();
+    for selector in [
+        "debug-exception-filter-all",
+        "debug-exception-filter-uncaught",
+    ] {
+        assert!(visual.debug_bounds(selector).unwrap().bottom() <= empty.top());
+    }
+}
+
+#[gpui::test]
+fn the_exception_scene_is_ready_and_paints_in_both_themes(cx: &mut TestAppContext) {
+    let scene = scenes::find("debug-breakpoints-exceptions").unwrap();
+    let [Step::ShowShell, Step::Breakpoints(kind)] = scene.steps else {
+        panic!("expected breakpoint scene");
+    };
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let fixture = Fixture::new(cx, true);
+        fs::write(fixture.project.join(KINDS_FILE), KINDS_SOURCE).unwrap();
+        let view = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        for _ in 0..8 {
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    if !view.breakpoint_scene_ready(*kind) {
+                        view.arrange_breakpoint_scene(*kind, &fixture.project, window, cx);
+                    }
+                });
+            });
+            draw(&mut visual);
+        }
+        assert!(view.read_with(&visual, |view, _| view.breakpoint_scene_ready(*kind)));
+        assert!(visual.debug_bounds("debug-exception-group").is_some());
+        assert!(
+            visual
+                .debug_bounds("debug-exception-description-uncaught")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("debug-breakpoint-row-3").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_perf_workload_paints_the_fixture_scrolls_and_toggles_the_group(cx: &mut TestAppContext) {
+    use crate::measurement::{self, record, tests::SessionGuard};
+    let fixture = node_fixture(cx, true);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let _session = SessionGuard::new();
+    let mut frame = |update: &mut dyn FnMut(
+        &mut Foundation,
+        &mut gpui::Window,
+        &mut gpui::Context<Foundation>,
+    )| {
+        let start = measurement::now();
+        visual.update(|window, app| view.update(app, |view, cx| update(view, window, cx)));
+        draw(&mut visual);
+        let submitted = measurement::now();
+        record(|m| m.submitted(start, submitted, None, None));
+    };
+    frame(&mut |view, window, cx| view.begin_perf_debug_breakpoints(window, cx).unwrap());
+    assert_eq!(
+        record(|m| m.debug_breakpoints.as_ref().unwrap().fixture_rendered()),
+        Some(true)
+    );
+    frame(&mut |view, _, cx| view.scroll_perf_debug_breakpoints(30, cx));
+    assert_eq!(
+        record(|m| m.debug_breakpoints.as_ref().unwrap().scroll_ms.len()),
+        Some(1)
+    );
+    for expected in 1..=2 {
+        frame(&mut |view, _, cx| view.toggle_perf_debug_breakpoints(cx));
+        assert_eq!(
+            record(|m| m.debug_breakpoints.as_ref().unwrap().toggle_ms.len()),
+            Some(expected)
+        );
     }
 }

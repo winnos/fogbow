@@ -2056,3 +2056,79 @@ impl crate::foundation::Foundation {
         .ok_or("No performance measurement session")?
     }
 }
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_breakpoints(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{breakpoints::Lines, measurement::DebugBreakpointsReadings as Readings};
+
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())?;
+        record(|m| m.debug_breakpoints = Some(Default::default()))?;
+        for file in 0..Readings::FILES {
+            let mut lines = Lines::default();
+            for row in 0..(Readings::BREAKPOINTS / Readings::FILES) {
+                lines.toggle(row);
+            }
+            self.documents
+                .breakpoints
+                .park(root.join(format!("perf/breakpoints-{file:03}.js")), lines);
+        }
+        self.show_breakpoints(window, cx);
+        cx.notify();
+        Some(())
+    }
+
+    pub fn scroll_perf_debug_breakpoints(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::DebugBreakpointsReadings;
+        let index = (step * 17) % DebugBreakpointsReadings::BREAKPOINTS;
+        self.debug
+            .breakpoints
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn toggle_perf_debug_breakpoints(&mut self, cx: &mut gpui::Context<Self>) {
+        let list = &mut self.debug.breakpoints;
+        let key = vec![crate::state::breakpoints_list::EXCEPTION_GROUP.into()];
+        let expand = !list.tree.expanded().contains(&key);
+        list.scroll
+            .scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        let requested = now();
+        record(|m| {
+            m.debug_breakpoints
+                .as_mut()
+                .unwrap()
+                .toggle_requested(expand, requested);
+        });
+        list.tree.toggle(&key);
+        cx.notify();
+    }
+
+    pub fn finish_perf_debug_breakpoints(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugBreakpointsReadings as Readings;
+        record(|m| {
+            let readings = m
+                .debug_breakpoints
+                .as_mut()
+                .ok_or("missing Breakpoints list measurements")?;
+            if !readings.fixture_rendered()
+                || readings.scroll_ms.len() < Readings::SCROLL_SAMPLES
+                || readings.toggle_ms.len() < Readings::TOGGLE_SAMPLES
+            {
+                return Err(
+                    "insufficient breakpoints, files or submitted scroll and toggle frames",
+                );
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}

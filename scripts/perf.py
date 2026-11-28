@@ -784,6 +784,9 @@ SEARCH_INFORMATIONAL_ROWS = {
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
+DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
+    'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
+}
 JSON_VALIDATE_INFORMATIONAL_ROWS = {
     'json_validate_p95': 50, 'json_validate_large_p95': 50,
     'json_validate_ui_p95': None, 'json_validate_large_ui_p95': None,
@@ -963,6 +966,29 @@ def debug_vars_readings(record):
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
                    and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def debug_breakpoints_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS)
+    workload = record.get('debug_breakpoints') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-debug-breakpoints requires a completed workload record')
+    for field, minimum, label in [('breakpoint_count', 5000, 'breakpoints'),
+                                  ('file_count', 200, 'files')]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-debug-breakpoints requires at least {minimum} {label}')
+    values = {}
+    for name, field, minimum in [('debug_breakpoints_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('debug_breakpoints_toggle_p95', 'toggle_ms', 20)]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
@@ -1341,7 +1367,8 @@ def compare(limits, values, snippet=None):
                             *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
                             *GIT_INFORMATIONAL_ROWS.items(), *SEARCH_INFORMATIONAL_ROWS.items(),
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
-                            *JSON_VALIDATE_INFORMATIONAL_ROWS.items()]:
+                            *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1353,7 +1380,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
-              or name in TEST_TREE_INFORMATIONAL_ROWS or name in JSON_VALIDATE_INFORMATIONAL_ROWS) and name in values:
+              or name in TEST_TREE_INFORMATIONAL_ROWS or name in JSON_VALIDATE_INFORMATIONAL_ROWS
+              or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1410,7 +1438,8 @@ def arguments():
             parser.error('invalid label or window name')
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
-                                      'perf-debug-vars', 'perf-test-tree', 'perf-json-validate'}:
+                                      'perf-debug-vars', 'perf-test-tree', 'perf-json-validate',
+                                      'perf-debug-breakpoints'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1550,7 +1579,7 @@ def run_set(destination, scenarios, identity, window, options):
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = None
-    json_validate = None
+    json_validate = debug_breakpoints = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1597,6 +1626,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-debug-vars': debug_vars = result
                 elif scenario == 'perf-test-tree': test_tree = result
                 elif scenario == 'perf-json-validate': json_validate = result
+                elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1613,6 +1643,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(debug_vars_readings(debug_vars))
     values.update(test_tree_readings(test_tree))
     values.update(json_validate_readings(json_validate))
+    values.update(debug_breakpoints_readings(debug_breakpoints))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

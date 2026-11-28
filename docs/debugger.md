@@ -175,7 +175,7 @@ cargo test -p tempest-dap --test dap real
 
 ## Out of scope
 
-Browser debugging, inline values, exception-breakpoint UI, terminal auto-attach
+Browser debugging, inline values, terminal auto-attach
 and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
@@ -291,7 +291,22 @@ message when available.
 | Input | Result |
 |---|---|
 | ↑ / ↓ | Move the selection. |
-| ← / → or click a chevron | Collapse or expand a file group. |
+| ← / → or click a chevron | Collapse or expand a group. |
 | Space or click the checkbox | Disable or re-enable the breakpoint. |
 | Delete / Backspace | Remove the selected breakpoint. |
 | Enter / F4 / double-click | Jump to the selected line and open its file if needed. |
+
+### Exception breakpoints
+
+**Exception Breakpoints** appears above the file groups, including when the
+list has no line breakpoints. Before the first session, the list offers
+js-debug's **Caught Exceptions** and **Uncaught Exceptions**, both off. Use
+Space on a selected filter or click its row to toggle it. Caught Exceptions
+includes throws handled by the program. Uncaught Exceptions stops at throws
+that escape handling.
+
+The last non-empty list reported by an adapter supplies the labels and
+descriptions. Tempest keeps that list and the selected filter IDs in memory
+between sessions. Changes apply to the running debugger, including child
+sessions. Each adapter connection receives only the selected filters it
+advertises, when it starts and when the selection changes.

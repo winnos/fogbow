@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         breakpoints::{BreakpointKind, Lines, Options},
-        breakpoints_list::Row,
+        breakpoints_list::{EXCEPTION_GROUP, Row},
         debug::{DebugReply, LaunchKind, LaunchRequest, Phase},
         dock::ToolWindowId,
         scenes::BreakpointScene,
@@ -12,7 +12,10 @@ use crate::{
 };
 use gpui::{Context, EntityInputHandler, Window};
 use std::path::Path;
-use tempest_dap::{SessionEvent, SessionId, protocol::Breakpoint};
+use tempest_dap::{
+    SessionEvent, SessionId,
+    protocol::{Breakpoint, Capabilities, ExceptionFilter},
+};
 
 pub const KINDS_FILE: &str = "breakpoints.js";
 pub const KINDS_SOURCE: &str = "\
@@ -41,7 +44,9 @@ impl Foundation {
     ) {
         match kind {
             BreakpointScene::GutterKinds => self.arrange_gutter_kinds(root, window, cx),
-            BreakpointScene::List | BreakpointScene::ListEmpty => {
+            BreakpointScene::List
+            | BreakpointScene::ListEmpty
+            | BreakpointScene::ListExceptions => {
                 self.arrange_breakpoint_list_scene(kind, root, window, cx);
             }
             kind => self.arrange_breakpoint_popover_scene(kind, root, window, cx),
@@ -102,6 +107,7 @@ impl Foundation {
             args: Vec::new(),
             cwd: root.to_owned(),
             breakpoints: self.breakpoint_requests(),
+            exception_filters: Vec::new(),
         });
         let launch = self.debug.controller.launch_id();
         for payload in [
@@ -119,9 +125,9 @@ impl Foundation {
     pub fn breakpoint_scene_ready(&self, kind: BreakpointScene) -> bool {
         match kind {
             BreakpointScene::GutterKinds => self.gutter_kinds_ready(),
-            BreakpointScene::List | BreakpointScene::ListEmpty => {
-                self.breakpoint_list_scene_ready(kind)
-            }
+            BreakpointScene::List
+            | BreakpointScene::ListEmpty
+            | BreakpointScene::ListExceptions => self.breakpoint_list_scene_ready(kind),
             kind => self.breakpoint_popover_scene_ready(kind),
         }
     }
@@ -207,6 +213,7 @@ impl Foundation {
                 args: Vec::new(),
                 cwd: root.to_owned(),
                 breakpoints: self.breakpoint_requests(),
+                exception_filters: Vec::new(),
             });
             let launch = self.debug.controller.launch_id();
             let line = row as u32 + 1;
@@ -266,8 +273,53 @@ impl Foundation {
         if doc.buffer.is_none() || !self.active_syntax_ready() {
             return;
         }
+        let id = doc.id;
+        if kind == BreakpointScene::ListExceptions && !self.debug.controller.live() {
+            self.documents.get_mut(id).unwrap().breakpoints.toggle(2);
+            self.debug.controller.toggle_exception_filter("uncaught");
+            self.debug.controller.launch(LaunchRequest {
+                name: "Exception breakpoints".into(),
+                root: root.to_owned(),
+                target: LaunchKind::Program(path.clone()),
+                args: Vec::new(),
+                cwd: root.to_owned(),
+                breakpoints: self.breakpoint_requests(),
+                exception_filters: Vec::new(),
+            });
+            let exception_filters = [
+                (
+                    "all",
+                    "Caught Exceptions",
+                    "Pause when an exception is thrown",
+                ),
+                (
+                    "uncaught",
+                    "Uncaught Exceptions",
+                    "Pause when an exception escapes handling",
+                ),
+            ]
+            .map(|(filter, label, description)| ExceptionFilter {
+                filter: filter.into(),
+                label: label.into(),
+                description: Some(description.into()),
+                default: false,
+            })
+            .into();
+            let launch = self.debug.controller.launch_id();
+            for payload in [
+                Payload::Reply(DebugReply::Started),
+                Payload::Event(SessionEvent::Capabilities {
+                    session: SessionId::ROOT,
+                    capabilities: Capabilities {
+                        exception_filters,
+                        ..Default::default()
+                    },
+                }),
+            ] {
+                self.update_debug(Update { launch, payload }, cx);
+            }
+        }
         if kind == BreakpointScene::List && !self.debug.controller.live() {
-            let id = doc.id;
             let lines = &mut self.documents.get_mut(id).unwrap().breakpoints;
             for row in 0..4 {
                 lines.toggle(row);
@@ -311,6 +363,7 @@ impl Foundation {
                 args: Vec::new(),
                 cwd: root.to_owned(),
                 breakpoints: self.breakpoint_requests(),
+                exception_filters: Vec::new(),
             });
             let launch = self.debug.controller.launch_id();
             for payload in [
@@ -338,7 +391,13 @@ impl Foundation {
             }) {
                 tree.toggle(&group.key.clone());
             }
-            tree.select(tree.rows().get(1).map(|row| row.key.clone()));
+            let exceptions = vec![EXCEPTION_GROUP.into()];
+            if tree.expanded().contains(&exceptions) {
+                tree.toggle(&exceptions);
+            }
+            tree.select(tree.rows().iter().find_map(|row| {
+                matches!(tree.get(&row.key), Some(Row::Line(_))).then(|| row.key.clone())
+            }));
             cx.notify();
         }
     }
@@ -352,12 +411,35 @@ impl Foundation {
         }
         let tree = &self.debug.breakpoints.tree;
         if kind == BreakpointScene::ListEmpty {
-            return tree.is_empty() && !self.debug.controller.live();
+            return !self.debug.controller.live()
+                && matches!(tree.rows(), [exceptions, _, _] if exceptions.expanded);
         }
-        let [first, selected, condition, logpoint, disabled, second] = tree.rows() else {
+        if kind == BreakpointScene::ListExceptions {
+            let [exceptions, caught, uncaught, file, line] = tree.rows() else {
+                return false;
+            };
+            return exceptions.expanded
+                && matches!(tree.get(&caught.key), Some(Row::ExceptionFilter(filter)) if filter.filter == "all" && filter.description.is_some())
+                && matches!(tree.get(&uncaught.key), Some(Row::ExceptionFilter(filter)) if filter.filter == "uncaught" && filter.description.is_some())
+                && !self.debug.controller.exception_enabled("all")
+                && self.debug.controller.exception_enabled("uncaught")
+                && matches!(tree.get(&file.key), Some(Row::File { count: 1, .. }))
+                && matches!(tree.get(&line.key), Some(Row::Line(_)));
+        }
+        let [
+            exceptions,
+            first,
+            selected,
+            condition,
+            logpoint,
+            disabled,
+            second,
+        ] = tree.rows()
+        else {
             return false;
         };
-        first.expanded
+        !exceptions.expanded
+            && first.expanded
             && second.expandable
             && !second.expanded
             && tree.selected() == Some(&selected.key)

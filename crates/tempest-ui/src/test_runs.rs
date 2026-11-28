@@ -771,5 +771,6 @@ fn debug_test_target(
         args,
         cwd: runner.package_dir,
         breakpoints: Vec::new(),
+        exception_filters: Vec::new(),
     })
 }

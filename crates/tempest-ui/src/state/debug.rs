@@ -2,11 +2,15 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 use tempest_dap::{
     DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
     SessionId, SessionState,
-    protocol::{Breakpoint, EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread, Variable},
+    protocol::{
+        Breakpoint, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint, StackFrame, Thread,
+        Variable,
+    },
 };
 
 use super::{
@@ -135,6 +139,7 @@ pub struct LaunchRequest {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +203,7 @@ pub enum DebugCommand {
         key: Key,
         reference: i64,
     },
+    SetExceptionFilters(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,6 +255,7 @@ pub enum DebugReply {
         key: Key,
         result: Result<Vec<Variable>, String>,
     },
+    ExceptionFiltersFailed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +268,19 @@ pub enum DebugAction {
     Restart,
     Stop,
 }
+
+static JS_DEBUG_EXCEPTION_FILTERS: LazyLock<[ExceptionFilter; 2]> = LazyLock::new(|| {
+    [
+        ("all", "Caught Exceptions"),
+        ("uncaught", "Uncaught Exceptions"),
+    ]
+    .map(|(filter, label)| ExceptionFilter {
+        filter: filter.into(),
+        label: label.into(),
+        description: None,
+        default: false,
+    })
+});
 
 #[derive(Default)]
 pub struct DebugController {
@@ -287,9 +307,50 @@ pub struct DebugController {
     watches: Vec<Watch>,
     next_watch: u64,
     verification_revision: u64,
+    reported_exception_filters: Option<Vec<ExceptionFilter>>,
+    enabled_exception_filters: BTreeSet<String>,
+    exception_revision: u64,
 }
 
 impl DebugController {
+    pub(crate) fn exception_filters(&self) -> &[ExceptionFilter] {
+        self.reported_exception_filters
+            .as_deref()
+            .unwrap_or(&*JS_DEBUG_EXCEPTION_FILTERS)
+    }
+
+    pub(crate) fn exception_enabled(&self, filter: &str) -> bool {
+        self.enabled_exception_filters.contains(filter)
+    }
+
+    pub(crate) fn exception_revision(&self) -> u64 {
+        self.exception_revision
+    }
+
+    pub(crate) fn toggle_exception_filter(&mut self, filter: &str) -> Vec<DebugCommand> {
+        if !self
+            .exception_filters()
+            .iter()
+            .any(|entry| entry.filter == filter)
+        {
+            return Vec::new();
+        }
+        if !self.enabled_exception_filters.remove(filter) {
+            self.enabled_exception_filters.insert(filter.to_owned());
+        }
+        if self.live() {
+            vec![DebugCommand::SetExceptionFilters(
+                self.exception_selection(),
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn exception_selection(&self) -> Vec<String> {
+        self.enabled_exception_filters.iter().cloned().collect()
+    }
+
     pub fn verification_revision(&self) -> u64 {
         self.verification_revision
     }
@@ -298,7 +359,7 @@ impl DebugController {
         self.launch_id
     }
 
-    pub fn launch(&mut self, request: LaunchRequest) -> Vec<DebugCommand> {
+    pub fn launch(&mut self, mut request: LaunchRequest) -> Vec<DebugCommand> {
         if self.live() {
             return Vec::new();
         }
@@ -318,6 +379,8 @@ impl DebugController {
         self.confirmed_lines.clear();
         self.verification_revision = next_revision();
         self.sources = request.breakpoints.iter().cloned().collect();
+        // All launch paths, including debug-a-test and restart, use the current selection.
+        request.exception_filters = self.exception_selection();
         self.launch = Some(request.clone());
         vec![DebugCommand::Launch(request)]
     }
@@ -354,6 +417,13 @@ impl DebugController {
                 .entry(source.clone())
                 .or_default()
                 .insert(session, lines);
+        }
+        if let SessionEvent::Capabilities { capabilities, .. } = event
+            && !capabilities.exception_filters.is_empty()
+            && capabilities.exception_filters != self.exception_filters()
+        {
+            self.reported_exception_filters = Some(capabilities.exception_filters.clone());
+            self.exception_revision = next_revision();
         }
         let previous_thread = self.active_thread();
         self.state.apply(event);
@@ -603,6 +673,9 @@ impl DebugController {
                         Ok(()) => {}
                     }
                 }
+            }
+            DebugReply::ExceptionFiltersFailed(message) if self.live() => {
+                self.failure = Some(format!("Exception breakpoints: {message}"));
             }
             _ => {}
         }
@@ -1162,6 +1235,7 @@ mod tests {
             target: LaunchKind::Program("/project/app.js".into()),
             args: vec!["arg".into()],
             cwd: "/project".into(),
+            exception_filters: Vec::new(),
             breakpoints: vec![
                 (
                     "/project/app.js".into(),
@@ -2191,5 +2265,125 @@ mod tests {
         assert_eq!(controller.verified(&path, 1), Some(true));
         assert_eq!(controller.resolved_line(&path, 1), Some(7));
         assert_eq!(controller.message(&path, 1), None);
+    }
+
+    fn advertised(session: SessionId, filters: &[(&str, &str)]) -> SessionEvent {
+        SessionEvent::Capabilities {
+            session,
+            capabilities: tempest_dap::protocol::Capabilities {
+                exception_filters: filters
+                    .iter()
+                    .map(|&(filter, label)| ExceptionFilter {
+                        filter: filter.into(),
+                        label: label.into(),
+                        description: Some("Stops when an exception is thrown".into()),
+                        default: true,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn exception_filters_start_from_the_js_debug_defaults_both_off() {
+        let controller = DebugController::default();
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| {
+                (
+                    filter.filter.as_str(),
+                    filter.label.as_str(),
+                    controller.exception_enabled(&filter.filter),
+                )
+            })
+            .collect();
+        assert_eq!(
+            filters,
+            [
+                ("all", "Caught Exceptions", false),
+                ("uncaught", "Uncaught Exceptions", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_adapter_reported_list_replaces_the_defaults_and_outlives_the_session() {
+        let mut controller = running();
+        controller.event(&advertised(ROOT, &[("panic", "Panics")]));
+        assert_eq!(
+            controller
+                .exception_filters()
+                .iter()
+                .map(|filter| filter.filter.as_str())
+                .collect::<Vec<_>>(),
+            ["panic"]
+        );
+        assert!(!controller.exception_enabled("panic"));
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(CHILD, &[("throw", "Throws")]));
+        controller.event(&advertised(ROOT, &[]));
+        controller.event(&end());
+        let filters = controller.exception_filters();
+        assert_eq!(filters.len(), 1);
+        assert_eq!(
+            (filters[0].filter.as_str(), filters[0].label.as_str()),
+            ("throw", "Throws")
+        );
+    }
+
+    #[test]
+    fn enabled_filters_are_keyed_by_id_across_a_list_replacement() {
+        let mut controller = running();
+        controller.toggle_exception_filter("uncaught");
+        controller.event(&advertised(ROOT, &[("panic", "Panics")]));
+        controller.toggle_exception_filter("panic");
+        controller.event(&advertised(
+            ROOT,
+            &[("uncaught", "Uncaught throws"), ("all", "All throws")],
+        ));
+        assert!(controller.exception_enabled("uncaught"));
+        assert!(controller.exception_enabled("panic"));
+        assert!(!controller.exception_enabled("all"));
+    }
+
+    #[test]
+    fn toggling_a_filter_while_live_sends_set_exception_filters_once() {
+        let mut controller = running();
+        assert_eq!(
+            controller.toggle_exception_filter("uncaught"),
+            [DebugCommand::SetExceptionFilters(vec!["uncaught".into()])]
+        );
+        assert_eq!(
+            controller.toggle_exception_filter("uncaught"),
+            [DebugCommand::SetExceptionFilters(Vec::new())]
+        );
+    }
+
+    #[test]
+    fn launch_carries_the_enabled_filters() {
+        let mut controller = DebugController::default();
+        assert!(controller.toggle_exception_filter("uncaught").is_empty());
+        let commands = controller.launch(request());
+        let [DebugCommand::Launch(launched)] = commands.as_slice() else {
+            panic!("expected a launch");
+        };
+        assert_eq!(launched.exception_filters, ["uncaught"]);
+        controller.toggle_exception_filter("all");
+        controller.reply(DebugReply::Started);
+        assert_eq!(
+            controller.act(DebugAction::Restart),
+            [DebugCommand::Disconnect]
+        );
+        let commands = controller.event(&end());
+        let [DebugCommand::Launch(restarted)] = commands.as_slice() else {
+            panic!("expected a restart");
+        };
+        assert_eq!(restarted.exception_filters, ["all", "uncaught"]);
     }
 }

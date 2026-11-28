@@ -348,6 +348,7 @@ fn start_silent_adapter(cx: &mut TestAppContext) -> (Fixture, SilentAdapter) {
         cx,
         "#!/bin/sh\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nexec /bin/sleep 60\n",
         "",
+        |_| {},
     )
 }
 
@@ -355,6 +356,7 @@ fn start_fake_adapter(
     cx: &mut TestAppContext,
     script: &str,
     server: &str,
+    prepare: impl FnOnce(&mut Foundation),
 ) -> (Fixture, SilentAdapter) {
     use std::os::unix::fs::PermissionsExt;
 
@@ -370,6 +372,7 @@ fn start_fake_adapter(
         view.debug.spawn_worker = true;
         view.debug.adapter_env = Some(adapter.clone().into());
         view.run_environment = Some(adapter.into());
+        prepare(view);
     });
     launch(&fixture, cx);
     let pid = fake_adapter_marker(&fixture, "adapter.pid")
@@ -426,6 +429,7 @@ fn quit_during_startup_reaps_a_group_that_ignores_sigterm(cx: &mut TestAppContex
         cx,
         "#!/bin/sh\ntrap '' TERM\n/bin/sleep 60 &\nprintf '%s\\n' \"$!\" > child.pid\nprintf '%s\\n' \"$$\" > adapter.pid.tmp\n/bin/mv adapter.pid.tmp adapter.pid\nwait\n",
         "",
+        |_| {},
     );
     let child: libc::pid_t = fake_adapter_marker(&fixture, "child.pid")
         .trim()
@@ -480,6 +484,14 @@ fn stop_interrupts_a_held_live_breakpoint_request(cx: &mut TestAppContext) {
 }
 
 fn start_node_adapter(cx: &mut TestAppContext, server: &str) -> (Fixture, SilentAdapter) {
+    start_node_adapter_prepared(cx, server, |_| {})
+}
+
+fn start_node_adapter_prepared(
+    cx: &mut TestAppContext,
+    server: &str,
+    prepare: impl FnOnce(&mut Foundation),
+) -> (Fixture, SilentAdapter) {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
     let node = tempest_process::find_executable(OsStr::new("node"), &path_env)
         .expect("Node is required by the fake DAP adapter");
@@ -490,6 +502,7 @@ fn start_node_adapter(cx: &mut TestAppContext, server: &str) -> (Fixture, Silent
             node.display(),
         ),
         server,
+        prepare,
     )
 }
 
@@ -515,11 +528,20 @@ fn start_held_breakpoint_request(cx: &mut TestAppContext) -> (Fixture, SilentAda
 }
 
 fn breakpoint_adapter(on_breakpoints: &str) -> String {
+    node_adapter(
+        &format!("if (request.command === 'setBreakpoints') {{ {on_breakpoints} }}"),
+        "",
+    )
+}
+
+fn node_adapter(on_request: &str, after_reply: &str) -> String {
     r#"
 const fs = require('node:fs');
 const net = require('node:net');
 let seq = 0;
+let connections = 0;
 const server = net.createServer(socket => {
+  /* on connect */
   let input = Buffer.alloc(0);
   socket.on('data', bytes => {
     input = Buffer.concat([input, bytes]);
@@ -532,20 +554,21 @@ const server = net.createServer(socket => {
       const request = JSON.parse(input.subarray(end + 4, next));
       input = input.subarray(next);
       let response = {};
-      if (request.command === 'setBreakpoints') {
-        /* setBreakpoints handler */
-      }
+      if (request.type !== 'request') continue;
+      /* on request */
       const body = JSON.stringify({
         seq: ++seq, type: 'response', request_seq: request.seq,
         success: true, command: request.command, body: response
       });
       socket.write('Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body);
+      /* after reply */
     }
   });
 });
 server.listen(process.argv[2], () => console.log('Debug server listening at ' + process.argv[2]));
 "#
-    .replace("/* setBreakpoints handler */", on_breakpoints)
+    .replace("/* on request */", on_request)
+    .replace("/* after reply */", after_reply)
 }
 
 #[gpui::test]
@@ -1799,6 +1822,73 @@ fn a_logpoint_on_an_adapter_without_log_points_is_not_sent_and_shows_unsupported
             Some(vec![UNSUPPORTED_LOG_POINTS.to_owned()])
         );
     });
+    cx.quit();
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestAppContext) {
+    let script = node_adapter(
+        r#"
+      if (request.command === 'initialize') {
+        response = {exceptionBreakpointFilters: [
+          {filter: 'all', label: 'Caught Exceptions'},
+          {filter: 'uncaught', label: 'Uncaught Exceptions', description: 'Stops at unhandled throws'}
+        ]};
+      }
+      if (request.command === 'setExceptionBreakpoints') {
+        const marker = `exceptions-${connection}-${++exceptionRequests}`;
+        fs.writeFileSync(marker + '.tmp', JSON.stringify(request.arguments));
+        fs.renameSync(marker + '.tmp', marker);
+      }
+"#,
+        r#"
+      if (connection === 0 && (request.command === 'launch'
+          || (request.command === 'setExceptionBreakpoints' && exceptionRequests === 2))) {
+        const reverse = JSON.stringify({
+          seq: ++seq, type: 'request', command: 'startDebugging',
+          arguments: {request: 'launch', configuration: {name: 'Child', type: 'pwa-node'}}
+        });
+        socket.write('Content-Length: ' + Buffer.byteLength(reverse) + '\r\n\r\n' + reverse);
+      }
+"#,
+    ).replace("/* on connect */", "const connection = connections++; let exceptionRequests = 0;");
+    let (fixture, adapter) = start_node_adapter_prepared(cx, &script, |view| {
+        assert!(
+            view.debug
+                .controller
+                .toggle_exception_filter("uncaught")
+                .is_empty()
+        );
+    });
+    let read = |name| {
+        serde_json::from_str::<serde_json::Value>(&fake_adapter_marker(&fixture, name)).unwrap()
+    };
+    assert_eq!(
+        read("exceptions-0-1"),
+        serde_json::json!({"filters": ["uncaught"]})
+    );
+    assert_eq!(
+        read("exceptions-1-1"),
+        serde_json::json!({"filters": ["uncaught"]})
+    );
+
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Running && debug.state.session(SessionId(1)).is_some(),
+        WORKER_TIMEOUT,
+    );
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.simulate_keystrokes("cmd-shift-f8");
+    band(&mut visual);
+    let caught = visual.debug_bounds("debug-exception-filter-all").unwrap();
+    visual.simulate_click(caught.center(), Default::default());
+    let both = serde_json::json!({"filters": ["all", "uncaught"]});
+    assert_eq!(read("exceptions-0-2"), both);
+    assert_eq!(read("exceptions-1-2"), both);
+    assert_eq!(read("exceptions-2-1"), both);
     cx.quit();
     adapter.assert_stopped();
 }

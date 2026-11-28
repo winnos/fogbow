@@ -1,17 +1,23 @@
-//! The file groups and line rows in the Debug Breakpoints tab.
+//! The exception filters, file groups and line rows in the Debug Breakpoints tab.
 use std::{
     cell::OnceCell,
     path::{Path, PathBuf},
 };
+
+use tempest_dap::protocol::ExceptionFilter;
 
 use super::{
     breakpoints::{BreakpointId, Lines, Options},
     virtual_tree::{Node, VirtualTree},
 };
 
+pub(crate) const EXCEPTION_GROUP: &str = "exceptions";
+
 pub(crate) enum Row {
     File { path: PathBuf, count: usize },
     Line(Line),
+    Exceptions,
+    ExceptionFilter(ExceptionFilter),
 }
 
 #[derive(Clone)]
@@ -24,13 +30,38 @@ pub(crate) struct Line {
     pub(crate) message: Option<String>,
 }
 
+pub(crate) fn exception_group(filters: &[ExceptionFilter]) -> Node<Row> {
+    Node {
+        part: EXCEPTION_GROUP.into(),
+        value: Row::Exceptions,
+        expandable: true,
+        children: Some(
+            filters
+                .iter()
+                .map(|filter| Node {
+                    part: filter.filter.clone(),
+                    value: Row::ExceptionFilter(filter.clone()),
+                    expandable: false,
+                    children: None,
+                })
+                .collect(),
+        ),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counts {
+    pub(crate) files: usize,
+    pub(crate) breakpoints: usize,
+}
+
 pub(crate) fn rebuild<'a>(
     tree: &mut VirtualTree<Row>,
     root: Option<&Path>,
     sources: impl IntoIterator<Item = (&'a Path, &'a Lines)>,
     leading: Option<Node<Row>>,
     mut message: impl FnMut(&Path, usize) -> Option<String>,
-) {
+) -> Counts {
     let canonical_root = OnceCell::new();
     let mut files: Vec<_> = sources
         .into_iter()
@@ -44,6 +75,10 @@ pub(crate) fn rebuild<'a>(
             Some((relative, path, lines))
         })
         .collect();
+    let counts = Counts {
+        files: files.len(),
+        breakpoints: files.iter().map(|(_, _, lines)| lines.rows().len()).sum(),
+    };
     files.sort_unstable_by_key(|(relative, _, _)| *relative);
     let groups = files.into_iter().map(|(relative, path, lines)| {
         let mut enabled_index = 0;
@@ -96,6 +131,7 @@ pub(crate) fn rebuild<'a>(
         tree.toggle(&key);
     }
     tree.prune();
+    counts
 }
 
 fn summary(options: &Options) -> String {
@@ -148,6 +184,8 @@ mod tests {
             .map(|row| match tree.get(&row.key).unwrap() {
                 Row::File { path, count } => format!("{} ({count})", path.display()),
                 Row::Line(line) => format!("Line {}", line.row + 1),
+                Row::Exceptions => "Exception Breakpoints".into(),
+                Row::ExceptionFilter(filter) => filter.label.clone(),
             })
             .collect()
     }

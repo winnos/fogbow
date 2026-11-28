@@ -279,6 +279,7 @@ impl Foundation {
                             args,
                             cwd,
                             breakpoints: this.breakpoint_requests(),
+                            exception_filters: Vec::new(),
                         };
                         this.start_debug(request, window, cx);
                     }
@@ -755,7 +756,7 @@ fn launch_session(
             stop_on_entry: false,
             path_env: &path_env,
             breakpoints: request.breakpoints.into_iter().collect(),
-            exception_filters: Vec::new(),
+            exception_filters: request.exception_filters,
         },
         &trust,
         cancelled,
@@ -924,6 +925,12 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             DebugAction::StepOut,
             session.step_out(ticket.session, thread),
         ),
+        SetExceptionFilters(filters) => {
+            if let Err(error) = session.set_exception_filters(filters) {
+                updates.reply(DebugReply::ExceptionFiltersFailed(error.to_string()));
+            }
+            return;
+        }
         Launch(_) | Disconnect => unreachable!("launch and disconnect are handled by the worker"),
     };
     updates.wait(pending, move |result| DebugReply::Control {

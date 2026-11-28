@@ -211,6 +211,7 @@ pub enum BreakpointScene {
     PopoverUnsupported,
     List,
     ListEmpty,
+    ListExceptions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1757,6 +1758,21 @@ pub const SCENES: &[Scene] = &[
             Step::Breakpoints(BreakpointScene::ListEmpty),
         ],
     },
+    Scene {
+        name: "debug-breakpoints-exceptions",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Breakpoints(BreakpointScene::ListExceptions),
+        ],
+    },
+    Scene {
+        name: "perf-debug-breakpoints",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2142,5 +2158,24 @@ mod tests {
                 &[Step::ShowShell, Step::Breakpoints(kind)]
             );
         }
+    }
+
+    #[test]
+    fn perf_debug_breakpoints_is_registered() {
+        let scene = find("perf-debug-breakpoints").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn the_exception_breakpoints_scene_is_registered() {
+        let scene = find("debug-breakpoints-exceptions").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::Breakpoints(BreakpointScene::ListExceptions)
+            ]
+        );
     }
 }

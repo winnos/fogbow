@@ -3474,6 +3474,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-debug-vars" => Some(run_debug_vars),
         "perf-test-tree" => Some(run_test_tree),
         "perf-json-validate" => Some(run_json_validate),
+        "perf-debug-breakpoints" => Some(run_debug_breakpoints),
         _ => None,
     }
 }
@@ -3760,5 +3761,96 @@ fn the_in_memory_driver_routes_perf_json_validate_to_its_workload() {
     assert!(std::ptr::fn_addr_eq(
         run,
         run_json_validate as InMemoryWorkload
+    ));
+}
+
+fn run_debug_breakpoints<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::DebugBreakpointsReadings as Readings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_debug_breakpoints(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Breakpoints fixture"));
+        })
+        .expect("Breakpoints perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| debug_breakpoints_measured(Readings::fixture_rendered),
+            "5,000 submitted breakpoints in 200 files",
+        )
+        .await;
+        cx.update(|window, _| scroll_debug_breakpoints(window, view.clone(), 1))
+            .expect("Breakpoints scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| debug_breakpoints_measured(|m| m.scroll_ms.len() >= Readings::SCROLL_SAMPLES),
+            "300 submitted Breakpoints scroll frames",
+        )
+        .await;
+        for index in 0..Readings::TOGGLE_SAMPLES {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner.update(cx, |view, cx| view.toggle_perf_debug_breakpoints(cx));
+                });
+            })
+            .expect("Breakpoints group toggle frame");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(2),
+                |_| debug_breakpoints_measured(|m| m.toggle_ms.len() > index),
+                "a submitted Exception Breakpoints group toggle",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_debug_breakpoints()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Breakpoints perf shutdown");
+    })
+}
+
+fn debug_breakpoints_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::DebugBreakpointsReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.debug_breakpoints.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+fn scroll_debug_breakpoints(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::DebugBreakpointsReadings;
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if debug_breakpoints_measured(|m| {
+            m.scroll_ms.len() >= DebugBreakpointsReadings::SCROLL_SAMPLES
+        }) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_debug_breakpoints(step, cx));
+        scroll_debug_breakpoints(window, view, step + 1);
+        window.refresh();
+    });
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_debug_breakpoints_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-debug-breakpoints").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Breakpoints driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_debug_breakpoints as InMemoryWorkload
     ));
 }
