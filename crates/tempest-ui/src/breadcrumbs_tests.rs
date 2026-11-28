@@ -9,6 +9,7 @@ use crate::{
         file_policy::FileMode,
         git_view::{DiffBase, DiffTab, GitView},
         merge::MergeTab,
+        navigation::Direction,
         settings::Settings,
     },
     theme_adapter::{ThemeAdapter, length},
@@ -301,6 +302,32 @@ fn a_long_path_collapses_outer_crumbs_and_keeps_the_innermost_whole(cx: &mut Tes
         "breadcrumb-glyph-0-icons/symbol-class.svg"
     ));
     assert_eq!(bounds(&mut h, "breadcrumb-run").size.width, full_width);
+    h.close();
+}
+
+#[gpui::test]
+fn a_crumb_click_navigates_to_its_selection_and_adds_one_back_entry(cx: &mut TestAppContext) {
+    let mut h = Harness::with_default_settings(cx);
+    h.ready();
+    let method = source_byte(&h, "run");
+    select(&mut h, method);
+    let class = h.owner.read_with(&h.visual, |view, _| {
+        view.active_outline().1.unwrap().data.nodes[0]
+            .selection
+            .start
+    });
+    let target = bounds(&mut h, "breadcrumb-Outer").center();
+    h.visual.simulate_click(target, Default::default());
+    draw(&mut h);
+    h.owner.update(&mut h.visual, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            class
+        );
+        assert_eq!(view.history.target(Direction::Back).unwrap().byte, method);
+        view.history.moved(Direction::Back, None);
+        assert!(view.history.target(Direction::Back).is_none());
+    });
     h.close();
 }
 

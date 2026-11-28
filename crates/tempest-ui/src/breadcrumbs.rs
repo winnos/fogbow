@@ -112,6 +112,40 @@ impl Foundation {
         self.breadcrumbs.builds
     }
 
+    fn navigate_crumb(
+        &mut self,
+        snapshot: Snapshot,
+        node: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.breadcrumbs_visible() || self.documents.active != Some(snapshot.document) {
+            return;
+        }
+        self.sync_navigation_history();
+        let Some(outline) = self.active_outline().1.filter(|outline| {
+            outline.version == snapshot.version && outline.generation == snapshot.generation
+        }) else {
+            return;
+        };
+        let Some(symbol) = outline.data.nodes.get(node as usize) else {
+            return;
+        };
+        let byte = outline
+            .shifts
+            .iter()
+            .fold(symbol.selection.start, |byte, (old, new)| {
+                if byte < old.start {
+                    byte
+                } else if byte >= old.end {
+                    new.end + (byte - old.end)
+                } else {
+                    new.start
+                }
+            });
+        self.navigate_outline_byte(byte, true, window, cx);
+    }
+
     pub(crate) fn breadcrumbs(
         &self,
         placement: Placement,
@@ -299,24 +333,35 @@ fn breadcrumb_row(
             Ink::Variable => "variable",
         });
         let selector = name.clone();
+        let owner = owner.clone();
+        let snapshot = path.snapshot;
         row = row.child(
             div()
                 .id(("breadcrumb", node as usize))
                 .debug_selector(move || format!("breadcrumb-{selector}"))
                 .w(chip)
+                .h_full()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(gap)
                 .px(padding)
                 .overflow_hidden()
+                .rounded(length(s.radius.sm))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(c.fill_hover)))
                 .child(
                     div()
                         .debug_selector(move || format!("breadcrumb-glyph-{index}-{icon}"))
                         .flex_shrink_0()
                         .child(svg().path(icon).size(icon_width).text_color(color(tint))),
                 )
-                .child(div().min_w(length(s.space.step_0)).truncate().child(name)),
+                .child(div().min_w(length(s.space.step_0)).truncate().child(name))
+                .on_click(move |_, window, cx| {
+                    owner.update(cx, |view, cx| {
+                        view.navigate_crumb(snapshot, node, window, cx)
+                    });
+                }),
         );
     }
     Some(row.into_any_element())
