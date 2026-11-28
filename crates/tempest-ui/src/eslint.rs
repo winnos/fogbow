@@ -207,6 +207,8 @@ impl Foundation {
         let exit = eslint.stop();
         eslint.retiring = exit.clone();
         eslint.scheduler = Scheduler::default();
+        eslint.fixing = false;
+        self.clear_intentions_eslint(cx);
         self.await_eslint_retirement(exit, cx);
         self.sync_eslint(cx);
     }

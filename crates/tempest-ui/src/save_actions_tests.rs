@@ -13,9 +13,11 @@ use tempest_text::{Buffer, EditCommand, EditKind};
 
 use super::Pending;
 use crate::{
+    eslint::ESLINT_SERVER,
     refactor_test_support::Workbench,
     reformat_tests::{ready, select},
     state::{
+        actions::ActionId,
         dialog::Choice,
         documents::DocumentId,
         lsp::tests::{Fixture, assert_process_groups_stopped, process_group_alive, runtime},
@@ -766,6 +768,73 @@ fn a_fix_after_cancelling_a_save_reaches_eslint_while_the_first_is_held(cx: &mut
         .until("the second fix did not save its result", |work| {
             work.text(id).contains("a === b")
                 && fs::read_to_string(&path).unwrap().contains("a === b")
+        });
+}
+
+#[gpui::test]
+fn cancelling_a_save_reenables_a_held_manual_eslint_fix(cx: &mut TestAppContext) {
+    let mut test = SaveTest::new(cx, true, &[Step::EslintFix]);
+    let enabled = |work: &Workbench| {
+        work.read(|view, _| {
+            ActionId::FixAllEslintProblems
+                .spec()
+                .enabled(&view.action_context(), true)
+        })
+    };
+    cx.executor().advance_clock(Duration::from_secs(1));
+    test.work
+        .until("manual fix did not become available", enabled);
+    let gate = test.work.write("hold-fix-a.ts", "");
+    test.work.update(|view, _, cx| view.fix_all_eslint(cx));
+    test.wait_for_request("fix");
+
+    let path = test.work.write("b.ts", "const unused = a == b;\n");
+    let id = test.work.open(&path);
+    test.work.update(|view, _, cx| {
+        view.edit(EditCommand::Insert("// dirty\n"), EditKind::Isolated, cx);
+    });
+    test.save();
+    test.work
+        .until("the second file did not enter ESLint fix on save", |work| {
+            work.read(|view, _| {
+                matches!(
+                    view.save_actions.get(&id),
+                    Some(State::Running {
+                        step: Step::EslintFix,
+                        ..
+                    })
+                )
+            })
+        });
+    test.work
+        .update(|view, _, cx| view.cancel_save_actions(id, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    test.work.until(
+        "the restarted worker did not configure the active file",
+        |work| {
+            work.read(|view, _| {
+                view.documents
+                    .get(id)
+                    .unwrap()
+                    .diagnostics
+                    .entries
+                    .iter()
+                    .any(|entry| entry.server == ESLINT_SERVER)
+            })
+        },
+    );
+    fs::remove_file(gate).unwrap();
+    assert!(
+        enabled(&test.work),
+        "manual Fix All stays disabled after ESLint restarts"
+    );
+    test.work.update(|view, _, cx| view.fix_all_eslint(cx));
+    test.work
+        .until("the manual fix did not reach ESLint", |work| {
+            fixes(&work.root)
+                .iter()
+                .any(|row| row["file"] == path.to_str().unwrap())
+                && work.text(id).contains("a === b")
         });
 }
 
