@@ -78,6 +78,21 @@ impl Foundation {
         let Some(target) = target.cloned() else {
             return;
         };
+        self.navigate_history_target(direction.map_or(Replay::LastEdit, Replay::from), target, cx);
+    }
+
+    pub(crate) fn navigate_to_location(&mut self, target: Location, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.sync_navigation_history();
+        self.navigate_history_target(Replay::Stored, target, cx);
+    }
+
+    fn navigate_history_target(
+        &mut self,
+        replay: Replay,
+        target: Location,
+        cx: &mut Context<Self>,
+    ) {
         self.break_edit_run();
         self.tooltips.hide_on_input();
         let request = self.navigation.checkpoint(&self.documents, 0);
@@ -88,7 +103,7 @@ impl Foundation {
             .iter()
             .any(|doc| doc.key() == Some(&target.key))
         {
-            self.finish_history(direction, request, current, target, None, cx);
+            self.finish_history(replay, request, current, target, None, cx);
             return;
         }
         self.history_pending = true;
@@ -110,7 +125,7 @@ impl Foundation {
                 }
                 match result {
                     Ok(opened) => {
-                        this.finish_history(direction, request, current, target, Some(opened), cx);
+                        this.finish_history(replay, request, current, target, Some(opened), cx);
                     }
                     Err(error) => {
                         this.dialog = Some(crate::state::dialog::Dialog::notice(
@@ -127,35 +142,59 @@ impl Foundation {
     }
     fn finish_history(
         &mut self,
-        direction: impl Into<Option<Direction>>,
+        replay: impl Into<Replay>,
         request: Request,
         current: Option<Location>,
         target: Location,
         opened: Option<ConfiguredOpen>,
         cx: &mut Context<Self>,
     ) {
-        let direction = direction.into();
+        let replay = replay.into();
         if !self.navigation.origin_current(&request, &self.documents) {
             return;
         }
         if self.rename_destination_reserved(target.key.path()) {
             self.open_after_rename(move |view, cx| {
-                view.finish_history(direction, request, current, target, opened, cx);
+                view.finish_history(replay, request, current, target, opened, cx);
             });
             return;
         }
         let Some(id) = self.activate_configured_navigation(&target.key, opened) else {
             return;
         };
-        if let Some(direction) = direction {
-            self.history.moved(direction, current);
-        } else {
-            self.history.visited_edit();
-            if let Some(origin) = current.filter(|origin| origin != &target) {
-                self.history.jumped(origin, target.clone());
+        let mut target = target;
+        match replay {
+            Replay::Stack(direction) => self.history.moved(direction, current),
+            Replay::LastEdit => {
+                self.history.visited_edit();
+                if let Some(origin) = current.filter(|origin| origin != &target) {
+                    self.history.jumped(origin, target.clone());
+                }
+            }
+            Replay::Stored => {
+                let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
+                target.byte = crate::state::input::landing(buffer, target.byte);
+                if let Some(origin) = current.filter(|origin| origin != &target) {
+                    self.history.jumped(origin, target.clone());
+                } else {
+                    self.history.record_visit(target.clone());
+                }
             }
         }
         self.place_navigation(id, target.byte, cx);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Replay {
+    Stack(Direction),
+    LastEdit,
+    Stored,
+}
+
+impl From<Direction> for Replay {
+    fn from(direction: Direction) -> Self {
+        Self::Stack(direction)
     }
 }
 

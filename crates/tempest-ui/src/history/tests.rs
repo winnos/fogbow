@@ -507,3 +507,66 @@ fn recent_locations_record_the_previous_caret_when_opening_from_project_tree(
         assert!(!view.history.recent()[0].changed);
     });
 }
+
+#[gpui::test]
+fn navigate_to_location_reopens_a_closed_file_and_records_one_jump(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    let path = temp.path().join("node_modules/pkg/index.d.ts");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "😀target").unwrap();
+    let target = Location {
+        key: tempest_project::DocumentKey::new(path).unwrap(),
+        byte: 4,
+    };
+    v.simulate_keystrokes("end");
+    v.run_until_parked();
+    let origin = owner.read_with(&v, |view, _| Location::active(&view.documents).unwrap());
+    owner.update(&mut v, |view, cx| {
+        view.navigate_to_location(target.clone(), cx)
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(Location::active(&view.documents), Some(target.clone()));
+        assert!(view.documents.active().unwrap().read_only_reason.is_some());
+        assert_eq!(view.documents.tabs.len(), 2);
+        assert_eq!(view.history.target(Direction::Back), Some(&origin));
+        assert_eq!(view.history.recent().last().unwrap().location, target);
+    });
+    v.simulate_keystrokes("cmd-[");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(Location::active(&view.documents), Some(origin));
+        assert!(view.history.target(Direction::Back).is_none());
+        assert_eq!(view.history.target(Direction::Forward), Some(&target));
+    });
+}
+
+#[gpui::test]
+fn navigate_to_location_leaves_the_last_edit_walk_where_it_was(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    for byte in [2, 16, 30] {
+        owner.update(&mut v, |view, cx| view.select_at(byte, false, false, cx));
+        v.simulate_input("y");
+        v.run_until_parked();
+    }
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    owner.update(&mut v, |view, cx| {
+        let edit = view.history.edit_target().unwrap().clone();
+        assert_eq!(edit.byte, 17);
+        view.navigate_to_location(
+            Location {
+                key: edit.key.clone(),
+                byte: 0,
+            },
+            cx,
+        );
+        assert_eq!(view.history.edit_target(), Some(&edit));
+        assert_eq!(Location::active(&view.documents).unwrap().byte, 0);
+    });
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(Location::active(&view.documents).unwrap().byte, 17);
+    });
+}
