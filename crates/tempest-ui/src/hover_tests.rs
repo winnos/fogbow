@@ -1847,3 +1847,80 @@ fn resting_on_the_second_line_of_a_wrapped_link_shows_its_url(cx: &mut TestAppCo
     OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), ["https://example.test/wrapped"]));
     h.shutdown();
 }
+
+const JSON_HOVER: &str = r#"{"$schema":"schema.json", "mo|de": "fast"}"#;
+
+#[gpui::test]
+fn json_hover_shows_the_schema_description_without_a_language_server(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) =
+        crate::json_tests::schema_editor(cx, "config.json", JSON_HOVER);
+    let byte = JSON_HOVER.find('|').unwrap();
+    owner.update_in(&mut visual, |view, window, cx| {
+        let area = view.input.bounds.unwrap().1;
+        let bounds = view
+            .input_range_bounds(byte..byte + 1, area, window, cx)
+            .unwrap();
+        let position = bounds.origin + point(bounds.size.width / 2., bounds.size.height / 2.);
+        assert!(view.hover_word_at(position, window, cx).is_some());
+        view.hover_at(position, window, cx);
+        view.diagnostic_hover
+            .tick(view.input.epoch.elapsed().as_millis() as u64 + 350, 350, 80);
+        view.sync_hover(window, cx);
+    });
+    assert!(
+        crate::json_tests::wait_for_json_ui(&mut visual, |visual| {
+            visual.debug_bounds("hover-documentation").is_some()
+        }),
+        "pointer hover"
+    );
+    visual.simulate_keystrokes("f1");
+    assert!(
+        crate::json_tests::wait_for_json_ui(&mut visual, |visual| {
+            visual.debug_bounds("hover-documentation").is_some()
+        }),
+        "caret hover"
+    );
+    assert_json_hover_description(&owner, &visual);
+}
+
+fn assert_json_hover_description(owner: &Entity<Foundation>, visual: &VisualTestContext) {
+    owner.read_with(visual, |view, _| {
+        let hover = view.hover_documentation.documentation.as_ref().unwrap();
+        let model = format!("{:?}", hover.model.blocks);
+        assert!(model.contains("execution mode"), "{model}");
+        assert!(!model.contains("Plain mode description"), "{model}");
+        assert!(model.contains("Deprecated"), "{model}");
+    });
+}
+
+#[gpui::test]
+fn json_hover_on_a_value_shows_its_property_description(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(
+        cx,
+        "config.json",
+        r#"{"$schema":"schema.json", "mode": "fa|st"}"#,
+    );
+    owner.update(&mut visual, |view, cx| assert!(view.show_hover(cx)));
+    assert!(crate::json_tests::wait_for_json_ui(&mut visual, |visual| {
+        visual.debug_bounds("hover-documentation").is_some()
+    }));
+    assert_json_hover_description(&owner, &visual);
+}
+
+#[gpui::test]
+fn a_stale_json_hover_is_dropped(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) =
+        crate::json_tests::schema_editor(cx, "config.json", JSON_HOVER);
+    owner.update_in(&mut visual, |view, window, cx| {
+        assert!(view.show_hover(cx));
+        assert!(view.hover_request.is_some());
+        let version = view.documents.active().unwrap().version;
+        view.replace_text_in_range(None, "d", window, cx);
+        assert!(view.documents.active().unwrap().version > version);
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("hover-documentation").is_none());
+    owner.read_with(&visual, |view, _| {
+        assert!(view.hover_documentation.documentation.is_none())
+    });
+}

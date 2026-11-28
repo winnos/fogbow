@@ -1554,6 +1554,10 @@ impl Foundation {
                 }),
             server_connected: self.language_server_ready(),
             can_complete: self.completion_server_available(),
+            json_schema: self
+                .documents
+                .active
+                .is_some_and(|id| self.json_schema_for(id).is_some()),
             large_file: self
                 .documents
                 .active()

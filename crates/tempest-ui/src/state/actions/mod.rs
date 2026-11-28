@@ -102,6 +102,7 @@ pub struct ActionContext {
     pub can_hover: bool,
     pub can_signature: bool,
     pub can_complete: bool,
+    pub json_schema: bool,
     pub can_type_definition: bool,
     pub can_implementation: bool,
     pub can_document_symbols: bool,
@@ -317,10 +318,16 @@ fn signature_command(c: &ActionContext) -> bool {
     caret_plain(c) && c.server_ready && c.can_signature && c.selection_count == 1
 }
 fn completion_command(c: &ActionContext) -> bool {
-    caret_plain(c) && c.server_ready && c.can_complete && !c.read_only && !c.large_file
+    caret_plain(c)
+        && (c.json_schema || (c.server_ready && c.can_complete))
+        && !c.read_only
+        && !c.large_file
 }
 fn hover_command(c: &ActionContext) -> bool {
-    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
+    caret_plain(c)
+        && (c.json_schema || (c.server_ready && c.can_hover))
+        && c.selection_count == 1
+        && !c.large_file
 }
 fn restart_server(c: &ActionContext) -> bool {
     c.server_restartable

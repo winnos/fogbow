@@ -4,8 +4,8 @@ use crate::{
     state::{
         documents::{Document, DocumentId},
         json::{
-            Configuration, JSON_SERVER, Request, SCHEMA_SIZE_LIMIT, SchemaSnapshot, SchemaStatus,
-            Validation, Worker, dialect,
+            Configuration, JSON_SERVER, Request, SCHEMA_SIZE_LIMIT, SchemaQuery, SchemaSnapshot,
+            SchemaStatus, Validation, Worker, dialect,
         },
     },
 };
@@ -290,6 +290,19 @@ impl Foundation {
             return None;
         }
         entry.schema.clone()
+    }
+
+    pub(crate) fn json_dialect_for(&self, id: DocumentId) -> Option<JsonDialect> {
+        let path = eligible_path(self.documents.get(id)?)?;
+        dialect(path, self.config_comment_paths.as_ref())
+    }
+
+    pub(crate) fn json_schema_query(&self, id: DocumentId) -> Option<SchemaQuery> {
+        Some(SchemaQuery {
+            schema: self.json_schema_for(id)?,
+            dialect: self.json_dialect_for(id)?,
+            text: self.documents.get(id)?.server_snapshot()?,
+        })
     }
 
     #[cfg(test)]

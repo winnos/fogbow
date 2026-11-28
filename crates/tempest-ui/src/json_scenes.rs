@@ -91,6 +91,40 @@ pub fn fixture(scene: JsonScene) -> (&'static str, &'static str) {
 }
 "#,
         ),
+        JsonScene::CompletionKeys => (
+            "tsconfig.json",
+            r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "strict": true
+  },
+  "include": ["src/**/*.ts"]
+}
+"#,
+        ),
+        JsonScene::CompletionValues => (
+            "tsconfig.json",
+            r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "esnext",
+    "strict": true
+  }
+}
+"#,
+        ),
+        JsonScene::Hover => (
+            "package.json",
+            r#"{
+  "name": "squall-demo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}
+"#,
+        ),
     }
 }
 
@@ -134,6 +168,25 @@ impl Foundation {
         if self.documents.active().is_none_or(|doc| doc.path != path) {
             self.open_document(path, cx);
             self.focus_editor(window, cx);
+        } else if let Some(doc) = self.documents.active()
+            && self.json_validation_ready(doc.id)
+        {
+            let source = fixture(scene).1;
+            let target = match scene {
+                JsonScene::CompletionKeys if !doc.completion.has_state() => Some("\"str"),
+                JsonScene::CompletionValues if !doc.completion.has_state() => Some("\"module\": "),
+                JsonScene::Hover if !self.diagnostic_hover.caret_anchored() => Some("\"na"),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let caret = source.find(target).unwrap() + target.len();
+                self.select_at(caret, false, false, cx);
+                if scene == JsonScene::Hover {
+                    self.show_hover(cx);
+                } else {
+                    self.trigger_completion(cx);
+                }
+            }
         }
         self.hold_scene_caret(cx);
     }
@@ -195,6 +248,14 @@ impl Foundation {
                             && entry.code.as_deref() == Some("maximum")
                     })
                     && diagnostics.next().is_none()
+            }
+            JsonScene::CompletionKeys => self.json_completion_ready("strict", true),
+            JsonScene::CompletionValues => self.json_completion_ready("\"esnext\"", false),
+            JsonScene::Hover => {
+                self.hover_request.is_none()
+                    && self.diagnostic_hover.shown()
+                    && self.diagnostic_card_bounds.get().width > 0.
+                    && self.hover_documentation.documentation.is_some()
             }
         }
     }

@@ -4205,3 +4205,210 @@ fn trigger_completion_is_disabled_after_dont_trust_with_a_connected_server(
         "TriggerCompletion is enabled although completion refuses the untrusted folder"
     );
 }
+
+const JSON_KEY: &str = r#"{"$schema":"schema.json", "mo|": "fast"}"#;
+
+fn json_items(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<String> {
+    owner.read_with(visual, |view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .iter()
+            .flat_map(|list| {
+                list.view
+                    .iter()
+                    .map(|row| list.payload[row.item as usize].label.clone())
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn json_keys_complete_without_a_language_server(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(
+        cx,
+        "tsconfig.app.json",
+        r#"{"compilerOptions": {"str|": true}}"#,
+    );
+    visual.update(|window, cx| {
+        assert!(window.is_action_available(&crate::actions::TriggerCompletion, cx));
+        assert!(window.is_action_available(&crate::actions::ShowHover, cx));
+        assert!(!window.is_action_available(&crate::actions::SignatureHelp, cx));
+    });
+    visual.simulate_keystrokes("ctrl-space");
+    assert!(crate::json_tests::wait_for_json_ui(&mut visual, |visual| {
+        visual.debug_bounds("completion-popup").is_some()
+    }));
+    assert!(
+        json_items(&owner, &visual)
+            .iter()
+            .any(|label| label == "strict")
+    );
+    assert!(visual.debug_bounds("completion-popup").is_some());
+}
+
+#[gpui::test]
+fn json_enum_and_boolean_values_complete_after_a_colon(cx: &mut TestAppContext) {
+    for (property, expected) in [
+        ("mode", vec!["\"fast\"", "\"safe\""]),
+        ("enabled", vec!["false", "true"]),
+    ] {
+        let source = format!(r#"{{"$schema":"schema.json", "{property}"| }}"#);
+        let (_temp, owner, mut visual) =
+            crate::json_tests::schema_editor(cx, "config.json", &source);
+        visual.simulate_input(":");
+        visual.run_until_parked();
+        let mut items = json_items(&owner, &visual);
+        items.sort_unstable();
+        assert_eq!(items, expected, "{property}");
+    }
+}
+
+#[gpui::test]
+fn json_completion_documentation_prefers_the_markdown_description(cx: &mut TestAppContext) {
+    use tempest_lsp::hover::{Markup, MarkupKind};
+
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(cx, "config.json", JSON_KEY);
+    owner.update(&mut visual, |view, cx| assert!(view.trigger_completion(cx)));
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let list = view
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .unwrap();
+        let item = list
+            .payload
+            .iter()
+            .find(|item| item.label == "mode")
+            .unwrap();
+        assert_eq!(
+            item.documentation,
+            Some(Markup {
+                kind: MarkupKind::Markdown,
+                text: "Select **execution mode**.".into(),
+            })
+        );
+        assert!(item.deprecated);
+        let enabled = list
+            .payload
+            .iter()
+            .find(|item| item.label == "enabled")
+            .unwrap();
+        assert_eq!(
+            enabled.documentation,
+            Some(Markup {
+                kind: MarkupKind::PlainText,
+                text: "Enable the feature.".into(),
+            })
+        );
+    });
+    assert!(crate::json_tests::wait_for_json_ui(&mut visual, |visual| {
+        visual.debug_bounds("completion-documentation").is_some()
+    }));
+}
+
+#[gpui::test]
+fn json_trigger_characters_are_quote_colon_and_space_after_colon(cx: &mut TestAppContext) {
+    for (source, typed, expected) in [
+        (r#"{"$schema":"schema.json", |}"#, "\"", true),
+        (r#"{"$schema":"schema.json", "enabled"|}"#, ":", true),
+        (r#"{"$schema":"schema.json", "enabled":|}"#, " ", true),
+        (r#"{"$schema":"schema.json", |}"#, " ", false),
+    ] {
+        let (_temp, owner, mut visual) =
+            crate::json_tests::schema_editor(cx, "config.json", source);
+        visual.simulate_input(typed);
+        visual.run_until_parked();
+        assert_eq!(
+            !json_items(&owner, &visual).is_empty(),
+            expected,
+            "{source} + {typed:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn accepting_a_json_key_replaces_the_core_range(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(
+        cx,
+        "config.json",
+        r#"{"$schema":"schema.json", "mo|deWrong": "fast"}"#,
+    );
+    owner.update(&mut visual, |view, cx| assert!(view.trigger_completion(cx)));
+    visual.run_until_parked();
+    assert_eq!(json_items(&owner, &visual), ["mode"]);
+    visual.simulate_keystrokes("enter");
+    assert_eq!(
+        crate::input::tests::state(&owner, &visual).0,
+        r#"{"$schema":"schema.json", "mode": "fast"}"#
+    );
+}
+
+#[gpui::test]
+fn a_stale_json_completion_answer_is_dropped(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(cx, "config.json", JSON_KEY);
+    owner.update_in(&mut visual, |view, window, cx| {
+        view.settings.completion_auto = false;
+        assert!(view.trigger_completion(cx));
+        let doc = view.documents.active().unwrap();
+        assert!(doc.completion.requesting.is_some());
+        let old_version = doc.version;
+        let caret = doc.selections.selections[0].head;
+        view.replace_text_in_range(None, "d", window, cx);
+        assert!(view.documents.active().unwrap().version > old_version);
+        view.select_at(caret, false, false, cx);
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let completion = &view.documents.active().unwrap().completion;
+        assert!(completion.requesting.is_none());
+        assert!(completion.showing.is_none());
+    });
+}
+
+#[gpui::test]
+fn json_completion_does_not_open_while_composing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(
+        cx,
+        "config.json",
+        r#"{"$schema":"schema.json", "|": "fast"}"#,
+    );
+    owner.update_in(&mut visual, |view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "mo", None, window, cx);
+        assert!(!view.trigger_completion(cx));
+    });
+    crate::json_tests::settle(&mut visual);
+    assert!(json_items(&owner, &visual).is_empty());
+    let delay = owner.update_in(&mut visual, |view, window, cx| {
+        view.replace_text_in_range(None, "mo", window, cx);
+        view.settings.completion_delay
+    });
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(delay.into()));
+    visual.run_until_parked();
+    assert_eq!(json_items(&owner, &visual), ["mode"]);
+}
+
+#[gpui::test]
+fn a_json_file_without_a_schema_offers_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(cx, "config.json", "{|}");
+    owner.update(&mut visual, |view, cx| {
+        assert!(!view.trigger_completion(cx))
+    });
+    visual.simulate_input("\"");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("completion-popup").is_none());
+
+    let (_temp, owner, mut visual) = crate::json_tests::schema_editor(cx, "config.json", JSON_KEY);
+    owner.update(&mut visual, |view, cx| assert!(view.trigger_completion(cx)));
+    visual.run_until_parked();
+    assert_eq!(json_items(&owner, &visual), ["mode"]);
+}

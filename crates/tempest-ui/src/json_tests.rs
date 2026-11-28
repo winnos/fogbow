@@ -7,7 +7,10 @@ use crate::{
     },
 };
 use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(crate) fn open_json(
     owner: &Entity<Foundation>,
@@ -725,4 +728,166 @@ fn the_mapping_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext
             assert!(visual.debug_bounds("problems-error-count").is_some());
         }
     }
+}
+
+pub(crate) fn schema_editor(
+    cx: &mut TestAppContext,
+    name: &str,
+    source: &str,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    cx.executor().allow_parking();
+    let (temp, owner, mut visual) = setup(cx, b"");
+    std::fs::write(
+        temp.path().join("schema.json"),
+        r#"{
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": ["fast", "safe"],
+              "description": "Plain mode description",
+              "markdownDescription": "Select **execution mode**.",
+              "deprecated": true
+            },
+            "enabled": { "type": "boolean", "description": "Enable the feature." }
+          }
+        }"#,
+    )
+    .unwrap();
+    let (offset, source) = source.find('|').map_or((0, source.to_owned()), |offset| {
+        (offset, source.replacen('|', "", 1))
+    });
+    let root = temp.path().canonicalize().unwrap();
+    open_json(&owner, &mut visual, &root, name, &source);
+    visual.update(|window, _| window.activate_window());
+    owner.update_in(&mut visual, |view, window, cx| {
+        view.focus_editor(window, cx);
+        view.select_at(offset, false, false, cx);
+    });
+    settle(&mut visual);
+    owner.read_with(&visual, |view, _| assert!(view.lsp_session.is_none()));
+    (temp, owner, visual)
+}
+
+pub(crate) fn wait_for_json_ui(
+    visual: &mut VisualTestContext,
+    ready: impl Fn(&mut VisualTestContext) -> bool,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+        if ready(visual) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        // The shared Markdown queue works on its own thread.
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[gpui::test]
+fn the_completion_and_hover_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        json_scenes::fixture,
+        state::{scenes::JsonScene, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+
+    cx.executor().allow_parking();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for (scene, selector) in [
+            (JsonScene::CompletionKeys, "completion-documentation"),
+            (JsonScene::CompletionValues, "completion-popup"),
+            (JsonScene::Hover, "hover-documentation"),
+        ] {
+            let (temp, owner, mut visual) = setup(cx, b"");
+            let root = temp.path().canonicalize().unwrap();
+            visual.update(|window, app| {
+                window.activate_window();
+                app.set_global(ThemeAdapter::new(appearance));
+            });
+            let (name, source) = fixture(scene);
+            std::fs::write(root.join(name), source).unwrap();
+            owner.update_in(&mut visual, |view, window, cx| {
+                view.arrange_json_scene(scene, &root, window, cx);
+            });
+            settle(&mut visual);
+            owner.update_in(&mut visual, |view, window, cx| {
+                view.arrange_json_scene(scene, &root, window, cx);
+            });
+            assert!(
+                wait_for_json_ui(&mut visual, |visual| owner
+                    .read_with(visual, |view, _| view.json_scene_ready(scene))),
+                "{scene:?} in {appearance:?}"
+            );
+            assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+        }
+    }
+}
+
+#[gpui::test]
+fn json_completion_and_hover_use_snapshots_while_the_resolver_is_locked(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = schema_editor(
+        cx,
+        "config.json",
+        r#"{"$schema":"schema.json", "mo|de": "fast"}"#,
+    );
+    let worker = owner.read_with(&visual, |view, _| view.json_resolver_for_test());
+    let (locked, wait_for_lock) = std::sync::mpsc::channel();
+    let (release, wait_for_release) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = worker.lock().unwrap();
+        locked.send(()).unwrap();
+        // A regression may wait on the resolver. Release the lock and fail instead of hanging.
+        wait_for_release
+            .recv_timeout(Duration::from_secs(5))
+            .is_ok()
+    });
+    wait_for_lock.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    visual.simulate_keystrokes("ctrl-space");
+    let completed = wait_for_json_ui(&mut visual, |visual| {
+        visual.debug_bounds("completion-documentation").is_some()
+    });
+    visual.simulate_keystrokes("escape f1");
+    let hovered = wait_for_json_ui(&mut visual, |visual| {
+        visual.debug_bounds("hover-documentation").is_some()
+    });
+
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "editor waited for the resolver");
+    assert!(
+        completed,
+        "completion should paint while the resolver is locked"
+    );
+    assert!(hovered, "hover should paint while the resolver is locked");
+}
+
+#[gpui::test]
+fn oversized_json_offers_neither_completion_nor_hover(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = schema_editor(
+        cx,
+        "config.json",
+        r#"{"$schema":"schema.json", "mo|de":"fast"}"#,
+    );
+    owner.update_in(&mut visual, |view, window, cx| {
+        let doc = view.documents.active().unwrap();
+        assert!(view.json_schema_for(doc.id).is_some());
+        let caret = doc.selections.selections[0].head;
+        let buffer = doc.buffer.as_ref().unwrap();
+        let end = buffer.byte_to_utf16_offset(buffer.len_bytes());
+        let limit = crate::state::json::SCHEMA_SIZE_LIMIT;
+        view.replace_text_in_range(Some(end..end), &" ".repeat(limit), window, cx);
+        view.select_at(caret, false, false, cx);
+        let doc = view.documents.active().unwrap();
+        assert!(doc.buffer.as_ref().unwrap().len_bytes() > limit);
+        assert!(!view.json_validation_ready(doc.id));
+        assert!(!view.trigger_completion(cx));
+        assert!(!view.show_hover(cx));
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("completion-popup").is_none());
+    assert!(visual.debug_bounds("hover-documentation").is_none());
 }

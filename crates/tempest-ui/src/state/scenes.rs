@@ -220,6 +220,9 @@ pub enum JsonScene {
     Offline,
     SchemaMapped,
     SettingsSchema,
+    CompletionKeys,
+    CompletionValues,
+    Hover,
 }
 
 #[derive(Debug)]
@@ -1719,6 +1722,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Json(JsonScene::SettingsSchema)],
     },
+    Scene {
+        name: "json-completion-keys",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::CompletionKeys)],
+    },
+    Scene {
+        name: "json-completion-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::CompletionValues)],
+    },
+    Scene {
+        name: "json-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Hover)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2071,6 +2092,20 @@ mod tests {
         for (name, kind) in [
             ("json-schema-mapped", JsonScene::SchemaMapped),
             ("json-settings-schema", JsonScene::SettingsSchema),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_json_completion_and_hover_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-completion-keys", JsonScene::CompletionKeys),
+            ("json-completion-values", JsonScene::CompletionValues),
+            ("json-hover", JsonScene::Hover),
         ] {
             assert_eq!(
                 find(name).unwrap().steps,

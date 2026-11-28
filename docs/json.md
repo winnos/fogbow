@@ -224,6 +224,20 @@ known settings, their defaults and their allowed ranges. The
 and accepts `null` for unbinding a key. Association uses the resolved user
 configuration paths, including symlink targets.
 
+## Editor completion and hover
+
+Completion and hover use a committed text snapshot and the document's saved
+schema set. The background executor parses the snapshot in the document's
+dialect and calls `complete` or `hover` without accessing the resolver.
+
+The editor wraps suggestions in its existing `CompletionAnswer`. It uses
+the core byte range for the replacement, preserves deprecation, and uses
+`markdownDescription` when available or plain-text `description` otherwise.
+The `HoverAnswer` carries the core byte range and Markdown for the shared
+hover card. Document tickets discard stale results. Both features require a
+resolved schema and a valid UTF-8 document of at most 2 MiB with language
+features enabled.
+
 ## Validation coverage
 
 `Draft::Draft7` is the default. Draft-04 and draft-06 use draft-07 coverage with

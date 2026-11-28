@@ -1205,11 +1205,15 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | `json-schema-offline` | pending-manager | pending-manager | The schema segment says `theme.schema (offline)` and the document has an informational mark on the URI. |
 | `json-schema-mapped` | pending-manager | pending-manager | An application config shows one schema error and the `package` segment. Its tooltip identifies `json.schemas` as the source. |
 | `json-settings-schema` | pending-manager | pending-manager | The editor flags a font size above the allowed range and shows the **Tempest settings** segment. |
+| `json-completion-keys` | pending-manager | pending-manager | The key list opens inside `compilerOptions` with schema documentation for `strict`. |
+| `json-completion-values` | pending-manager | pending-manager | The list offers module enum values at the value after `"module": `. |
+| `json-hover` | pending-manager | pending-manager | The hover card shows the bundled schema description for `name` in `package.json`. |
 
 | Surface | Pass bar | State |
 |---|---|---|
 | Schema status | The segment sits after the other file metadata. The offline label uses the warning token, and the tooltip shows the URI. The bundled label's tooltip shows the URI and source. | pending-manager |
 | JSON5 highlighting | Keys, strings, numbers, literals and comments remain legible in both themes. | pending-manager |
+| JSON completion and hover | Compare with `completion-doc` and `hover-doc`. Check the selected row, documentation spacing, caret anchoring and readable Markdown in both themes. | pending-manager |
 
 Re-record the `settings-error` baseline in both themes wherever its active
 document shows the JSON schema segment.

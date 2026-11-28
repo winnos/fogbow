@@ -1,6 +1,9 @@
 //! Toolkit-independent JSON validation requests and results.
 use super::{
     diagnostics::{Diagnostic, Severity},
+    lsp::{
+        Additional, CompletionAnswer, HoverAnswer, ItemAnswer, ItemPayload, ItemRanges, MainEdit,
+    },
     settings::SchemaMappings,
 };
 use std::{
@@ -10,7 +13,10 @@ use std::{
 use tempest_json::{
     Mapping, Mappings, Mode, Resolved, Resolver, SchemaId, SchemaSet, SchemaSource,
 };
-use tempest_lsp::lifecycle::ServerId;
+use tempest_lsp::{
+    hover::{Markup, MarkupKind},
+    lifecycle::ServerId,
+};
 use tempest_syntax::{
     CommentConfigPaths, JsonDialect, json_dialect, json_needs_probe, looks_like_json,
 };
@@ -18,6 +24,8 @@ use tempest_syntax::{
 pub const JSON_SERVER: ServerId = ServerId(u64::MAX - 1);
 pub const SCHEMA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 pub const DIAGNOSTIC_LIMIT: usize = 1_000;
+// Local requests use the same ticket checks without a connection generation.
+pub(crate) const JSON_GENERATION: u64 = 0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SchemaStatus {
@@ -153,6 +161,87 @@ pub(crate) struct Request {
 
 pub(crate) type SchemaSnapshot = (SchemaId, Arc<SchemaSet>);
 
+pub(crate) struct SchemaQuery {
+    pub text: tempest_text::Buffer,
+    pub dialect: JsonDialect,
+    pub schema: SchemaSnapshot,
+}
+
+impl SchemaQuery {
+    pub fn complete(self, offset: usize, version: u64) -> CompletionAnswer {
+        let source = self.text.to_string();
+        let document = tempest_json::parse(&source, parse_mode(self.dialect));
+        let (id, set) = self.schema;
+        let mut items = tempest_json::complete(&set, id, &document, offset);
+        let truncated = items.len() > CompletionAnswer::LIMIT;
+        items.truncate(CompletionAnswer::LIMIT);
+        let raw = Arc::new(serde_json::Value::Null);
+        CompletionAnswer {
+            version,
+            items: items
+                .into_iter()
+                .map(|item| ItemAnswer {
+                    payload: ItemPayload {
+                        filter_text: item.label.clone(),
+                        label: item.label,
+                        label_detail: None,
+                        label_description: None,
+                        kind: match item.kind {
+                            tempest_json::CompletionKind::Property => 10,
+                            tempest_json::CompletionKind::Value => 12,
+                        },
+                        detail: None,
+                        documentation: item.documentation.map(|documentation| Markup {
+                            kind: if documentation.markdown {
+                                MarkupKind::Markdown
+                            } else {
+                                MarkupKind::PlainText
+                            },
+                            text: documentation.text,
+                        }),
+                        deprecated: item.deprecated,
+                        preselect: false,
+                        sort_text: None,
+                        insert: item.insert_text,
+                        snippet: false,
+                        edit_text: None,
+                        raw: Arc::clone(&raw),
+                    },
+                    ranges: ItemRanges {
+                        version,
+                        main: MainEdit::Range(item.replace),
+                        additional: Additional::Valid(Vec::new()),
+                    },
+                })
+                .collect(),
+            incomplete: false,
+            truncated,
+        }
+    }
+
+    pub fn hover(self, offset: usize) -> Option<HoverAnswer> {
+        let source = self.text.to_string();
+        let document = tempest_json::parse(&source, parse_mode(self.dialect));
+        let (id, set) = self.schema;
+        let hover = tempest_json::hover(&set, id, &document, offset)?;
+        Some(HoverAnswer {
+            contents: vec![Markup {
+                kind: MarkupKind::Markdown,
+                text: hover.markdown,
+            }],
+            range: Some(hover.range),
+        })
+    }
+}
+
+fn parse_mode(dialect: JsonDialect) -> Mode {
+    match dialect {
+        JsonDialect::Json => Mode::Json,
+        JsonDialect::Jsonc => Mode::Jsonc,
+        JsonDialect::Json5 => Mode::Json5,
+    }
+}
+
 pub(crate) struct Validation {
     pub diagnostics: Vec<Diagnostic>,
     pub status: Option<SchemaStatus>,
@@ -178,12 +267,7 @@ impl Request {
                 schema: None,
             };
         }
-        let mode = match self.dialect {
-            JsonDialect::Json => Mode::Json,
-            JsonDialect::Jsonc => Mode::Jsonc,
-            JsonDialect::Json5 => Mode::Json5,
-        };
-        let document = tempest_json::parse(text, mode);
+        let document = tempest_json::parse(text, parse_mode(self.dialect));
         let mut diagnostics: Vec<_> = document
             .diagnostics()
             .iter()

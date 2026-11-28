@@ -8,7 +8,8 @@ use crate::{
             self, Armed, ItemIdentity, List, MainEdit, RankedView, ResolveFailure, ResolveState,
             ResolvedAnswer,
         },
-        lsp::{Answer, Command, Query},
+        json::{JSON_GENERATION, SchemaQuery},
+        lsp::{Additional, Answer, Command, Query},
         requests::{Current, Ticket},
     },
 };
@@ -465,6 +466,15 @@ impl Foundation {
     }
 
     fn completion_passive(&self) -> bool {
+        if let Some(doc) = self.documents.active()
+            && self.json_dialect_for(doc.id).is_some()
+        {
+            return self.composition().is_none()
+                && doc.syntax.pending_command.is_none()
+                && doc.completion.pending.is_none()
+                && doc.read_only_reason.is_none()
+                && self.json_schema_for(doc.id).is_some();
+        }
         self.composition().is_none()
             && self.lsp_session.is_some()
             && self.completion_server_available()
@@ -509,7 +519,7 @@ impl Foundation {
             self.close_completion();
             self.documents.get_mut(id).unwrap().completion.note = note;
         }
-        let current = self.signature_current();
+        let current = self.completion_current();
         let owner_changed = self.completion_ui.seen.as_ref().is_some_and(|seen| {
             current.as_ref().is_none_or(|now| {
                 seen.session != now.session
@@ -538,6 +548,25 @@ impl Foundation {
                 current.anchor = crate::state::requests::Anchor::Selections(doc.selections.clone());
             }
         }
+        let id = current.document.unwrap();
+        let json = self.json_dialect_for(id).is_some();
+        if json {
+            if self.json_schema_for(id).is_none() {
+                self.close_completion();
+                return;
+            }
+            let doc = self.documents.get_mut(id).unwrap();
+            if doc.completion.requesting.as_ref().is_some_and(|request| {
+                !doc.completion
+                    .slots
+                    .completion
+                    .accepts(&request.ticket, &current)
+            }) {
+                doc.completion.requesting = None;
+                self.completion_ui.request = None;
+                self.completion_ui.answer = None;
+            }
+        }
         if self
             .completion_ui
             .answer
@@ -557,7 +586,7 @@ impl Foundation {
             || !doc.mode.language_features_enabled()
             || doc.buffer.is_none()
             || doc.read_only_reason.is_some()
-            || self.lsp_status.connection.is_none()
+            || (!json && self.lsp_status.connection.is_none())
         {
             self.close_completion();
             return;
@@ -661,6 +690,19 @@ impl Foundation {
             note.document == id && note.version == doc.version && note.caret == caret
         });
         let trigger = note.as_ref().and_then(|note| {
+            if json {
+                let follows_colon = || {
+                    note.caret.checked_sub(2).is_some_and(|start| {
+                        doc.buffer
+                            .as_ref()
+                            .unwrap()
+                            .slice(start..note.caret)
+                            .is_ok_and(|text| text.to_string() == ": ")
+                    })
+                };
+                return (matches!(note.last, '"' | ':') || (note.last == ' ' && follows_colon()))
+                    .then_some(note.last);
+            }
             self.lsp_status
                 .connection
                 .as_ref()
@@ -771,7 +813,7 @@ impl Foundation {
             }
         }
         self.rank_completion(cx);
-        self.sync_completion_resolve(&current, window, cx);
+        self.sync_completion_resolve(&current, json, window, cx);
         self.sync_completion_documentation(cx);
     }
 
@@ -868,6 +910,7 @@ impl Foundation {
     fn sync_completion_resolve(
         &mut self,
         current: &Current,
+        json: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -886,6 +929,11 @@ impl Foundation {
             index: row.item,
         };
         let changed = self.completion_ui.selected != Some(identity);
+        let documentation = if json && changed {
+            list.payload[identity.index as usize].documentation.clone()
+        } else {
+            None
+        };
         if changed {
             self.cancel_completion_resolve();
             self.completion_ui.selected = Some(identity);
@@ -894,6 +942,24 @@ impl Foundation {
             window.on_next_frame(move |_, cx| {
                 let _ = owner.update(cx, |_, cx| cx.notify());
             });
+        }
+        if json {
+            if let Some(documentation) = documentation {
+                self.completion_ui.resolved_view = Some((
+                    identity,
+                    Arc::new(ResolvedAnswer {
+                        version: current.version,
+                        identity,
+                        text: None,
+                        detail: None,
+                        documentation: Some(documentation),
+                        edit_text: None,
+                        edit_range: None,
+                        additional: Additional::Valid(Vec::new()),
+                    }),
+                ));
+            }
+            return;
         }
         let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
         let list = doc.completion.showing.as_mut().unwrap();
@@ -1006,7 +1072,7 @@ impl Foundation {
 
     fn start_completion(&mut self, trigger: Trigger, manual: bool, cx: &mut Context<Self>) {
         self.sync_language_server(cx);
-        let Some(current) = self.signature_current() else {
+        let Some(current) = self.completion_current() else {
             return;
         };
         let doc = self.documents.active().unwrap();
@@ -1018,6 +1084,12 @@ impl Foundation {
         }) else {
             return;
         };
+        if self.json_dialect_for(doc.id).is_some() {
+            if let Some(query) = self.json_schema_query(doc.id) {
+                self.start_json_completion(&current, start, caret, manual, query, cx);
+            }
+            return;
+        }
         let Some(key) = self.lsp_attached.get(&doc.id).cloned() else {
             return;
         };
@@ -1062,6 +1134,65 @@ impl Foundation {
                 cx.notify();
             });
         }));
+    }
+
+    fn completion_current(&self) -> Option<Current> {
+        let mut current = self.signature_current()?;
+        if self.json_dialect_for(current.document?).is_some() {
+            current.generation = Some(JSON_GENERATION);
+        }
+        Some(current)
+    }
+
+    fn start_json_completion(
+        &mut self,
+        current: &Current,
+        start: usize,
+        caret: usize,
+        manual: bool,
+        query: SchemaQuery,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let request = doc.completion.begin(current, start, caret, manual);
+        let list_id = doc.completion.next_list_id();
+        doc.completion.clear_note();
+        self.completion_ui.timer = None;
+        self.completion_ui.due = None;
+        self.completion_ui.answer = None;
+        let ticket = request.ticket.clone();
+        let job = cx.background_executor().spawn(async move {
+            let answer = query.complete(caret, request.ticket.version);
+            List::prepare(list_id, &request, answer)
+        });
+        self.completion_ui.request = Some(cx.spawn(async move |this, cx| {
+            let list = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.completion_ui.answer = Some((ticket, Some(list)));
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn json_completion_ready(&self, label: &str, documentation: bool) -> bool {
+        let Some(list) = self
+            .documents
+            .active()
+            .and_then(|doc| doc.completion.showing.as_ref())
+        else {
+            return false;
+        };
+        let ui = &self.completion_ui;
+        ui.request.is_none()
+            && ui.rank.is_none()
+            && ui.rank_key == Some((list.id, list.query_revision))
+            && ui.documentation_task.is_none()
+            && ui.bounds.get().width > 0.
+            && list
+                .view
+                .iter()
+                .any(|row| list.payload[row.item as usize].label == label)
+            && (!documentation || ui.documentation_bounds.get().width > 0.)
     }
 
     fn rank_completion(&mut self, cx: &mut Context<Self>) {
@@ -1145,12 +1276,13 @@ impl Foundation {
         };
         let document = doc.id;
         let identity = item.identity;
-        let can_resolve = self
-            .lsp_status
-            .connection
-            .as_ref()
-            .and_then(|c| c.capabilities.completion.as_ref())
-            .is_some_and(|c| c.resolve);
+        let can_resolve = self.json_dialect_for(document).is_none()
+            && self
+                .lsp_status
+                .connection
+                .as_ref()
+                .and_then(|c| c.capabilities.completion.as_ref())
+                .is_some_and(|c| c.resolve);
         let mut resolve = list
             .resolve
             .get(&row.item)
