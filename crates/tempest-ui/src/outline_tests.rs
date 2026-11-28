@@ -2,13 +2,14 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::DocumentId,
-        lsp::tests::{Fixture, runtime},
+        lsp::tests::{Fixture, process_group_alive, runtime},
         outline::Status,
         theme::Appearance,
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui_component::Root;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -416,4 +417,211 @@ fn unanswered_requests_leave_the_editor_responsive(cx: &mut TestAppContext) {
     });
     h.until(|view| view.active_outline().0 == Status::Unavailable);
     h.close();
+}
+
+#[gpui::test]
+fn quitting_with_a_pending_outline_request_shuts_the_server_down(cx: &mut TestAppContext) {
+    let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(60), true);
+    h.until(Foundation::language_server_ready);
+    let id = h.document();
+    h.write(".mode", b"timeout");
+    h.press("cmd-7");
+    h.wait_for_requests(1);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.outline.request_pending(id))
+    });
+    let pid = h.fixture.pids()[0];
+    assert!(process_group_alive(pid));
+    let started = Instant::now();
+    cx.quit();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "quit waited {:?} on an unanswered outline request",
+        started.elapsed()
+    );
+    assert!(!process_group_alive(pid));
+    let messages = h.fixture.messages();
+    let count = |method: &str| messages.iter().filter(|m| m["method"] == method).count();
+    assert_eq!((count("shutdown"), count("exit")), (1, 1));
+}
+
+struct Switching {
+    fixture: Fixture,
+    owner: Entity<Foundation>,
+    window: WindowHandle<Root>,
+    visual: VisualTestContext,
+    document: DocumentId,
+}
+
+impl Switching {
+    /// Default settings: the breadcrumb strip asks for the outline, which the
+    /// server never answers.
+    fn pending(cx: &mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let mut fixture = Fixture::new(false);
+        fixture.environment.log = None;
+        fixture.environment.request_timeout = Duration::from_secs(60);
+        let script = std::fs::read_to_string(&fixture.server).unwrap().replace(
+            "capabilities={}",
+            "capabilities={'documentSymbolProvider':True}",
+        );
+        std::fs::write(&fixture.server, script).unwrap();
+        let root = fixture.root.canonicalize().unwrap();
+        let path = root.join("a.ts");
+        std::fs::write(&path, SOURCE).unwrap();
+        let dir = fixture.temp.path().join("support");
+        tempest_project::TrustStore::load(&dir)
+            .trust(&root)
+            .unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+            crate::project_switch::install(dir.clone(), &root, |_| {}, app);
+        });
+        let environment = fixture.environment.clone();
+        let window = cx.add_window(|window, cx| {
+            let owner = cx.new(|cx| {
+                let mut view = Foundation::new(window, cx);
+                view.lsp_environment = environment;
+                view.open_project(root, cx);
+                view.begin_folder_trust(dir, cx);
+                view.open_document(path, cx);
+                view.focus_editor(window, cx);
+                view
+            });
+            Root::new(owner, window, cx)
+        });
+        let owner = window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        });
+        let mut switching = Self {
+            fixture,
+            owner,
+            window,
+            visual: VisualTestContext::from_window(window.into(), cx),
+            document: DocumentId::default(),
+        };
+        switching.until(|s| {
+            s.owner.read_with(&s.visual, |view, _| {
+                view.documents
+                    .active
+                    .is_some_and(|id| view.outline.request_pending(id))
+            })
+        });
+        switching.document = switching
+            .owner
+            .read_with(&switching.visual, |view, _| view.documents.active.unwrap());
+        let requests = switching
+            .fixture
+            .messages()
+            .iter()
+            .filter(|m| m["method"] == "textDocument/documentSymbol")
+            .count();
+        assert_eq!(requests, 1);
+        switching
+    }
+
+    fn until(&mut self, mut ready: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.visual.run_until_parked();
+            if ready(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "project switch did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn switch(&mut self) -> Entity<Foundation> {
+        let next = self.fixture.temp.path().join("next");
+        std::fs::create_dir(&next).unwrap();
+        let next = next.canonicalize().unwrap();
+        let owner = self.owner.clone();
+        self.window
+            .update(&mut self.visual, |_, window, cx| {
+                owner.update(cx, |view, cx| {
+                    view.request_project_switch(next.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        self.until(|s| {
+            let window = s.window;
+            let root = window.root(&mut s.visual).unwrap();
+            root.read_with(&s.visual, |root, _| root.view().clone())
+                .downcast::<Foundation>()
+                .is_ok_and(|view| {
+                    view.read_with(&s.visual, |v, _| v.project_root.as_ref() == Some(&next))
+                })
+        });
+        let root = self.window.root(&mut self.visual).unwrap();
+        root.read_with(&self.visual, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        })
+    }
+}
+
+#[gpui::test]
+fn switching_projects_with_a_pending_outline_request_shuts_the_server_down(
+    cx: &mut TestAppContext,
+) {
+    let mut s = Switching::pending(cx);
+    let pid = s.fixture.pids()[0];
+    assert!(process_group_alive(pid));
+    let next = s.switch();
+    s.until(|_| !process_group_alive(pid));
+    let id = s.document;
+    s.owner.read_with(&s.visual, |view, _| {
+        assert!(!view.outline.request_pending(id));
+        assert!(!view.outline.contains(id));
+    });
+    next.read_with(&s.visual, |view, _| {
+        assert!(view.documents.active.is_none());
+        assert!(!view.outline.contains(id));
+    });
+    let messages = s.fixture.messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["method"] == "shutdown")
+            .count(),
+        1
+    );
+    cx.quit();
+    assert!(s.fixture.messages().iter().any(|m| m["method"] == "exit"));
+}
+
+#[gpui::test]
+fn recent_locations_do_not_follow_a_project_switch(cx: &mut TestAppContext) {
+    let mut s = Switching::pending(cx);
+    let place = s.owner.read_with(&s.visual, |view, _| {
+        crate::state::navigation::Location::active(&view.documents).unwrap()
+    });
+    s.owner
+        .update(&mut s.visual, |view, _| view.history.record_visit(place));
+    s.visual.simulate_keystrokes("cmd-shift-e");
+    s.visual.run_until_parked();
+    s.owner.read_with(&s.visual, |view, _| {
+        assert!(!view.recent_locations().unwrap().entries.is_empty())
+    });
+    s.visual.simulate_keystrokes("escape");
+    s.visual.run_until_parked();
+    let next = s.switch();
+    s.until(|s| next.read_with(&s.visual, |view, _| view.trust_dialog_visible()));
+    next.update(&mut s.visual, |view, cx| view.answer_folder_trust(true, cx));
+    s.until(|s| next.read_with(&s.visual, |view, _| view.dialog.is_none()));
+    // The new workbench has no focused element yet, so open the popup directly.
+    s.window
+        .update(&mut s.visual, |_, window, cx| {
+            next.update(cx, |view, cx| view.open_recent_locations(window, cx))
+        })
+        .unwrap();
+    s.visual.run_until_parked();
+    next.read_with(&s.visual, |view, _| {
+        assert!(view.recent_locations().unwrap().entries.is_empty())
+    });
+    assert!(s.visual.debug_bounds("No recent locations").is_some());
+    cx.quit();
 }
