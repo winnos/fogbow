@@ -440,6 +440,7 @@ expanded when recent projects are available.
 | `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
+| `DebugDetach` | Detach Debugger | Unbound | Built |
 
 <!-- /actions -->
 
@@ -571,6 +572,9 @@ until you switch projects or quit. The Evaluate dialog has its own history.
 When the adapter supports completions, Tab and Ctrl+Space request suggestions.
 While the list is open, ↑ and ↓ select a suggestion, Enter and Tab insert it,
 and Escape closes the list. Ctrl+Space has no effect during text composition.
+
+Choose **Detach Debugger** from the command palette to end an attach session
+and leave the process running.
 
 ## Welcome screen and project layout
 

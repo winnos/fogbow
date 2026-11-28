@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
@@ -20,11 +20,16 @@ use tempest_dap::{
 use tempest_project::TrustStore;
 
 use crate::{
-    debug_tests::node_fixture,
+    debug_tests::{launch, node_fixture, stopped},
     foundation::Foundation,
     project_switch::{EXIT_LIMIT, bounded_exit},
     run_tests::Fixture,
-    state::debug::{DebugAction, DebugCommand, DebugReply, LaunchKind, Phase},
+    state::{
+        actions::ActionId,
+        debug::{DebugAction, DebugCommand, DebugReply, LaunchKind, Phase},
+        theme::Appearance,
+    },
+    theme_adapter::ThemeAdapter,
 };
 
 const HOST: &str = "127.0.0.1";
@@ -119,6 +124,208 @@ fn an_attach_without_threads_shows_the_connecting_placeholder(cx: &mut TestAppCo
         );
         assert!(view.debug.controller.console_submit("x").is_empty());
     });
+}
+
+const ATTACH_BUTTONS: &[(&str, ActionId, DebugAction)] = &[
+    ("debug-resume", ActionId::DebugResume, DebugAction::Resume),
+    ("debug-pause", ActionId::DebugPause, DebugAction::Pause),
+    (
+        "debug-step-over",
+        ActionId::DebugStepOver,
+        DebugAction::StepOver,
+    ),
+    (
+        "debug-step-into",
+        ActionId::DebugStepInto,
+        DebugAction::StepInto,
+    ),
+    (
+        "debug-step-out",
+        ActionId::DebugStepOut,
+        DebugAction::StepOut,
+    ),
+    (
+        "debug-restart",
+        ActionId::DebugRestart,
+        DebugAction::Restart,
+    ),
+    ("debug-detach", ActionId::DebugDetach, DebugAction::Detach),
+];
+
+fn click_control(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn an_attach_session_shows_detach_and_no_stop(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    start_attach(&fixture, cx, PORT).unwrap();
+    fixture.view(cx).update(cx, stopped);
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(visual.debug_bounds("debug-detach").is_some());
+    assert!(visual.debug_bounds("debug-stop").is_none());
+}
+
+#[gpui::test]
+fn a_launch_session_shows_stop_and_no_detach(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    launch(&fixture, cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(visual.debug_bounds("debug-stop").is_some());
+    assert!(visual.debug_bounds("debug-detach").is_none());
+}
+
+#[gpui::test]
+fn the_detach_control_swaps_in_from_starting(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let window = fixture.window.into();
+    cx.simulate_keystrokes(window, "cmd-5");
+    let stop = VisualTestContext::from_window(window, cx)
+        .debug_bounds("debug-stop")
+        .expect("idle Stop control");
+    start_attach(&fixture, cx, PORT).unwrap();
+    cx.run_until_parked();
+    let context = fixture.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.debug.controller.phase, Phase::Starting);
+        view.action_context()
+    });
+    assert!(context.debug_attached);
+    assert!(ActionId::DebugDetach.spec().enabled(&context, true));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    assert!(visual.debug_bounds("debug-stop").is_none());
+    let detach = visual
+        .debug_bounds("debug-detach")
+        .expect("starting Detach control");
+    assert_eq!(detach.origin, stop.origin);
+    assert_eq!(detach.size.height, stop.size.height);
+}
+
+#[gpui::test]
+fn attach_toolbar_buttons_follow_the_session_phase(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    start_attach(&fixture, cx, PORT).unwrap();
+    cx.run_until_parked();
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    let assert_controls = |visual: &mut VisualTestContext, enabled: &[DebugAction]| {
+        let context = view.read_with(visual, |view, _| view.action_context());
+        for &(selector, id, action) in ATTACH_BUTTONS {
+            assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+            assert_eq!(
+                id.spec().enabled(&context, true),
+                enabled.contains(&action),
+                "{action:?}"
+            );
+            if !enabled.contains(&action) {
+                let before = view.read_with(visual, |view, _| view.debug_commands().len());
+                click_control(visual, selector);
+                assert_eq!(
+                    view.read_with(visual, |view, _| view.debug_commands().len()),
+                    before
+                );
+            }
+        }
+    };
+    assert_controls(&mut visual, &[DebugAction::Restart, DebugAction::Detach]);
+    view.update(&mut visual, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.debug_inject(
+            SessionEvent::Thread {
+                session: SessionId::ROOT,
+                thread_id: 7,
+                started: true,
+            },
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    assert_controls(
+        &mut visual,
+        &[
+            DebugAction::Pause,
+            DebugAction::Restart,
+            DebugAction::Detach,
+        ],
+    );
+    view.update(&mut visual, stopped);
+    visual.run_until_parked();
+    assert_controls(
+        &mut visual,
+        &[
+            DebugAction::Resume,
+            DebugAction::StepOver,
+            DebugAction::StepInto,
+            DebugAction::StepOut,
+            DebugAction::Restart,
+            DebugAction::Detach,
+        ],
+    );
+}
+
+#[gpui::test]
+fn the_detach_control_sends_detach(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    start_attach(&fixture, cx, PORT).unwrap();
+    cx.run_until_parked();
+    let view = fixture.view(cx);
+    let before = view.read_with(cx, |view, _| view.debug_commands().len());
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    click_control(&mut visual, "debug-detach");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug_commands()[before..], [DebugCommand::Detach]);
+        assert_eq!(view.debug.controller.phase, Phase::Ending);
+        assert!(
+            !ActionId::DebugDetach
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+    });
+}
+
+#[gpui::test]
+fn the_palette_stop_command_detaches_an_attach_session(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    start_attach(&fixture, cx, PORT).unwrap();
+    cx.run_until_parked();
+    let view = fixture.view(cx);
+    let before = view.read_with(cx, |view, _| view.debug_commands().len());
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.simulate_keystrokes("cmd-shift-p");
+    visual.simulate_input("Stop Debugging");
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.debug_commands()[before..], [DebugCommand::Detach]);
+    });
+}
+
+#[gpui::test]
+fn the_detach_control_paints_in_both_themes(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    start_attach(&fixture, cx, PORT).unwrap();
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|window, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds = visual.debug_bounds("debug-detach").expect("Detach control");
+        let toolbar = visual.debug_bounds("debug-toolbar").expect("debug toolbar");
+        assert!(toolbar.contains(&bounds.center()));
+        view.read_with(&visual, |view, _| {
+            assert_eq!(
+                view.tooltips.content_for("debug-detach").unwrap().lines(),
+                ["Detach — the process keeps running"]
+            );
+        });
+    }
 }
 
 const ADAPTER: &str = r#"

@@ -310,6 +310,7 @@ pub enum DebugAction {
     StepOut,
     Restart,
     Stop,
+    Detach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -807,13 +808,16 @@ impl DebugController {
     }
 
     pub fn act(&mut self, action: DebugAction) -> Vec<DebugCommand> {
-        if action == DebugAction::Stop {
+        if action == DebugAction::Stop || (action == DebugAction::Detach && self.attached()) {
             self.restart_pending = false;
         }
         if !self.can(action) {
             return Vec::new();
         }
-        if matches!(action, DebugAction::Restart | DebugAction::Stop) {
+        if matches!(
+            action,
+            DebugAction::Restart | DebugAction::Stop | DebugAction::Detach
+        ) {
             self.restart_pending = action == DebugAction::Restart;
             self.phase = Phase::Ending;
             self.reset_frame();
@@ -838,7 +842,7 @@ impl DebugController {
             DebugAction::StepOver => DebugCommand::StepOver { ticket, thread },
             DebugAction::StepInto => DebugCommand::StepInto { ticket, thread },
             DebugAction::StepOut => DebugCommand::StepOut { ticket, thread },
-            DebugAction::Restart | DebugAction::Stop => unreachable!(),
+            DebugAction::Restart | DebugAction::Stop | DebugAction::Detach => unreachable!(),
         }]
     }
 
@@ -973,6 +977,7 @@ impl DebugController {
     pub fn can(&self, action: DebugAction) -> bool {
         match action {
             DebugAction::Restart | DebugAction::Stop => self.live() && self.phase != Phase::Ending,
+            DebugAction::Detach => self.attached() && self.can(DebugAction::Stop),
             DebugAction::Pause => self.phase == Phase::Running && self.running_thread().is_some(),
             _ => {
                 self.phase == Phase::Stopped
@@ -1544,6 +1549,23 @@ mod tests {
         assert!(!controller.attached());
         controller.launch(request());
         assert!(!controller.attached());
+    }
+
+    #[test]
+    fn detach_during_attach_startup_cancels_without_a_thread() {
+        let mut controller = DebugController::default();
+        controller.launch(request());
+        assert!(!controller.can(DebugAction::Detach));
+        assert!(controller.act(DebugAction::Detach).is_empty());
+        assert_eq!(controller.phase, Phase::Starting);
+
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        assert!(controller.selected_session().unwrap().threads.is_empty());
+        assert!(controller.can(DebugAction::Detach));
+        assert_eq!(controller.act(DebugAction::Detach), [DebugCommand::Detach]);
+        assert_eq!(controller.phase, Phase::Ending);
+        assert!(!controller.can(DebugAction::Detach));
     }
 
     #[test]

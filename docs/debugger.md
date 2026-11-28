@@ -221,7 +221,8 @@ keeps its existing breakpoint row numbers within the new file length.
 Starting a debug session opens the Debug tool window in the bottom dock.
 Use the Debug stripe button or ⌘5 to toggle it. The Debugger tab shows the
 stopped thread's frames and has controls for Resume, Pause, Step Over, Step
-Into, Step Out, Restart and Stop. Restart relaunches the same configuration.
+Into, Step Out and Restart, followed by Stop for launch sessions or Detach
+for attach sessions. Restart relaunches the same launch configuration.
 The Console tab displays session output and evaluates JavaScript expressions.
 
 With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and

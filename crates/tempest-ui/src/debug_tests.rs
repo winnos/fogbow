@@ -825,6 +825,7 @@ fn each_toolbar_button_sends_its_command(cx: &mut TestAppContext) {
                 DebugAction::StepInto => DebugCommand::StepInto { ticket, thread },
                 DebugAction::StepOut => DebugCommand::StepOut { ticket, thread },
                 DebugAction::Restart | DebugAction::Stop => DebugCommand::Disconnect,
+                DebugAction::Detach => unreachable!("attach-only control"),
             }
         });
         let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);

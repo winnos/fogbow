@@ -15,6 +15,7 @@ use crate::{
         dock::ToolWindowId,
         line_input::LineInput,
         measurement::Target,
+        tooltip::Content,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -79,6 +80,12 @@ const CONTROLS: &[(ActionId, &str, &str, &str)] = &[
         "Stop",
         "icons/square.svg",
     ),
+    (
+        ActionId::DebugDetach,
+        "debug-detach",
+        "Detach — the process keeps running",
+        "icons/unplug.svg",
+    ),
 ];
 
 impl Foundation {
@@ -87,6 +94,7 @@ impl Foundation {
         context.debug_live = controller.can(DebugAction::Stop);
         context.debug_stopped = controller.can(DebugAction::Resume);
         context.debug_running = controller.can(DebugAction::Pause);
+        context.debug_attached = controller.attached();
     }
 
     pub(crate) fn debug_frames(&self) -> &[StackFrame] {
@@ -168,14 +176,27 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let context = self.action_context();
-        let controls = CONTROLS.iter().map(|&(action, id, title, icon)| {
-            let enabled = action.spec().enabled(&context, true);
-            header_control(id, title, icon, enabled, a).when(enabled, |el| {
-                el.on_click(move |_, window, cx| {
-                    window.dispatch_action(actions::action(action), cx)
-                })
+        let controls = CONTROLS
+            .iter()
+            .filter(|&&(action, ..)| match action {
+                ActionId::DebugStop => !context.debug_attached,
+                ActionId::DebugDetach => context.debug_attached,
+                _ => true,
             })
-        });
+            .map(|&(action, id, title, icon)| {
+                let enabled = action.spec().enabled(&context, true);
+                let detach = action == ActionId::DebugDetach;
+                let label = if detach { "Detach" } else { title };
+                header_control(id, label, icon, enabled, a)
+                    .when(detach, |el| {
+                        self.tooltips.anchor(id, Content::Text(title.into()), el, a)
+                    })
+                    .when(enabled, |el| {
+                        el.on_click(move |_, window, cx| {
+                            window.dispatch_action(actions::action(action), cx)
+                        })
+                    })
+            });
         div()
             .flex()
             .flex_col()
@@ -952,11 +973,17 @@ pub(crate) fn register(
         Restart,
         ActionId::DebugRestart.spec().enabled(context, true)
     );
-    control!(
+    let el = control!(
         el,
         DebugStop,
         Stop,
         ActionId::DebugStop.spec().enabled(context, true)
+    );
+    control!(
+        el,
+        DebugDetach,
+        Detach,
+        ActionId::DebugDetach.spec().enabled(context, true)
     )
 }
 
