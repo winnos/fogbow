@@ -9,7 +9,7 @@ use crate::{
         outline::{Outline, OutlineData, Outlines, Status},
     },
 };
-use gpui::{Context, Task};
+use gpui::{Context, Task, Window};
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 use tempest_lsp::lifecycle::State;
 use tempest_project::DocumentKey;
@@ -253,5 +253,42 @@ impl Foundation {
         (doc.key() == Some(key))
             .then(|| self.outline.cache.get(entry.document))
             .flatten()
+    }
+
+    pub(crate) fn navigate_outline_byte(
+        &mut self,
+        byte: usize,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return;
+        };
+        let id = doc.id;
+        let byte = crate::state::input::landing(buffer, byte);
+        self.sync_navigation_history();
+        if let Some(origin) = crate::state::navigation::Location::active(&self.documents)
+            && origin.byte != byte
+        {
+            self.history.jumped(
+                origin.clone(),
+                crate::state::navigation::Location {
+                    key: origin.key,
+                    byte,
+                },
+            );
+        }
+        if focus_editor {
+            self.focus_editor(window, cx);
+        }
+        self.place_navigation(id, byte, cx);
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        self.close_signature();
+        self.notify_selection_changed(cx);
     }
 }

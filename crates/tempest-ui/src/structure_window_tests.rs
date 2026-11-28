@@ -328,3 +328,139 @@ fn edits_at_a_methods_end_still_resolve_to_its_structure_row(cx: &mut TestAppCon
     });
     h.close();
 }
+
+fn open_structure(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::new(cx);
+    h.press("cmd-7");
+    h.until(|view| names(view) == ["Outer", "run", "leaf"]);
+    h
+}
+
+fn caret(view: &Foundation) -> usize {
+    view.documents.active().unwrap().selections.selections[0].head
+}
+
+fn method_start(view: &Foundation) -> usize {
+    view.active_outline().1.unwrap().data.nodes[1]
+        .selection
+        .start
+}
+
+fn click_method(h: &mut Harness, click_count: usize) {
+    let position = h
+        .visual
+        .debug_bounds("structure-row-1")
+        .or_else(|| h.visual.debug_bounds("structure-selected-row-1"))
+        .unwrap()
+        .center();
+    h.visual.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count,
+        first_mouse: false,
+    });
+    h.visual.simulate_event(gpui::MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count,
+    });
+    h.visual.run_until_parked();
+}
+
+fn check_one_back_entry(h: &mut Harness, origin: usize) {
+    use crate::state::navigation::Direction::Back;
+    h.owner.update(&mut h.visual, |view, _| {
+        assert_eq!(
+            view.history.target(Back).map(|target| target.byte),
+            Some(origin)
+        );
+        view.history.moved(Back, None);
+        assert!(view.history.target(Back).is_none());
+    });
+}
+
+#[gpui::test]
+fn clicking_a_symbol_moves_the_caret_and_keeps_tree_focus(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    click_method(&mut h, 1);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+        assert!(view.tool_window_focused(ToolWindowId::Structure));
+    });
+    check_one_back_entry(&mut h, origin);
+    h.close();
+}
+
+#[gpui::test]
+fn enter_moves_the_caret_to_the_selected_symbol_and_focuses_the_editor(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    h.press("down enter");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+        assert!(view.editor_focused());
+    });
+    check_one_back_entry(&mut h, origin);
+    h.close();
+}
+
+#[gpui::test]
+fn double_click_focuses_the_editor_without_a_second_back_entry(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    click_method(&mut h, 1);
+    click_method(&mut h, 2);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+        assert!(view.editor_focused());
+    });
+    check_one_back_entry(&mut h, origin);
+    h.close();
+}
+
+#[gpui::test]
+fn escape_returns_focus_to_the_editor_without_navigating(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    let origin = h.owner.read_with(&h.visual, |view, _| caret(view));
+    h.press("escape");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(view.editor_focused());
+        assert_eq!(caret(view), origin);
+        assert!(
+            view.history
+                .target(crate::state::navigation::Direction::Back)
+                .is_none()
+        );
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn navigating_to_a_stale_selection_clamps_it_to_the_edited_buffer(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    h.write(".mode", b"timeout");
+    h.press("escape cmd-a");
+    h.edit("é");
+    let owner = h.owner.clone();
+    h.visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert!(
+                method_start(view)
+                    > view
+                        .documents
+                        .active()
+                        .unwrap()
+                        .buffer
+                        .as_ref()
+                        .unwrap()
+                        .len_bytes()
+            );
+            view.navigate_outline_byte(method_start(view), true, window, cx);
+            assert_eq!(caret(view), "é".len());
+        });
+    });
+    h.close();
+}

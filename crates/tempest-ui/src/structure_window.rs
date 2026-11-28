@@ -133,15 +133,19 @@ impl Foundation {
     pub(crate) fn structure_window_key(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
         if !self.tool_window_focused(ToolWindowId::Structure)
             || event.keystroke.modifiers != Modifiers::default()
-            || !matches!(key, "up" | "down" | "left" | "right")
+            || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape")
         {
             return false;
+        }
+        if key == "escape" {
+            self.focus_editor(window, cx);
+            return true;
         }
         if !self
             .structure
@@ -153,6 +157,12 @@ impl Foundation {
         let model = &mut self.structure.model;
         let selected = model.visible().selected().cloned();
         match key {
+            "enter" => {
+                if let Some(selected) = selected {
+                    self.activate_structure_row(&selected, true, window, cx);
+                }
+                return true;
+            }
             "up" | "down" => {
                 let tree = model.visible_mut();
                 tree.move_selection(if key == "up" { -1 } else { 1 });
@@ -353,8 +363,10 @@ impl Foundation {
                     .text_color(color(c.text_secondary))
                     .child(crate::state::label::single_line(detail))
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_structure_row(stamp, &selection, window, cx);
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if this.select_structure_row(stamp, &selection, window, cx) {
+                    this.activate_structure_row(&selection, event.click_count() >= 2, window, cx);
+                }
             }))
     }
 
@@ -375,6 +387,29 @@ impl Foundation {
         self.structure.model.visible_mut().select(Some(key.clone()));
         cx.notify();
         true
+    }
+
+    fn activate_structure_row(
+        &mut self,
+        key: &Key,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.structure_stamp() != self.structure.adopted {
+            return;
+        }
+        if let Some(node) = self
+            .structure
+            .model
+            .visible()
+            .get(key)
+            .and_then(|row| row.node)
+            && let Some(outline) = self.active_outline().1
+            && let Some(symbol) = outline.data.nodes.get(node as usize)
+        {
+            self.navigate_outline_byte(symbol.selection.start, focus_editor, window, cx);
+        }
     }
 }
 
