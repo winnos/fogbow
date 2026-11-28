@@ -703,6 +703,7 @@ fn arrange(
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -878,6 +879,7 @@ fn workbench_step(
                 | Step::DockTerminalUntrusted
                 | Step::DockTerminalTelex
                 | Step::DockTerminalSelection
+                | Step::DockTerminalDebuggerOffer
                 | Step::RunRunning
                 | Step::RunFailed
                 | Step::NpmScripts
@@ -903,6 +905,7 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::DockTerminal
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -2145,5 +2148,16 @@ mod tests {
             drop(temporary);
             assert!(!source.exists(), "{name} fixture should own its root");
         }
+    }
+
+    #[test]
+    fn terminal_debugger_offer_drives_a_trusted_workbench_step() {
+        let scene = tempest_ui::state::scenes::find("terminal-debugger-offer")
+            .expect("terminal debugger offer scene");
+        let [Step::ShowShell, Step::MainTree, step] = scene.steps else {
+            panic!("terminal debugger offer must open the Project tree before the dock");
+        };
+        assert_eq!(workbench_step(scene), Some(*step));
+        assert!(workbench_trusted(*step));
     }
 }

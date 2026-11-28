@@ -81,6 +81,7 @@ pub enum Step {
     PrettierLive,
     Breakpoints(BreakpointScene),
     Json(JsonScene),
+    DockTerminalDebuggerOffer,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -2250,6 +2251,16 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Debug(DebugScene::Attached)],
     },
+    Scene {
+        name: "terminal-debugger-offer",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::DockTerminalDebuggerOffer,
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2749,5 +2760,12 @@ mod tests {
             );
             assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
         }
+    }
+
+    #[test]
+    fn the_terminal_debugger_offer_scene_arranges_the_main_tree() {
+        let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
+        assert!(scene.tree_required && !scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::MainTree, _]));
     }
 }

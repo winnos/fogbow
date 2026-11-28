@@ -1433,6 +1433,7 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `debug-attach-picker-telex` | pending-manager | pending-manager | The picker query shows the underlined mark “tiếng”. |
 | `debug-attach-picker-empty` | pending-manager | pending-manager | The default target stays visible above the empty scan message. |
 | `debug-attached` | pending-manager | pending-manager | The paused stack is visible and Detach occupies the toolbar's final slot. |
+| `terminal-debugger-offer` | pending-manager | pending-manager | The Project tree is visible and the Attach Debugger strip appears above the Node inspector transcript. |
 
 ### Bar sheet
 
@@ -1441,6 +1442,7 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | Console rows | Echoes, stdout, and evaluation errors are legible in both themes. The value rows use the Variables tree indent and chevrons. Capture once the scene reports ready. | pending-manager |
 | REPL input | The focus ring, caret, and composition underline stay legible in both themes. The completion list sits above the active input and the selected row spans its width. | pending-manager |
 | Attach picker | Compare with the test-subject chooser. Selection spans the row, and the PID and port align without crowding the command. The random-port and empty scan rows read as disabled. | pending-manager |
+| Terminal debugger offer | Compare the endpoint text with the Run URL label. Attach Debugger and the dismiss control align above the transcript and remain distinguishable in both themes. | pending-manager |
 
 ### Live input checklist
 
