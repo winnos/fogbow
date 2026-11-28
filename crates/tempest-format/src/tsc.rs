@@ -9,6 +9,8 @@ use std::{
 
 use tempest_process::{Limits, ProcessError, Spec, Termination, collect_cancellable};
 
+const READ_ONLY_TSC: &str = include_str!("tsc-read-only.js");
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TscDiagnostic {
     pub location: Option<TscLocation>,
@@ -85,6 +87,9 @@ pub fn check_typescript_project(
         &Spec {
             program: node,
             args: [
+                "-e".into(),
+                READ_ONLY_TSC.into(),
+                "--".into(),
                 compiler.into_os_string(),
                 "--noEmit".into(),
                 "--pretty".into(),

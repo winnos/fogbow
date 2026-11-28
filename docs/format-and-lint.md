@@ -44,8 +44,8 @@ until you reopen the project or turn `problems.projectErrors` off and back on.
 
 The check covers the root config's TypeScript program. Solution-style configs
 which list only project references require a separate build-mode check
-(`tsc -b`) to visit the referenced projects. TypeScript may write
-`.tsbuildinfo` when incremental or composite compilation is enabled.
+(`tsc -b`) to visit the referenced projects. The project check discards
+incremental build metadata for incremental and composite projects.
 
 ## ESLint worker
 

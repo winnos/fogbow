@@ -96,6 +96,61 @@ fn the_pinned_compiler_reports_the_known_error_in_a_ts() {
 }
 
 #[cfg(unix)]
+fn isolated_compiler() -> tempfile::TempDir {
+    let compiler = fixture().join("node_modules/typescript");
+    assert!(
+        compiler.join("bin/tsc").is_file(),
+        "run fixtures/ts-sample/prepare.sh to install the pinned compiler"
+    );
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(compiler, root.path().join("node_modules/typescript")).unwrap();
+    root
+}
+
+#[cfg(unix)]
+fn check_fixture(root: &Path) -> Vec<TscDiagnostic> {
+    check_typescript_project(
+        root,
+        None,
+        true,
+        &env::var_os("PATH").unwrap(),
+        Duration::from_secs(60),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn project_checks_leave_incremental_build_metadata_untouched() {
+    let root = isolated_compiler();
+    let root = root.path();
+    fs::write(root.join("index.ts"), "export const value = 1;\n").unwrap();
+    let config = root.join("tsconfig.json");
+    fs::write(
+        &config,
+        r#"{"compilerOptions":{"incremental":true,"tsBuildInfoFile":"./existing.tsbuildinfo"},"files":["index.ts"]}"#,
+    )
+    .unwrap();
+    let metadata = root.join("existing.tsbuildinfo");
+    fs::write(&metadata, "existing build metadata").unwrap();
+    assert!(check_fixture(root).is_empty());
+    let bytes = fs::read(&metadata).unwrap();
+    assert_eq!(
+        bytes, b"existing build metadata",
+        "compiler overwrote build metadata"
+    );
+    fs::write(
+        &config,
+        r#"{"compilerOptions":{"composite":true},"files":["index.ts"]}"#,
+    )
+    .unwrap();
+    assert!(check_fixture(root).is_empty());
+    assert!(!root.join("tsconfig.tsbuildinfo").exists());
+}
+
+#[cfg(unix)]
 mod unix {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering, thread, time::Instant};
@@ -142,16 +197,14 @@ mod unix {
         )
         .unwrap();
         let args = fs::read_to_string(dir.path().join("args")).unwrap();
+        let compiler = dir.path().canonicalize().unwrap().join("sdk/bin/tsc");
+        let (_, compiler_args) = args.split_once("\n--\n").unwrap();
         assert_eq!(
-            args,
+            compiler_args,
             format!(
                 "{}\n--noEmit\n--pretty\nfalse\n-p\ntsconfig.json\n",
-                dir.path()
-                    .canonicalize()
-                    .unwrap()
-                    .join("sdk/bin/tsc")
-                    .display()
-            )
+                compiler.display()
+            ),
         );
     }
 
