@@ -308,12 +308,16 @@ pub struct DebugController {
     next_watch: u64,
     verification_revision: u64,
     reported_exception_filters: Option<Vec<ExceptionFilter>>,
+    live_exception_filters_empty: bool,
     enabled_exception_filters: BTreeSet<String>,
     exception_revision: u64,
 }
 
 impl DebugController {
     pub(crate) fn exception_filters(&self) -> &[ExceptionFilter] {
+        if self.live_exception_filters_empty {
+            return &[];
+        }
         self.reported_exception_filters
             .as_deref()
             .unwrap_or(&*JS_DEBUG_EXCEPTION_FILTERS)
@@ -361,7 +365,10 @@ impl DebugController {
         if filters != self.exception_filters() {
             self.exception_revision = next_revision();
         }
-        self.reported_exception_filters = Some(filters);
+        self.live_exception_filters_empty = filters.is_empty();
+        if !filters.is_empty() {
+            self.reported_exception_filters = Some(filters);
+        }
     }
 
     fn exception_selection(&self) -> Vec<String> {
@@ -461,6 +468,9 @@ impl DebugController {
         }
         if let SessionEvent::Ended { reason } = event {
             self.phase = Phase::Idle;
+            if std::mem::take(&mut self.live_exception_filters_empty) {
+                self.exception_revision = next_revision();
+            }
             self.selected = None;
             self.reset_frame();
             self.failure = match reason {
@@ -2398,6 +2408,30 @@ mod tests {
         assert_eq!(controller.exception_filters().len(), 2);
         controller.event(&end());
         assert_eq!(controller.exception_filters()[0].filter, "caught");
+    }
+
+    #[test]
+    fn idle_exception_filters_retain_the_last_nonempty_list_after_child_exit() {
+        let mut controller = running();
+        controller.event(&advertised(ROOT, &[]));
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        controller.event(&advertised(
+            CHILD,
+            &[("caught", "Caught"), ("uncaught", "Uncaught")],
+        ));
+        controller.event(&SessionEvent::ChildEnded { session: CHILD });
+        assert!(controller.exception_filters().is_empty());
+        controller.event(&end());
+        let filters: Vec<_> = controller
+            .exception_filters()
+            .iter()
+            .map(|filter| filter.filter.as_str())
+            .collect();
+        assert_eq!(filters, ["caught", "uncaught"]);
     }
 
     #[test]
