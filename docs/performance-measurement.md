@@ -1535,6 +1535,24 @@ driver also sends 100 filter keystrokes and 100 Down-arrow steps.
 | `breadcrumbs_caret_p95` | Down-arrow key to submission with the new caret's crumb painted | 10 ms |
 | `structure_nav_keystroke_delta_p95` | Typing p95 with both surfaces visible minus typing p95 with both hidden | 2 ms |
 
-The harness validates the completed workload, symbol count and minimum
-sample count for each phase. All six readings are informational and appear
-as `NOT MEASURED` when the scenario is omitted.
+The Call Hierarchy phase opens the bottom dock and loads 5,000 generated
+callers through the normal session. It times adoption from just before
+`Session::loaded` through the first submitted paint with the full tree. It
+then scrolls the dock list for 300 submitted frames with a changed offset.
+
+The Recent Locations phase opens the popup through the workbench with 50
+history entries. Twenty-five locations use the open buffer and twenty-five
+use closed `stress/entry-*.ts` files in the fixture copy. The timer runs from
+the open request to the first submitted popup paint with all snippets ready,
+including the background disk reads.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `call_hierarchy_scroll_frame_p95` | Draw start to submission while the 5,000-caller tree scrolls | 10 ms |
+| `call_hierarchy_adopt_ms` | Applying the caller list to the first submitted frame with the full tree | 16 ms |
+| `call_hierarchy_expand_ms` | `NOT MEASURED` because expansion is server-bound and the workload runs in memory | |
+| `recent_locations_open_ms` | Popup open to submission with all 50 snippets ready | 100 ms |
+
+The harness validates the completed workload, row counts, disk snippet count
+and minimum sample counts. All readings are informational and appear as
+`NOT MEASURED` when the scenario is omitted.
