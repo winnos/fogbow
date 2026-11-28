@@ -806,6 +806,9 @@ STRUCTURE_NAV_INFORMATIONAL_ROWS = {
     'structure_nav_keystroke_p95': 10,
     'breadcrumbs_caret_p95': 10,
     'structure_nav_keystroke_delta_p95': 2,
+    'call_hierarchy_scroll_frame_p95': 10,
+    'call_hierarchy_adopt_ms': 16,
+    'call_hierarchy_expand_ms': None,
 }
 
 def fold_readings(record):
@@ -1023,12 +1026,21 @@ def structure_nav_readings(record):
     if not search_timing(apply):
         raise RuntimeError('structure_window_apply_ms has an invalid timing')
     values = {'structure_window_apply_ms': apply}
+    callers = workload.get('call_hierarchy_count')
+    if type(callers) is not int or callers < 5000:
+        raise RuntimeError('perf-structure-nav requires at least 5000 caller rows')
+    adopt = workload.get('call_hierarchy_adopt_ms')
+    if not search_timing(adopt):
+        raise RuntimeError('call_hierarchy_adopt_ms has an invalid timing')
+    values['call_hierarchy_adopt_ms'] = adopt
+    values['call_hierarchy_expand_ms'] = None
     for name, field, minimum in [
         ('structure_window_scroll_frame_p95', 'scroll_ms', 300),
         ('structure_window_filter_results_p95', 'filter_ms', 100),
         ('structure_nav_keystroke_p95', 'typing_ms', 100),
         ('breadcrumbs_caret_p95', 'caret_ms', 100),
         ('structure_nav_keystroke_delta_p95', 'baseline_ms', 100),
+        ('call_hierarchy_scroll_frame_p95', 'call_hierarchy_scroll_ms', 300),
     ]:
         samples = workload.get(field)
         if not isinstance(samples, list) or len(samples) < minimum:
@@ -1456,6 +1468,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
+        elif name == 'call_hierarchy_expand_ms' and name in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED (server-bound; in-memory workload)')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS

@@ -31,8 +31,9 @@ pub(crate) struct CallHierarchy {
     server: Option<(u64, u64)>,
     preparing: bool,
     message: Option<Message>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     pub(crate) preview: Preview,
+    measuring: bool,
 }
 
 #[derive(Default)]
@@ -480,7 +481,16 @@ impl Foundation {
                     .child(tree)
                     .when(split, |el| {
                         el.child(self.call_hierarchy_preview_view(a, cx))
-                    }),
+                    })
+                    .when(
+                        self.call_hierarchy.measuring && session.mode == Mode::Callers,
+                        |el| {
+                            el.relative().child(self.perf_call_hierarchy_paint(
+                                session.generation,
+                                session.tree().len().saturating_sub(1),
+                            ))
+                        },
+                    ),
             )
             .into_any_element()
     }
@@ -993,4 +1003,16 @@ fn request_failure(answer: Result<Answer, Error>) -> Message {
 #[cfg(test)]
 thread_local! {
     pub(crate) static ROWS_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl CallHierarchy {
+    pub(crate) fn begin_measurement(&mut self) -> u64 {
+        let generation = self.generation.wrapping_add(1);
+        *self = Self {
+            generation,
+            measuring: true,
+            ..Self::default()
+        };
+        generation
+    }
 }

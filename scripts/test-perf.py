@@ -1988,6 +1988,8 @@ class StructureNavTests(unittest.TestCase):
             'complete': True, 'symbol_count': 50000, 'apply_ms': 18,
             'scroll_ms': [9] * 300, 'filter_ms': [151] * 100,
             'baseline_ms': [8] * 100, 'typing_ms': [11] * 100, 'caret_ms': [7] * 100,
+            'call_hierarchy_count': 5000, 'call_hierarchy_adopt_ms': 17,
+            'call_hierarchy_scroll_ms': [8] * 285 + [11] * 15,
         }}
 
     def test_structure_nav_is_an_explicit_scenario(self):
@@ -1997,7 +1999,7 @@ class StructureNavTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-structure-nav']):
             self.assertEqual(perf.arguments().scenarios, ['perf-structure-nav'])
 
-    def test_complete_record_reports_all_six_informational_rows(self):
+    def test_complete_record_reports_all_informational_rows(self):
         values = perf.structure_nav_readings(self.record())
         self.assertEqual(values, {
             'structure_window_scroll_frame_p95': 9,
@@ -2006,12 +2008,41 @@ class StructureNavTests(unittest.TestCase):
             'structure_nav_keystroke_p95': 11,
             'breadcrumbs_caret_p95': 7,
             'structure_nav_keystroke_delta_p95': 3,
+            'call_hierarchy_scroll_frame_p95': 8,
+            'call_hierarchy_adopt_ms': 17,
+            'call_hierarchy_expand_ms': None,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
         self.assertIn('structure_nav_keystroke_delta_p95 | informational | 3.000 ms | informational; above report threshold 2 ms', rows)
         rows, _ = perf.compare({}, perf.structure_nav_readings(None))
         self.assertIn('breadcrumbs_caret_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_call_hierarchy_rows_are_informational(self):
+        values = perf.structure_nav_readings(self.record())
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('call_hierarchy_scroll_frame_p95 | informational | 8.000 ms | informational; report above 10 ms', rows)
+        self.assertIn('call_hierarchy_adopt_ms | informational | 17.000 ms | informational; above report threshold 16 ms', rows)
+
+    def test_server_expansion_is_reported_as_unmeasured_with_its_reason(self):
+        for record in [self.record(), None]:
+            with self.subTest(measured=record is not None):
+                values = perf.structure_nav_readings(record)
+                self.assertIsNone(values['call_hierarchy_expand_ms'])
+                rows, _ = perf.compare({}, values)
+                self.assertIn('call_hierarchy_expand_ms | informational | n/a | NOT MEASURED (server-bound; in-memory workload)', rows)
+
+    def test_call_hierarchy_requires_full_tree_and_scroll_sample_count(self):
+        for field, value, message in [
+            ('call_hierarchy_count', 4999, '5000 caller rows'),
+            ('call_hierarchy_scroll_ms', [8] * 299, '300 valid samples'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.structure_nav_readings(record)
 
     def test_each_phase_requires_its_sample_minimum(self):
         for field in ['scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms']:
@@ -2034,7 +2065,8 @@ class StructureNavTests(unittest.TestCase):
             perf.structure_nav_readings(record)
 
     def test_non_finite_timings_are_rejected(self):
-        for field in ['apply_ms', 'scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms']:
+        for field in ['apply_ms', 'scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms',
+                      'call_hierarchy_adopt_ms', 'call_hierarchy_scroll_ms']:
             with self.subTest(field=field):
                 record = self.record()
                 value = record['structure_nav'][field]

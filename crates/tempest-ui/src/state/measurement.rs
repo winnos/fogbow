@@ -2553,6 +2553,31 @@ mod tests {
     }
 
     #[test]
+    fn structure_nav_call_hierarchy_requires_full_matching_submitted_paints() {
+        let mut run = StructureNavReadings::new(7);
+        run.begin_call_hierarchy(8, 1.);
+        run.call_hierarchy_painted(8, 4_999, 0., 2.);
+        run.submitted(1.5, 3.);
+        run.call_hierarchy_painted(9, 5_000, 0., 4.);
+        run.submitted(3., 5.);
+        assert_eq!(run.call_hierarchy_adopt_ms, None);
+        run.call_hierarchy_painted(8, 5_000, 0., 6.);
+        run.submitted(5., 7.);
+        assert_eq!(run.call_hierarchy_adopt_ms, Some(6.));
+
+        run.call_hierarchy_scrolling = true;
+        run.call_hierarchy_painted(8, 4_999, -10., 8.);
+        run.submitted(7., 9.);
+        run.call_hierarchy_painted(8, 5_000, -10., 11.);
+        run.submitted(9., 10.);
+        assert!(run.call_hierarchy_scroll_ms.is_empty());
+        run.submitted(10., 12.);
+        run.call_hierarchy_painted(8, 5_000, -10., 13.);
+        run.submitted(12., 14.);
+        assert_eq!(run.call_hierarchy_scroll_ms, [2.]);
+    }
+
+    #[test]
     fn structure_nav_typing_needs_editor_structure_and_crumbs_in_one_submission() {
         let mut m = Measurement {
             structure_nav: Some(StructureNavReadings::new(7)),
@@ -3652,6 +3677,17 @@ pub struct StructureNavReadings {
     filter_adopted_at: Option<f64>,
     #[serde(skip)]
     last_scroll_y: Option<f32>,
+    pub call_hierarchy_count: usize,
+    pub call_hierarchy_adopt_ms: Option<f64>,
+    pub call_hierarchy_scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    call_hierarchy_request: Option<(u64, f64)>,
+    #[serde(skip)]
+    call_hierarchy_paint: Option<(f32, f64)>,
+    #[serde(skip)]
+    pub(crate) call_hierarchy_scrolling: bool,
+    #[serde(skip)]
+    last_call_hierarchy_y: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -3680,6 +3716,7 @@ impl StructureNavReadings {
     pub const SYMBOLS: usize = 50_000;
     pub const SCROLL_SAMPLES: usize = 300;
     pub const KEY_SAMPLES: usize = 100;
+    pub const CALLERS: usize = 5_000;
 
     pub(crate) fn new(document: u64) -> Self {
         Self {
@@ -3741,6 +3778,7 @@ impl StructureNavReadings {
     }
 
     fn submitted(&mut self, start: f64, end: f64) {
+        self.call_hierarchy_submitted(start, end);
         let editor = submitted_paint(&mut self.editor_paint, start, end);
         let tree = submitted_paint(&mut self.structure_paint, start, end);
         let crumb = submitted_paint(&mut self.crumb_paint, start, end);
@@ -3822,8 +3860,43 @@ impl StructureNavReadings {
         {
             return Err("the full Structure fixture and submitted samples from every phase");
         }
+        if self.call_hierarchy_adopt_ms.is_none()
+            || self.call_hierarchy_scroll_ms.len() < Self::SCROLL_SAMPLES
+        {
+            return Err("the full call hierarchy and submitted scroll samples");
+        }
         self.complete = true;
         Ok(())
+    }
+
+    pub(crate) fn begin_call_hierarchy(&mut self, generation: u64, at: f64) {
+        self.scrolling = false;
+        self.call_hierarchy_request = Some((generation, at));
+    }
+
+    pub(crate) fn call_hierarchy_painted(&mut self, generation: u64, rows: usize, y: f32, at: f64) {
+        if rows == Self::CALLERS
+            && self
+                .call_hierarchy_request
+                .is_some_and(|(id, requested)| id == generation && at >= requested)
+        {
+            self.call_hierarchy_paint = Some((y, at));
+        }
+    }
+
+    fn call_hierarchy_submitted(&mut self, start: f64, end: f64) {
+        if let Some(y) = submitted_paint(&mut self.call_hierarchy_paint, start, end) {
+            self.call_hierarchy_count = Self::CALLERS;
+            let (_, requested) = self.call_hierarchy_request.unwrap();
+            self.call_hierarchy_adopt_ms.get_or_insert(end - requested);
+            if self.call_hierarchy_scrolling
+                && self.call_hierarchy_scroll_ms.len() < Self::SCROLL_SAMPLES
+                && self.last_call_hierarchy_y.is_some_and(|last| last != y)
+            {
+                self.call_hierarchy_scroll_ms.push(end - start);
+            }
+            self.last_call_hierarchy_y = Some(y);
+        }
     }
 }
 

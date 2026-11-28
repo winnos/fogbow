@@ -2346,7 +2346,8 @@ impl crate::foundation::Foundation {
 #[cfg(test)]
 mod structure_nav_ui_tests {
     use super::{now, record, tests::SessionGuard};
-    use gpui::{TestAppContext, VisualTestContext};
+    use crate::{foundation::Foundation, run_tests::Fixture};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     #[gpui::test]
     fn structure_nav_workload_paints_after_real_editor_and_filter_keys(cx: &mut TestAppContext) {
@@ -2424,6 +2425,68 @@ mod structure_nav_ui_tests {
             assert_eq!(run.filter_ms.len(), 1);
         })
         .unwrap();
+    }
+
+    fn begin_fixture(
+        fixture: &Fixture,
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        path: &std::path::Path,
+    ) {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.lsp_environment.path = fixture.project.clone().into_os_string();
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                view.begin_perf_structure_nav(path, window, cx).unwrap();
+            });
+        });
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn structure_nav_workload_paints_a_real_call_tree_and_scrolls_it(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        begin_fixture(&fixture, &owner, &mut visual, file.path());
+
+        let started = now();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.begin_perf_call_hierarchy(window, cx).unwrap()
+            });
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            let run = m.structure_nav.as_ref().unwrap();
+            assert_eq!(run.call_hierarchy_count, 5_000);
+            assert!(run.call_hierarchy_adopt_ms.is_some());
+        });
+
+        let started = now();
+        visual.update(|_, app| {
+            owner.update(app, |view, cx| view.scroll_perf_call_hierarchy(100, cx));
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            assert_eq!(
+                m.structure_nav
+                    .as_ref()
+                    .unwrap()
+                    .call_hierarchy_scroll_ms
+                    .len(),
+                1
+            );
+        });
     }
 }
 
@@ -2653,4 +2716,113 @@ pub fn structure_nav_requested_symbols(
         }
     }
     Ok(false)
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_call_hierarchy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), &'static str> {
+        use crate::state::{
+            call_hierarchy::{Mode, Session},
+            dock::ToolWindowId,
+            lsp::{Call, CallItem},
+            measurement::StructureNavReadings,
+        };
+        use tempest_lsp::{
+            lifecycle::Encoding,
+            sync::{Position, Range},
+        };
+
+        let key = self
+            .documents
+            .active()
+            .and_then(|doc| doc.key())
+            .ok_or("the call hierarchy fixture document")?;
+        let raw = std::sync::Arc::new(serde_json::Value::Null);
+        let item = |line| {
+            let selection = Range {
+                start: Position { line, character: 9 },
+                end: Position {
+                    line,
+                    character: 20,
+                },
+            };
+            CallItem {
+                name: format!("symbol{line:05}"),
+                detail: None,
+                kind: 12,
+                deprecated: false,
+                key: key.clone(),
+                range: selection,
+                selection,
+                raw: raw.clone(),
+            }
+        };
+        let root = item(0);
+        let calls = (1..=StructureNavReadings::CALLERS)
+            .map(|line| {
+                let item = item(line);
+                Call {
+                    from_ranges: vec![item.selection],
+                    item,
+                }
+            })
+            .collect();
+        let generation = self.call_hierarchy.begin_measurement();
+        let mut session = Session::new(vec![root], Encoding::Utf16, generation);
+        let (root, _) = session
+            .set_mode(Mode::Callers)
+            .pop()
+            .ok_or("the expanded call hierarchy root")?;
+        self.show_tool_window(ToolWindowId::CallHierarchy, window, cx);
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .map(|run| run.begin_call_hierarchy(generation, now()))
+        })
+        .flatten()
+        .ok_or("Structure navigation measurements")?;
+        session.loaded(Mode::Callers, &root, calls, false);
+        self.call_hierarchy.session = Some(session);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn scroll_perf_call_hierarchy(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::StructureNavReadings;
+        record(|m| {
+            if let Some(run) = &mut m.structure_nav {
+                run.call_hierarchy_scrolling = true;
+            }
+        });
+        let index = 1 + (step * 17) % StructureNavReadings::CALLERS;
+        self.call_hierarchy
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub(crate) fn perf_call_hierarchy_paint(
+        &self,
+        generation: u64,
+        rows: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        let scroll = self.call_hierarchy.scroll.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.call_hierarchy_painted(generation, rows, y, now());
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
 }

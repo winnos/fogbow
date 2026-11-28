@@ -4163,6 +4163,34 @@ fn run_structure_nav<'a>(
         .await;
         structure_nav_keys(view, cx, StructureNavKeys::Filter).await;
 
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.prepare_perf_structure_typing(false, window, cx);
+                view.begin_perf_call_hierarchy(window, cx)
+                    .unwrap_or_else(|error| fail(error));
+            });
+        })
+        .expect("the call hierarchy perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(|run| run.call_hierarchy_adopt_ms.is_some()),
+            "5,000 submitted caller rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_call_hierarchy(window, view.clone(), 1))
+            .expect("the call hierarchy scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| call_hierarchy_scroll_complete(),
+            "300 submitted call hierarchy scroll frames",
+        )
+        .await;
+
         if let Some(path) = std::env::var_os("TEMPEST_LSP_LOG") {
             match std::fs::File::open(path) {
                 Ok(log) => match measurement::structure_nav_requested_symbols(
@@ -4271,6 +4299,26 @@ fn scroll_structure_nav(window: &mut Window, view: Entity<Foundation>, step: usi
         }
         view.update(cx, |view, cx| view.scroll_perf_structure(step, cx));
         scroll_structure_nav(window, view, step + 1);
+        window.refresh();
+    });
+}
+
+fn call_hierarchy_scroll_complete() -> bool {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    structure_nav_measured(|run| {
+        run.call_hierarchy_scroll_ms.len() >= StructureNavReadings::SCROLL_SAMPLES
+    })
+}
+
+fn scroll_call_hierarchy(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if call_hierarchy_scroll_complete() {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_call_hierarchy(step, cx));
+        scroll_call_hierarchy(window, view, step + 1);
         window.refresh();
     });
 }
