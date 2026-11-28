@@ -218,6 +218,8 @@ pub enum JsonScene {
     JsoncComments,
     Json5Highlight,
     Offline,
+    SchemaMapped,
+    SettingsSchema,
 }
 
 #[derive(Debug)]
@@ -1705,6 +1707,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "json-schema-mapped",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::SchemaMapped)],
+    },
+    Scene {
+        name: "json-settings-schema",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::SettingsSchema)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2050,5 +2064,18 @@ mod tests {
             find("perf-json-validate").unwrap().steps,
             &[Step::ShowShell]
         );
+    }
+
+    #[test]
+    fn the_json_mapping_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-schema-mapped", JsonScene::SchemaMapped),
+            ("json-settings-schema", JsonScene::SettingsSchema),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
     }
 }

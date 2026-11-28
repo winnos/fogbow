@@ -206,6 +206,24 @@ suffix. Source revisions, hashes and licensing are recorded in
 [the bundled schema provenance](../crates/tempest-json/schemas/PROVENANCE.md)
 and [third-party notices](../THIRD-PARTY-NOTICES.md).
 
+## Editor schema associations
+
+Tempest checks a document's `$schema` first, then the first matching
+`json.schemas` entry in user settings, then the
+bundled catalogue. Entries use source order. A glob containing `/` matches
+the project-relative path. Other globs match the filename. Targets can be
+absolute paths, paths starting with `~/`, HTTP(S) URLs or catalogue short
+names such as `package`. A URL outside the local catalogue or registered
+schemas stays offline. Open JSON documents are checked again when the
+mapping changes. See the example in [user settings](settings.md#settings).
+
+Tempest generates fallback schemas for its own configuration paths from
+the settings and action registries. `tempest://schemas/settings` describes
+known settings, their defaults and their allowed ranges. The
+`tempest://schemas/keymap` schema lists action identifiers with their titles
+and accepts `null` for unbinding a key. Association uses the resolved user
+configuration paths, including symlink targets.
+
 ## Validation coverage
 
 `Draft::Draft7` is the default. Draft-04 and draft-06 use draft-07 coverage with

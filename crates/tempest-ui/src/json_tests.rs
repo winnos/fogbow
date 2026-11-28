@@ -454,13 +454,13 @@ fn the_json_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
 fn a_frame_renders_when_schema_mappings_and_trust_change_during_validation(
     cx: &mut TestAppContext,
 ) {
-    use crate::state::{json::Configuration, trust::FolderTrust};
+    use crate::state::{settings, trust::FolderTrust};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     };
-    use tempest_json::{Mapping, Mappings, bundled_by_name};
+    use tempest_json::bundled_by_name;
 
     let (temp, owner, mut visual) = setup(cx, b"");
     let root = temp.path().canonicalize().unwrap();
@@ -504,17 +504,8 @@ fn a_frame_renders_when_schema_mappings_and_trust_change_during_validation(
     let tsconfig = bundled_by_name("tsconfig").unwrap().uri;
     owner.update(&mut visual, |view, cx| {
         view.folder_trust = Some(untrusted);
-        view.json.desired = Arc::new(Configuration {
-            revision: view.json.desired.revision + 1,
-            mappings: Mappings {
-                user: vec![Mapping {
-                    pattern: "package.json".into(),
-                    schema: tsconfig.into(),
-                }],
-                ..Default::default()
-            },
-        });
-        cx.notify();
+        let source = r#"{"json.schemas":{"package.json":"tsconfig"}}"#;
+        view.apply_settings(settings::load(&view.settings, Some(source)), cx);
     });
     visual.run_until_parked();
     assert!(parked.load(Ordering::Acquire));
@@ -539,4 +530,199 @@ fn a_frame_renders_when_schema_mappings_and_trust_change_during_validation(
             [format!("{tsconfig}\nfrom settings: json.schemas")]
         );
     });
+}
+
+fn active_status(owner: &Entity<Foundation>, visual: &VisualTestContext) -> SchemaStatus {
+    owner.read_with(visual, |view, _| {
+        view.json_status_for(view.documents.active().unwrap().id)
+            .unwrap()
+            .clone()
+    })
+}
+
+fn set_config_directory(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    directory: &Path,
+) {
+    owner.update(visual, |view, cx| {
+        view.config_directory = Some(directory.to_owned());
+        view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::resolve(directory));
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn changing_json_schemas_re_resolves_open_documents(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let root = temp.path().canonicalize().unwrap();
+    for name in ["app.json", "data.json"] {
+        open_json(&owner, &mut visual, &root, name, r#"{"private":3}"#);
+    }
+    settle(&mut visual);
+    assert_eq!(active_status(&owner, &visual), SchemaStatus::None);
+    assert!(diagnostics(&owner, &visual).is_empty());
+
+    for (source, label, errors) in [
+        (
+            Some(r#"{"json.schemas":{"*.json":"package"}}"#),
+            "package",
+            1,
+        ),
+        (None, "No schema", 0),
+    ] {
+        owner.update(&mut visual, |view, cx| {
+            view.apply_settings(crate::state::settings::load(&view.settings, source), cx);
+        });
+        settle(&mut visual);
+        owner.read_with(&visual, |view, _| {
+            for doc in view
+                .documents
+                .tabs
+                .iter()
+                .filter(|doc| doc.path.extension().is_some_and(|ext| ext == "json"))
+            {
+                assert!(view.json_validation_ready(doc.id));
+                assert_eq!(view.json_status_for(doc.id).unwrap().label(), label);
+                assert_eq!(
+                    doc.diagnostics
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.server == JSON_SERVER)
+                        .count(),
+                    errors
+                );
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn tempest_settings_and_keymap_use_the_generated_schemas_by_exact_path(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let root = temp.path().canonicalize().unwrap();
+    let config = root.join("config");
+    std::fs::create_dir(&config).unwrap();
+    set_config_directory(&owner, &mut visual, &config);
+
+    for (settings, file, label, uri) in [
+        (
+            true,
+            "settings.json",
+            "Tempest settings",
+            "tempest://schemas/settings",
+        ),
+        (
+            false,
+            "keymap.json",
+            "Tempest keymap",
+            "tempest://schemas/keymap",
+        ),
+    ] {
+        visual.update(|window, cx| {
+            if settings {
+                window.dispatch_action(Box::new(crate::actions::Settings), cx);
+            } else {
+                window.dispatch_action(Box::new(crate::actions::KeyboardShortcuts), cx);
+            }
+        });
+        settle(&mut visual);
+        let path = config.join(file);
+        let default = std::fs::read_to_string(&path).unwrap();
+        if settings {
+            crate::state::settings::load(&Default::default(), Some(&default)).unwrap();
+        } else {
+            crate::state::keymap::load(&Default::default(), Some(&default)).unwrap();
+        }
+        owner.read_with(&visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.path, path);
+            let (id, schemas) = view
+                .json_schema_for(doc.id)
+                .expect("generated schema for user config");
+            assert_eq!(schemas.lookup(uri), Some(id));
+        });
+        assert!(diagnostics(&owner, &visual).is_empty(), "{file}");
+        assert_eq!(active_status(&owner, &visual).label(), label);
+
+        open_json(
+            &owner,
+            &mut visual,
+            &root,
+            file,
+            if settings { "{}" } else { "[]" },
+        );
+        settle(&mut visual);
+        assert_eq!(active_status(&owner, &visual), SchemaStatus::None, "{file}");
+    }
+}
+
+#[gpui::test]
+fn an_unknown_setting_key_is_flagged_by_the_generated_schema(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let root = temp.path().canonicalize().unwrap();
+    let config = root.join("config");
+    std::fs::create_dir(&config).unwrap();
+    let target = root.join("user-prefs.jsonc");
+    std::fs::write(&target, r#"{"unknown":true}"#).unwrap();
+    std::os::unix::fs::symlink(&target, config.join("settings.json")).unwrap();
+    set_config_directory(&owner, &mut visual, &config);
+
+    open_json(
+        &owner,
+        &mut visual,
+        &root,
+        "user-prefs.jsonc",
+        r#"{"unknown":true}"#,
+    );
+    settle(&mut visual);
+    let entries = diagnostics(&owner, &visual);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].code.as_deref(), Some("additionalProperties"));
+    assert!(entries[0].message.contains("unknown"));
+}
+
+#[gpui::test]
+fn the_mapping_scenes_are_ready_and_paint_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        json_scenes::fixture,
+        state::{scenes::JsonScene, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for (scene, label) in [
+            (JsonScene::SchemaMapped, "package"),
+            (JsonScene::SettingsSchema, "Tempest settings"),
+        ] {
+            let (temp, owner, mut visual) = setup(cx, b"");
+            let root = temp.path().canonicalize().unwrap();
+            visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+            let (name, source) = fixture(scene);
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, source).unwrap();
+            owner.update_in(&mut visual, |view, window, cx| {
+                view.arrange_json_scene(scene, &root, window, cx)
+            });
+            settle(&mut visual);
+            assert!(
+                owner.read_with(&visual, |view, _| view.json_scene_ready(scene)),
+                "{scene:?} in {appearance:?}"
+            );
+            assert_eq!(diagnostics(&owner, &visual).len(), 1);
+            let status = active_status(&owner, &visual);
+            assert_eq!(status.label(), label);
+            if scene == JsonScene::SchemaMapped {
+                assert!(
+                    status
+                        .tooltip()
+                        .unwrap()
+                        .ends_with("from settings: json.schemas")
+                );
+            }
+            assert!(visual.debug_bounds("status-schema").is_some());
+            assert!(visual.debug_bounds("problems-error-count").is_some());
+        }
+    }
 }

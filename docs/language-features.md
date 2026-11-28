@@ -218,3 +218,9 @@ Above 2 MiB, validation runs syntax checks only. Each JSON producer batch
 publishes at most 1,000 diagnostics, with syntax errors taking precedence.
 Large-file mode and invalid UTF-8 disable JSON validation. See the
 [dialect table](json.md#analyze-one-document-snapshot) for file associations.
+
+A document's `$schema` takes precedence over ordered `json.schemas` mappings
+in user settings and the built-in associations. Map a file glob to an
+absolute path, a `~/` path, an HTTP(S) URL or a catalogue short name. Tempest's
+own settings and keymap paths have schemas generated from their registries.
+See [editor schema associations](json.md#editor-schema-associations).

@@ -72,6 +72,25 @@ pub fn fixture(scene: JsonScene) -> (&'static str, &'static str) {
 }
 "#,
         ),
+        JsonScene::SchemaMapped => (
+            "app.config.json",
+            r#"{
+  "name": "squall-demo",
+  "version": 1,
+  "private": true
+}
+"#,
+        ),
+        JsonScene::SettingsSchema => (
+            "tempest-settings/settings.json",
+            r#"{
+  // Editor font size is limited to 10–32 pixels.
+  "theme": "system",
+  "editor.fontSize": 40,
+  "editor.tabSize": 4,
+}
+"#,
+        ),
     }
 }
 
@@ -88,6 +107,30 @@ impl Foundation {
             window.set_window_title(&crate::project_switch::window_title(root));
         }
         let path = root.join(fixture(scene).0);
+        match scene {
+            JsonScene::SchemaMapped if self.settings.json_schemas.0.is_empty() => {
+                let mapping = r#"{"json.schemas":{"*.config.json":"package"}}"#;
+                self.settings.json_schemas =
+                    crate::state::settings::load(&self.settings, Some(mapping))
+                        .expect("valid scene mapping")
+                        .json_schemas;
+                cx.notify();
+            }
+            JsonScene::SettingsSchema => {
+                let directory = path.parent().expect("scene config directory");
+                if self
+                    .config_comment_paths
+                    .as_ref()
+                    .is_none_or(|paths| paths.directory() != directory)
+                {
+                    self.config_directory = Some(directory.to_owned());
+                    self.config_comment_paths =
+                        Some(tempest_syntax::CommentConfigPaths::new(directory));
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
         if self.documents.active().is_none_or(|doc| doc.path != path) {
             self.open_document(path, cx);
             self.focus_editor(window, cx);
@@ -132,6 +175,26 @@ impl Foundation {
             JsonScene::Offline => {
                 matches!(status, Some(SchemaStatus::Offline { .. }))
                     && diagnostics.any(|entry| entry.severity == Severity::Info)
+            }
+            JsonScene::SchemaMapped => {
+                matches!(
+                    status,
+                    Some(SchemaStatus::Resolved {
+                        name,
+                        source: tempest_json::SchemaSource::UserMapping,
+                        ..
+                    }) if name == "package"
+                ) && diagnostics.next().is_some_and(|entry| {
+                    entry.severity == Severity::Error && entry.code.as_deref() == Some("type")
+                }) && diagnostics.next().is_none()
+            }
+            JsonScene::SettingsSchema => {
+                matches!(status, Some(SchemaStatus::Resolved { name, .. }) if name == "Tempest settings")
+                    && diagnostics.next().is_some_and(|entry| {
+                        entry.severity == Severity::Error
+                            && entry.code.as_deref() == Some("maximum")
+                    })
+                    && diagnostics.next().is_none()
             }
         }
     }

@@ -1,10 +1,15 @@
 //! Toolkit-independent JSON validation requests and results.
-use crate::state::diagnostics::{Diagnostic, Severity};
+use super::{
+    diagnostics::{Diagnostic, Severity},
+    settings::SchemaMappings,
+};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tempest_json::{Mappings, Mode, Resolved, Resolver, SchemaId, SchemaSet, SchemaSource};
+use tempest_json::{
+    Mapping, Mappings, Mode, Resolved, Resolver, SchemaId, SchemaSet, SchemaSource,
+};
 use tempest_lsp::lifecycle::ServerId;
 use tempest_syntax::{
     CommentConfigPaths, JsonDialect, json_dialect, json_needs_probe, looks_like_json,
@@ -46,6 +51,9 @@ impl SchemaStatus {
                     SchemaSource::ProjectMapping | SchemaSource::UserMapping => {
                         "from settings: json.schemas"
                     }
+                    SchemaSource::Catalogue if config_schemas::name(uri).is_some() => {
+                        "from Tempest"
+                    }
                     SchemaSource::Catalogue => "bundled",
                 };
                 Some(format!("{uri}\n{origin}"))
@@ -80,6 +88,9 @@ impl SchemaStatus {
 }
 
 fn schema_name(uri: &str) -> String {
+    if let Some(name) = config_schemas::name(uri) {
+        return name.into();
+    }
     if let Some(schema) = tempest_json::bundled_for_uri(uri) {
         return schema.name.into();
     }
@@ -99,6 +110,31 @@ fn schema_name(uri: &str) -> String {
 pub(crate) struct Configuration {
     pub revision: u64,
     pub mappings: Mappings,
+    pub config_directory: Option<PathBuf>,
+}
+
+impl Configuration {
+    pub(crate) fn updated(
+        &self,
+        mappings: &SchemaMappings,
+        directory: Option<&Path>,
+    ) -> Option<Self> {
+        if self.config_directory.as_deref() == directory
+            && self
+                .mappings
+                .user
+                .iter()
+                .map(|entry| (&entry.pattern, &entry.schema))
+                .eq(mappings.0.iter().map(|(glob, target)| (glob, target)))
+        {
+            return None;
+        }
+        Some(Self {
+            revision: self.revision + 1,
+            mappings: user_mappings(mappings),
+            config_directory: directory.map(Path::to_owned),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -129,7 +165,13 @@ pub(crate) fn dialect(path: &Path, configs: Option<&CommentConfigPaths>) -> Opti
 
 impl Request {
     pub(crate) fn validate(self, worker: &Mutex<Worker>, text: &str) -> Validation {
-        if json_needs_probe(&self.path) && !looks_like_json(text) {
+        let config_schema = self
+            .configuration
+            .config_directory
+            .as_deref()
+            .filter(|_| self.dialect == JsonDialect::Jsonc)
+            .and_then(|directory| config_schemas::for_path(directory, &self.path));
+        if config_schema.is_none() && json_needs_probe(&self.path) && !looks_like_json(text) {
             return Validation {
                 diagnostics: Vec::new(),
                 status: None,
@@ -165,12 +207,19 @@ impl Request {
                         .restrict_document_schemas(restriction.clone());
                     worker.restriction = restriction;
                 }
-                let resolved = worker.resolver.resolve(
+                let mut resolved = worker.resolver.resolve(
                     &self.path,
                     &self.root,
                     &document,
                     &self.configuration.mappings,
                 );
+                if let Some(config) = config_schema
+                    && matches!(resolved.source, None | Some(SchemaSource::Catalogue))
+                {
+                    resolved.schema = Some(config.register(&mut worker.resolver));
+                    resolved.source = Some(SchemaSource::Catalogue);
+                    resolved.uri = Some(config.uri().into());
+                }
                 schema = resolved
                     .schema
                     .map(|id| (id, Arc::new(worker.resolver.schemas().snapshot())));
@@ -220,6 +269,166 @@ fn ui_diagnostic(entry: tempest_json::Diagnostic) -> Diagnostic {
     )
 }
 
+pub(crate) fn schema_target(target: &str, home: Option<&Path>) -> Option<String> {
+    if let Some(path) = target.strip_prefix("~/") {
+        return Some(
+            home?
+                .join(path.trim_start_matches('/'))
+                .to_str()?
+                .to_owned(),
+        );
+    }
+    if Path::new(target).is_absolute()
+        || target.starts_with("http://")
+        || target.starts_with("https://")
+    {
+        return Some(target.to_owned());
+    }
+    tempest_json::bundled_by_name(target).map(|schema| schema.uri.to_owned())
+}
+
+fn user_mappings(mappings: &SchemaMappings) -> Mappings {
+    Mappings {
+        user: mappings
+            .0
+            .iter()
+            .map(|(pattern, schema)| Mapping {
+                pattern: pattern.clone(),
+                schema: schema.clone(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+mod config_schemas {
+    use crate::state::{
+        actions::ACTIONS,
+        settings::{SETTINGS, SettingType},
+    };
+    use serde_json::{Map, Value, json};
+    use std::path::Path;
+    use tempest_json::{Resolver, SchemaId};
+
+    const SETTINGS_URI: &str = "tempest://schemas/settings";
+    const KEYMAP_URI: &str = "tempest://schemas/keymap";
+    const SETTINGS_NAME: &str = "Tempest settings";
+    const KEYMAP_NAME: &str = "Tempest keymap";
+
+    #[derive(Clone, Copy)]
+    pub(super) enum ConfigSchema {
+        Settings,
+        Keymap,
+    }
+
+    impl ConfigSchema {
+        pub(super) fn uri(self) -> &'static str {
+            match self {
+                Self::Settings => SETTINGS_URI,
+                Self::Keymap => KEYMAP_URI,
+            }
+        }
+
+        pub(super) fn register(self, resolver: &mut Resolver) -> SchemaId {
+            resolver.schemas().lookup(self.uri()).unwrap_or_else(|| {
+                let schema = match self {
+                    Self::Settings => settings(),
+                    Self::Keymap => keymap(),
+                };
+                resolver
+                    .add_schema(self.uri(), &schema.to_string())
+                    .expect("generated configuration schema compiles")
+            })
+        }
+    }
+
+    pub(super) fn name(uri: &str) -> Option<&'static str> {
+        match uri {
+            SETTINGS_URI => Some(SETTINGS_NAME),
+            KEYMAP_URI => Some(KEYMAP_NAME),
+            _ => None,
+        }
+    }
+
+    pub(super) fn for_path(directory: &Path, path: &Path) -> Option<ConfigSchema> {
+        [
+            ("settings.json", ConfigSchema::Settings),
+            ("keymap.json", ConfigSchema::Keymap),
+        ]
+        .into_iter()
+        .find_map(|(filename, schema)| {
+            let configured = directory.join(filename);
+            configured
+                .canonicalize()
+                .map_or(configured == path, |canonical| canonical == path)
+                .then_some(schema)
+        })
+    }
+
+    pub(super) fn settings() -> Value {
+        let mut properties = Map::new();
+        for spec in SETTINGS {
+            let mut property = match spec.value_type {
+                SettingType::Theme => {
+                    json!({"type": "string", "enum": ["system", "light", "dark"]})
+                }
+                SettingType::String => json!({"type": "string"}),
+                SettingType::Integer => json!({"type": "integer"}),
+                SettingType::Number => json!({"type": "number"}),
+                SettingType::Boolean => json!({"type": "boolean"}),
+                SettingType::Object => json!({
+                    "type": "object",
+                    "propertyNames": {"minLength": 1},
+                    "additionalProperties": {"type": "string", "minLength": 1},
+                }),
+            };
+            property["default"] = (spec.default)();
+            property["description"] = json!(spec.description);
+            if let Some((minimum, maximum)) = spec.range {
+                property["minimum"] = json!(minimum);
+                property["maximum"] = json!(maximum);
+            }
+            properties.insert(spec.key.to_owned(), property);
+        }
+        json!({
+            "$id": SETTINGS_URI,
+            "title": SETTINGS_NAME,
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false,
+        })
+    }
+
+    pub(super) fn keymap() -> Value {
+        let mut identifiers = Vec::with_capacity(ACTIONS.len() + 1);
+        let mut descriptions = Vec::with_capacity(ACTIONS.len() + 1);
+        for action in ACTIONS {
+            identifiers.push(Some(action.identifier));
+            descriptions.push(action.title);
+        }
+        identifiers.push(None);
+        descriptions.push("Unbind the key.");
+        json!({
+            "$id": KEYMAP_URI,
+            "title": KEYMAP_NAME,
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["key", "action"],
+                "additionalProperties": false,
+                "properties": {
+                    "key": {"type": "string", "minLength": 1},
+                    "action": {
+                        "type": ["string", "null"],
+                        "enum": identifiers,
+                        "enumDescriptions": descriptions,
+                    },
+                },
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +463,7 @@ mod tests {
             configuration: Arc::new(Configuration {
                 revision: 0,
                 mappings: mappings.clone(),
+                ..Default::default()
             }),
         }
         .validate(&Mutex::default(), text)
@@ -394,5 +604,170 @@ mod tests {
         for path in [&settings, &keymap] {
             assert_eq!(dialect(path, Some(&configs)), Some(JsonDialect::Jsonc));
         }
+    }
+
+    #[test]
+    fn targets_translate_paths_urls_and_catalog_names() {
+        let home = Some(Path::new("/home/user"));
+        for (target, expected) in [
+            ("/tmp/schema.json", "/tmp/schema.json"),
+            ("~/schemas/app.json", "/home/user/schemas/app.json"),
+            (
+                "http://example.invalid/app.json",
+                "http://example.invalid/app.json",
+            ),
+            (
+                "https://example.invalid/app.json",
+                "https://example.invalid/app.json",
+            ),
+            (
+                "package",
+                tempest_json::bundled_by_name("package").unwrap().uri,
+            ),
+        ] {
+            assert_eq!(
+                schema_target(target, home).as_deref(),
+                Some(expected),
+                "{target}"
+            );
+        }
+        assert_eq!(schema_target("relative/app.json", home), None);
+        assert_eq!(schema_target("~/app.json", None), None);
+    }
+
+    #[test]
+    fn precedence_is_schema_then_user_mapping_then_catalog() {
+        use super::super::settings;
+        let settings = settings::load(
+            &Default::default(),
+            Some(
+                r#"{
+            "json.schemas": {
+                "[": "babelrc",
+                "package.*": "tsconfig",
+                "*.json": "jsconfig"
+            }
+        }"#,
+            ),
+        )
+        .unwrap();
+        let mappings = user_mappings(&settings.json_schemas);
+        assert!(mappings.project.is_empty());
+        let resolve = |text: &str, mappings: &Mappings| {
+            run("package.json", JsonDialect::Json, text, mappings)
+        };
+        let catalog = resolve("{}", &Mappings::default()).status.unwrap();
+        assert_eq!(catalog.label(), "package");
+        let mapped = resolve("{}", &mappings);
+        assert_eq!(mapped.status.unwrap().label(), "tsconfig");
+        assert!(
+            mapped
+                .diagnostics
+                .iter()
+                .any(|entry| entry.severity == Severity::Warning)
+        );
+        let explicit = resolve(
+            r#"{"$schema":"https://json.schemastore.org/package.json"}"#,
+            &mappings,
+        );
+        assert!(matches!(explicit.status, Some(SchemaStatus::Resolved {
+            name, source: SchemaSource::Document, ..
+        }) if name == "package"));
+    }
+
+    fn schema_errors(schema: serde_json::Value, source: &str) -> Vec<tempest_json::Diagnostic> {
+        let mut resolver = Resolver::new();
+        let id = resolver
+            .add_schema("https://example.invalid/schema", &schema.to_string())
+            .unwrap();
+        let document = tempest_json::parse(source, Mode::Jsonc);
+        assert!(document.diagnostics().is_empty());
+        tempest_json::validate(resolver.schemas(), id, &document)
+    }
+
+    #[test]
+    fn the_generated_settings_schema_matches_the_registry() {
+        use super::super::settings::{self, SETTINGS};
+        let schema = config_schemas::settings();
+        let properties = schema["properties"]
+            .as_object()
+            .expect("settings properties");
+        assert_eq!(properties.len(), SETTINGS.len());
+        assert_eq!(schema["additionalProperties"], false);
+        for spec in SETTINGS {
+            let property = &properties[spec.key];
+            assert_eq!(property["default"], (spec.default)());
+            assert_eq!(property["description"], spec.description);
+            if let Some((min, max)) = spec.range {
+                assert_eq!(property["minimum"].as_f64(), Some(min));
+                assert_eq!(property["maximum"].as_f64(), Some(max));
+            }
+        }
+        let default = settings::default_file();
+        settings::load(&Default::default(), Some(&default)).unwrap();
+        assert!(schema_errors(schema.clone(), &default).is_empty());
+        for source in [
+            r#"{"theme": "invalid"}"#,
+            r#"{"editor.fontSize": 33}"#,
+            r#"{"json.schemas": {"*.json": 7}}"#,
+            r#"{"json.schemas": {"*.json": ""}}"#,
+            r#"{"json.schemas": {"": "package"}}"#,
+        ] {
+            assert!(
+                settings::load(&Default::default(), Some(source)).is_err(),
+                "{source}"
+            );
+            assert!(
+                !schema_errors(schema.clone(), source).is_empty(),
+                "{source}"
+            );
+        }
+        for theme in ["system", "light", "dark"] {
+            assert!(schema_errors(schema.clone(), &format!(r#"{{"theme":"{theme}"}}"#)).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_generated_keymap_schema_lists_every_action_identifier() {
+        use super::super::actions::ACTIONS;
+        let schema = config_schemas::keymap();
+        let action = &schema["items"]["properties"]["action"];
+        let identifiers = action["enum"].as_array().expect("action enum");
+        let descriptions = action["enumDescriptions"]
+            .as_array()
+            .expect("action descriptions");
+        assert_eq!(identifiers.len(), ACTIONS.len() + 1);
+        assert_eq!(identifiers.len(), descriptions.len());
+        for ((identifier, description), spec) in identifiers.iter().zip(descriptions).zip(ACTIONS) {
+            assert_eq!(identifier, spec.identifier);
+            assert_eq!(description, spec.title);
+        }
+        assert!(identifiers.last().unwrap().is_null());
+        assert!(
+            schema_errors(schema.clone(), r#"[{"key":"cmd-j","action":"GoToFile"}]"#).is_empty()
+        );
+        for source in [
+            r#"[{"key":"cmd-j","action":"Unknown"}]"#,
+            r#"[{"key":"cmd-j"}]"#,
+            r#"[{"action":"GoToFile"}]"#,
+            r#"[{"key":7,"action":"GoToFile"}]"#,
+            r#"[{"key":"cmd-j","action":"GoToFile","extra":1}]"#,
+        ] {
+            assert!(
+                super::super::keymap::load(&Default::default(), Some(source)).is_err(),
+                "{source}"
+            );
+            assert!(
+                !schema_errors(schema.clone(), source).is_empty(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_generated_keymap_schema_accepts_null_to_unbind() {
+        let source = r#"[{"key":"cmd-p","action":null,},]"#;
+        super::super::keymap::load(&Default::default(), Some(source)).unwrap();
+        assert!(schema_errors(config_schemas::keymap(), source).is_empty());
     }
 }

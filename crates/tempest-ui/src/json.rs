@@ -82,6 +82,12 @@ impl Foundation {
             self.json.worker = Default::default();
         }
         let trusted = self.server_trust() == Some(true);
+        if let Some(configuration) = self.json.desired.updated(
+            &self.settings.json_schemas,
+            self.config_directory.as_deref(),
+        ) {
+            self.json.desired = Arc::new(configuration);
+        }
         let revision = self.json.desired.revision;
         self.json
             .documents

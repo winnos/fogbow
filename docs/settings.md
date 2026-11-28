@@ -54,6 +54,7 @@ use their defaults. For example:
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
 | `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
+| `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -71,6 +72,19 @@ time within 10–32. Actual Size (⌘0) restores the current `editor.fontSize` s
 Zoom is session-only and writes nothing to `settings.json`; it does not zoom
 the entire interface. EditorConfig may override indentation for an individual
 file, as described below.
+
+Use `json.schemas` to associate files with a schema. The first matching glob
+wins, and a document's `$schema` takes precedence. Globs containing `/` match
+the project-relative path. Other globs match the filename.
+
+```jsonc
+{
+  "json.schemas": {
+    "config/deployment.json": "~/schemas/deployment.schema.json",
+    "*.manifest.json": "package",
+  },
+}
+```
 
 ## Keymap
 

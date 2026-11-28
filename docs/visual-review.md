@@ -1203,6 +1203,8 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | `jsonc-comments` | pending-manager | pending-manager | A VS Code settings file colours comments, accepts trailing commas and shows **No schema**. |
 | `json5-highlight` | pending-manager | pending-manager | The file distinguishes unquoted keys, single-quoted strings, hex numbers, literals and comments. |
 | `json-schema-offline` | pending-manager | pending-manager | The schema segment says `theme.schema (offline)` and the document has an informational mark on the URI. |
+| `json-schema-mapped` | pending-manager | pending-manager | An application config shows one schema error and the `package` segment. Its tooltip identifies `json.schemas` as the source. |
+| `json-settings-schema` | pending-manager | pending-manager | The editor flags a font size above the allowed range and shows the **Tempest settings** segment. |
 
 | Surface | Pass bar | State |
 |---|---|---|
