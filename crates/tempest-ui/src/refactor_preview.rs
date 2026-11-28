@@ -204,6 +204,10 @@ impl Foundation {
                 }
             }
         } else if self.dock.active_on(self.dock.side_of(preview)) == Some(preview) {
+            #[cfg(test)]
+            if self.refactor.defer_preview_dock_close {
+                return;
+            }
             self.close_refactor_preview(window, cx);
         }
     }

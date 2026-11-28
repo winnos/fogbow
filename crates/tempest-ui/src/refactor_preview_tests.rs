@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    refactor::Origin,
+    refactor::{ExtractRename, Origin},
     refactor_preview::RefactorPreview,
     refactor_test_support::{Workbench, edit_file, held_script, uri, with_server},
     state::{
@@ -18,6 +18,7 @@ use gpui::{ScrollStrategy, TestAppContext};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempest_lsp::code_action::EditSource;
+use tempest_lsp::sync::Position;
 use tempest_project::DocumentKey;
 use tempest_text::{Change, EditCommand, EditKind};
 
@@ -585,6 +586,92 @@ fn closing_a_maximized_preview_protects_the_hidden_document(cx: &mut TestAppCont
     assert!(
         edits.is_empty(),
         "(successor, apply, after delete, after cut, focused): {edits:?}"
+    );
+}
+
+#[gpui::test]
+fn applying_an_extraction_keeps_the_maximized_dock_focused(cx: &mut TestAppContext) {
+    let mut failures = Vec::new();
+    for frame_before_continuation in [true, false] {
+        let mut cx = cx.new_app();
+        with_server(&mut cx, "", |work, server| {
+            let script = fs::read_to_string(&server.server).unwrap().replace(
+                "capabilities=dict(executeCommandProvider=",
+                "capabilities=dict(renameProvider=True, executeCommandProvider=",
+            );
+            fs::write(&server.server, script).unwrap();
+            let source = work.write("source.ts", "old");
+            let id = work.open(&source);
+            work.until("rename capability did not arrive", |work| {
+                work.read(|view, _| view.rename_target().is_some())
+            });
+            let extracted = work.root.join("extracted.ts");
+            let plan = plan(
+                work,
+                vec![
+                    edit_file(&source, 3, "extracted()", None),
+                    json!({"kind": "create", "uri": uri(&extracted)}),
+                    edit_file(&extracted, 0, "export function extracted() {}", None),
+                ],
+            );
+            work.update(|view, _, cx| {
+                let mut origin = Origin::new("Extract to new file");
+                origin.preview = true;
+                origin.continuation = Some(
+                    ExtractRename::new(
+                        view.rename_target().unwrap(),
+                        Position {
+                            line: 0,
+                            character: 0,
+                        },
+                        &plan,
+                    )
+                    .unwrap(),
+                );
+                view.start_refactor(plan, origin, cx);
+            });
+            work.until("preview was not drawn", |work| {
+                work.read(|view, _| view.tool_window_focused(ToolWindowId::RefactorPreview))
+            });
+            work.click("dock-maximize");
+            assert!(work.bounds("editor-column").is_none());
+            work.update(|view, _, _| {
+                // GPUI normally draws at the end of each test update.
+                view.refactor.defer_preview_dock_close = !frame_before_continuation;
+            });
+            work.keys("cmd-enter");
+            applied(work);
+            assert_eq!(work.text(id), "extracted()");
+            assert_eq!(
+                fs::read_to_string(&extracted).unwrap(),
+                "export function extracted() {}"
+            );
+            assert_eq!(
+                work.read(|view, _| view.dock.showing(ToolWindowId::RefactorPreview)),
+                !frame_before_continuation,
+            );
+            if !frame_before_continuation {
+                work.update(|view, _, cx| {
+                    view.refactor.defer_preview_dock_close = false;
+                    cx.notify();
+                });
+            }
+            assert!(work.bounds("editor-column").is_none());
+            work.read(|view, _| {
+                assert!(view.dock.maximized());
+                assert!(view.dock.showing(ToolWindowId::Terminal));
+                if !view.tool_window_focused(ToolWindowId::Terminal) {
+                    failures.push((
+                        frame_before_continuation,
+                        view.focus.owns(FocusRegion::Editor),
+                    ));
+                }
+            });
+        });
+    }
+    assert!(
+        failures.is_empty(),
+        "Terminal lost focus (frame first, Editor focused): {failures:?}"
     );
 }
 

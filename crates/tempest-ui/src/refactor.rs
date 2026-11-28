@@ -57,6 +57,10 @@ impl ExtractRename {
     }
 
     fn begin(self, view: &mut Foundation, from_preview: bool, cx: &mut Context<Foundation>) {
+        if from_preview && view.dock.maximized() {
+            // Closing the preview keeps the maximized dock in control of focus.
+            return;
+        }
         let Some(target) = view.rename_target() else {
             return;
         };
@@ -170,6 +174,8 @@ pub(crate) struct RefactorState {
     pub(crate) request_id: u64,
     #[cfg(test)]
     after_disk_write: Option<fn(&mut Foundation, &mut Context<Foundation>)>,
+    #[cfg(test)]
+    pub(crate) defer_preview_dock_close: bool,
 }
 
 enum Prompt {
