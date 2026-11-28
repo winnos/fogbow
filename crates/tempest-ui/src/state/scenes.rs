@@ -243,6 +243,11 @@ pub enum NavScene {
     BreadcrumbsBottom,
     BreadcrumbsTop,
     BreadcrumbsSiblings,
+    CallHierarchyCallers,
+    CallHierarchyCallees,
+    CallHierarchyRecursive,
+    CallHierarchyEmpty,
+    CallHierarchyError,
 }
 
 #[derive(Debug)]
@@ -2314,6 +2319,66 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "call-hierarchy-callers",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::CallHierarchyCallers),
+        ],
+    },
+    Scene {
+        name: "call-hierarchy-callees",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::CallHierarchyCallees),
+        ],
+    },
+    Scene {
+        name: "call-hierarchy-recursive",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::CallHierarchyRecursive),
+        ],
+    },
+    Scene {
+        name: "call-hierarchy-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::CallHierarchyEmpty),
+        ],
+    },
+    Scene {
+        name: "call-hierarchy-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::CallHierarchyError),
+        ],
     },
 ];
 

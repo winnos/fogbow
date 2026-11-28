@@ -79,7 +79,7 @@ impl Harness {
             send(dict(id=ident, result=config['outgoing']))
         else:
             name = params['item']['name']
-            result = config['incoming'] if name == 'first' else config['second'] if name == 'second' else []
+            result = config['incoming'] if name in ('first', 'ledgerTotal') else config['second'] if name == 'second' else []
             mode = config.get('calls')
             if mode == 'error' and name == 'caller':
                 send(dict(id=ident, error=dict(code=-32603, message='child failed remotely')))
@@ -218,7 +218,7 @@ impl Harness {
     }
 }
 
-fn wait(v: &VisualTestContext, ready: impl Fn() -> bool) {
+fn wait(v: &VisualTestContext, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         v.run_until_parked();
@@ -636,6 +636,112 @@ fn a_call_site_in_node_modules_opens_read_only(cx: &mut TestAppContext) {
         assert!(view.documents.active().unwrap().read_only_reason.is_some());
     });
     h.close();
+}
+
+#[gpui::test]
+fn call_hierarchy_scenes_wait_for_the_requested_state_and_preview(cx: &mut TestAppContext) {
+    use crate::state::{lsp::Event, scenes::NavScene};
+    use tempest_lsp::progress::{Progress, Token};
+    for kind in [
+        NavScene::CallHierarchyCallers,
+        NavScene::CallHierarchyCallees,
+        NavScene::CallHierarchyRecursive,
+        NavScene::CallHierarchyEmpty,
+        NavScene::CallHierarchyError,
+    ] {
+        let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+        let root = h.fixture.root.canonicalize().unwrap();
+        let outline = root.join(crate::nav_scenes::OUTLINE_FILE);
+        let callers = root.join(crate::nav_scenes::CALLERS_FILE);
+        fs::create_dir_all(outline.parent().unwrap()).unwrap();
+        fs::write(
+            &outline,
+            include_str!("../../../fixtures/ts-sample/src/navigation/outline.ts"),
+        )
+        .unwrap();
+        fs::write(
+            &callers,
+            include_str!("../../../fixtures/ts-sample/src/navigation/callers.ts"),
+        )
+        .unwrap();
+        let (symbol, path, line) = if kind == NavScene::CallHierarchyCallees {
+            ("weeklyLedgerTotal", &callers, 2)
+        } else {
+            ("ledgerTotal", &outline, 24)
+        };
+        let root_item = item(symbol, path, line);
+        h.configure("roots", json!(vec![root_item.clone(); line + 1]));
+        let weekly = item("weeklyLedgerTotal", &callers, 2);
+        let total = item("ledgerTotal", &outline, 24);
+        h.configure("incoming", json!([{"from":weekly, "fromRanges":[span(3)]}]));
+        h.configure("outgoing", json!([{"to":total, "fromRanges":[span(if kind == NavScene::CallHierarchyCallees { 3 } else { 25 })]}]));
+        if kind == NavScene::CallHierarchyError {
+            h.configure("prepare", json!("null"));
+        }
+        assert!(
+            !h.owner
+                .read_with(&h.visual, |view, _| view.nav_scene_ready(kind))
+        );
+        h.until(|view| view.lsp_status.has_progress());
+        wait(&h.visual.clone(), || {
+            h.visual.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    view.arrange_nav_scene(kind, &root, window, cx);
+                    assert!(!view.nav_scene_ready(kind));
+                    view.dock.showing(WINDOW)
+                })
+            })
+        });
+        assert!(h.requests(PREPARE).is_empty());
+        h.owner.update(&mut h.visual, |view, cx| {
+            view.receive_language_event(
+                view.lsp_epoch,
+                Event::Progress(Progress {
+                    server: view.lsp_status.server.unwrap(),
+                    token: Token::String("load".into()),
+                    title: "Loading project".into(),
+                    message: None,
+                    percentage: None,
+                    done: true,
+                }),
+                cx,
+            );
+        });
+        wait(&h.visual.clone(), || {
+            h.visual.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    if !view.nav_scene_ready(kind) {
+                        view.arrange_nav_scene(kind, &root, window, cx);
+                    }
+                    view.nav_scene_ready(kind)
+                })
+            })
+        });
+        h.owner.read_with(&h.visual, |view, _| {
+            assert!(view.language_server_settled());
+            match kind {
+                NavScene::CallHierarchyEmpty => {
+                    assert_eq!(view.call_hierarchy.message_text(), HINT)
+                }
+                NavScene::CallHierarchyError => {
+                    assert_eq!(view.call_hierarchy.message_text(), "No symbol at the caret")
+                }
+                _ => {
+                    let session = view.call_hierarchy.session.as_ref().unwrap();
+                    let tree = session.tree();
+                    let selected = tree.selected().unwrap();
+                    assert_eq!(selected.len(), 2);
+                    assert_eq!(
+                        tree.get(selected).unwrap().recursive,
+                        kind == NavScene::CallHierarchyRecursive
+                    );
+                    assert!(tree.rows()[0].expanded && !tree.rows()[0].loading);
+                    assert!(preview_source(view).is_some());
+                }
+            }
+        });
+        h.close();
+    }
 }
 
 fn running(cx: &mut TestAppContext) -> Harness {

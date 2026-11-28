@@ -93,6 +93,21 @@ impl CallHierarchy {
             Message::text,
         )
     }
+
+    pub(crate) fn awaiting_invocation(&self) -> bool {
+        !self.preparing && self.session.is_none() && self.message.is_none()
+    }
+
+    pub(crate) fn has_no_symbol(&self) -> bool {
+        matches!(self.message, Some(Message::NoSymbol))
+    }
+
+    pub(crate) fn preview_ready(&self, session: &Session, key: &Key) -> bool {
+        self.preview.source.is_some()
+            && self.preview.target.as_ref().is_some_and(|target| {
+                target.stamp == (session.generation, session.mode) && &target.node == key
+            })
+    }
 }
 
 struct Origin {
@@ -305,7 +320,7 @@ impl Foundation {
         );
     }
 
-    fn set_call_hierarchy_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(crate) fn set_call_hierarchy_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let Some(session) = self.call_hierarchy.session.as_mut() else {
             return;
         };
@@ -641,7 +656,7 @@ impl Foundation {
             }))
     }
 
-    fn select_call_hierarchy_row(
+    pub(crate) fn select_call_hierarchy_row(
         &mut self,
         stamp: (u64, Mode),
         key: &Key,

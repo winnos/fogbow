@@ -1444,3 +1444,17 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `breadcrumbs-bottom` | pending-manager | pending-manager | The default strip sits below the editor and shows `NavigationLedger › currentBalance` with class and method glyphs. |
 | `breadcrumbs-top` | pending-manager | pending-manager | The same path sits above the editor. The gutter and text keep their horizontal alignment. |
 | `breadcrumbs-siblings` | pending-manager | pending-manager | The sibling picker opens below `currentBalance`. It shows the ledger members in source order and highlights the clicked method. |
+
+### Call hierarchy scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `call-hierarchy-callers` | pending-manager | pending-manager | The first root is expanded. A caller is selected and the preview highlights the call in `src/navigation/callers.ts`. |
+| `call-hierarchy-callees` | pending-manager | pending-manager | The Callees tab is selected. The highlighted call is in the caller file, `src/navigation/callers.ts`. |
+| `call-hierarchy-recursive` | pending-manager | pending-manager | The recursive `ledgerTotal` call has a marker and a highlighted call site in `src/navigation/outline.ts`. |
+| `call-hierarchy-empty` | pending-manager | pending-manager | The centred message says **Press ⌃⌥H on a symbol to see its callers**. |
+| `call-hierarchy-error` | pending-manager | pending-manager | The centred message says **No symbol at the caret**. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Call hierarchy | Compare with Find Usages. Disclosure chevrons align and selection and hover span the full tree row. The preview shows the project-relative source path, line numbers and the same current and secondary highlight treatments. Check both themes. | pending-manager |

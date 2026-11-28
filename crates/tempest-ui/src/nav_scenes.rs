@@ -5,7 +5,14 @@ use gpui::{Context, EntityInputHandler, Window};
 use crate::{
     breadcrumbs::Placement,
     foundation::Foundation,
-    state::{dock::ToolWindowId, outline::Status, scenes::NavScene, structure::Options},
+    state::{
+        call_hierarchy::{Mode, Session},
+        dock::ToolWindowId,
+        outline::Status,
+        scenes::NavScene,
+        structure::Options,
+        virtual_tree::Key,
+    },
 };
 
 pub const OUTLINE_FILE: &str = "src/navigation/outline.ts";
@@ -29,6 +36,10 @@ pub fn fixture(kind: NavScene) -> &'static str {
         NavScene::BreadcrumbsBottom | NavScene::BreadcrumbsTop | NavScene::BreadcrumbsSiblings => {
             OUTLINE_FILE
         }
+        NavScene::CallHierarchyCallers | NavScene::CallHierarchyRecursive => OUTLINE_FILE,
+        NavScene::CallHierarchyCallees
+        | NavScene::CallHierarchyEmpty
+        | NavScene::CallHierarchyError => CALLERS_FILE,
     }
 }
 
@@ -54,6 +65,10 @@ impl Foundation {
             return;
         };
         if doc.buffer.is_none() {
+            return;
+        }
+        if is_call_hierarchy_scene(kind) {
+            self.arrange_call_hierarchy_scene(kind, window, cx);
             return;
         }
         if let Some(placement) = breadcrumb_placement(kind) {
@@ -99,9 +114,13 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return false;
         };
-        if !doc.path.ends_with(fixture(kind))
-            || (breadcrumb_placement(kind).is_none() && !self.dock.showing(ToolWindowId::Structure))
-        {
+        if !doc.path.ends_with(fixture(kind)) {
+            return false;
+        }
+        if is_call_hierarchy_scene(kind) {
+            return self.call_hierarchy_scene_ready(kind);
+        }
+        if breadcrumb_placement(kind).is_none() && !self.dock.showing(ToolWindowId::Structure) {
             return false;
         }
         let (status, outline) = self.active_outline();
@@ -158,6 +177,11 @@ impl Foundation {
                     && self.breadcrumb_path_ready(METHOD)
                     && (kind != NavScene::BreadcrumbsSiblings || self.sibling_anchor().is_some())
             }
+            NavScene::CallHierarchyCallers
+            | NavScene::CallHierarchyCallees
+            | NavScene::CallHierarchyRecursive
+            | NavScene::CallHierarchyEmpty
+            | NavScene::CallHierarchyError => unreachable!(),
         }
     }
 
@@ -208,6 +232,115 @@ impl Foundation {
             self.replace_and_mark_text_in_range(range, query, None, window, cx);
         } else {
             self.replace_text_in_range(range, query, window, cx);
+        }
+    }
+}
+
+fn is_call_hierarchy_scene(kind: NavScene) -> bool {
+    matches!(
+        kind,
+        NavScene::CallHierarchyCallers
+            | NavScene::CallHierarchyCallees
+            | NavScene::CallHierarchyRecursive
+            | NavScene::CallHierarchyEmpty
+            | NavScene::CallHierarchyError
+    )
+}
+
+fn call_hierarchy_scene_mode(kind: NavScene) -> Mode {
+    match kind {
+        NavScene::CallHierarchyCallees | NavScene::CallHierarchyRecursive => Mode::Callees,
+        _ => Mode::Callers,
+    }
+}
+
+fn call_hierarchy_scene_child(session: &Session, kind: NavScene) -> Option<&Key> {
+    let tree = session.tree();
+    let root = tree.rows().first()?;
+    if !root.expanded || root.loading {
+        return None;
+    }
+    tree.rows()
+        .iter()
+        .skip(1)
+        .take_while(|visible| visible.depth != 0)
+        .find(|visible| {
+            visible.depth == 1
+                && tree.get(&visible.key).is_some_and(|row| {
+                    !row.from_ranges.is_empty()
+                        && row.recursive == (kind == NavScene::CallHierarchyRecursive)
+                })
+        })
+        .map(|visible| &visible.key)
+}
+
+impl Foundation {
+    fn arrange_call_hierarchy_scene(
+        &mut self,
+        kind: NavScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = ToolWindowId::CallHierarchy;
+        if !self.dock.showing(id) {
+            self.show_tool_window(id, window, cx);
+        }
+        self.hold_scene_caret(cx);
+        if kind == NavScene::CallHierarchyEmpty || !self.language_server_settled() {
+            return;
+        }
+        if self.call_hierarchy.awaiting_invocation() {
+            let doc = self.documents.active().unwrap();
+            if self.lsp_attached.get(&doc.id) != doc.key() {
+                return;
+            }
+            let buffer = doc.buffer.as_ref().unwrap();
+            let byte = match kind {
+                NavScene::CallHierarchyError => Some(buffer.len_bytes()),
+                NavScene::CallHierarchyCallees => buffer.to_string().find("weeklyLedgerTotal"),
+                _ => buffer.to_string().find("ledgerTotal("),
+            };
+            if let Some(byte) = byte {
+                self.select_at(byte, false, false, cx);
+                self.show_call_hierarchy(window, cx);
+            }
+            return;
+        }
+        let Some(session) = self.call_hierarchy.session.as_ref() else {
+            return;
+        };
+        let mode = call_hierarchy_scene_mode(kind);
+        if session.mode != mode {
+            self.set_call_hierarchy_mode(mode, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(key) = call_hierarchy_scene_child(session, kind)
+            && session.tree().selected() != Some(key)
+        {
+            let key = key.clone();
+            self.select_call_hierarchy_row((session.generation, mode), &key, window, cx);
+        }
+    }
+
+    fn call_hierarchy_scene_ready(&self, kind: NavScene) -> bool {
+        if !self.language_server_settled() || !self.dock.showing(ToolWindowId::CallHierarchy) {
+            return false;
+        }
+        let hierarchy = &self.call_hierarchy;
+        match kind {
+            NavScene::CallHierarchyEmpty => hierarchy.awaiting_invocation(),
+            NavScene::CallHierarchyError => hierarchy.has_no_symbol(),
+            _ => {
+                hierarchy.pending.is_empty()
+                    && hierarchy.session.as_ref().is_some_and(|session| {
+                        session.mode == call_hierarchy_scene_mode(kind)
+                            && call_hierarchy_scene_child(session, kind).is_some_and(|key| {
+                                session.tree().selected() == Some(key)
+                                    && hierarchy.preview_ready(session, key)
+                            })
+                    })
+            }
         }
     }
 }
