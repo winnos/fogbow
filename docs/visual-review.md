@@ -1193,3 +1193,21 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | Compose “tiếng” with Gõ Nhanh / Telex in Condition, Hit count and Log message. Check that the native candidate position follows the active field. Try Enter, Escape and Tab in separate compositions and check that the popover stays open and focus stays put. | pending-user |
 | Right-click a disc while composing in the source editor and check that the mark commits once before Condition takes focus. | pending-user |
 | Apply an edit by clicking another disc and check that the second breakpoint keeps its state. Apply another edit by clicking in the source and check that the caret moves and typing reaches the editor. | pending-user |
+
+### JSON scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `json-diagnostics` | pending-manager | pending-manager | A package config shows two schema errors, the Problems count and the `package` segment. |
+| `json-strict-comment` | pending-manager | pending-manager | Strict JSON marks the comment and trailing comma and shows **No schema**. |
+| `jsonc-comments` | pending-manager | pending-manager | A VS Code settings file colours comments, accepts trailing commas and shows **No schema**. |
+| `json5-highlight` | pending-manager | pending-manager | The file distinguishes unquoted keys, single-quoted strings, hex numbers, literals and comments. |
+| `json-schema-offline` | pending-manager | pending-manager | The schema segment says `theme.schema (offline)` and the document has an informational mark on the URI. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Schema status | The segment sits after the other file metadata. The offline label uses the warning token, and the tooltip shows the URI. The bundled label's tooltip shows the URI and source. | pending-manager |
+| JSON5 highlighting | Keys, strings, numbers, literals and comments remain legible in both themes. | pending-manager |
+
+Re-record the `settings-error` baseline in both themes wherever its active
+document shows the JSON schema segment.

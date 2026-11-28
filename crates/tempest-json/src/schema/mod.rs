@@ -62,9 +62,14 @@ impl std::error::Error for SchemaError {}
 /// from the set.
 #[derive(Default)]
 pub struct SchemaSet {
-    by_uri: HashMap<String, usize>,
-    documents: BTreeMap<usize, SchemaDocument>,
+    index: Arc<SchemaIndex>,
     next_document: usize,
+}
+
+#[derive(Clone, Default)]
+struct SchemaIndex {
+    by_uri: HashMap<String, usize>,
+    documents: BTreeMap<usize, Arc<SchemaDocument>>,
 }
 
 struct SchemaDocument {
@@ -76,6 +81,14 @@ struct SchemaDocument {
 impl SchemaSet {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps current schema IDs and reference targets usable through later updates.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            index: Arc::clone(&self.index),
+            next_document: self.next_document,
+        }
     }
 
     /// Parses and compiles a schema. A failed replacement leaves the previous
@@ -106,10 +119,11 @@ impl SchemaSet {
             tree: RetainedTree::new(document),
             cache: Mutex::new(cache),
         };
-        if let Some(previous) = self.by_uri.insert(retrieval_uri, index) {
-            self.documents.remove(&previous);
+        let schemas = Arc::make_mut(&mut self.index);
+        if let Some(previous) = schemas.by_uri.insert(retrieval_uri, index) {
+            schemas.documents.remove(&previous);
         }
-        self.documents.insert(index, document);
+        schemas.documents.insert(index, Arc::new(document));
         self.next_document += 1;
         Ok(SchemaId {
             document: index,
@@ -185,9 +199,10 @@ impl SchemaSet {
     }
 
     pub(crate) fn remove_retrieval(&mut self, uri: &str, id: SchemaId) {
-        if self.by_uri.get(uri) == Some(&id.document) {
-            self.by_uri.remove(uri);
-            self.documents.remove(&id.document);
+        if self.index.by_uri.get(uri) == Some(&id.document) {
+            let schemas = Arc::make_mut(&mut self.index);
+            schemas.by_uri.remove(uri);
+            schemas.documents.remove(&id.document);
         }
     }
 
@@ -247,20 +262,24 @@ impl SchemaSet {
     }
 
     fn document(&self, id: SchemaId) -> Option<&SchemaDocument> {
-        self.documents.get(&id.document)
+        self.index.documents.get(&id.document).map(Arc::as_ref)
     }
 
     fn resource(&self, uri: &str) -> Option<SchemaId> {
-        if let Some(&document) = self.by_uri.get(uri) {
+        if let Some(&document) = self.index.by_uri.get(uri) {
             return Some(SchemaId { document, node: 0 });
         }
-        self.documents.iter().rev().find_map(|(&document, entry)| {
-            let cache = entry.cache.lock().unwrap();
-            cache
-                .resources
-                .get(uri)
-                .map(|&node| SchemaId { document, node })
-        })
+        self.index
+            .documents
+            .iter()
+            .rev()
+            .find_map(|(&document, entry)| {
+                let cache = entry.cache.lock().unwrap();
+                cache
+                    .resources
+                    .get(uri)
+                    .map(|&node| SchemaId { document, node })
+            })
     }
 }
 
@@ -288,5 +307,27 @@ impl SchemaDocument {
             document,
             node: node.id(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_keeps_answering_after_the_resolver_replaces_a_reference() {
+        let mut resolver = crate::Resolver::new();
+        let target = "https://example.invalid/value";
+        resolver.add_schema(target, r#"{"type":"string"}"#).unwrap();
+        let root = resolver
+            .add_schema("https://example.invalid/root", r#"{"$ref":"value"}"#)
+            .unwrap();
+        let snapshot = resolver.schemas().snapshot();
+        resolver
+            .add_schema(target, r#"{"type":"integer"}"#)
+            .unwrap();
+        let doc = parse("42", Mode::Json);
+        assert_eq!(crate::validate(&snapshot, root, &doc).len(), 1);
+        assert!(crate::validate(resolver.schemas(), root, &doc).is_empty());
     }
 }

@@ -217,6 +217,7 @@ pub struct Foundation {
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
+    pub(crate) json: crate::json::Host,
 }
 
 impl Foundation {
@@ -396,6 +397,7 @@ impl Foundation {
             test_subject_notice: None,
             welcome: None,
             breakpoint_popover: None,
+            json: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1693,6 +1695,7 @@ impl Render for Foundation {
         self.sync_debug_configuration(cx);
         self.sync_test_debug_availability(cx);
         let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
+        self.sync_json(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

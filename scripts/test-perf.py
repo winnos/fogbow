@@ -1765,6 +1765,50 @@ class ForegroundTraceTests(unittest.TestCase):
         check_foreground_trace([stale, active, departed], 42, 11)
 
 
+
+class JsonValidateTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'json_validate': {
+            'complete': True, 'lines': 5005, 'large_bytes': 2 * 1024 * 1024 + 1024,
+            'normal': [{'elapsed_ms': i * 4, 'ui_ms': i} for i in range(1, 21)],
+            'large': [{'elapsed_ms': i * 8, 'ui_ms': i * 2} for i in range(1, 21)],
+        }}
+
+    def test_json_validate_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'json', 'perf-json-validate']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-json-validate'])
+        self.assertNotIn('perf-json-validate', perf.SCENARIOS)
+
+    def test_records_both_paths_and_ui_cost_as_informational_rows(self):
+        values = perf.json_validate_readings(self.record())
+        self.assertEqual(values, {'json_validate_p95': 76, 'json_validate_large_p95': 152,
+                                  'json_validate_ui_p95': 19, 'json_validate_large_ui_p95': 38})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertTrue(any(row.startswith('json_validate_large_p95 | informational | 152.000 ms')
+                            and 'above report threshold 50 ms' in row for row in rows))
+        empty, missed = perf.compare({}, perf.json_validate_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(sum(row.startswith('json_validate_') and row.endswith('NOT MEASURED')
+                             for row in empty), 4)
+
+    def test_requires_both_fixture_sizes_and_all_edits(self):
+        for key, value in [('complete', False), ('lines', 100), ('large_bytes', 2 * 1024 * 1024),
+                           ('normal', []), ('large', [{}] * 20)]:
+            with self.subTest(key=key):
+                record = self.record()
+                record['json_validate'][key] = value
+                with self.assertRaises(RuntimeError):
+                    perf.json_validate_readings(record)
+        record = self.record()
+        record['json_validate']['large'][0]['ui_ms'] = float('inf')
+        with self.assertRaises(RuntimeError):
+            perf.json_validate_readings(record)
+
 if __name__ == '__main__':
     import sys
 

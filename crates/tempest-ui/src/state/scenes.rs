@@ -77,6 +77,7 @@ pub enum Step {
     Tests(TestScene),
     Chrome(ChromeScene),
     Breakpoints(BreakpointScene),
+    Json(JsonScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -208,6 +209,15 @@ pub enum BreakpointScene {
     PopoverLogpoint,
     PopoverTelex,
     PopoverUnsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonScene {
+    Diagnostics,
+    StrictComment,
+    JsoncComments,
+    Json5Highlight,
+    Offline,
 }
 
 #[derive(Debug)]
@@ -1659,6 +1669,42 @@ pub const SCENES: &[Scene] = &[
             Step::Breakpoints(BreakpointScene::PopoverUnsupported),
         ],
     },
+    Scene {
+        name: "json-diagnostics",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Diagnostics)],
+    },
+    Scene {
+        name: "json-strict-comment",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::StrictComment)],
+    },
+    Scene {
+        name: "jsonc-comments",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::JsoncComments)],
+    },
+    Scene {
+        name: "json5-highlight",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Json5Highlight)],
+    },
+    Scene {
+        name: "json-schema-offline",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Json(JsonScene::Offline)],
+    },
+    Scene {
+        name: "perf-json-validate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1981,5 +2027,28 @@ mod tests {
             let scene = find(name).expect(name);
             assert_eq!(scene.steps, &[Step::ShowShell, Step::Breakpoints(kind)]);
         }
+    }
+    #[test]
+    fn the_json_scenes_are_registered() {
+        for (name, kind) in [
+            ("json-diagnostics", JsonScene::Diagnostics),
+            ("json-strict-comment", JsonScene::StrictComment),
+            ("jsonc-comments", JsonScene::JsoncComments),
+            ("json5-highlight", JsonScene::Json5Highlight),
+            ("json-schema-offline", JsonScene::Offline),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Json(kind)]
+            );
+        }
+    }
+
+    #[test]
+    fn perf_json_validate_is_registered() {
+        assert_eq!(
+            find("perf-json-validate").unwrap().steps,
+            &[Step::ShowShell]
+        );
     }
 }

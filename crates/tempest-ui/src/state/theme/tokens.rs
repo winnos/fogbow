@@ -116,6 +116,7 @@ tokens!(Colors {
     test_running: Color => "test.running",
     test_idle: Color => "test.idle",
     test_duration: Color => "test.duration",
+    status_schema_unavailable: Color => "status.schema-unavailable",
 });
 
 tokens!(Syntax {
@@ -457,7 +458,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 76] {
+    pub fn entries(&self) -> [(&'static str, Color); 77] {
         [
             (
                 "editor.snippet-placeholder",
@@ -565,6 +566,7 @@ impl Colors {
                 "terminal.ansi.bright-white",
                 self.terminal_ansi_bright_white,
             ),
+            ("status.schema-unavailable", self.status_schema_unavailable),
         ]
     }
 }
@@ -580,7 +582,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                76,
+                77,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

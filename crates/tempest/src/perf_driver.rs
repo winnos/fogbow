@@ -3473,6 +3473,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
     match scene {
         "perf-debug-vars" => Some(run_debug_vars),
         "perf-test-tree" => Some(run_test_tree),
+        "perf-json-validate" => Some(run_json_validate),
         _ => None,
     }
 }
@@ -3680,4 +3681,84 @@ fn the_in_memory_driver_routes_perf_test_tree_to_its_workload() {
     let run = in_memory_workload(scene.name).expect("in-memory Tests driver");
     assert!(std::ptr::fn_addr_eq(run, run_test_tree as InMemoryWorkload));
     assert!(in_memory_workload("perf-tree").is_none());
+}
+
+fn run_json_validate<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::JsonValidateReadings;
+
+    Box::pin(async move {
+        let (_fixture, paths) = cx
+            .background_executor()
+            .spawn(async { crate::json_fixture::perf() })
+            .await
+            .unwrap_or_else(|error| fail(&format!("JSON performance fixture: {error}")));
+        for (large, path) in [(false, &paths[0]), (true, &paths[1])] {
+            cx.update(|window, cx| {
+                require_foreground(window);
+                view.update(cx, |view, cx| {
+                    view.open_document(path.clone(), cx);
+                    view.focus_editor(window, cx);
+                });
+            })
+            .expect("JSON validation window");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(15),
+                |view| view.perf_json_validation_ready(path),
+                "initial JSON diagnostics",
+            )
+            .await;
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .begin_perf_json_validate(large)
+                    .unwrap_or_else(|error| fail(error));
+            })
+            .expect("JSON validation measurement");
+            for sample in 1..=JsonValidateReadings::EDITS {
+                cx.update(|window, cx| {
+                    require_foreground(window);
+                    view.update(cx, |view, cx| {
+                        view.edit_perf_json_validate(large, window, cx)
+                            .unwrap_or_else(|error| fail(error));
+                    });
+                })
+                .expect("JSON validation edit");
+                language_wait(
+                    view,
+                    cx,
+                    Instant::now() + Duration::from_secs(15),
+                    |_| {
+                        measurement::record(|m| {
+                            m.json_validate.as_ref().unwrap().samples(large).len() == sample
+                        })
+                        .unwrap_or(false)
+                    },
+                    "JSON diagnostics after an edit",
+                )
+                .await;
+            }
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_json_validate()
+                .unwrap_or_else(|error| fail(error));
+            measurement::collect(cx);
+            cx.quit();
+        })
+        .expect("JSON validation shutdown");
+    })
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_json_validate_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-json-validate").unwrap();
+    let run = in_memory_workload(scene.name).expect("JSON validation driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_json_validate as InMemoryWorkload
+    ));
 }

@@ -3,8 +3,9 @@
 `tempest-json` is the native, gpui-free backend for recovering JSON, JSONC and
 JSON5 parsing, schema validation, completion and hover. It implements the
 JSON language support previously assigned to `vscode-json-language-server`
-in the feature spec. Editor wiring for schema analysis and an LSP front end
-are follow-up work.
+in the feature spec. The editor validates open JSON-family documents on its
+background executor and publishes byte-range results to the document's
+existing diagnostic store. The status bar identifies the selected schema.
 
 ## Analyze one document snapshot
 

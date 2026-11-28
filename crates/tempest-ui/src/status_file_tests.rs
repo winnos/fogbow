@@ -116,3 +116,41 @@ fn read_only_lock_appears_with_its_reason(cx: &mut TestAppContext) {
         assert!(shell.tooltips.content_for("status-encoding").is_none());
     });
 }
+
+#[gpui::test]
+fn the_schema_segment_is_last_and_only_on_json_documents(cx: &mut TestAppContext) {
+    use crate::json_tests::{open_json, settle};
+    let (temp, owner, mut visual) = setup(cx, b"");
+    assert!(visual.debug_bounds("status-schema").is_none());
+    open_json(&owner, &mut visual, temp.path(), "data.json", "{}");
+    settle(&mut visual);
+    let schema = visual.debug_bounds("status-schema").unwrap();
+    assert!(schema.left() >= visual.debug_bounds("status-indentation").unwrap().right());
+    assert!(schema.right() <= visual.debug_bounds("caret-position").unwrap().left());
+    owner.update_in(&mut visual, |view, window, cx| {
+        view.switch_document(1, window, cx)
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("status-schema").is_none());
+}
+
+#[gpui::test]
+fn the_schema_segment_tooltip_names_the_uri_and_source(cx: &mut TestAppContext) {
+    use crate::json_tests::{open_json, settle};
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let uri = tempest_json::bundled_by_name("package").unwrap().uri;
+    open_json(
+        &owner,
+        &mut visual,
+        temp.path(),
+        "data.json",
+        &format!(r#"{{"$schema":"{uri}"}}"#),
+    );
+    settle(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tooltips.content_for("status-schema").unwrap().lines(),
+            [format!("{uri}\nfrom $schema")]
+        );
+    });
+}

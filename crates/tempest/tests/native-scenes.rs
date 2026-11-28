@@ -368,3 +368,37 @@ fn breakpoint_scene_roots_outlive_the_ready_line() {
     );
     assert!(!root.exists(), "breakpoint fixture survived quit");
 }
+
+#[test]
+fn json_scene_roots_outlive_the_ready_line() {
+    let Some(mut scene) = Scene::start("jsonc-comments") else {
+        return;
+    };
+    scene.wait_ready();
+    let root = fs::read_dir(&scene.runtime)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("tempest-json-scene-")
+        })
+        .unwrap_or_else(|| panic!("JSON fixture missing at ready\n{}", scene.log()));
+    let file = root.join(".vscode/settings.json");
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .contains("editor.tabSize")
+    );
+    thread::sleep(Duration::from_secs(1));
+    assert!(file.is_file(), "JSON fixture disappeared after ready");
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success());
+    assert!(!root.exists(), "JSON fixture survived quit");
+}

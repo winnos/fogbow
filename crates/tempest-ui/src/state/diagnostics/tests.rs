@@ -295,3 +295,47 @@ fn viewport_diagnostics_visit_each_entry_once() {
         )
     });
 }
+
+fn json_entry() -> Diagnostic {
+    Diagnostic::local(
+        ServerId(u64::MAX - 1),
+        0..2,
+        Severity::Error,
+        "json",
+        None,
+        "expected a string".into(),
+    )
+}
+
+#[test]
+fn receive_local_replaces_only_its_server_and_keeps_other_producers() {
+    let mut store = Diagnostics::default();
+    store.receive(batch(1, 2, 1, 3), 4, 4, &Buffer::new("abc"), Encoding::Utf8);
+    let entry = json_entry();
+    assert!(store.receive_local(entry.server, vec![entry.clone()], 4, 4));
+    assert_eq!(store.entries.len(), 2);
+    assert_eq!(store.entries[0], entry);
+    assert_eq!(store.entries[1].server, ServerId(1));
+    assert!(store.receive_local(entry.server, vec![entry.clone()], 5, 5));
+    assert_eq!(store.entries.len(), 2);
+}
+
+#[test]
+fn receive_local_drops_a_stale_version() {
+    let mut store = Diagnostics::default();
+    let entry = json_entry();
+    assert!(!store.receive_local(entry.server, vec![entry], 4, 5));
+    assert!(store.entries.is_empty());
+    assert_eq!(store.revision, 0);
+}
+
+#[test]
+fn an_empty_local_batch_clears_that_server() {
+    let mut store = Diagnostics::default();
+    let entry = json_entry();
+    store.receive(batch(1, 2, 1, 3), 4, 4, &Buffer::new("abc"), Encoding::Utf8);
+    store.entries = Arc::new(vec![entry.clone(), store.entries[0].clone()]);
+    assert!(store.receive_local(entry.server, Vec::new(), 4, 4));
+    assert_eq!(store.entries.len(), 1);
+    assert_eq!(store.entries[0].server, ServerId(1));
+}

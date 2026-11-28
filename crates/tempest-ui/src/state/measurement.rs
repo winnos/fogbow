@@ -1887,6 +1887,8 @@ pub struct Measurement {
     pub scroll_window: Option<(f64, f64)>,
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_validate: Option<JsonValidateReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2919,4 +2921,88 @@ mod language_tests {
         assert_eq!(tree.apply_ms, [9.]);
         assert_eq!(tree.scroll_ms, [3.]);
     }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct JsonValidateReadings {
+    pub complete: bool,
+    pub lines: usize,
+    pub large_bytes: usize,
+    normal: Vec<JsonValidateSample>,
+    large: Vec<JsonValidateSample>,
+    #[serde(skip)]
+    pub(crate) pending: Option<JsonValidateEdit>,
+}
+
+#[derive(Debug)]
+pub(crate) struct JsonValidateEdit {
+    pub document: super::documents::DocumentId,
+    pub version: u64,
+    pub large: bool,
+    pub sync_ms: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonValidateSample {
+    pub elapsed_ms: f64,
+    pub ui_ms: f64,
+}
+
+impl JsonValidateReadings {
+    pub const EDITS: usize = 20;
+
+    pub fn samples(&self, large: bool) -> &[JsonValidateSample] {
+        if large { &self.large } else { &self.normal }
+    }
+
+    pub(crate) fn landed(
+        &mut self,
+        document: super::documents::DocumentId,
+        version: u64,
+        elapsed_ms: f64,
+        ingress_ms: f64,
+    ) {
+        let Some(edit) = self
+            .pending
+            .as_ref()
+            .filter(|edit| edit.document == document && edit.version == version)
+        else {
+            return;
+        };
+        let Some(sync_ms) = edit.sync_ms else {
+            return;
+        };
+        let target = if edit.large {
+            &mut self.large
+        } else {
+            &mut self.normal
+        };
+        target.push(JsonValidateSample {
+            elapsed_ms,
+            ui_ms: sync_ms + ingress_ms,
+        });
+        self.pending = None;
+    }
+}
+
+#[test]
+fn json_validation_samples_require_matching_sync_and_ingress() {
+    let mut readings = JsonValidateReadings::default();
+    readings.pending = Some(JsonValidateEdit {
+        document: 2,
+        version: 6,
+        large: true,
+        sync_ms: None,
+    });
+    readings.landed(2, 6, 65., 0.5);
+    assert!(readings.samples(true).is_empty());
+    readings.pending.as_mut().unwrap().sync_ms = Some(1.);
+    readings.landed(1, 6, 65., 0.5);
+    readings.landed(2, 5, 65., 0.5);
+    assert!(readings.samples(true).is_empty());
+    readings.landed(2, 6, 65., 0.5);
+    assert_eq!(readings.samples(true)[0].elapsed_ms, 65.);
+    assert_eq!(readings.samples(true)[0].ui_ms, 1.5);
+    assert!(readings.pending.is_none());
+    assert!(readings.samples(false).is_empty());
 }

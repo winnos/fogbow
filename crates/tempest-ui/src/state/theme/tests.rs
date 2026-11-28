@@ -904,4 +904,16 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
         Scales::load().unwrap().metric.breakpoint_popover_width,
         360.
     );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            theme
+                .color
+                .entries()
+                .iter()
+                .find(|(key, _)| *key == "status.schema-unavailable")
+                .map(|(_, color)| *color),
+            Some(theme.color.diag_warning),
+        );
+    }
 }

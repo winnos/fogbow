@@ -199,3 +199,22 @@ Usage answers keep at most 20,000 ranges. File Structure keeps at most 50,000
 symbols and adds the disabled row `First 50000 symbols` if truncated.
 Workspace search keeps at most 500 results in server order. Large-file mode
 starts above 20,000,000 bytes; see [large files](../README.md#large-projects-and-measurements).
+
+## JSON diagnostics and schemas
+
+The editor validates JSON, JSONC and JSON5 in the background after a short
+pause in typing. Syntax and schema diagnostics use the same editor marks,
+problem counts and navigation as TypeScript diagnostics. Restarting the
+language server clears the diagnostic store and revalidates open JSON files.
+
+The last file-status segment shows the schema name and its source on hover.
+A file without an associated schema shows **No schema**. An unbundled remote
+`$schema` shows **(offline)** with an informational diagnostic. Schema
+resolution uses the local catalog and local files. In an untrusted project,
+a document's local `$schema` and its local references must stay within the
+canonical project root.
+
+Above 2 MiB, validation runs syntax checks only. Each JSON producer batch
+publishes at most 1,000 diagnostics, with syntax errors taking precedence.
+Large-file mode and invalid UTF-8 disable JSON validation. See the
+[dialect table](json.md#analyze-one-document-snapshot) for file associations.

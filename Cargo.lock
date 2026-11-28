@@ -7357,6 +7357,7 @@ dependencies = [
  "tempest-diff",
  "tempest-git",
  "tempest-history",
+ "tempest-json",
  "tempest-lsp",
  "tempest-process",
  "tempest-project",
