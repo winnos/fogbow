@@ -56,9 +56,9 @@ hunks to preserve breakpoints and other state on unchanged lines.
 
 Detection walks from the file's directory up to the project root, so a root
 config covers nested packages. The nearest package manifest sets ESLint's
-working directory. Flat configuration takes priority over legacy at the same
-directory. Legacy projects need a version of ESLint with `.eslintrc` support,
-such as ESLint 9. ESLint 10 reports a migration diagnostic for a legacy config.
+working directory. ESLint 9 and later prefer flat config through the project
+root. ESLint 8 prefers legacy config. ESLint 10 reports a migration diagnostic
+for a project with only legacy config.
 
 A caller deadline, such as the 10-second save step, ends the wait and leaves
 the worker running. The hang watchdog allows 60 seconds for a new ESLint

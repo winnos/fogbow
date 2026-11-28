@@ -111,6 +111,37 @@ mod config_edges {
     use super::*;
 
     #[test]
+    fn installed_eslint_major_controls_legacy_and_flat_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let package = root.join("packages/web");
+        let installed = root.join("node_modules/eslint");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(root.join("eslint.config.mjs"), "throw Error('do not run')").unwrap();
+        fs::write(package.join(".eslintrc.json"), "{}").unwrap();
+        fs::write(root.join(".eslintrc.json"), "{}").unwrap();
+        let file = package.join("a.js");
+        for (version, expected) in [
+            ("9.0.0", EslintConfig::Flat),
+            ("10.0.0", EslintConfig::Flat),
+            ("8.57.1", EslintConfig::Legacy),
+        ] {
+            fs::write(
+                installed.join("package.json"),
+                format!(r#"{{"version":"{version}"}}"#),
+            )
+            .unwrap();
+            assert_eq!(eslint_config(root, &file), Some(expected), "{version}");
+            assert_eq!(
+                eslint_config(root, Path::new("a.js")),
+                Some(expected),
+                "{version}, same directory"
+            );
+        }
+    }
+
+    #[test]
     fn a_directory_named_like_a_config_is_not_a_config() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("eslint.config.js")).unwrap();

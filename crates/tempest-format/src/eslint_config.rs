@@ -57,29 +57,70 @@ pub fn eslint_config(project_root: &Path, file: &Path) -> Option<EslintConfig> {
 pub(crate) fn config_sources(root: &Path, file: &Path) -> Option<ConfigSources> {
     let mut sources = Vec::new();
     let mut selected = None;
+    let mut preferred = None;
+    let preferred_kind = installed_eslint_major(root, file).map(|major| {
+        if major >= 9 {
+            EslintConfig::Flat
+        } else {
+            EslintConfig::Legacy
+        }
+    });
     for directory in file.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
         for (kind, names) in [(EslintConfig::Flat, FLAT), (EslintConfig::Legacy, LEGACY)] {
             for name in names {
                 let path = directory.join(name);
                 if let Some(source) = Source::read(path) {
                     selected.get_or_insert_with(|| (kind, source.path.clone()));
+                    if preferred_kind == Some(kind) {
+                        preferred.get_or_insert_with(|| (kind, source.path.clone()));
+                    }
                     sources.push(source);
                 }
             }
         }
         if let Some(manifest) = Source::read(directory.join("package.json")) {
-            if selected.is_none() && has_eslint_config(&manifest.path) {
-                selected = Some((EslintConfig::Legacy, manifest.path.clone()));
+            if (selected.is_none()
+                || preferred.is_none() && preferred_kind == Some(EslintConfig::Legacy))
+                && has_eslint_config(&manifest.path)
+            {
+                let kind = EslintConfig::Legacy;
+                selected.get_or_insert_with(|| (kind, manifest.path.clone()));
+                if preferred_kind == Some(kind) {
+                    preferred.get_or_insert_with(|| (kind, manifest.path.clone()));
+                }
             }
             sources.push(manifest);
         }
     }
-    let (kind, config_file) = selected?;
+    let (kind, config_file) = preferred.or(selected)?;
     Some(ConfigSources {
         kind,
         config_file,
         sources,
     })
+}
+
+fn installed_eslint_major(root: &Path, file: &Path) -> Option<u32> {
+    let cwd = file
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| dir.join("package.json").is_file())
+        .unwrap_or(root);
+    let manifest = cwd
+        .ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .map(|dir| dir.join("node_modules/eslint/package.json"))
+        .find(|path| path.is_file())?;
+    let bytes = fs::read(manifest).ok()?;
+    let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    package
+        .get("version")?
+        .as_str()?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
 }
 
 impl Source {
