@@ -5,9 +5,11 @@ use gpui::{Context, EntityInputHandler, Window};
 use crate::{
     breadcrumbs::Placement,
     foundation::Foundation,
+    recent_locations::Snippet,
     state::{
         call_hierarchy::{Mode, Session},
         dock::ToolWindowId,
+        navigation::Location,
         outline::Status,
         scenes::NavScene,
         structure::Options,
@@ -17,6 +19,9 @@ use crate::{
 
 pub const OUTLINE_FILE: &str = "src/navigation/outline.ts";
 pub const CALLERS_FILE: &str = "src/navigation/callers.ts";
+const RECENT_TELEX_FILE: &str = "src/session/store.ts";
+const RECENT_QUERY: &str = "outline";
+const RECENT_MARK: &str = "xoá";
 const METHOD: &str = "currentBalance";
 const FILTER_QUERY: &str = "ret";
 const FILTER_MARK: &str = "tiế";
@@ -40,6 +45,10 @@ pub fn fixture(kind: NavScene) -> &'static str {
         NavScene::CallHierarchyCallees
         | NavScene::CallHierarchyEmpty
         | NavScene::CallHierarchyError => CALLERS_FILE,
+        NavScene::RecentLocations
+        | NavScene::RecentLocationsFiltered
+        | NavScene::RecentLocationsTelex
+        | NavScene::RecentLocationsEmpty => OUTLINE_FILE,
     }
 }
 
@@ -69,6 +78,10 @@ impl Foundation {
         }
         if is_call_hierarchy_scene(kind) {
             self.arrange_call_hierarchy_scene(kind, window, cx);
+            return;
+        }
+        if let Some((query, marked, count)) = recent_location_presentation(kind) {
+            self.arrange_recent_locations_scene(root, query, marked, count == 0, window, cx);
             return;
         }
         if let Some(placement) = breadcrumb_placement(kind) {
@@ -119,6 +132,9 @@ impl Foundation {
         }
         if is_call_hierarchy_scene(kind) {
             return self.call_hierarchy_scene_ready(kind);
+        }
+        if let Some((query, marked, count)) = recent_location_presentation(kind) {
+            return self.recent_locations_scene_ready(query, marked, count);
         }
         if breadcrumb_placement(kind).is_none() && !self.dock.showing(ToolWindowId::Structure) {
             return false;
@@ -181,7 +197,11 @@ impl Foundation {
             | NavScene::CallHierarchyCallees
             | NavScene::CallHierarchyRecursive
             | NavScene::CallHierarchyEmpty
-            | NavScene::CallHierarchyError => unreachable!(),
+            | NavScene::CallHierarchyError
+            | NavScene::RecentLocations
+            | NavScene::RecentLocationsFiltered
+            | NavScene::RecentLocationsTelex
+            | NavScene::RecentLocationsEmpty => unreachable!(),
         }
     }
 
@@ -342,6 +362,98 @@ impl Foundation {
                     })
             }
         }
+    }
+}
+
+fn recent_location_presentation(kind: NavScene) -> Option<(&'static str, bool, usize)> {
+    match kind {
+        NavScene::RecentLocations => Some(("", false, 3)),
+        NavScene::RecentLocationsFiltered => Some((RECENT_QUERY, false, 2)),
+        NavScene::RecentLocationsTelex => Some((RECENT_MARK, true, 1)),
+        NavScene::RecentLocationsEmpty => Some(("", false, 0)),
+        _ => None,
+    }
+}
+
+impl Foundation {
+    fn arrange_recent_locations_scene(
+        &mut self,
+        root: &Path,
+        query: &str,
+        marked: bool,
+        empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.language_server_settled() {
+            return;
+        }
+        if self.recent_locations().is_none() {
+            let doc = self.documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            if !empty
+                && !self
+                    .active_outline()
+                    .1
+                    .is_some_and(|outline| outline.version == doc.version)
+            {
+                return;
+            }
+            let active = Location {
+                key: doc.key().unwrap().clone(),
+                byte: buffer
+                    .to_string()
+                    .find(METHOD)
+                    .expect("outline scene method"),
+            };
+            // Arrange the disposable fixture's visits independently of the shell setup.
+            self.history = Default::default();
+            if !empty {
+                let telex = root.join(RECENT_TELEX_FILE);
+                let source =
+                    std::fs::read_to_string(&telex).expect("recent locations Telex fixture");
+                for (path, byte) in [
+                    (root.join(CALLERS_FILE), 0),
+                    (
+                        telex,
+                        source.find(RECENT_MARK).expect("marked text in fixture"),
+                    ),
+                ] {
+                    self.history.record_visit(Location {
+                        key: tempest_project::DocumentKey::new(path)
+                            .expect("recent location fixture"),
+                        byte,
+                    });
+                }
+                self.history.record_visit(active);
+            }
+            self.open_recent_locations(window, cx);
+        }
+        let input = self.line_input.as_ref().unwrap();
+        let text = input.text();
+        if text != query || input.composition().is_some() != marked {
+            let range = Some(0..text.encode_utf16().count());
+            if marked {
+                self.replace_and_mark_text_in_range(range, query, None, window, cx);
+            } else {
+                self.replace_text_in_range(range, query, window, cx);
+            }
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn recent_locations_scene_ready(&self, query: &str, marked: bool, count: usize) -> bool {
+        self.language_server_settled()
+            && self.line_input.as_ref().is_some_and(|input| {
+                input.text() == query && input.composition().is_some() == marked
+            })
+            && self.recent_locations().is_some_and(|session| {
+                session.shown.len() == count
+                    && session
+                        .entries
+                        .iter()
+                        .all(|entry| matches!(entry.snippet, Snippet::Lines { .. }))
+            })
     }
 }
 

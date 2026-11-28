@@ -248,6 +248,10 @@ pub enum NavScene {
     CallHierarchyRecursive,
     CallHierarchyEmpty,
     CallHierarchyError,
+    RecentLocations,
+    RecentLocationsFiltered,
+    RecentLocationsTelex,
+    RecentLocationsEmpty,
 }
 
 #[derive(Debug)]
@@ -2378,6 +2382,54 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::Nav(NavScene::CallHierarchyError),
+        ],
+    },
+    Scene {
+        name: "recent-locations",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::RecentLocations),
+        ],
+    },
+    Scene {
+        name: "recent-locations-filtered",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::RecentLocationsFiltered),
+        ],
+    },
+    Scene {
+        name: "recent-locations-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::RecentLocationsTelex),
+        ],
+    },
+    Scene {
+        name: "recent-locations-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Nav(NavScene::RecentLocationsEmpty),
         ],
     },
 ];

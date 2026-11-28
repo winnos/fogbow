@@ -5,6 +5,7 @@ use crate::{
     state::{
         focus::FocusRegion,
         navigation::{Direction, Location},
+        scenes::NavScene,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -456,4 +457,131 @@ fn a_filtered_out_pending_file_is_reconsidered_when_its_code_loads(cx: &mut Test
     work.visual.run_until_parked();
     work.session(|session| assert_eq!(session.shown, [0]));
     assert!(work.visual.debug_bounds("recent-locations-row-0").is_some());
+}
+
+#[gpui::test]
+fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut TestAppContext) {
+    use crate::state::lsp::Event;
+    use tempest_lsp::progress::{Progress, Token};
+
+    let mut harness = crate::outline_tests::Harness::with_default_settings(cx);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    for name in [
+        crate::nav_scenes::OUTLINE_FILE,
+        crate::nav_scenes::CALLERS_FILE,
+        "src/session/store.ts",
+    ] {
+        let path = harness.fixture.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(name), path).unwrap();
+    }
+    let root = harness.fixture.root.canonicalize().unwrap();
+    let outline_path = root.join(crate::nav_scenes::OUTLINE_FILE);
+    harness.answer(
+        ".answer",
+        serde_json::json!([crate::outline_tests::symbol(
+            "NavigationLedger",
+            5,
+            0,
+            9,
+            vec![crate::outline_tests::symbol(
+                "currentBalance",
+                6,
+                7,
+                8,
+                vec![]
+            )],
+        )]),
+    );
+    let arrange = |harness: &mut crate::outline_tests::Harness, kind| {
+        harness.visual.update(|window, app| {
+            harness.owner.update(app, |view, cx| {
+                assert!(!view.nav_scene_ready(kind));
+                view.arrange_nav_scene(kind, &root, window, cx);
+            });
+        });
+    };
+    arrange(&mut harness, NavScene::RecentLocations);
+    harness.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.path == outline_path)
+            && view.active_outline().1.is_some()
+            && view.lsp_status.has_progress()
+    });
+    arrange(&mut harness, NavScene::RecentLocations);
+    harness.owner.update(&mut harness.visual, |view, cx| {
+        assert!(view.recent_locations().is_none());
+        view.receive_language_event(
+            view.lsp_epoch,
+            Event::Progress(Progress {
+                server: view.lsp_status.server.unwrap(),
+                token: Token::String("load".into()),
+                title: "Loading project".into(),
+                message: None,
+                percentage: None,
+                done: true,
+            }),
+            cx,
+        );
+    });
+    for (kind, paths, marked) in [
+        (NavScene::RecentLocationsEmpty, [].as_slice(), false),
+        (
+            NavScene::RecentLocations,
+            [
+                "src/navigation/outline.ts",
+                "src/session/store.ts",
+                "src/navigation/callers.ts",
+            ]
+            .as_slice(),
+            false,
+        ),
+        (
+            NavScene::RecentLocationsFiltered,
+            ["src/navigation/outline.ts", "src/navigation/callers.ts"].as_slice(),
+            false,
+        ),
+        (
+            NavScene::RecentLocationsTelex,
+            ["src/session/store.ts"].as_slice(),
+            true,
+        ),
+    ] {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        if !paths.is_empty() {
+            READ_GATE.with(|gate| *gate.borrow_mut() = Some(wait));
+        }
+        arrange(&mut harness, kind);
+        if !paths.is_empty() {
+            harness.visual.run_until_parked();
+            harness.owner.read_with(&harness.visual, |view, _| {
+                assert!(!view.nav_scene_ready(kind));
+                assert!(
+                    view.recent_locations()
+                        .unwrap()
+                        .entries
+                        .iter()
+                        .any(|entry| matches!(entry.snippet, Snippet::Pending))
+                );
+            });
+            release.send(()).unwrap();
+        }
+        harness.until(|view| view.nav_scene_ready(kind));
+        harness.owner.read_with(&harness.visual, |view, _| {
+            let session = view.recent_locations().unwrap();
+            let shown: Vec<_> = session
+                .shown
+                .iter()
+                .map(|&row| session.entries[row].path.as_str())
+                .collect();
+            assert_eq!(shown, paths);
+            assert_eq!(
+                view.line_input.as_ref().unwrap().composition().is_some(),
+                marked
+            );
+        });
+        harness.press(if marked { "escape escape" } else { "escape" });
+    }
+    harness.close();
 }

@@ -1458,3 +1458,12 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | Surface | Pass bar | State |
 |---|---|---|
 | Call hierarchy | Compare with Find Usages. Disclosure chevrons align and selection and hover span the full tree row. The preview shows the project-relative source path, line numbers and the same current and secondary highlight treatments. Check both themes. | pending-manager |
+
+### Recent locations scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `recent-locations` | pending-manager | pending-manager | The newest place shows its project-relative path and cached breadcrumb. Each row shows four lines with the saved line marked. |
+| `recent-locations-filtered` | pending-manager | pending-manager | `outline` matches the file name `outline.ts` and the import in `callers.ts`. |
+| `recent-locations-telex` | pending-manager | pending-manager | The filter underlines the marked `xoá` text and keeps the matching line in `src/session/store.ts`. |
+| `recent-locations-empty` | pending-manager | pending-manager | The focused filter sits above the static **No recent locations** message. |
