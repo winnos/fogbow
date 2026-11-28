@@ -102,9 +102,23 @@ impl<T> Drop for Pending<T> {
     }
 }
 
+impl Pending<()> {
+    /// Drain the supervisor's events queued before the last response woke the handshake.
+    pub(crate) fn startup_barrier(incoming: &mpsc::Sender<Incoming>) -> Self {
+        let (sender, result) = mpsc::channel();
+        let _ = incoming.send(Incoming::StartupBarrier(sender));
+        Self {
+            result,
+            registration: None,
+            decode: |_| Ok(()),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Incoming {
     End(crate::EndReason),
+    StartupBarrier(mpsc::Sender<WaitResult>),
     Process(tempest_process::Event),
     Event {
         session: SessionId,
