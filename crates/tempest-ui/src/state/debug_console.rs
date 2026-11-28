@@ -482,7 +482,7 @@ impl ConsoleValue {
     fn rows(&self) -> Range<usize> {
         let count = self.value.tree.len() + usize::from(self.value.error.is_some());
         let count = count.max(1);
-        count.saturating_sub(MAX_OUTPUT_ENTRIES)..count
+        0..count.min(MAX_OUTPUT_ENTRIES)
     }
 }
 
@@ -1318,6 +1318,29 @@ mod tests {
         assert_eq!(text_rows(&console), ["foo()", "Object", "1", "after"]);
         assert_eq!(console.toggle_node(seq, &key, true), None);
         assert_eq!(text_rows(&console), ["foo()", "Object", "after"]);
+    }
+
+    #[test]
+    fn a_value_tree_larger_than_the_cap_keeps_its_collapse_control() {
+        let mut console = Console::default();
+        let input = console.push_input("foo()");
+        console.push_result(input, scope(), Ok(evaluated("Object", 3)));
+        let (seq, key) = value_key(&console, 1);
+        assert_eq!(console.toggle_node(seq, &key, true), Some(3));
+        let children = (0..=MAX_OUTPUT_ENTRIES)
+            .map(|i| variable(&format!("child {i}"), "child", 0))
+            .collect();
+        console.children(seq, &key, Ok(children));
+        assert_eq!(console.len(), MAX_OUTPUT_ENTRIES);
+        let root = console.row(0);
+        assert!(
+            matches!(root, Some(RowView::Value {
+                depth: 0, value: "Object", expanded: true, key: root_key, ..
+            }) if *root_key == key),
+            "expected the expanded root at row 0, got {root:?}"
+        );
+        assert_eq!(console.toggle_node(seq, &key, true), None);
+        assert_eq!(text_rows(&console), ["Object"]);
     }
 
     #[test]
