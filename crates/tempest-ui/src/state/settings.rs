@@ -377,6 +377,8 @@ mod tests {
             "actionsOnSave.eslintFix",
             "actionsOnSave.reformat",
             "json.schemas",
+            "editor.breadcrumbs.enabled",
+            "editor.breadcrumbs.placement",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
