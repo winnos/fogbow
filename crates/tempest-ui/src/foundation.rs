@@ -1871,7 +1871,7 @@ impl Render for Foundation {
         self.sync_outline(cx);
         self.sync_structure_window(cx);
         self.sync_breadcrumbs();
-        self.sync_call_hierarchy(cx);
+        self.sync_call_hierarchy(window.viewport_size().width, cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);

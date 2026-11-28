@@ -239,6 +239,316 @@ fn item(name: &str, path: &std::path::Path, line: usize) -> Value {
     json!({"name":name,"kind":12,"uri":uri,"range":span(line),"selectionRange":span(line),"data":{"symbol":name}})
 }
 
+fn caller_preview_fixture(h: &Harness) -> PathBuf {
+    let path = h.fixture.root.join("src/caller.ts");
+    fs::write(&path, "\n  return first();\n\n  return first();\n").unwrap();
+    h.configure(
+        "incoming",
+        json!([{"from":item("caller", &path, 0), "fromRanges":[span(1), span(3)]}]),
+    );
+    path
+}
+
+fn preview_source(view: &Foundation) -> Option<&crate::call_hierarchy::PreviewSource> {
+    view.call_hierarchy.preview.source.as_ref()?.as_ref().ok()
+}
+
+#[gpui::test]
+fn selected_caller_highlights_all_its_call_sites_and_centres_the_first(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| preview_source(view).is_some_and(|source| source.ranges.len() == 2));
+    h.owner.read_with(&h.visual, |view, _| {
+        let source = preview_source(view).unwrap();
+        assert_eq!(source.current_line, 1);
+        assert_eq!(source.ranges, [10..15, 29..34]);
+        let a = &ThemeAdapter::new(Appearance::Dark);
+        let style = crate::code_preview::Style {
+            a,
+            line_height: gpui::px(a.scales.typography.code_md.line),
+            tab_width: 4,
+            skip: 0,
+            bytes: 100,
+        };
+        assert_eq!(
+            source
+                .marks(&crate::code_preview::line(&source.buffer, 1, &style))
+                .highlights,
+            [(9..14, true)]
+        );
+        assert_eq!(
+            source
+                .marks(&crate::code_preview::line(&source.buffer, 3, &style))
+                .highlights,
+            [(9..14, false)]
+        );
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn selected_callee_previews_call_sites_in_the_parent_file(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    h.configure(
+        "outgoing",
+        json!([{"to":item("callee", &h.fixture.root.join("src/caller.ts"), 0), "fromRanges":[span(1)]}]),
+    );
+    h.open();
+    h.settled();
+    h.click("call-hierarchy-callees");
+    h.settled();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| {
+        view.call_hierarchy
+            .preview
+            .target
+            .as_ref()
+            .is_some_and(|target| target.node.len() == 2)
+            && view.call_hierarchy.preview.source.is_some()
+    });
+    h.owner.read_with(&h.visual, |view, _| {
+        let source = preview_source(view).unwrap();
+        assert_eq!(
+            source.buffer.to_string(),
+            "function first() {}\nfunction second() {}\n\n"
+        );
+        assert_eq!(source.current_line, 1);
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn selected_root_previews_its_declaration_selection(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    h.visual.simulate_keystrokes("down");
+    h.open();
+    h.settled();
+    h.until(|view| preview_source(view).is_some());
+    h.owner.read_with(&h.visual, |view, _| {
+        let source = preview_source(view).unwrap();
+        assert_eq!(source.current_line, 1);
+        assert_eq!(source.ranges, [29..34]);
+        assert_eq!(
+            source
+                .buffer
+                .slice(source.ranges[0].clone())
+                .unwrap()
+                .to_string(),
+            "secon"
+        );
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn a_closed_call_site_is_read_off_the_ui_thread(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, true, Duration::from_secs(3));
+    let path = caller_preview_fixture(&h).canonicalize().unwrap();
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| preview_source(view).is_some_and(|source| source.current_line == 1));
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(view.documents.tabs.len(), 1);
+        assert_eq!(
+            *view.call_hierarchy.preview.reads.lock().unwrap(),
+            [(path, false)]
+        );
+        assert!(view.call_hierarchy.preview.pending.is_none());
+    });
+    assert!(
+        h.visual
+            .debug_bounds("call-hierarchy-preview-line-1")
+            .is_some()
+    );
+    assert!(
+        h.visual
+            .debug_bounds("call-hierarchy-preview-path-src/caller.ts")
+            .is_some()
+    );
+    h.close();
+}
+
+#[gpui::test]
+fn an_open_edited_file_supplies_its_buffer_instead_of_disk(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let path = caller_preview_fixture(&h).canonicalize().unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.open_document(path.clone(), cx)
+    });
+    h.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.path == path && doc.buffer.is_some())
+    });
+    h.visual.simulate_input("// unsaved");
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let origin = view
+                .documents
+                .tabs
+                .iter()
+                .find(|doc| doc.name() == "a.ts")
+                .unwrap()
+                .id;
+            view.switch_document(origin, window, cx);
+        });
+    });
+    h.open();
+    h.settled();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| preview_source(view).is_some_and(|source| source.current_line == 1));
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(
+            preview_source(view)
+                .unwrap()
+                .buffer
+                .to_string()
+                .starts_with("// unsaved")
+        );
+        assert!(view.call_hierarchy.preview.reads.lock().unwrap().is_empty());
+    });
+    assert!(!fs::read_to_string(path).unwrap().contains("// unsaved"));
+    h.close();
+}
+
+#[gpui::test]
+fn a_deleted_preview_is_unavailable_and_the_tree_still_selects_rows(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let path = caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    fs::remove_file(path).unwrap();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| {
+        view.call_hierarchy
+            .preview
+            .source
+            .as_ref()
+            .is_some_and(Result::is_err)
+    });
+    assert!(
+        h.visual
+            .debug_bounds("call-hierarchy-preview-unavailable")
+            .is_some()
+    );
+    h.visual.simulate_keystrokes("up");
+    h.until(|view| preview_source(view).is_some_and(|source| source.current_line == 0));
+    assert!(
+        h.visual
+            .debug_bounds("call-hierarchy-selected-row-0")
+            .is_some()
+    );
+    h.close();
+}
+
+#[gpui::test]
+fn a_call_site_past_the_end_of_a_changed_file_is_clamped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let path = caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    fs::write(path, "é").unwrap();
+    h.visual.simulate_keystrokes("down");
+    h.until(|view| preview_source(view).is_some_and(|source| source.ranges.len() == 2));
+    h.owner.read_with(&h.visual, |view, _| {
+        let source = preview_source(view).unwrap();
+        assert_eq!(source.ranges, vec![2..2; 2]);
+        assert_eq!(source.lines, 0..1);
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn selecting_a_row_with_one_click_previews_without_moving_editor_focus_or_caret(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    h.click("call-hierarchy-row-1");
+    h.until(|view| preview_source(view).is_some_and(|source| source.current_line == 1));
+    h.owner.read_with(&h.visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.name(), "a.ts");
+        assert_eq!(doc.selections.selections[0].head, 0);
+        assert!(view.tool_window_focused(WINDOW));
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn a_narrow_dock_hides_the_preview_but_keeps_the_tree_interactive(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let (wide, narrow) = h.visual.update(|window, app| {
+        let metric = &app.global::<ThemeAdapter>().scales.metric;
+        let width = metric.find_window_tree_width + metric.find_window_preview_min_width;
+        let height = window.viewport_size().height;
+        (
+            gpui::size(gpui::px(width + 4. * metric.stripe_width), height),
+            gpui::size(gpui::px(width), height),
+        )
+    });
+    h.visual.simulate_resize(narrow);
+    h.open();
+    h.settled();
+    assert!(h.visual.debug_bounds("call-hierarchy-preview").is_none());
+    h.click("call-hierarchy-row-1");
+    assert!(
+        h.visual
+            .debug_bounds("call-hierarchy-selected-row-1")
+            .is_some()
+    );
+    h.visual.simulate_resize(wide);
+    h.until(|view| preview_source(view).is_some());
+    assert!(h.visual.debug_bounds("call-hierarchy-preview").is_some());
+    h.close();
+}
+
+#[gpui::test]
+fn twenty_rapid_selections_keep_one_read_and_show_the_last_file(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true, true, false, Duration::from_secs(3));
+    let mut callers = Vec::new();
+    for i in 0..20 {
+        let path = h.fixture.root.join(format!("src/call-{i}.ts"));
+        fs::write(&path, format!("function caller_{i}() {{}}\n")).unwrap();
+        callers
+            .push(json!({"from":item(&format!("caller_{i}"), &path, 0), "fromRanges":[span(0)]}));
+    }
+    h.configure("incoming", json!(callers));
+    h.open();
+    h.settled();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            for _ in 0..20 {
+                view.call_hierarchy
+                    .session
+                    .as_mut()
+                    .unwrap()
+                    .tree_mut()
+                    .move_selection(1);
+                view.sync_call_hierarchy_preview(window.viewport_size().width, cx);
+                assert!(view.call_hierarchy.preview.pending.is_some());
+            }
+            assert!(view.call_hierarchy.preview.reads.lock().unwrap().is_empty());
+        });
+    });
+    h.until(|view| {
+        preview_source(view)
+            .is_some_and(|source| source.buffer.to_string() == "function caller_19() {}\n")
+    });
+    h.owner.read_with(&h.visual, |view, _| {
+        let reads = view.call_hierarchy.preview.reads.lock().unwrap();
+        assert_eq!(reads.len(), 1);
+        assert!(reads[0].0.ends_with("src/call-19.ts"));
+    });
+    h.close();
+}
+
 fn running(cx: &mut TestAppContext) -> Harness {
     Harness::new(cx, true, true, false, Duration::from_secs(5))
 }

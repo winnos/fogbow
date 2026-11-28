@@ -1,5 +1,6 @@
 use crate::{
-    actions,
+    actions, code_preview,
+    find_preview::{Unavailable, read_source},
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
@@ -14,8 +15,9 @@ use crate::{
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::{collections::HashMap, ops::Range, sync::Arc};
-use tempest_lsp::rpc::Error;
+use tempest_lsp::{lifecycle::Encoding, rpc::Error, sync};
 use tempest_project::DocumentKey;
+use tempest_text::Buffer;
 
 const WINDOW: ToolWindowId = ToolWindowId::CallHierarchy;
 const STALE: &str = "Call hierarchy is out of date; press ⌃⌥H again";
@@ -30,6 +32,48 @@ pub(crate) struct CallHierarchy {
     preparing: bool,
     message: Option<Message>,
     scroll: UniformListScrollHandle,
+    pub(crate) preview: Preview,
+}
+
+#[derive(Default)]
+pub(crate) struct Preview {
+    split: bool,
+    pub(crate) target: Option<PreviewTarget>,
+    pub(crate) source: Option<Result<PreviewSource, Unavailable>>,
+    pub(crate) pending: Option<Task<()>>,
+    scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    pub(crate) reads: Arc<std::sync::Mutex<Vec<(std::path::PathBuf, bool)>>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PreviewTarget {
+    stamp: (u64, Mode),
+    pub(crate) node: Key,
+    file: DocumentKey,
+    open: Option<(DocumentId, u64)>,
+}
+
+pub(crate) struct PreviewSource {
+    pub(crate) buffer: Buffer,
+    pub(crate) ranges: Vec<Range<usize>>,
+    pub(crate) lines: Range<usize>,
+    pub(crate) current_line: usize,
+}
+
+impl PreviewSource {
+    pub(crate) fn marks(&self, line: &code_preview::Line) -> code_preview::Marks {
+        code_preview::Marks {
+            highlights: self
+                .ranges
+                .iter()
+                .enumerate()
+                .filter_map(|(index, range)| Some((line.display(range)?, index == 0)))
+                .collect(),
+            runs: None,
+            change: None,
+        }
+    }
 }
 
 impl CallHierarchy {
@@ -98,12 +142,13 @@ impl Foundation {
         self.commit_composition();
         self.flush_pending_command(cx);
         self.sync_language_server(cx);
-        self.sync_call_hierarchy(cx);
+        self.sync_call_hierarchy_server(cx);
         self.call_hierarchy.generation = self.call_hierarchy.generation.wrapping_add(1);
         self.call_hierarchy.session = None;
         self.call_hierarchy.preparing = false;
         self.call_hierarchy.message = None;
         self.call_hierarchy.scroll = UniformListScrollHandle::new();
+        self.call_hierarchy.preview = Preview::default();
         self.show_tool_window(WINDOW, window, cx);
         let Some(doc) = self.documents.active() else {
             return;
@@ -295,7 +340,12 @@ impl Foundation {
             .map(|connection| (self.lsp_epoch, connection.generation))
     }
 
-    pub(crate) fn sync_call_hierarchy(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_call_hierarchy(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        self.sync_call_hierarchy_server(cx);
+        self.sync_call_hierarchy_preview(width, cx);
+    }
+
+    fn sync_call_hierarchy_server(&mut self, cx: &mut Context<Self>) {
         if self.call_hierarchy.server.is_some()
             && self.call_hierarchy.server != self.call_hierarchy_server()
         {
@@ -305,6 +355,7 @@ impl Foundation {
             host.session = None;
             host.preparing = false;
             host.message = None;
+            host.preview = Preview::default();
             cx.notify();
         }
     }
@@ -385,22 +436,34 @@ impl Foundation {
                 )
                 .into_any_element();
         };
+        let split = self.call_hierarchy.preview.split;
+        let tree = uniform_list(
+            "call-hierarchy-list",
+            session.tree().len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .map(|index| this.call_hierarchy_row(index, cx))
+                    .collect()
+            }),
+        )
+        .debug_selector(|| "call-hierarchy-list".into())
+        .min_h(length(s.space.step_0))
+        .when(split, |el| {
+            el.flex_none().w(length(s.metric.find_window_tree_width))
+        })
+        .when(!split, |el| el.flex_1().w_full())
+        .track_scroll(&self.call_hierarchy.scroll);
         view.child(self.call_hierarchy_header(session, a, cx))
             .child(
-                uniform_list(
-                    "call-hierarchy-list",
-                    session.tree().len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range
-                            .map(|index| this.call_hierarchy_row(index, cx))
-                            .collect()
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(length(s.space.step_0))
+                    .overflow_hidden()
+                    .child(tree)
+                    .when(split, |el| {
+                        el.child(self.call_hierarchy_preview_view(a, cx))
                     }),
-                )
-                .debug_selector(|| "call-hierarchy-list".into())
-                .flex_1()
-                .min_h(length(s.space.step_0))
-                .w_full()
-                .track_scroll(&self.call_hierarchy.scroll),
             )
             .into_any_element()
     }
@@ -503,14 +566,7 @@ impl Foundation {
             .items_center()
             .justify_center()
             .flex_shrink_0();
-        let path = item.key.path();
-        let relative_path = self
-            .canonical_file_operation_root
-            .as_ref()
-            .and_then(|root| path.strip_prefix(root).ok())
-            .unwrap_or(path)
-            .display()
-            .to_string();
+        let relative_path = self.call_hierarchy_path(&item.key);
         row.when(selected, |el| el.bg(color(c.fill_selected)))
             .when(!selected, |el| el.hover(|el| el.bg(color(c.fill_hover))))
             .child(if visible.expandable {
@@ -597,6 +653,281 @@ impl Foundation {
         session.tree_mut().select(Some(key.clone()));
         self.focus_tool_window(WINDOW, window, cx);
         true
+    }
+}
+
+impl Foundation {
+    fn call_hierarchy_path(&self, key: &DocumentKey) -> String {
+        let path = key.path();
+        self.canonical_file_operation_root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    fn call_hierarchy_preview_target(&self) -> Option<(PreviewTarget, Vec<sync::Range>, Encoding)> {
+        let session = self.call_hierarchy.session.as_ref()?;
+        let node = session.tree().selected()?;
+        let selection = session.preview(node)?;
+        let file = selection.key;
+        let open = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.key() == Some(&file) && doc.view.is_none() && doc.buffer.is_some())
+            .map(|doc| (doc.id, doc.version));
+        Some((
+            PreviewTarget {
+                stamp: (session.generation, session.mode),
+                node: node.clone(),
+                file,
+                open,
+            },
+            selection.ranges,
+            session.encoding,
+        ))
+    }
+
+    pub(crate) fn sync_call_hierarchy_preview(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let a = cx.global::<ThemeAdapter>();
+        let metric = &a.scales.metric;
+        let split = self.dock.showing(WINDOW)
+            && self.tool_window_width(WINDOW, width, a)
+                >= length(metric.find_window_tree_width + metric.find_window_preview_min_width);
+        let selected = split
+            .then(|| self.call_hierarchy_preview_target())
+            .flatten();
+        let preview = &mut self.call_hierarchy.preview;
+        preview.split = split;
+        if preview.target.as_ref() == selected.as_ref().map(|(target, _, _)| target) {
+            return;
+        }
+        preview.pending = None;
+        let prior_target = preview.target.take();
+        let prior_source = preview.source.take();
+        let Some((target, ranges, encoding)) = selected else {
+            return;
+        };
+        let path = target.file.path().to_owned();
+        let snapshot = target
+            .open
+            .and_then(|(id, _)| self.documents.get(id)?.buffer.as_ref())
+            .map(Buffer::snapshot);
+        let buffer = if prior_target
+            .is_some_and(|prior| prior.file == target.file && prior.open == target.open)
+            && let Some(Ok(source)) = prior_source
+        {
+            Some(source.buffer)
+        } else {
+            snapshot
+        };
+        preview.target = Some(target.clone());
+        if let Some(buffer) = buffer {
+            self.adopt_call_hierarchy_preview(Ok(buffer), ranges, encoding, cx);
+            return;
+        }
+
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .unwrap_or_default();
+        #[cfg(test)]
+        let reads = Arc::clone(&preview.reads);
+        preview.pending = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let loaded = executor
+                .clone()
+                .spawn(async move {
+                    #[cfg(test)]
+                    reads
+                        .lock()
+                        .unwrap()
+                        .push((path.clone(), executor.is_main_thread()));
+                    read_source(&root, &path, None, true)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let preview = &this.call_hierarchy.preview;
+                if this.dock.showing(WINDOW)
+                    && this.call_hierarchy.server == this.call_hierarchy_server()
+                    && preview.target.as_ref() == Some(&target)
+                    && this
+                        .call_hierarchy_preview_target()
+                        .is_some_and(|(current, _, _)| current == target)
+                {
+                    this.adopt_call_hierarchy_preview(loaded, ranges, encoding, cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn adopt_call_hierarchy_preview(
+        &mut self,
+        loaded: Result<Buffer, Unavailable>,
+        ranges: Vec<sync::Range>,
+        encoding: Encoding,
+        cx: &App,
+    ) {
+        let context = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .metric
+            .find_window_preview_context_rows as usize;
+        let preview = &mut self.call_hierarchy.preview;
+        preview.pending = None;
+        preview.scroll = UniformListScrollHandle::new();
+        preview.source = Some(loaded.map(|buffer| {
+            let ranges: Vec<_> = ranges
+                .into_iter()
+                .map(|range| {
+                    let start = encoding.byte(&buffer, range.start);
+                    let end = encoding.byte(&buffer, range.end).max(start);
+                    start..end
+                })
+                .collect();
+            let current_line = ranges
+                .first()
+                .map_or(0, |range| buffer.byte_to_line(range.start));
+            let first = ranges.iter().map(|range| range.start).min().unwrap_or(0);
+            let last = ranges.iter().map(|range| range.end).max().unwrap_or(0);
+            let lines = buffer.byte_to_line(first).saturating_sub(context)
+                ..(buffer.byte_to_line(last) + context + 1).min(buffer.line_count());
+            PreviewSource {
+                buffer,
+                ranges,
+                lines,
+                current_line,
+            }
+        }));
+        if let Some(Ok(source)) = preview.source.as_ref() {
+            preview.scroll.scroll_to_item_strict(
+                source.current_line - source.lines.start,
+                ScrollStrategy::Center,
+            );
+        }
+    }
+
+    fn call_hierarchy_preview_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let preview = &self.call_hierarchy.preview;
+        let pane = div()
+            .id("call-hierarchy-preview")
+            .debug_selector(|| "call-hierarchy-preview".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .min_h(length(s.space.step_0))
+            .overflow_hidden()
+            .bg(color(c.surface_editor))
+            .border_l(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .children(preview.target.as_ref().map(|target| {
+                let path = self.call_hierarchy_path(&target.file);
+                div()
+                    .debug_selector({
+                        let path = path.clone();
+                        move || format!("call-hierarchy-preview-path-{path}")
+                    })
+                    .flex_shrink_0()
+                    .truncate()
+                    .px(length(s.space.step_2))
+                    .py(length(s.space.step_1))
+                    .text_color(color(c.text_muted))
+                    .text_size(length(s.typography.ui_sm.size))
+                    .child(path)
+            }));
+        let (label, selector) = match &preview.source {
+            None if preview.target.is_some() => {
+                ("Loading preview…", "call-hierarchy-preview-loading")
+            }
+            None => (
+                "Select a call to preview its source",
+                "call-hierarchy-preview-empty",
+            ),
+            Some(Err(_)) => ("Preview unavailable", "call-hierarchy-preview-unavailable"),
+            Some(Ok(source)) => {
+                return pane.child(
+                    uniform_list(
+                        "call-hierarchy-preview-lines",
+                        source.lines.len(),
+                        cx.processor(|view, rows: Range<usize>, window, cx| {
+                            let preview = &view.call_hierarchy.preview;
+                            let (Some(target), Some(Ok(source))) =
+                                (&preview.target, &preview.source)
+                            else {
+                                return Vec::new();
+                            };
+                            let a = cx.global::<ThemeAdapter>();
+                            let s = &a.scales;
+                            let code = &s.typography.code_md;
+                            let width = f32::from(view.tool_window_width(
+                                WINDOW,
+                                window.viewport_size().width,
+                                a,
+                            )) - s.metric.find_window_tree_width;
+                            let digits = source.lines.end.ilog10() as usize + 1;
+                            let inset = 3. * s.space.step_2 + digits as f32 * code.size;
+                            let columns = ((width - inset) / code.size).max(1.) as usize;
+                            let tab_width = target
+                                .open
+                                .and_then(|(id, _)| view.documents.get(id))
+                                .map_or(view.settings.tab_size as usize, |doc| {
+                                    doc.indentation(&view.settings).tab_width
+                                });
+                            rows.map(|row| {
+                                let line = source.lines.start + row;
+                                let start = source.buffer.line_to_byte(line);
+                                let end = source.buffer.line_to_byte(line + 1);
+                                let column = source
+                                    .ranges
+                                    .iter()
+                                    .find(|range| range.start >= start && range.start < end)
+                                    .map_or(0, |range| range.start - start);
+                                let style = code_preview::Style {
+                                    a,
+                                    line_height: length(code.line),
+                                    tab_width,
+                                    skip: if column >= columns {
+                                        column - columns / 3
+                                    } else {
+                                        0
+                                    },
+                                    bytes: columns * char::MAX.len_utf8(),
+                                };
+                                let slice = code_preview::line(&source.buffer, line, &style);
+                                let marks = source.marks(&slice);
+                                code_preview::row(
+                                    ("call-hierarchy-preview-line", line).into(),
+                                    format!("call-hierarchy-preview-line-{line}"),
+                                    Some((line + 1, digits)),
+                                    slice,
+                                    marks,
+                                    &style,
+                                )
+                            })
+                            .collect()
+                        }),
+                    )
+                    .flex_1()
+                    .min_h(length(s.space.step_0))
+                    .w_full()
+                    .track_scroll(&preview.scroll),
+                );
+            }
+        };
+        pane.child(
+            div()
+                .debug_selector(move || selector.into())
+                .px(length(s.space.step_2))
+                .py(length(s.space.step_1))
+                .text_color(color(c.text_muted))
+                .child(label),
+        )
     }
 }
 
