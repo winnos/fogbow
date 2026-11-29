@@ -128,6 +128,71 @@ fn alt_cmd_f_opens_the_replace_row(cx: &mut TestAppContext) {
         assert_eq!(s.find.as_ref().unwrap().query.text(), "aa");
     });
 }
+
+#[gpui::test]
+fn replace_all_find_key_yields_to_user_overrides(cx: &mut TestAppContext) {
+    use crate::state::keymap::{Keymap, load};
+
+    let (_t, owner, mut v) = setup(cx, b"aa aa");
+    v.update(|_, cx| {
+        cx.clear_key_bindings();
+        crate::actions::install_keymap(Ok(Keymap::default()), |_| {}, cx);
+    });
+    open(&mut v);
+    replacement(&mut v, "X");
+    let rebind = r#"[{"key":"cmd-j","action":"ReplaceAll"}]"#;
+    let take_key = r#"[{"key":"alt-cmd-enter","action":"ToggleFindCaseSensitive"}]"#;
+    for config in [
+        r#"[{"key":"alt-cmd-enter","action":null}]"#,
+        take_key,
+        rebind,
+    ] {
+        let keymap = load(&Keymap::default(), Some(config)).unwrap();
+        v.update(|_, cx| crate::actions::reload_keymap(Ok(keymap), cx).unwrap());
+        v.simulate_keystrokes("alt-cmd-enter");
+        v.run_until_parked();
+        assert_eq!(state(&owner, &v).0, "aa aa", "{config}");
+        if config == take_key {
+            owner.read_with(&v, |s, _| {
+                assert!(s.find.as_ref().unwrap().options.case_sensitive);
+            });
+        }
+    }
+    v.simulate_keystrokes("cmd-j");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "X X");
+}
+
+#[gpui::test]
+fn replace_all_tooltip_shows_the_effective_find_key(cx: &mut TestAppContext) {
+    use crate::state::{
+        keymap::{Keymap, load},
+        tooltip::Content,
+    };
+
+    let (_t, owner, mut v) = setup(cx, b"aa aa");
+    v.update(|_, cx| {
+        cx.clear_key_bindings();
+        crate::actions::install_keymap(Ok(Keymap::default()), |_| {}, cx);
+    });
+    open(&mut v);
+    let tooltip =
+        |v: &VisualTestContext| owner.read_with(v, |s, _| s.tooltips.content_for("replace-all"));
+    assert_eq!(tooltip(&v), Some(Content::Text("Replace All (⌥⌘⏎)".into())));
+    for (config, expected) in [
+        (r#"[{"key":"alt-cmd-enter","action":null}]"#, "Replace All"),
+        (
+            r#"[{"key":"cmd-j","action":"ReplaceAll"}]"#,
+            "Replace All (⌘J)",
+        ),
+    ] {
+        let keymap = load(&Keymap::default(), Some(config)).unwrap();
+        v.update(|_, cx| crate::actions::reload_keymap(Ok(keymap), cx).unwrap());
+        owner.update(&mut v, |_, cx| cx.notify());
+        v.run_until_parked();
+        assert_eq!(tooltip(&v), Some(Content::Text(expected.into())));
+    }
+}
 #[gpui::test]
 fn alt_cmd_f_on_a_read_only_document_opens_the_bar_without_the_replace_row(
     cx: &mut TestAppContext,

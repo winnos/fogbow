@@ -35,6 +35,10 @@ to change them. Tooltips show the effective bindings.
 Select All Matches keeps the current match primary and stops at 1,000
 selections with `Stopped at 1000 selections`.
 
+In `keymap.json`, assign `ReplaceAll` a new key to move its shortcut, or bind
+`alt-cmd-enter` to `null` to remove the default. The Replace All button shows
+the effective shortcut.
+
 While a bar field has focus, these editing keys are fixed:
 
 | Key | Effect |
