@@ -38,6 +38,12 @@ const DELETED: &str = "src/session/legacy-store.ts";
 const RETRY_ROW: u32 = 5;
 const LABEL_MARK: &str = "tiếng";
 const RUN_FILE: &str = "src/main.ts";
+const CHOOSER_CONFIGS: [&str; 3] = [
+    "tsconfig.build.json",
+    "tsconfig.json",
+    "packages/api/tsconfig.json",
+];
+const CHOOSER_MARK: &str = "áp";
 
 thread_local! {
     static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
@@ -76,6 +82,16 @@ pub fn prepare_history_run_scene(
             return Ok(());
         }
         HistoryRunScene::CompileTsProblems => return Ok(()),
+        HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
+            for config in CHOOSER_CONFIGS {
+                let path = root.join(config);
+                if !path.is_file() {
+                    fs::create_dir_all(path.parent().unwrap())?;
+                    fs::write(path, "{}\n")?;
+                }
+            }
+            return Ok(());
+        }
     };
     let current = fs::read_to_string(root.join(file))?;
     let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
@@ -154,6 +170,9 @@ impl Foundation {
                 }
                 HistoryRunScene::CompileTsProblems => {
                     return self.arrange_compile_typescript_scene(root, window, cx);
+                }
+                HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
+                    return self.arrange_tsconfig_chooser_scene(kind, root, window, cx);
                 }
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
@@ -240,6 +259,19 @@ impl Foundation {
                     && self.code_quality.project.problems.status == ProjectStatus::Done
                     && matches!(&self.code_quality.project.problems.source, Source::Compile(config) if config == Path::new("tsconfig.json"))
                     && !self.code_quality.project.problems.rows.is_empty()
+            }
+            HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
+                let Some(Owned::Tsconfig(configs)) = self.owned_popup() else {
+                    return false;
+                };
+                let state = &self.popup.as_ref().unwrap().state;
+                if kind == HistoryRunScene::TsconfigChooserTelex {
+                    self.input_composition()
+                        .is_some_and(|mark| mark.text == CHOOSER_MARK)
+                        && matches!(&*state.filtered, [row] if configs[row.index].ends_with("packages/api/tsconfig.json"))
+                } else {
+                    state.filtered.len() == CHOOSER_CONFIGS.len()
+                }
             }
         }
     }
@@ -587,6 +619,52 @@ mod tests {
         });
         assert!(work.bounds("problems-project-source").is_some());
     }
+
+    #[gpui::test]
+    fn tsconfig_chooser_scenes_reach_ready_with_three_configs_and_marked_text(
+        cx: &mut TestAppContext,
+    ) {
+        for (name, kind, count) in [
+            ("tsconfig-chooser", HistoryRunScene::TsconfigChooser, 3),
+            (
+                "tsconfig-chooser-telex",
+                HistoryRunScene::TsconfigChooserTelex,
+                1,
+            ),
+        ] {
+            let scene = scenes::find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::HistoryRun(kind)]
+            );
+            let (_temp, mut work) = fixture(kind, cx);
+            for file in CHOOSER_CONFIGS {
+                assert!(work.root.join(file).is_file());
+            }
+            work.read(|view, cx| {
+                assert!(view.history_run_scene_ready(kind));
+                assert!(view.tree_scene_ready(cx));
+                assert!(view.active_syntax_ready());
+                assert_eq!(view.popup.as_ref().unwrap().state.filtered.len(), count);
+                assert!(view.runs.model.entries().is_empty());
+            });
+            work.visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(work.bounds("tsconfig-row-0").is_some());
+            if kind == HistoryRunScene::TsconfigChooserTelex {
+                assert_eq!(
+                    crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
+                    CHOOSER_MARK
+                );
+                assert!(work.bounds("tsconfig-row-1").is_none());
+            } else {
+                assert!(work.bounds("tsconfig-row-2").is_some());
+            }
+        }
+    }
 }
 
 fn seed_recent_changes(root: &Path, support: &Path) -> Result<(), HistoryError> {
@@ -745,5 +823,39 @@ impl Foundation {
         self.show_tool_window(ToolWindowId::Problems, window, cx);
         self.hold_scene_caret(cx);
         cx.notify();
+    }
+
+    fn arrange_tsconfig_chooser_scene(
+        &mut self,
+        kind: HistoryRunScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = root.join(FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&file))
+        {
+            self.open_document(file, cx);
+            return;
+        }
+        if !self.documents_ready()
+            || !self.active_syntax_ready()
+            || matches!(self.owned_popup(), Some(Owned::Tsconfig(_)))
+        {
+            return;
+        }
+        self.open_tsconfig_chooser(
+            CHOOSER_CONFIGS.into_iter().map(Into::into).collect(),
+            window,
+            cx,
+        );
+        if kind == HistoryRunScene::TsconfigChooserTelex {
+            self.replace_and_mark_text_in_range(None, CHOOSER_MARK, None, window, cx);
+            self.sync_tsconfig_chooser();
+        }
+        self.hold_scene_caret(cx);
     }
 }

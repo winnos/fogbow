@@ -1452,3 +1452,5 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | Scene | Squall Dark | Squall Light | What to check |
 |---|---|---|---|
 | `compile-ts-problems` | pending-manager | pending-manager | Project Errors shows the Compile source, a project-relative file group and two navigable compiler diagnostics. |
+| `tsconfig-chooser` | pending-manager | pending-manager | The chooser shows three project-relative configs above the editor and Project tree. The first row has full-width selection. |
+| `tsconfig-chooser-telex` | pending-manager | pending-manager | The filter shows the underlined composition **áp**. Only `packages/api/tsconfig.json` remains. |

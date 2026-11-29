@@ -2298,6 +2298,26 @@ pub const SCENES: &[Scene] = &[
             Step::HistoryRun(super::history_run_scenes::HistoryRunScene::CompileTsProblems),
         ],
     },
+    Scene {
+        name: "tsconfig-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooser),
+        ],
+    },
+    Scene {
+        name: "tsconfig-chooser-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooserTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

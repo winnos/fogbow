@@ -2232,4 +2232,19 @@ mod tests {
             Some(HistoryRunScene::CompileTsProblems)
         );
     }
+
+    #[test]
+    fn the_driver_dispatches_both_tsconfig_chooser_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("tsconfig-chooser", HistoryRunScene::TsconfigChooser),
+            (
+                "tsconfig-chooser-telex",
+                HistoryRunScene::TsconfigChooserTelex,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
 }

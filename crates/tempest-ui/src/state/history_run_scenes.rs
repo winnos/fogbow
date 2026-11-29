@@ -11,4 +11,6 @@ pub enum HistoryRunScene {
     RunTsNode,
     RunTsTsx,
     CompileTsProblems,
+    TsconfigChooser,
+    TsconfigChooserTelex,
 }
