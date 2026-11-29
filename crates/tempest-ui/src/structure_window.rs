@@ -835,6 +835,7 @@ impl Foundation {
             "enter" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
             _ if event.keystroke.modifiers.platform => return false,
+            "up" | "down" if marked => return true,
             "enter" | "up" | "down" if plain => {
                 if self.structure_presentation_ready() {
                     self.structure_row_key(event.keystroke.key.as_str(), window, cx);

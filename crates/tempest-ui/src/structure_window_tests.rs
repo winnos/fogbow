@@ -817,6 +817,26 @@ fn escape_while_composing_preserves_the_existing_query(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn arrow_keys_while_composing_keep_the_tree_selection(cx: &mut TestAppContext) {
+    let mut h = open_filter_fixture(cx);
+    h.press("down");
+    click(&mut h, "structure-filter");
+    mark_filter(&mut h, "ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "retire"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"));
+    });
+    for key in ["down", "up"] {
+        h.press(key);
+        h.owner.read_with(&h.visual, |view, _| {
+            assert_eq!(selected_name(view), Some("returnCode"), "{key}");
+            assert_eq!(view.structure.filter.composition().unwrap().text, "ret");
+        });
+    }
+    h.close();
+}
+
+#[gpui::test]
 fn tab_while_composing_leaves_the_mark_and_focus_in_the_filter(cx: &mut TestAppContext) {
     let mut h = open_filter_fixture(cx);
     click(&mut h, "structure-filter");
