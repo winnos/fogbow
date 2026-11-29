@@ -3,18 +3,29 @@ use std::{
     cell::Cell,
     fs, io,
     path::Path,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{Context, EntityInputHandler, Window};
 use tempest_history::{Capture, EventKind, HistoryError, ProjectHistory, Retention};
+use tempest_process::ExitStatus;
+use tempest_run::{
+    Target,
+    typescript::{NodeVersion, Probe, choose},
+};
 
 use crate::{
     foundation::Foundation,
     owned_popup::Owned,
+    run::Console,
+    run_hooks::Note,
     state::{
+        dock::ToolWindowId,
         history_run_scenes::HistoryRunScene,
         local_history::{HistoryTab, Scope, Status},
+        runs::{Identity, State},
+        scenes::Step,
+        terminal::{Emulator, Stream},
     },
 };
 
@@ -24,6 +35,7 @@ const FOLDER: &str = "src/session";
 const DELETED: &str = "src/session/legacy-store.ts";
 const RETRY_ROW: u32 = 5;
 const LABEL_MARK: &str = "tiếng";
+const RUN_FILE: &str = "src/main.ts";
 
 thread_local! {
     static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
@@ -49,6 +61,17 @@ pub fn prepare_history_run_scene(
         HistoryRunScene::Folder => return seed_deleted_file(root, support),
         HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
             return seed_recent_changes(root, support);
+        }
+        HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
+            fs::create_dir_all(root.join("src"))?;
+            let path = root.join(RUN_FILE);
+            if !path.is_file() {
+                fs::write(
+                    path,
+                    "const message: string = 'TypeScript sample ran';\nconsole.log(message);\n",
+                )?;
+            }
+            return Ok(());
         }
     };
     let current = fs::read_to_string(root.join(file))?;
@@ -123,6 +146,9 @@ impl Foundation {
                 HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
                     return self.arrange_recent_changes_scene(kind, root, window, cx);
                 }
+                HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
+                    return self.arrange_typescript_run_scene(kind, root, window, cx);
+                }
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
                 self.focus_editor(window, cx);
@@ -191,6 +217,17 @@ impl Foundation {
                     && tab.selected.is_some()
                     && tab.diff.content.as_ref().is_some_and(Result::is_ok)
             }),
+            HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
+                self.runs
+                    .scene
+                    .is_some_and(|(step, _)| step == Step::HistoryRun(kind))
+                    && self.dock.showing(ToolWindowId::Run)
+                    && self.runs.model.current().is_some_and(|run| {
+                        run.state == State::Exited(ExitStatus::Code(0))
+                            && self.runs.consoles.contains_key(&run.id)
+                    })
+                    && self.runs.header_timer.is_none()
+            }
         }
     }
 
@@ -334,6 +371,8 @@ mod tests {
                 HistoryRunScene::RecentChangesFiltered,
             ),
             ("history-filter", HistoryRunScene::Filter),
+            ("run-ts-node", HistoryRunScene::RunTsNode),
+            ("run-ts-tsx", HistoryRunScene::RunTsTsx),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -479,6 +518,30 @@ mod tests {
             LABEL_MARK
         );
     }
+
+    #[gpui::test]
+    fn typescript_run_scenes_show_the_explanation_without_starting_a_process(
+        cx: &mut TestAppContext,
+    ) {
+        for (kind, runner) in [
+            (HistoryRunScene::RunTsNode, "Node.js v24.1.0 runs this file"),
+            (HistoryRunScene::RunTsTsx, "Using the project's tsx."),
+        ] {
+            let (temp, work) = fixture(kind, cx);
+            assert!(temp.path().join("project/src/main.ts").is_file());
+            work.read(|view, _| {
+                assert!(view.history_run_scene_ready(kind));
+                let run = view.runs.model.current().unwrap();
+                assert_eq!(run.label, "main.ts");
+                let console = crate::run_tests::text(&view.runs.consoles[&run.id].grid);
+                assert!(console.starts_with(runner), "{console}");
+                assert!(console.contains("TypeScript sample ran"));
+                assert!(view.runs.hooks.finished.is_empty());
+                assert!(view.runs.path_probe.is_none());
+                assert!(view.runs.header_timer.is_none());
+            });
+        }
+    }
 }
 
 fn seed_recent_changes(root: &Path, support: &Path) -> Result<(), HistoryError> {
@@ -539,5 +602,64 @@ impl Foundation {
             }
             self.hold_scene_caret(cx);
         }
+    }
+
+    fn arrange_typescript_run_scene(
+        &mut self,
+        kind: HistoryRunScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history_run_scene_ready(kind) {
+            return;
+        }
+        let path = root.join(RUN_FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return;
+        }
+        let fallback = kind == HistoryRunScene::RunTsTsx;
+        let choice = choose(&Probe {
+            file: Path::new(RUN_FILE),
+            node: NodeVersion::parse(if fallback { "v20.5.0" } else { "v24.1.0" }),
+            tsx: fallback.then_some(Path::new("node_modules/.bin/tsx")),
+            ts_node: None,
+            esm_package: false,
+        })
+        .unwrap();
+        let target = Target::Command {
+            line: choice.line.clone(),
+            cwd: root.into(),
+        };
+        let now = Instant::now();
+        let id = self
+            .runs
+            .model
+            .start(Identity::from(&target), "main.ts", target.clone(), now);
+        self.runs.hooks.notes.insert(
+            id,
+            Note {
+                line: choice.line,
+                text: choice.note,
+            },
+        );
+        let mut emulator = Emulator::new(24, 100, true);
+        emulator.advance(Stream::Stdout, b"\x1b[?25l");
+        self.runs.hooks.write_note(id, &target, &mut emulator);
+        emulator.advance(Stream::Stdout, b"TypeScript sample ran\r\n");
+        self.runs.consoles.insert(id, Console::new(emulator));
+        self.runs
+            .model
+            .set_state(id, State::Exited(ExitStatus::Code(0)));
+        self.runs.scene = Some((Step::HistoryRun(kind), now));
+        self.show_tool_window(ToolWindowId::Run, window, cx);
     }
 }

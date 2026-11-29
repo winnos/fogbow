@@ -2211,4 +2211,16 @@ mod tests {
             Some(HistoryRunScene::Filter)
         );
     }
+
+    #[test]
+    fn the_driver_dispatches_both_typescript_run_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("run-ts-node", HistoryRunScene::RunTsNode),
+            ("run-ts-tsx", HistoryRunScene::RunTsTsx),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
 }
