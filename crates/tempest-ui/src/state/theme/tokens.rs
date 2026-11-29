@@ -241,6 +241,8 @@ tokens!(Motion {
     spinner_period_ms: f32 => "spinner.period.ms",
     find_window_search_delay_ms: f32 => "find-window.search.delay.ms",
     find_window_drain_ms: f32 => "find-window.drain.ms",
+    inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
+    inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
 });
 
 tokens!(Metric {

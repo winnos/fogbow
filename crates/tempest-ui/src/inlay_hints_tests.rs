@@ -16,6 +16,7 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+use tempest_text::{EditCommand, EditKind};
 
 const HINT: &str = "textDocument/inlayHint";
 const CONFIGURE: &str = "workspace/didChangeConfiguration";
@@ -155,6 +156,10 @@ impl Harness {
         );
     }
 
+    fn mode(&self, mode: &str) {
+        fs::write(self.fixture.log.with_extension("jsonl.mode"), mode).unwrap();
+    }
+
     fn messages(&self, method: &str) -> Vec<Value> {
         self.fixture
             .messages()
@@ -197,6 +202,26 @@ impl Harness {
                 .visible
                 .clone()
         })
+    }
+
+    fn scroll(&mut self, line: usize) {
+        self.visual.update(|_, app| {
+            let height = app.global::<ThemeAdapter>().scales.typography.code_md.line;
+            self.owner.update(app, |view, cx| {
+                let doc = view.documents.active().unwrap();
+                let mut viewport = doc.viewport.borrow_mut();
+                viewport.scroll_to(0., line as f32 * height);
+                cx.notify();
+            });
+        });
+        self.draw();
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.owner.update(&mut self.visual, |view, cx| {
+            view.edit(EditCommand::Insert(text), EditKind::Isolated, cx)
+        });
+        self.draw();
     }
 
     fn release(&mut self) {
@@ -308,6 +333,55 @@ fn open_requests_the_visible_rows_and_one_viewport_of_margin(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn typing_waits_250_ms_after_the_last_edit(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.settled(1);
+    for key in ["a", "b", "c"] {
+        h.insert(key);
+        h.advance(100);
+        h.release();
+        assert_eq!(
+            h.messages(HINT).len(),
+            1,
+            "a keystroke sent a request early"
+        );
+        assert!(!h.read(Foundation::inlay_hints_settled));
+    }
+    h.advance(149);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.advance(1);
+    h.settled(2);
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 2);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn scroll_inside_coverage_is_free_and_outside_waits_100_ms(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, &"call(20)\n".repeat(400));
+    h.settled(1);
+    let height = h.visible().len();
+    h.scroll(2);
+    h.advance(100);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.scroll(height * 4);
+    let visible = h.visible();
+    assert!(visible.start >= height * 3);
+    h.advance(99);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.advance(1);
+    h.settled(2);
+    let range = &h.messages(HINT)[1]["params"]["range"];
+    assert_eq!(range["start"]["line"], visible.start - visible.len());
+    assert_eq!(range["end"]["line"], visible.end + visible.len());
+    h.shutdown();
+}
+
+#[gpui::test]
 fn a_three_thousand_line_fold_is_skipped_by_the_wire_requests(cx: &mut TestAppContext) {
     let mut h = Harness::new(
         cx,
@@ -361,5 +435,48 @@ fn a_three_thousand_line_fold_is_skipped_by_the_wire_requests(cx: &mut TestAppCo
     h.advance(100);
     h.settled(3);
     assert!(h.hints().is_empty());
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_new_request_cancels_the_previous_wire_id(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.mode("timeout");
+    h.hint(0, 5, "obsolete");
+    h.wait_for_requests(1);
+    let old_id = h.messages(HINT)[0]["id"].clone();
+    h.mode("normal");
+    h.hint(0, 6, "current");
+    h.insert("a");
+    h.advance(250);
+    h.settled(2);
+    h.until(|h| {
+        h.messages("$/cancelRequest")
+            .iter()
+            .any(|m| m["params"]["id"] == old_id)
+    });
+    h.release();
+    assert_eq!(h.hints(), [(6, "current".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn an_unanswered_request_does_not_block_an_edit(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.mode("timeout");
+    h.wait_for_requests(1);
+    h.insert("a");
+    assert!(!h.read(Foundation::inlay_hints_settled));
+    assert_eq!(
+        h.read(|view| view
+            .documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize()),
+        "acall(20)"
+    );
     h.shutdown();
 }

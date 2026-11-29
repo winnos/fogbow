@@ -126,6 +126,8 @@
     "menu.close.ms": 0,
     "spinner.period.ms": 1000,
     "find-window.search.delay.ms": 250,
+    "inlay-hint.delay.ms": 250,
+    "inlay-hint.scroll-delay.ms": 100,
     "find-window.drain.ms": 32
   },
   "metric": {

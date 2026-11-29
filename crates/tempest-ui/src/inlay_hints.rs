@@ -7,9 +7,10 @@ use crate::{
         lsp::{Answer, Command, Query},
         requests::{Anchor, Current, Slot},
     },
+    theme_adapter::ThemeAdapter,
 };
 use gpui::{Context, Task};
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, time::Duration};
 use tempest_lsp::{inlay_hints::Preferences, lifecycle::State};
 use tempest_text::AppliedTransaction;
 
@@ -23,9 +24,11 @@ pub(crate) struct Host {
 #[derive(Default)]
 struct Pending {
     slot: Slot,
+    version: Option<u64>,
     window: Option<Window>,
     // Keep the individual runs so opening a fold exposes uncovered rows.
     requested: Option<(u64, Vec<Range<usize>>)>,
+    timer: Option<(Delay, Task<()>)>,
     request: Option<Task<()>>,
 }
 
@@ -33,6 +36,12 @@ struct Pending {
 struct Window {
     visible: Range<usize>,
     ranges: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delay {
+    Edit,
+    Scroll,
 }
 
 impl Foundation {
@@ -57,7 +66,7 @@ impl Foundation {
         self.inlay
             .documents
             .values()
-            .all(|pending| pending.request.is_none())
+            .all(|pending| pending.timer.is_none() && pending.request.is_none())
     }
 
     pub(crate) fn sync_inlay_hints(&mut self, _: &mut Context<Self>) {
@@ -102,21 +111,66 @@ impl Foundation {
         let folds = doc.folds.map();
         let visible = folds.to_display(first)..folds.to_display(last) + 1;
         let pending = self.inlay.documents.entry(document).or_default();
-        if pending.requested.as_ref().is_some_and(|(version, ranges)| {
-            *version == doc.version
-                && folds.runs(visible.clone()).all(|run| {
-                    let start = buffer.line_to_byte(run.start);
-                    let end = buffer.line_to_byte(run.end);
-                    ranges
-                        .iter()
-                        .any(|range| range.start <= start && end <= range.end)
-                })
-        }) {
+        let edited = pending
+            .version
+            .replace(doc.version)
+            .is_some_and(|old| old != doc.version);
+        if !edited
+            && pending.requested.as_ref().is_some_and(|(version, ranges)| {
+                *version == doc.version
+                    && folds.runs(visible.clone()).all(|run| {
+                        let start = buffer.line_to_byte(run.start);
+                        let end = buffer.line_to_byte(run.end);
+                        ranges
+                            .iter()
+                            .any(|range| range.start <= start && end <= range.end)
+                    })
+            })
+        {
+            pending.timer = None;
             return;
         }
         let ranges = request_windows(buffer, folds, visible.clone());
-        pending.window = Some(Window { visible, ranges });
-        self.start_inlay_request(document, cx);
+        let window = Window { visible, ranges };
+        let window_changed = pending.window.as_ref() != Some(&window);
+        pending.window = Some(window);
+        // Scrolling updates the target of a queued edit without moving its deadline.
+        if !edited
+            && pending
+                .timer
+                .as_ref()
+                .is_some_and(|(delay, _)| *delay == Delay::Edit || !window_changed)
+        {
+            return;
+        }
+        let delay = if edited
+            || pending
+                .requested
+                .as_ref()
+                .is_some_and(|(version, _)| *version != doc.version)
+        {
+            Delay::Edit
+        } else if pending.requested.is_some() {
+            Delay::Scroll
+        } else {
+            self.start_inlay_request(document, cx);
+            return;
+        };
+        let motion = &cx.global::<ThemeAdapter>().scales.motion;
+        let ms = match delay {
+            Delay::Edit => motion.inlay_hint_delay_ms,
+            Delay::Scroll => motion.inlay_hint_scroll_delay_ms,
+        };
+        let timer = cx
+            .background_executor()
+            .timer(Duration::from_secs_f64(f64::from(ms) / 1000.));
+        pending.timer = Some((
+            delay,
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| this.start_inlay_request(document, cx));
+            }),
+        ));
     }
 
     fn inlay_connection(&self) -> Option<(u64, u64)> {
@@ -154,7 +208,9 @@ impl Foundation {
         let Some(pending) = self.inlay.documents.get_mut(&document) else {
             return;
         };
-        let Some(current) = current else {
+        pending.timer = None;
+        let Some(current) = current.filter(|current| Some(current.version) == pending.version)
+        else {
             return;
         };
         let Some(key) = self.lsp_attached.get(&document).cloned() else {
