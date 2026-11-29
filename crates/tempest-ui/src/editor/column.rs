@@ -50,6 +50,25 @@ fn line_cells<'a>(
     }
 }
 
+pub(super) fn wrapped_x(
+    buffer: &Buffer,
+    row: &DisplayRow,
+    x: f32,
+    viewport: &mut Viewport,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> f32 {
+    let Some(slice) = &row.slice else { return x };
+    if !row.continuation {
+        return x;
+    }
+    let cell = cell_width(a, window);
+    let tab_width = viewport.tab_width;
+    let prefix = line_cells(buffer, tab_width, cell, viewport, a, window)(row.index)
+        .x_of(slice.start - row.start);
+    prefix + (x - row.parts[0].x)
+}
+
 impl Foundation {
     pub(super) fn column_press(
         &mut self,
@@ -206,7 +225,9 @@ impl Foundation {
         };
         let a = cx.global::<ThemeAdapter>();
         let cell = cell_width(a, window);
-        let head = (row.index, cell_at(x, cell));
+        let mut viewport = doc.viewport.borrow_mut();
+        let line_x = wrapped_x(buffer, row, x, &mut viewport, a, window);
+        let head = (row.index, cell_at(line_x, cell));
         if !drag.started
             && byte == drag.byte
             && (head == drag.anchor || x <= row.x_for_byte(row.len))
@@ -215,7 +236,6 @@ impl Foundation {
         }
         let map = self.display_map_for(doc, buffer, &doc.selections, None);
         let tab_width = doc.indentation(&self.settings).tab_width;
-        let mut viewport = doc.viewport.borrow_mut();
         let (mut block, mut capped) = column::build(
             buffer,
             drag.anchor,

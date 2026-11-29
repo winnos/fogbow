@@ -294,7 +294,26 @@ impl Foundation {
                 crate::measurement::record(|m| m.input(start));
                 self.tooltips.hide_on_input();
                 self.diagnostic_hover.hide();
+                self.input.wrap_navigation = None;
                 self.set_column_block(block, capped, cx);
+            } else if let Some(Command::Move(movement, extend)) = command(id)
+                && let Some(navigation) = self.wrap_move(movement, extend, window, cx)
+            {
+                self.input.key_started = Some(start);
+                crate::measurement::record(|m| m.input(start));
+                self.tooltips.hide_on_input();
+                self.diagnostic_hover.hide();
+                let doc = self
+                    .documents
+                    .get_mut(self.documents.active.unwrap())
+                    .unwrap();
+                doc.selections = navigation.selections().clone();
+                doc.history.break_group();
+                doc.viewport.borrow_mut().reveal_caret = true;
+                self.input.wrap_navigation =
+                    Some((doc.id, doc.views.live, doc.version, navigation));
+                self.input.goal = None;
+                self.reset_caret(cx);
             } else {
                 self.run_editor_command(id, cx);
             }

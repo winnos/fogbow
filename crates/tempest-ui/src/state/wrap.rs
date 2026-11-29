@@ -508,6 +508,12 @@ impl Navigation {
         }
     }
 
+    pub(crate) fn after_upstream_hit(selections: SelectionSet) -> Self {
+        let mut navigation = Self::new(selections);
+        navigation.positions[0].affinity = Affinity::Upstream;
+        navigation
+    }
+
     pub fn for_selections(&self, selections: &SelectionSet) -> Option<&Self> {
         (self.selections() == selections).then_some(self)
     }

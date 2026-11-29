@@ -4,6 +4,7 @@ use crate::state::{
     wrap::{self, Affinity, Navigation, RowSlice, Width, WrapKey, WrapMap},
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
+use tempest_text::Movement;
 
 pub(super) fn navigation<'a>(
     owner: &'a Foundation,
@@ -268,7 +269,15 @@ pub(super) fn input_bounds(
     window: &Window,
 ) -> Bounds<Pixels> {
     let start = fold.map_or(range.start, |fold| fold.start);
-    let slice = map.locate(buffer, start, affinity);
+    let slice = map.locate(
+        buffer,
+        start,
+        if fold.is_some() {
+            Affinity::Upstream
+        } else {
+            affinity
+        },
+    );
     let part = shape_row(buffer, &slice, v.tab_width, &[], &[], a, window);
     let line_start = buffer.line_to_byte(slice.line);
     let left = part.x_for_byte(start - line_start);
@@ -289,6 +298,219 @@ pub(super) fn input_bounds(
             ),
         size(length((right - left).max(s.border.hairline)), length(line)),
     )
+}
+
+pub(super) fn hit_at(
+    map: &WrapMap,
+    buffer: &Buffer,
+    folds: &DisplayMapSnapshot<'_>,
+    x: f32,
+    y: f32,
+    tab_width: usize,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> (usize, bool) {
+    let line_height = a.scales.typography.code_md.line;
+    let slice = map.row_at(buffer, (y / line_height).floor() as usize);
+    let part = shape_row(buffer, &slice, tab_width, &[], &[], a, window);
+    if slice.last
+        && let Some(fold) = folds.header(slice.line)
+    {
+        let right = part.x_for_byte(part.source.end);
+        let header = folded_header_layout(buffer, fold, right, a, window);
+        if x >= right {
+            return (
+                fold.start,
+                header.placeholder.contains(&point(
+                    length(x),
+                    length(y - slice.display as f32 * line_height),
+                )),
+            );
+        }
+    }
+    (buffer.line_to_byte(slice.line) + part.hit_test(x), false)
+}
+
+impl Foundation {
+    pub(crate) fn wrap_move(
+        &mut self,
+        movement: Movement,
+        extend: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Navigation> {
+        if !matches!(
+            movement,
+            Movement::Up | Movement::Down | Movement::LineStart | Movement::LineEnd
+        ) {
+            self.input.wrap_navigation = None;
+            return None;
+        }
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let mut viewport = doc.viewport.borrow_mut();
+        viewport.wrap.as_ref()?;
+        let pane = doc.views.live;
+        let folds = self.display_map_for(doc, buffer, &doc.selections, None);
+        let a = cx.global::<ThemeAdapter>();
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        viewport.sync_segments(
+            (doc.version, self.input.composition_generation),
+            doc.indentation(&self.settings).tab_width,
+        );
+        let map = refresh(
+            &mut viewport,
+            doc,
+            pane,
+            buffer,
+            &folds,
+            None,
+            cell,
+            a,
+            window,
+            false,
+        )?;
+        let defaults;
+        let current = if let Some(current) = navigation(self, doc, pane, &doc.selections) {
+            current
+        } else {
+            defaults = Navigation::new(doc.selections.clone());
+            &defaults
+        };
+        Some(match movement {
+            Movement::Up | Movement::Down => wrap::move_vertical(
+                &map,
+                buffer,
+                current,
+                movement == Movement::Down,
+                extend,
+                &mut |row, byte| {
+                    shape_row(buffer, row, viewport.tab_width, &[], &[], a, window)
+                        .x_for_byte(byte - buffer.line_to_byte(row.line))
+                },
+                &mut |row, x| {
+                    buffer.line_to_byte(row.line)
+                        + shape_row(buffer, row, viewport.tab_width, &[], &[], a, window)
+                            .hit_test(x)
+                },
+            ),
+            _ => wrap::move_row_edge(&map, buffer, current, movement == Movement::LineEnd, extend),
+        })
+    }
+
+    pub(super) fn record_wrap_hit(&mut self, row: &DisplayRow, byte: usize) {
+        self.input.wrap_navigation = None;
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        if row.slice.is_some()
+            && !row.ends_line
+            && byte == row.start + row.len
+            && doc.selections.selections[0].head == byte
+        {
+            let nav = Navigation::after_upstream_hit(doc.selections.clone());
+            self.input.wrap_navigation = Some((doc.id, doc.views.live, doc.version, nav));
+        }
+    }
+
+    pub(super) fn fold_press_bounds(
+        &self,
+        row: &DisplayRow,
+        row_top: Pixels,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Bounds<Pixels> {
+        let Some(doc) = self.documents.active() else {
+            return bounds;
+        };
+        let mut viewport = doc.viewport.borrow_mut();
+        if viewport.wrap.is_none() {
+            return bounds;
+        }
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return bounds;
+        };
+        let folds = self.display_map_for(doc, buffer, &doc.selections, None);
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        viewport.sync_segments(
+            (doc.version, self.input.composition_generation),
+            doc.indentation(&self.settings).tab_width,
+        );
+        let Some(map) = self.settle_input_viewport(
+            buffer,
+            &doc.selections,
+            None,
+            &folds,
+            &mut viewport,
+            cell,
+            a,
+            window,
+        ) else {
+            return bounds;
+        };
+        if row.index >= buffer.line_count() {
+            return bounds;
+        }
+        let display = map.fold_display_y(map.first_display(row.index));
+        let line = s.typography.code_md.line;
+        let projected_top =
+            bounds.top() + length(s.space.step_1 + display as f32 * line - viewport.y);
+        let fold_press_point = projected_top + (press.y - row_top);
+        // Translate the input origin so the fold-only consumers still anchor
+        // popovers at the actual gutter row on screen.
+        let mut origin = bounds.origin;
+        origin.y += press.y - fold_press_point;
+        Bounds::new(origin, bounds.size)
+    }
+}
+
+pub(super) fn fold_press(
+    wrap: &WrapMap,
+    buffer: &Buffer,
+    folds: &DisplayMapSnapshot<'_>,
+    press: Point<Pixels>,
+    y: f32,
+    bounds: Bounds<Pixels>,
+    gutter: f32,
+    v: &Viewport,
+    doc: &Document,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<FoldPress> {
+    let line = a.scales.typography.code_md.line;
+    if y < 0. || y >= wrap.display_rows() as f32 * line {
+        return None;
+    }
+    let slice = wrap.row_at(buffer, (y / line).floor() as usize);
+    let local_y = length(y - slice.display as f32 * line);
+    let text_left = bounds.left() + length(gutter);
+    let in_strip = slice.first && chevron_strip(text_left, press.y - local_y, a).contains(&press);
+    if let Some(fold) = folds.header(slice.line) {
+        if in_strip {
+            return Some(FoldPress::Unfold(slice.line));
+        }
+        if slice.last {
+            let part = shape_row(buffer, &slice, v.tab_width, &[], &[], a, window);
+            let header =
+                folded_header_layout(buffer, fold, part.x_for_byte(part.source.end), a, window);
+            if header
+                .placeholder
+                .contains(&point(press.x - text_left, local_y))
+            {
+                return Some(FoldPress::Unfold(slice.line));
+            }
+        }
+    } else if in_strip && v.hovered && doc.mode.language_features_enabled() {
+        let candidate = row_candidate(buffer, &doc.syntax.candidates, slice.line)?;
+        return Fold::from_candidate(buffer, candidate).map(FoldPress::Collapse);
+    }
+    None
 }
 
 pub(super) fn row_bytes(row: &DisplayRow, buffer: &Buffer) -> Range<usize> {

@@ -1171,7 +1171,7 @@ impl Foundation {
                 (doc.version, self.input.composition_generation),
                 doc.indentation(&self.settings).tab_width,
             );
-            self.settle_input_viewport(
+            let wrap = self.settle_input_viewport(
                 buffer,
                 &doc.selections,
                 None,
@@ -1183,6 +1183,11 @@ impl Foundation {
             );
             let line = scales.typography.code_md.line;
             let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + v.y;
+            if let Some(wrap) = wrap.as_deref() {
+                return wrap::fold_press(
+                    wrap, buffer, &map, press, y, bounds, gutter, &v, doc, a, window,
+                );
+            }
             if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
                 return None;
             }
@@ -1350,6 +1355,7 @@ impl Foundation {
         }
         if let Some(wrap) = wrap.as_deref() {
             let affinity = wrap::navigation(self, doc, doc.views.live, &selections)
+                .filter(|_| caret && start == selections.selections[0].head)
                 .map_or_else(Default::default, |nav| nav.affinity(0));
             return Some(wrap::input_bounds(
                 wrap,
@@ -1429,7 +1435,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
-        self.settle_input_viewport(
+        let wrap = self.settle_input_viewport(
             &buffer,
             &selections,
             preview.as_ref(),
@@ -1440,9 +1446,13 @@ impl Foundation {
             window,
         );
         let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
-        let row = ((f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y).max(0.)
-            / s.typography.code_md.line)
-            .floor() as usize;
+        let y = f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y;
+        if let Some(wrap) = wrap.as_deref() {
+            let (byte, placeholder) =
+                wrap::hit_at(wrap, &buffer, &map, x, y, v.tab_width, a, window);
+            return Some((ime_index(byte), placeholder));
+        }
+        let row = (y.max(0.) / s.typography.code_md.line).floor() as usize;
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
         let row = map.to_buffer(display);
         if let Some(fold) = map.header(row) {
@@ -2757,6 +2767,7 @@ impl Element for EditorElement {
         let top = layout.top;
         let pane = self.pane;
         let version = self.version.0;
+        let painted_buffer = self.buffer.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || !matches!(event.button, MouseButton::Left | MouseButton::Right)
@@ -2808,6 +2819,7 @@ impl Element for EditorElement {
             let breakpoint_target = event.button == MouseButton::Left
                 && (event.modifiers == Modifiers::default() || event.modifiers == Modifiers::alt())
                 && within_row
+                && !row.continuation
                 && (hits_breakpoint_disc
                     || lanes
                         .hits(!event.modifiers.alt && row.change.is_some())
@@ -2818,6 +2830,7 @@ impl Element for EditorElement {
             let logpoint_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::shift()
                 && within_row
+                && !row.continuation
                 && (hits_breakpoint_disc
                     || lanes
                         .hits(row.change.is_some())
@@ -2837,6 +2850,8 @@ impl Element for EditorElement {
                 if run_target {
                     this.flush_pending_command(cx);
                     this.commit_composition();
+                    let bounds =
+                        this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.run_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
@@ -2844,6 +2859,8 @@ impl Element for EditorElement {
                 if change_target {
                     this.flush_pending_command(cx);
                     this.commit_composition();
+                    let bounds =
+                        this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.change_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
@@ -2858,6 +2875,8 @@ impl Element for EditorElement {
                 if breakpoint_target && this.can_toggle_breakpoint() {
                     this.flush_pending_command(cx);
                     this.commit_composition();
+                    let bounds =
+                        this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.breakpoint_press_at(
                         event.position,
                         bounds,
@@ -2869,6 +2888,10 @@ impl Element for EditorElement {
                     return;
                 }
                 if edit_breakpoint_target {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    let bounds =
+                        this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.edit_breakpoint_press_at(event.position, bounds, false, window, cx);
                     return;
                 }
@@ -2876,6 +2899,10 @@ impl Element for EditorElement {
                     && this.can_toggle_breakpoint()
                     && this.supports_logpoint_gesture()
                 {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    let bounds =
+                        this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.edit_breakpoint_press_at(event.position, bounds, true, window, cx);
                     return;
                 }
@@ -2908,12 +2935,27 @@ impl Element for EditorElement {
                     return;
                 }
                 this.input.drag_additive = false;
-                if this.column_press(byte, x, event, window, cx) {
+                let column_x = if event.modifiers.alt
+                    || this.documents.active().unwrap().views.extras.column.mode
+                {
+                    column::wrapped_x(
+                        &painted_buffer,
+                        row,
+                        x,
+                        &mut viewport.borrow_mut(),
+                        cx.global::<ThemeAdapter>(),
+                        window,
+                    )
+                } else {
+                    x
+                };
+                if this.column_press(byte, column_x, event, window, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
                 this.commit_composition();
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
+                this.record_wrap_hit(row, byte);
                 window.notify_text_input_changed(&this.focus_handle);
                 if event.modifiers.platform {
                     this.go_to_definition(cx);
@@ -2948,6 +2990,7 @@ impl Element for EditorElement {
                         if this.editor_focused() && this.documents.active == Some(document) {
                             if !this.column_drag(row, byte, x, window, cx) {
                                 this.select_at(byte, true, false, cx);
+                                this.record_wrap_hit(row, byte);
                             }
                             window.notify_text_input_changed(&this.focus_handle);
                         }

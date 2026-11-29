@@ -828,3 +828,365 @@ fn a_sibling_edit_keeps_the_parked_panes_top_wrap_slice(cx: &mut TestAppContext)
         assert!(!v.restore_top);
     });
 }
+
+fn primary(owner: &Entity<Foundation>, visual: &VisualTestContext) -> tempest_text::Selection {
+    owner.read_with(visual, |view, _| {
+        view.documents.active().unwrap().selections.selections[0]
+    })
+}
+
+fn select(owner: &Entity<Foundation>, visual: &mut VisualTestContext, byte: usize) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(byte, false, false, cx);
+        });
+    });
+}
+
+#[gpui::test]
+fn down_in_wrapped_cjk_text_keeps_the_x_goal(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(
+        cx,
+        &format!("{}\nx\n{}", "𠀀".repeat(160), "0123456789".repeat(18),),
+    );
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let wide = rows.iter().rev().find(|row| row.index == 0).unwrap();
+    assert!(wide.continuation && wide.bytes.len() >= "𠀀𠀀𠀀".len());
+    let short = rows.iter().find(|row| row.index == 1).unwrap();
+    let ascii = rows.iter().find(|row| row.index == 2).unwrap();
+    let byte = wide.bytes.start + "𠀀𠀀𠀀".len();
+    select(&owner, &mut visual, byte);
+    visual.simulate_keystrokes("down");
+    assert_eq!(primary(&owner, &visual).head, short.bytes.start + 1);
+    visual.simulate_keystrokes("down");
+    let next = primary(&owner, &visual).head - ascii.bytes.start;
+    assert!(next >= 5, "three wide glyphs landed at ASCII column {next}");
+    visual.simulate_keystrokes("up up");
+    assert_eq!(primary(&owner, &visual).head, byte);
+}
+
+#[gpui::test]
+fn up_and_down_follow_display_rows(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let start = rows[0].bytes.start + 4;
+    select(&owner, &mut visual, start);
+    visual.simulate_keystrokes("down");
+    assert_eq!(primary(&owner, &visual).head, rows[1].bytes.start + 4);
+    visual.simulate_keystrokes("up");
+    assert_eq!(primary(&owner, &visual).head, start);
+}
+
+#[gpui::test]
+fn cmd_left_and_right_go_to_the_display_row_edges(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let painted = paint(&mut visual);
+    let row = &painted.panes[0].1[1];
+    let head = row.bytes.start + 4;
+    select(&owner, &mut visual, head);
+    visual.simulate_keystrokes("cmd-right");
+    assert_eq!(primary(&owner, &visual).head, row.bytes.end);
+    visual.simulate_keystrokes("cmd-left");
+    assert_eq!(primary(&owner, &visual).head, row.bytes.start);
+    select(&owner, &mut visual, head);
+    visual.simulate_keystrokes("shift-cmd-right");
+    assert_eq!(primary(&owner, &visual).range(), head..row.bytes.end);
+    visual.simulate_keystrokes("shift-cmd-left");
+    assert_eq!(primary(&owner, &visual).range(), row.bytes.start..head);
+}
+
+#[gpui::test]
+fn home_and_end_go_to_the_display_row_edges(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let painted = paint(&mut visual);
+    let row = &painted.panes[0].1[1];
+    select(&owner, &mut visual, row.bytes.start + 4);
+    visual.simulate_keystrokes("end");
+    assert_eq!(primary(&owner, &visual).head, row.bytes.end);
+    visual.simulate_keystrokes("home");
+    assert_eq!(primary(&owner, &visual).head, row.bytes.start);
+}
+
+#[gpui::test]
+fn cmd_right_then_typing_stays_on_the_same_row_until_it_overflows(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let end = paint(&mut visual).panes[0].1[0].bytes.end;
+    visual.simulate_keystrokes("cmd-right");
+    let y = character_bounds(&owner, &mut visual, end..end).top();
+    let next = character_bounds(&owner, &mut visual, end + 1..end + 1).top();
+    assert!(y < next);
+    visual.simulate_input("Z");
+    assert_eq!(primary(&owner, &visual).head, end + 1);
+    assert_eq!(
+        character_bounds(&owner, &mut visual, end + 1..end + 1).top(),
+        next
+    );
+}
+
+fn character_bounds(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    range: Range<usize>,
+) -> Bounds<Pixels> {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.bounds_for_range(range, view.input.bounds.unwrap().1, window, cx)
+                .unwrap()
+        })
+    })
+}
+
+#[gpui::test]
+fn a_click_on_a_continuation_row_places_the_caret_there(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let rows = paint(&mut visual);
+    let byte = rows.panes[0].1[2].bytes.start + 4;
+    let at = character_bounds(&owner, &mut visual, byte..byte).center();
+    crate::git_gutter_tests::click(&mut visual, at);
+    assert_eq!(primary(&owner, &visual).head, byte);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert_eq!(view.character_index_for_point(at, window, cx), Some(byte));
+        });
+    });
+}
+
+#[gpui::test]
+fn wrapped_block_ime_coordinates_round_trip_through_the_primary_mark(cx: &mut TestAppContext) {
+    let line = "abcdefghij ".repeat(14);
+    let (_temp, owner, mut visual) = setup_wrap(cx, &format!("{line}\n{line}"));
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let column = rows[1].bytes.start + 4;
+    let primary_byte = line.len() + 1 + column;
+    select(&owner, &mut visual, column);
+    visual.simulate_keystrokes("cmd-* shift-down");
+    assert_eq!(primary(&owner, &visual).head, primary_byte);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ấ", None, window, cx);
+            let range = view.marked_text_range(window, cx).unwrap();
+            assert_eq!(range, primary_byte..primary_byte + 1);
+            let editor = view.input.bounds.unwrap().1;
+            let mark = view
+                .bounds_for_range(range.clone(), editor, window, cx)
+                .unwrap();
+            let end = view
+                .bounds_for_range(range.end..range.end, editor, window, cx)
+                .unwrap();
+            assert_eq!(mark.right(), end.left());
+            assert_eq!(
+                view.character_index_for_point(gpui::point(end.left(), end.center().y), window, cx),
+                Some(range.end)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn ime_bounds_sit_on_the_wrapped_row_of_the_mark(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let byte = paint(&mut visual).panes[0].1[2].bytes.start + 2;
+    let before = character_bounds(&owner, &mut visual, byte..byte).top();
+    select(&owner, &mut visual, byte);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ấ", None, window, cx);
+            assert_eq!(view.marked_text_range(window, cx), Some(byte..byte + 1));
+        });
+    });
+    assert_eq!(
+        character_bounds(&owner, &mut visual, byte..byte + 1).top(),
+        before
+    );
+}
+
+#[gpui::test]
+fn telex_composes_on_a_continuation_row(cx: &mut TestAppContext) {
+    let text = "abcdefghij ".repeat(30);
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let byte = paint(&mut visual).panes[0].1[2].bytes.start + 2;
+    select(&owner, &mut visual, byte);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "â", None, window, cx);
+            view.replace_and_mark_text_in_range(None, "ấ", None, window, cx);
+        });
+    });
+    let marked = character_bounds(&owner, &mut visual, byte..byte + 1);
+    let first = character_bounds(&owner, &mut visual, 0..0);
+    assert!(marked.top() > first.bottom());
+    draw(&mut visual);
+    let marked = character_bounds(&owner, &mut visual, byte..byte + 1);
+    let underline = visual.update(|window, cx| {
+        let hairline = length(cx.global::<ThemeAdapter>().scales.border.hairline);
+        window
+            .pixel_snap_bounds(Bounds::new(
+                gpui::point(marked.left(), marked.bottom() - hairline),
+                size(marked.size.width, hairline),
+            ))
+            .scale(window.scale_factor())
+    });
+    let painted = quads(&mut visual, |c| c.text_primary);
+    assert!(
+        painted.iter().any(|quad| quad.bounds == underline),
+        "expected underline at {underline:?}, painted text quads: {:?}",
+        painted.iter().map(|quad| quad.bounds).collect::<Vec<_>>()
+    );
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, text);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(None, "ấ", window, cx);
+        });
+    });
+    let (actual, selection) = crate::input::tests::state(&owner, &visual);
+    assert_eq!(actual, format!("{}ấ{}", &text[..byte], &text[byte..]));
+    assert_eq!(selection.head, byte + "ấ".len());
+}
+
+#[gpui::test]
+fn a_gutter_click_on_a_wrapped_line_toggles_its_breakpoint_once(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\n{}\nlast\n",
+        "abcdefghij ".repeat(13),
+        "klmnopqrst ".repeat(10)
+    );
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let painted = paint(&mut visual);
+    let gutter = painted.lanes.iter().find(|lane| lane.index == 1).unwrap();
+    assert!(gutter.display > 1);
+    crate::git_gutter_tests::click(&mut visual, gutter.numbers.center());
+    owner.read_with(&visual, |view, _| {
+        let lines = &view.documents.active().unwrap().breakpoints;
+        assert_eq!(lines.rows().len(), 1);
+        assert!(lines.at(1).is_some());
+    });
+    let continuation = painted.panes[0]
+        .1
+        .iter()
+        .find(|row| row.index == 1 && row.continuation)
+        .unwrap();
+    let at = character_bounds(
+        &owner,
+        &mut visual,
+        continuation.bytes.start..continuation.bytes.start,
+    );
+    crate::git_gutter_tests::click(
+        &mut visual,
+        gpui::point(gutter.numbers.center().x, at.center().y),
+    );
+    owner.read_with(&visual, |view, _| {
+        assert!(view.documents.active().unwrap().breakpoints.at(1).is_some());
+    });
+}
+
+#[gpui::test]
+fn clicking_the_fold_strip_on_a_wrapped_header_folds_it(cx: &mut TestAppContext) {
+    let text = format!(
+        "// {}\nexport function sample() {{ // {}\n    return 3;\n}}\n",
+        "padding ".repeat(20),
+        "width ".repeat(23),
+    );
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    visual.run_until_parked();
+    let first = paint(&mut visual);
+    let target = first.lanes.iter().find(|lane| lane.index == 1).unwrap();
+    assert!(target.display > 1);
+    visual.simulate_event(gpui::MouseMoveEvent {
+        position: target.fold.center(),
+        ..Default::default()
+    });
+    let painted = paint(&mut visual);
+    assert!(
+        painted
+            .lanes
+            .iter()
+            .any(|lane| lane.index == 1 && lane.chevron)
+    );
+    crate::git_gutter_tests::click(&mut visual, target.fold.center());
+    owner.read_with(&visual, |view, _| {
+        assert!(view.documents.active().unwrap().folds.header(1).is_some());
+    });
+    crate::git_gutter_tests::click(&mut visual, target.fold.center());
+    owner.read_with(&visual, |view, _| {
+        assert!(view.documents.active().unwrap().folds.is_empty());
+    });
+    crate::git_gutter_tests::click(&mut visual, target.fold.center());
+    let hidden = text.find("return").unwrap();
+    let pill = character_bounds(&owner, &mut visual, hidden..hidden + 1).center();
+    visual.update(|window, cx| {
+        assert!(owner.read(cx).editor_hit_at(pill, window, cx).unwrap().1);
+    });
+    crate::git_gutter_tests::click(&mut visual, pill);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.documents.active().unwrap().folds.is_empty());
+    });
+}
+
+#[gpui::test]
+fn an_option_drag_block_under_wrap_uses_line_x(cx: &mut TestAppContext) {
+    let text = format!("{}\n{}", "abcdefghij ".repeat(18), "0123456789".repeat(2));
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let start = rows[1].bytes.start + 3;
+    let end = rows.iter().find(|row| row.index == 1).unwrap().bytes.start + 6;
+    let from = character_bounds(&owner, &mut visual, start..start).center();
+    let to = character_bounds(&owner, &mut visual, end..end).center();
+    let alt = gpui::Modifiers::alt();
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, alt);
+    visual.simulate_event(gpui::MouseMoveEvent {
+        position: to,
+        modifiers: alt,
+        pressed_button: Some(gpui::MouseButton::Left),
+        ..Default::default()
+    });
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, alt);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let block = doc.views.extras.column.block_for(&doc.selections).unwrap();
+        assert_eq!(block.anchor, (0, start as u32));
+        assert_eq!(block.head, (1, 6));
+        assert_eq!(block.set.selections[1].range(), 6..start);
+    });
+}
+
+#[gpui::test]
+fn the_caret_reveals_on_its_display_row(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(220));
+    let (head, display) = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.viewport.borrow();
+        let row = v
+            .wrap
+            .as_ref()
+            .unwrap()
+            .row_at(doc.buffer.as_ref().unwrap(), v.visible.end + 3);
+        assert!(row.line == 0 && row.display >= v.visible.end);
+        (row.bytes.start, row.display)
+    });
+    select(&owner, &mut visual, head);
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let v = view.documents.active().unwrap().viewport.borrow();
+        assert!(v.y > 0. && v.visible.contains(&display));
+    });
+}
+
+#[gpui::test]
+fn movement_is_unchanged_when_wrap_is_off(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(
+        cx,
+        format!("{}\nsecond", "abcdefghij ".repeat(30)).as_bytes(),
+    );
+    select(&owner, &mut visual, 3);
+    visual.simulate_keystrokes("down");
+    assert_eq!(primary(&owner, &visual).head, 334);
+    visual.simulate_keystrokes("up");
+    assert_eq!(primary(&owner, &visual).head, 3);
+    visual.simulate_keystrokes("cmd-right");
+    assert_eq!(primary(&owner, &visual).head, 330);
+}
