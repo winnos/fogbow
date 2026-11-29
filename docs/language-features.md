@@ -299,3 +299,16 @@ shows the schema description, and the list marks deprecated suggestions.
 Hover over a key or value, or press F1 with the caret on it, to read its schema
 description. Completion and hover work offline with the resolved schema in
 JSON, JSONC and JSON5 files up to 2 MiB.
+
+## Inlay hints
+
+In TypeScript and JavaScript, the running language server can show inline
+parameter names beside literal arguments, inferred variable types, inferred
+function return types, and inferred enum member values. By default, parameter
+names, return types, and enum values are on.
+
+Use the `editor.inlayHints` [settings](settings.md#settings) to choose which
+kinds appear or to turn them all off. Save the settings to refresh hints in
+the open editor. **Toggle Inlay Hints** in the Command Palette hides or
+restores the configured hints for the current session without changing
+`settings.json`.
