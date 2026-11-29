@@ -308,6 +308,9 @@ impl Foundation {
         let Some(tab) = doc.local_history() else {
             return;
         };
+        if self.diff_ui(doc.id).is_some_and(|ui| ui.perf) {
+            return;
+        }
         if self.refactor.applying {
             return;
         }
@@ -843,6 +846,12 @@ impl Foundation {
                     .w_full()
                     .track_scroll(&ui.history.scroll),
                 )
+            })
+            .when(ui.perf && message.is_none(), |el| {
+                el.relative().child(crate::measurement::history_list_paint(
+                    count,
+                    ui.history.scroll.clone(),
+                ))
             });
         Some(
             div()
@@ -2170,4 +2179,17 @@ fn search_history_content(
         }
     }
     (!cancelled.load(Ordering::Relaxed)).then_some(filtered)
+}
+
+impl Foundation {
+    pub(crate) fn open_perf_history(&mut self, mut tab: HistoryTab, cx: &mut Context<Self>) {
+        tab.selected = Some(0);
+        tab.status = Status::Ready;
+        let id = self
+            .documents
+            .open_view(tab.diff.path.clone(), GitView::History(tab));
+        self.diff.tabs.entry(id).or_default().perf = true;
+        self.ensure_active_tab_visible();
+        cx.notify();
+    }
 }

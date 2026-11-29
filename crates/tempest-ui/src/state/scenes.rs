@@ -2338,6 +2338,12 @@ pub const SCENES: &[Scene] = &[
             Step::HistoryRun(super::history_run_scenes::HistoryRunScene::InstallNoticeRightDock),
         ],
     },
+    Scene {
+        name: "perf-history",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2800,5 +2806,12 @@ mod tests {
             assert!(!scene.tree_required, "{}", scene.name);
             assert!(!arranges_a_tree(scene), "{}", scene.name);
         }
+    }
+
+    #[test]
+    fn perf_history_is_registered() {
+        let scene = find("perf-history").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
     }
 }

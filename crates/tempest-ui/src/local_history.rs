@@ -93,7 +93,7 @@ struct Session {
 pub(crate) struct Recorder(Arc<Session>);
 
 impl Recorder {
-    fn new(history: ProjectHistory) -> Self {
+    pub(crate) fn new(history: ProjectHistory) -> Self {
         Self(Arc::new(Session {
             history: Arc::new(history),
             queue: Mutex::default(),
@@ -400,7 +400,7 @@ impl Foundation {
         .detach();
     }
 
-    fn record_watcher_history(&self, recorder: Recorder, changes: Arc<[ProjectChange]>) {
+    pub(crate) fn record_watcher_history(&self, recorder: Recorder, changes: Arc<[ProjectChange]>) {
         let root = recorder.0.history.root();
         let mut open = HashMap::new();
         if changes.len() <= ProjectHistory::MAX_WATCHER_CONTENT_PATHS {

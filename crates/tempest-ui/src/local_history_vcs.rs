@@ -43,7 +43,11 @@ impl Foundation {
     }
 }
 
-fn snapshot(repo: &Repository, recorder: &Recorder, label: &str) -> Result<(), Box<dyn Error>> {
+pub(crate) fn snapshot(
+    repo: &Repository,
+    recorder: &Recorder,
+    label: &str,
+) -> Result<(), Box<dyn Error>> {
     let history = recorder.history();
     let mut entries = repo.status()?.entries;
     entries.sort_by_key(|entry| matches!(entry, Entry::Untracked { .. }));
