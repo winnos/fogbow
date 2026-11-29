@@ -294,6 +294,51 @@ fn a_failed_compile_launch_clears_the_previous_result(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn compile_groups_and_sorts_many_diagnostics_on_the_background_executor(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, "exec /bin/cat diagnostics");
+    let mut diagnostics = String::new();
+    use std::fmt::Write;
+    for line in (1..=50_000).rev() {
+        writeln!(
+            diagnostics,
+            "src/main.ts({line},1): error TS2322: bad value"
+        )
+        .unwrap();
+    }
+    fs::write(f.project.join("diagnostics"), diagnostics).unwrap();
+    let main_thread = Arc::new(AtomicBool::new(false));
+    let probe = (main_thread.clone(), cx.executor());
+    update(&f, cx, |view, _, cx| {
+        view.settings.project_errors = false;
+        view.sync_project_errors(cx);
+    });
+    crate::state::project_problems::GROUPING.set(Some(Box::new(move || {
+        if probe.1.is_main_thread() {
+            probe.0.store(true, Ordering::Relaxed);
+        }
+    })));
+    first_result(&f, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        let groups = &view.code_quality.project.problems.rows;
+        let rows = &groups[&Some(f.project.join("src/main.ts"))];
+        assert_eq!(rows.len(), 50_000);
+        assert_eq!(rows[0].location.as_ref().unwrap().line, 1);
+        assert_eq!(rows[49_999].location.as_ref().unwrap().line, 50_000);
+    });
+    assert!(
+        !main_thread.load(Ordering::Relaxed),
+        "Compile grouped diagnostics on the main thread"
+    );
+}
+
+#[gpui::test]
 fn compile_again_replaces_the_previous_rows(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     project(&f);

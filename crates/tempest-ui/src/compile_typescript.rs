@@ -16,7 +16,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         dock::ToolWindowId,
         problems_window::Tab,
-        project_problems::{Source, Status},
+        project_problems::{ProjectProblems, Source, Status},
         runs::{Identity, RunId, State},
         tsconfig::{self, Pick},
         typescript::expand_tsdk,
@@ -197,7 +197,10 @@ impl Foundation {
         };
         let parse_root = root.clone();
         let parse = cx.background_spawn(async move {
-            parse_tsc_output(&parse_root, &String::from_utf8_lossy(&bytes))
+            ProjectProblems::group(parse_tsc_output(
+                &parse_root,
+                &String::from_utf8_lossy(&bytes),
+            ))
         });
         cx.spawn(async move |this, cx| {
             let rows = parse.await;
@@ -232,7 +235,7 @@ impl Foundation {
                     };
                     problems.source = Source::Compile(config);
                     let has_errors = !rows.is_empty();
-                    problems.replace(rows);
+                    problems.replace_grouped(rows);
                     this.problems_window.model.tab = Tab::Project;
                     if has_errors {
                         this.show_tool_window(ToolWindowId::Problems, window, cx);
