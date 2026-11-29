@@ -16,7 +16,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 use gpui::{
-    Context, Div, IntoElement, KeyDownEvent, ScrollStrategy, Stateful, Task,
+    Context, Div, IntoElement, KeyDownEvent, ScrollStrategy, Stateful, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use std::{cell::Cell, ops::Range, path::Path};
@@ -28,6 +28,7 @@ pub(crate) struct Popup {
     anchor: usize,
     generation: Option<u64>,
     task: Option<Task<()>>,
+    _shortcuts: Subscription,
     columns: usize,
     tab_width: usize,
     pub(crate) scroll: UniformListScrollHandle,
@@ -69,7 +70,7 @@ pub(crate) fn register(
 impl Foundation {
     pub(crate) fn show_quick_definition(
         &mut self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !ActionId::QuickDefinition
@@ -102,12 +103,32 @@ impl Foundation {
         self.close_signature();
         self.close_completion();
         self.tooltips.hide_on_input();
+        let owner_window = window.window_handle();
+        // Workbench shortcuts such as Copy dispatch before raw key-down and
+        // bypass the editor-command hook. Observe them after their handlers run.
+        let shortcuts = cx.observe_keystrokes(move |view, event, window, cx| {
+            if window.window_handle() == owner_window
+                && view.composition().is_none()
+                && let Some(action) = event.action.as_ref()
+            {
+                let action = action.as_any();
+                if !action.is::<actions::QuickDefinition>()
+                    && !action.is::<actions::MoveUp>()
+                    && !action.is::<actions::MoveDown>()
+                    && !action.is::<actions::MoveToLineStart>()
+                    && !action.is::<actions::MoveToLineEnd>()
+                {
+                    view.close_quick_definition(cx);
+                }
+            }
+        });
         let mut popup = Popup {
             session: Session::new(origin),
             navigation,
             anchor,
             generation,
             task: None,
+            _shortcuts: shortcuts,
             columns: 0,
             tab_width: self.settings.tab_size as usize,
             scroll: UniformListScrollHandle::new(),
@@ -294,7 +315,10 @@ impl Foundation {
             ActionId::MoveDown => Scroll::Rows(1),
             ActionId::MoveToLineStart => Scroll::Home,
             ActionId::MoveToLineEnd => Scroll::End,
-            _ => return false,
+            _ => {
+                self.close_quick_definition(cx);
+                return id == ActionId::CollapseSelections;
+            }
         };
         self.scroll_quick_definition(by, cx);
         true
@@ -315,7 +339,19 @@ impl Foundation {
         let by = match key.key.as_str() {
             "pageup" if !mods.modified() => Scroll::Pages(-1),
             "pagedown" if !mods.modified() => Scroll::Pages(1),
-            _ => return false,
+            key => {
+                // In read-only editors these bindings reach the raw key listener.
+                let read_only = self.action_context().read_only;
+                self.close_quick_definition(cx);
+                return (key == "escape" && !mods.modified())
+                    || (read_only
+                        && (key == "enter" && !mods.modified()
+                            || key == "tab"
+                                && !mods.alt
+                                && !mods.control
+                                && !mods.platform
+                                && !mods.function));
+            }
         };
         self.scroll_quick_definition(by, cx);
         true
@@ -435,6 +471,7 @@ impl Foundation {
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|view, _, _, cx| view.close_quick_definition(cx)))
             .bg(color(c.surface_raised))
             .rounded(length(s.radius.md))
             .border(length(border))
