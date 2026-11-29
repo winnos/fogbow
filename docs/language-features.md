@@ -363,4 +363,6 @@ the enclosing brace pair. Repeat the shortcut to move to the next enclosing
 pair. Movement stops at the outermost pair.
 
 Add **Shift** to either shortcut to extend each selection from its original
-anchor.
+anchor. Press **Shift+Command+M** or **Shift+Command+\\** to go to the matching
+parenthesis, square bracket, or brace. The editor uses the syntax tree when
+available and a bounded text scan otherwise.

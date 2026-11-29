@@ -115,6 +115,13 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
             modifiers: CMD,
         },
     ),
+    (
+        ActionId::MoveToMatchingBracket,
+        Shortcut {
+            key: "m",
+            modifiers: SHIFT | CMD,
+        },
+    ),
 ];
 
 pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[

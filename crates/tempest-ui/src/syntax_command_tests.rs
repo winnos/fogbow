@@ -2613,3 +2613,16 @@ fn outward_block_end_selection_keeps_its_anchor(cx: &mut TestAppContext) {
         ],
     );
 }
+
+#[gpui::test]
+fn outward_block_navigation_also_binds_matching_bracket_to_shift_cmd_m(cx: &mut TestAppContext) {
+    assert_outward_block_keystrokes(
+        cx,
+        "g(alpha);",
+        Selection::caret(1),
+        &[
+            ("shift-cmd-m", Selection::caret(7)),
+            ("shift-cmd-m", Selection::caret(1)),
+        ],
+    );
+}
