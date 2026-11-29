@@ -149,3 +149,4 @@ pub mod call_hierarchy;
 pub mod recent_locations;
 
 pub mod inlay_hints;
+pub mod type_info;
