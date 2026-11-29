@@ -249,7 +249,7 @@ impl Foundation {
     }
 
     fn sync_structure_caret(&mut self, stamp: Stamp) {
-        if !self.structure.model.autoscroll {
+        if !self.structure.model.autoscroll || !self.structure.presented.query.is_empty() {
             return;
         }
         let doc = self.documents.active().unwrap();
@@ -259,9 +259,6 @@ impl Foundation {
             return;
         }
         self.structure.followed_caret = caret;
-        if !self.structure.presented.query.is_empty() {
-            return;
-        }
         let Some(outline) = self.active_outline().1 else {
             return;
         };
@@ -670,9 +667,11 @@ impl Foundation {
         {
             let byte = outline.live_byte(symbol.selection.start);
             self.navigate_outline_byte(byte, focus_editor, window, cx);
-            let doc = self.documents.active().unwrap();
-            self.structure.followed_caret =
-                Some((stamp, doc.version, doc.selections.selections[0].head));
+            if self.structure.presented.query.is_empty() {
+                let doc = self.documents.active().unwrap();
+                self.structure.followed_caret =
+                    Some((stamp, doc.version, doc.selections.selections[0].head));
+            }
         }
     }
 }

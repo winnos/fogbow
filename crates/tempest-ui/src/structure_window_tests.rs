@@ -635,6 +635,64 @@ fn clearing_the_filter_restores_the_collapsed_branch_and_selection(cx: &mut Test
     h.close();
 }
 
+fn open_caret_filter_fixture(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::new(cx);
+    h.answer(
+        ".answer",
+        json!([
+            symbol(
+                "Shelf",
+                5,
+                0,
+                2,
+                vec![symbol("returnCode", 6, 1, 1, vec![])]
+            ),
+            symbol("leaf", 13, 3, 3, vec![]),
+        ]),
+    );
+    h.press("cmd-7");
+    h.until(|view| selected_name(view) == Some("Shelf"));
+    h
+}
+
+#[gpui::test]
+fn clearing_the_filter_follows_a_caret_moved_while_filtering(cx: &mut TestAppContext) {
+    let mut h = open_caret_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode"]);
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.select_at(method_start(view), false, false, cx);
+    });
+    h.visual.run_until_parked();
+    h.press("cmd-a backspace");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "leaf"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+        assert_eq!(selected_name(view), Some("returnCode"));
+    });
+    h.close();
+}
+
+#[gpui::test]
+fn clearing_the_filter_follows_the_activated_match(cx: &mut TestAppContext) {
+    let mut h = open_caret_filter_fixture(cx);
+    click(&mut h, "structure-filter");
+    h.visual.simulate_input("ret");
+    h.until(|view| names(view) == ["Shelf", "returnCode"]);
+    h.press("down enter");
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view));
+    });
+    click(&mut h, "structure-filter");
+    h.press("cmd-a backspace");
+    h.until(|view| names(view) == ["Shelf", "returnCode", "leaf"]);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(selected_name(view), Some("returnCode"));
+    });
+    h.close();
+}
+
 #[gpui::test]
 fn a_new_query_cancels_the_previous_filter_job(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;
