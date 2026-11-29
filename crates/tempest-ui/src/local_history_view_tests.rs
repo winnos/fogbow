@@ -432,3 +432,146 @@ fn grouped_saves_can_be_expanded_and_an_older_save_selected(cx: &mut TestAppCont
     show(&mut work, Some(Select::Revision(older)));
     assert_eq!(comparison(&work).0, "first save");
 }
+
+use crate::{
+    actions,
+    state::{actions::ActionId, tooltip::Rect},
+    tree::ContextMenuRequest,
+};
+use gpui::point;
+
+#[gpui::test]
+fn show_history_action_opens_one_tab_and_focuses_it_again(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let source = work.open(&work.root.join(FILE));
+    work.visual.dispatch_action(actions::ShowHistory);
+    work.settle();
+    let id = work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.name(), "a.ts (History)");
+        doc.id
+    });
+    work.update(|view, _, cx| {
+        view.documents.switch(source);
+        cx.notify();
+    });
+    work.settle();
+    work.keys("shift-cmd-p");
+    work.visual.simulate_input("Show History");
+    work.settle();
+    work.read(|view, _| {
+        let popup = view.popup.as_ref().expect("command palette");
+        let index = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(popup.actions[index], ActionId::ShowHistory);
+    });
+    work.keys("enter");
+    work.visual.update(|window, cx| {
+        assert!(window.simulate_next_frame(cx) > 0);
+    });
+    work.settle();
+    work.read(|view, _| {
+        assert_eq!(view.documents.active, Some(id));
+        assert_eq!(view.documents.tabs.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn the_editor_menu_opens_history_through_the_local_history_submenu(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.open(&work.root.join(FILE));
+    let effect = work.update(|view, _, cx| {
+        view.request_editor_menu(0, point(length(100.), length(100.)), cx);
+        let state = &mut view.menu.as_mut().unwrap().state;
+        let index = state.levels[0]
+            .rows
+            .iter()
+            .position(|row| row.title() == "Local History")
+            .unwrap();
+        state.activate(0, index);
+        let row = &state.levels[1].rows[0];
+        assert_eq!(row.action, Some(ActionId::ShowHistory));
+        assert!(row.enabled);
+        state.activate(1, 0)
+    });
+    work.settle();
+    work.update(|view, window, cx| view.menu_effect(effect, window, cx));
+    work.settle();
+    assert!(work.read(|view, _| view.documents.active().unwrap().local_history().is_some()));
+}
+
+#[gpui::test]
+fn the_tree_menu_opens_its_file_and_disables_show_history_for_folders(cx: &mut TestAppContext) {
+    let (temp, mut work) = fixture(cx);
+    let other = work.root.join("other.ts");
+    fs::write(&other, "other").unwrap();
+    work.open(&other);
+    let path = temp.path().join("linked").join("project").join(FILE);
+    for folder in [true, false] {
+        let target = if folder {
+            path.parent().unwrap()
+        } else {
+            &path
+        };
+        let effect = work.update(|view, _, cx| {
+            view.open_tree_menu(
+                ContextMenuRequest {
+                    key: vec![],
+                    path: target.into(),
+                    folder,
+                    expanded: false,
+                    pointer: Rect::default(),
+                    label: Rect::default(),
+                },
+                cx,
+            );
+            let state = &mut view.menu.as_mut().unwrap().state;
+            let index = state.levels[0]
+                .rows
+                .iter()
+                .position(|row| row.action == Some(ActionId::ShowHistory))
+                .unwrap();
+            assert_eq!(state.levels[0].rows[index].enabled, !folder);
+            assert_eq!(view.action_context().history_target, !folder);
+            view.menu.as_mut().unwrap().state.activate(0, index)
+        });
+        work.settle();
+        work.update(|view, window, cx| view.menu_effect(effect, window, cx));
+        work.settle();
+    }
+    work.read(|view, _| {
+        assert!(view.menu_target.is_none());
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .scope,
+            Scope::File(FILE.into())
+        );
+    });
+}
+
+#[gpui::test]
+fn show_history_requires_a_project_recorder_and_file_target(cx: &mut TestAppContext) {
+    let (temp, mut work) = fixture(cx);
+    let owner = shell(cx);
+    owner.read_with(cx, |view, _| assert!(!view.action_context().history_target));
+    work.open(&work.root.join(FILE));
+    assert!(work.read(|view, _| view.action_context().history_target));
+    let mut no_recorder = Workbench::new(&temp.path().join("project"), cx);
+    no_recorder.open(&work.root.join(FILE));
+    assert!(!no_recorder.read(|view, _| view.action_context().history_target));
+    no_recorder.update(|view, _, cx| {
+        view.request_editor_menu(0, point(length(100.), length(100.)), cx);
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().all(|row| row.title() != "Local History"));
+    });
+    work.update(|view, _, cx| {
+        view.documents
+            .request_open("Untitled".into(), None)
+            .unwrap();
+        cx.notify();
+    });
+    assert!(!work.read(|view, _| view.action_context().history_target));
+}

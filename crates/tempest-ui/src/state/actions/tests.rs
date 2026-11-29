@@ -1170,6 +1170,7 @@ fn enabled_rule_table() {
             CancelActionsOnSave,
             EditBreakpoint,
             ShowBreakpoints,
+            ShowHistory,
         ]))
         .copied()
         .collect()
@@ -1482,6 +1483,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CancelActionsOnSave,
         EditBreakpoint,
         ShowBreakpoints,
+        ShowHistory,
     ]
     .into_iter()
     .collect();
@@ -1665,4 +1667,14 @@ fn show_breakpoints_requires_an_open_project() {
         },
         true
     ));
+}
+
+#[test]
+fn show_history_requires_a_history_target() {
+    let id = ActionId::from_identifier("ShowHistory").expect("show history action");
+    let mut context = ActionContext::default();
+    assert!(!id.spec().enabled(&context, true));
+    context.history_target = true;
+    assert!(id.spec().enabled(&context, true));
+    assert!(!id.spec().enabled(&context, false));
 }

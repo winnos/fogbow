@@ -173,6 +173,7 @@ pub struct ActionContext {
     pub eslint_active: bool,
     pub can_reformat: bool,
     pub save_actions_running: bool,
+    pub history_target: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -668,4 +669,8 @@ fn optimize_imports(c: &ActionContext) -> bool {
 
 fn save_actions_running(c: &ActionContext) -> bool {
     caret_plain(c) && c.save_actions_running
+}
+
+fn history_target(c: &ActionContext) -> bool {
+    c.history_target
 }

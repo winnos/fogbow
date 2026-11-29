@@ -442,6 +442,7 @@ expanded when recent projects are available.
 | `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
+| `ShowHistory` | Show History | Unbound | Built |
 
 <!-- /actions -->
 
@@ -651,3 +652,10 @@ projects. Snapshots can contain sensitive text from the original files.
 the size limit for all projects combined. Both settings reject 0. Tempest skips
 snapshots of files larger than 8 MiB and files containing NUL bytes or invalid
 UTF-8.
+
+Open **Local History** → **Show History** from the editor context menu, choose
+**Show History** on a file in the Project tree, or find **Show History** in the
+Command Palette. The History tab shows
+the file's revisions beside a diff against its current text, including unsaved
+edits. Expand a group of saves to compare its individual revisions. Use F7
+and ⇧F7 to move between changes.

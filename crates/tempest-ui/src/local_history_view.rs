@@ -17,8 +17,10 @@ use tempest_history::{FileRevision, ProjectHistory};
 use tempest_text::Buffer;
 
 use crate::{
+    actions,
     foundation::Foundation,
     state::{
+        actions::{ActionContext, ActionId},
         documents::DocumentId,
         git_view::{DiffRows, GitView},
         local_history::{HistoryTab, Row, Scope, Select, Status, file_rows, time_label},
@@ -651,4 +653,54 @@ fn history_row(
                     this.pick_local_history_row(id, address, cx);
                 }))
         })
+}
+
+impl Foundation {
+    fn local_history_target(&self) -> Option<PathBuf> {
+        let path = if let Some(target) = &self.menu_target {
+            if target.folder {
+                return None;
+            }
+            target.path.as_path()
+        } else {
+            self.documents.active()?.key()?.path()
+        };
+        self.local_history_relative(path)
+    }
+
+    pub(crate) fn local_history_relative(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.canonical_file_operation_root.as_deref()?;
+        if self.history_recorder()?.history().root() != root {
+            return None;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| path.strip_prefix(self.project_root.as_deref()?).ok())?;
+        file_relative(relative).then(|| relative.to_owned())
+    }
+
+    pub(crate) fn local_history_action_context(&self, context: &mut ActionContext) {
+        context.history_target = self.local_history_target().is_some();
+    }
+}
+
+pub(crate) fn register(
+    el: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    el.when(ActionId::ShowHistory.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::ShowHistory, window, cx| {
+            let target = this.local_history_target();
+            this.clear_menu(cx);
+            if let Some(path) = target
+                && this
+                    .open_local_history_tab(Scope::File(path), None, cx)
+                    .is_some()
+            {
+                this.focus_editor(window, cx);
+            }
+        }))
+    })
 }

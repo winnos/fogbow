@@ -147,6 +147,7 @@ impl Foundation {
             context.editor_focused = false;
             context.read_only = true;
         }
+        self.local_history_action_context(context);
     }
 
     pub(crate) fn show_active_diff(&mut self, cx: &mut Context<Self>) {
@@ -1038,6 +1039,7 @@ pub(crate) fn register(
             }),
         )
     })
+    .map(|el| crate::local_history_view::register(el, context, cx))
 }
 
 #[path = "local_history_view.rs"]
