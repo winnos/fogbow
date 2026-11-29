@@ -1,4 +1,4 @@
-//! Root package install freshness.
+//! Root package install freshness and per-project notice state.
 
 use std::{
     fs, io,
@@ -6,8 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tempest_project::{atomic, path_key};
 
 use crate::{Detected, PackageManager, YarnFlavor};
 
@@ -181,4 +183,32 @@ pub fn install_line(manager: PackageManager) -> &'static str {
         PackageManager::Yarn => "yarn install",
         PackageManager::Bun => "bun install",
     }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+pub struct NoticeState {
+    pub dismissed: Option<String>,
+    pub installed: Option<String>,
+}
+
+impl NoticeState {
+    pub fn load(app_support: &Path, canonical_root: &Path) -> Self {
+        notice_path(app_support, canonical_root)
+            .and_then(fs::read)
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::from))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, app_support: &Path, canonical_root: &Path) -> io::Result<()> {
+        let path = notice_path(app_support, canonical_root)?;
+        fs::create_dir_all(path.parent().expect("notice path has a parent"))?;
+        atomic::write(&path, &serde_json::to_vec(self)?)
+    }
+}
+
+fn notice_path(app_support: &Path, root: &Path) -> io::Result<PathBuf> {
+    let key = path_key(&root.canonicalize()?);
+    Ok(app_support
+        .join("install-notice/v1")
+        .join(format!("{key}.json")))
 }

@@ -6,9 +6,12 @@ use std::{
 };
 
 use tempest_process::find_executable;
+use tempest_project::path_key;
 use tempest_run::{
     Detected, PackageManager, YarnFlavor, detect,
-    install::{Freshness, Reason, fingerprint, freshness, inputs, install_line, is_input},
+    install::{
+        Freshness, NoticeState, Reason, fingerprint, freshness, inputs, install_line, is_input,
+    },
 };
 
 const MANIFEST: &str = r#"{"dependencies":{"example":"1.0.0"}}"#;
@@ -345,6 +348,92 @@ fn install_lines_use_each_package_manager() {
     ] {
         assert_eq!(install_line(manager), line);
     }
+}
+
+fn state_path(app_support: &Path, project: &Path) -> PathBuf {
+    let key = path_key(&project.canonicalize().unwrap());
+    app_support
+        .join("install-notice/v1")
+        .join(format!("{key}.json"))
+}
+
+#[test]
+fn notice_round_trips_installed_and_dismissed_fingerprints_per_project() {
+    let app = tempfile::tempdir().unwrap();
+    let first = Project::new(MANAGERS[0]);
+    let second = Project::new(MANAGERS[0]);
+    let installed = first.fingerprint();
+    first.write_at("package.json", &MANIFEST.replace("1.0.0", "2.0.0"), 20);
+    let dismissed = first.fingerprint();
+    let state = NoticeState {
+        installed: Some(installed),
+        dismissed: Some(dismissed),
+    };
+    state.save(app.path(), first.root()).unwrap();
+    assert_eq!(NoticeState::load(app.path(), first.root()), state);
+    assert_eq!(
+        NoticeState::load(app.path(), second.root()),
+        NoticeState::default()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_and_its_target_share_notice_state() {
+    let app = tempfile::tempdir().unwrap();
+    let project = Project::new(MANAGERS[0]);
+    let alias = app.path().join("alias");
+    std::os::unix::fs::symlink(project.root(), &alias).unwrap();
+    let state = NoticeState {
+        dismissed: Some(project.fingerprint()),
+        ..NoticeState::default()
+    };
+    state.save(app.path(), &alias).unwrap();
+    assert_eq!(NoticeState::load(app.path(), project.root()), state);
+    assert!(state_path(app.path(), project.root()).is_file());
+    assert_eq!(
+        fs::read_dir(app.path().join("install-notice/v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn corrupt_notice_state_loads_as_default() {
+    let app = tempfile::tempdir().unwrap();
+    let project = Project::new(MANAGERS[0]);
+    let path = state_path(app.path(), project.root());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"{").unwrap();
+    assert_eq!(
+        NoticeState::load(app.path(), project.root()),
+        NoticeState::default()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_notice_state_atomically_replaces_the_file() {
+    use std::io::Read;
+
+    let app = tempfile::tempdir().unwrap();
+    let project = Project::new(MANAGERS[0]);
+    let previous = NoticeState::default();
+    previous.save(app.path(), project.root()).unwrap();
+    let mut opened = File::open(state_path(app.path(), project.root())).unwrap();
+    let next = NoticeState {
+        installed: Some(project.fingerprint()),
+        ..NoticeState::default()
+    };
+    next.save(app.path(), project.root()).unwrap();
+    let mut old_bytes = Vec::new();
+    opened.read_to_end(&mut old_bytes).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<NoticeState>(&old_bytes).unwrap(),
+        previous
+    );
+    assert_eq!(NoticeState::load(app.path(), project.root()), next);
 }
 
 struct Probe {
