@@ -7,4 +7,5 @@ pub enum HistoryRunScene {
     PutLabel,
     RecentChanges,
     RecentChangesFiltered,
+    Filter,
 }

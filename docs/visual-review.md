@@ -1433,3 +1433,9 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 |---|---|---|---|
 | `recent-changes` | pending-manager | pending-manager | Recent Changes is open over the editor and Project tree. The newest label is selected. File paths, group file counts and relative times are legible. |
 | `recent-changes-filtered` | pending-manager | pending-manager | The filter shows the underlined Telex composition **tiếng** and the list shows the matching project label. |
+
+### History filter
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `history-filter` | pending-manager | pending-manager | The Revisions pane shows **tiếng** underlined in its filter field. One matching revision remains selected and its diff is visible. |

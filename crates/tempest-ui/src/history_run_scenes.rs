@@ -42,7 +42,9 @@ pub fn prepare_history_run_scene(
     support: &Path,
 ) -> Result<(), HistoryError> {
     let file = match kind {
-        HistoryRunScene::File | HistoryRunScene::Selection => Path::new(FILE),
+        HistoryRunScene::File | HistoryRunScene::Selection | HistoryRunScene::Filter => {
+            Path::new(FILE)
+        }
         HistoryRunScene::Empty | HistoryRunScene::PutLabel => return Ok(()),
         HistoryRunScene::Folder => return seed_deleted_file(root, support),
         HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
@@ -61,7 +63,12 @@ pub fn prepare_history_run_scene(
     let history =
         ProjectHistory::open_with_clock(support, root, Retention::default(), step_seed_time)?;
     for retries in 0..3 {
-        let revision = format!("{prefix}const DEFAULT_RETRIES = {retries};{suffix}");
+        let note = if kind == HistoryRunScene::Filter && retries == 1 {
+            "\n// Kiểm tra tiếng Việt"
+        } else {
+            ""
+        };
+        let revision = format!("{prefix}const DEFAULT_RETRIES = {retries};{note}{suffix}");
         history.record(
             EventKind::Save,
             None,
@@ -104,7 +111,9 @@ impl Foundation {
         }
         if self.history_scene_tab(kind).is_none() {
             let scope = match kind {
-                HistoryRunScene::File | HistoryRunScene::Empty => Scope::File(FILE.into()),
+                HistoryRunScene::File | HistoryRunScene::Empty | HistoryRunScene::Filter => {
+                    Scope::File(FILE.into())
+                }
                 HistoryRunScene::Folder => Scope::Folder(FOLDER.into()),
                 HistoryRunScene::Selection => Scope::Selection {
                     path: FILE.into(),
@@ -121,6 +130,16 @@ impl Foundation {
             }
         } else if kind == HistoryRunScene::Folder {
             self.select_history_scene_file(Path::new(DELETED), cx);
+        } else if kind == HistoryRunScene::Filter
+            && let Some(id) = self.documents.active
+            && self.owned_popup() != Some(&Owned::HistoryFilter(id))
+            && self
+                .history_scene_tab(kind)
+                .is_some_and(|tab| tab.status == Status::Ready)
+        {
+            self.open_history_filter(id, window, cx);
+            self.replace_and_mark_text_in_range(None, LABEL_MARK, None, window, cx);
+            self.hold_scene_caret(cx);
         }
     }
 
@@ -161,15 +180,27 @@ impl Foundation {
                         }
                     })
             }
+            HistoryRunScene::Filter => tab.is_some_and(|tab| {
+                self.documents
+                    .active
+                    .is_some_and(|id| self.owned_popup() == Some(&Owned::HistoryFilter(id)))
+                    && self
+                        .input_composition()
+                        .is_some_and(|mark| mark.text == LABEL_MARK)
+                    && tab.rows.len() == 1
+                    && tab.selected.is_some()
+                    && tab.diff.content.as_ref().is_some_and(Result::is_ok)
+            }),
         }
     }
 
     fn history_scene_tab(&self, kind: HistoryRunScene) -> Option<&HistoryTab> {
         let tab = self.documents.active()?.local_history()?;
         let expected = match (&tab.scope, kind) {
-            (Scope::File(path), HistoryRunScene::File | HistoryRunScene::Empty) => {
-                path == Path::new(FILE)
-            }
+            (
+                Scope::File(path),
+                HistoryRunScene::File | HistoryRunScene::Empty | HistoryRunScene::Filter,
+            ) => path == Path::new(FILE),
             (Scope::Folder(path), HistoryRunScene::Folder) => path == Path::new(FOLDER),
             (Scope::Selection { path, lines }, HistoryRunScene::Selection) => {
                 path == Path::new(FILE) && *lines == (RETRY_ROW..RETRY_ROW + 1)
@@ -302,6 +333,7 @@ mod tests {
                 "recent-changes-filtered",
                 HistoryRunScene::RecentChangesFiltered,
             ),
+            ("history-filter", HistoryRunScene::Filter),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -418,6 +450,30 @@ mod tests {
         });
         assert!(work.bounds("recent-changes-row-0").is_some());
         assert!(work.bounds("recent-changes-row-1").is_none());
+        assert_eq!(
+            crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
+            LABEL_MARK
+        );
+    }
+
+    #[gpui::test]
+    fn history_filter_reaches_ready_with_marked_text_and_a_narrowed_list(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::Filter;
+        let (_temp, mut work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            let tab = view.documents.active().unwrap().local_history().unwrap();
+            assert_eq!(tab.rows.len(), 1);
+            assert_eq!(tab.selected, Some(0));
+            assert!(tab.filter.is_empty());
+            assert_eq!(view.input_composition().unwrap().text, LABEL_MARK);
+        });
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("history-row-0").is_some());
+        assert!(work.bounds("history-row-1").is_none());
         assert_eq!(
             crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
             LABEL_MARK

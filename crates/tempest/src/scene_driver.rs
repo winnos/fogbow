@@ -2202,4 +2202,13 @@ mod tests {
             assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
         }
     }
+
+    #[test]
+    fn the_driver_dispatches_the_history_filter_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-filter").unwrap()),
+            Some(HistoryRunScene::Filter)
+        );
+    }
 }
