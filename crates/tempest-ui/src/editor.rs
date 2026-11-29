@@ -2691,7 +2691,7 @@ impl Element for EditorElement {
                     return;
                 }
                 this.input.drag_additive = false;
-                if this.column_press(byte, x, event.modifiers, window, cx) {
+                if this.column_press(byte, x, event, window, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }

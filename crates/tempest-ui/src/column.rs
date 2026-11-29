@@ -1,18 +1,54 @@
 //! Column block operations on the active editor view.
 
 use crate::{
+    actions,
     foundation::Foundation,
     state::{
+        actions::{ActionContext, ActionId},
         column::{self, ColumnBlock, Erase},
         documents::{Document, DocumentEdit},
         input::{Composition, InputIdentity},
     },
 };
-use gpui::Context;
+use gpui::{Context, Div, Stateful, div, prelude::*};
 use std::{ops::Range, time::Duration};
 use tempest_text::{EditCommand, EditKind, Selection, SelectionSet, Transaction};
 
+pub(crate) fn register(
+    el: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    el.when(
+        ActionId::ColumnSelectionMode.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ColumnSelectionMode, _, cx| {
+                    if let Some(doc) = this
+                        .documents
+                        .active
+                        .and_then(|id| this.documents.get_mut(id))
+                    {
+                        let mode = &mut doc.views.extras.column.mode;
+                        *mode = !*mode;
+                        cx.notify();
+                    }
+                }),
+            )
+        },
+    )
+}
+
 impl Foundation {
+    pub(crate) fn column_status(&self) -> Option<Div> {
+        self.documents.active()?.views.extras.column.mode.then(|| {
+            div()
+                .debug_selector(|| "status-column".into())
+                .flex_shrink_0()
+                .child("Column")
+        })
+    }
+
     pub(crate) fn set_column_block(
         &mut self,
         block: ColumnBlock,
@@ -140,6 +176,7 @@ impl Document {
             && !block.has_virtual_carets()
         {
             block.set = self.selections.clone();
+            block.remeasure_corners = true;
             block
                 .virtual_cells
                 .resize(self.selections.selections.len(), 0);
@@ -150,16 +187,18 @@ impl Document {
 fn apply_column(
     doc: &mut Document,
     tx: &Transaction,
-    block: ColumnBlock,
+    mut block: ColumnBlock,
     kind: EditKind,
     now: Duration,
 ) -> bool {
     let Ok(records) = doc.apply(DocumentEdit::Column(tx), kind, now) else {
         return false;
     };
+    let changed = records.iter().any(|record| !record.edits.is_empty());
+    block.remeasure_corners |= changed;
     doc.views.extras.column.block = Some(block);
     doc.viewport.borrow_mut().reveal_caret = true;
-    records.iter().any(|record| !record.edits.is_empty())
+    changed
 }
 
 fn replace_padded_range(
@@ -251,6 +290,7 @@ fn replace_padded_range(
     };
     let mut after = block;
     after.set = doc.selections.clone();
+    after.remeasure_corners = true;
     after.virtual_cells = vec![0; after.set.selections.len()];
     for (byte, cells) in skipped {
         if let Some(byte) = doc.completion.log.map_anchor(byte, identity.1)

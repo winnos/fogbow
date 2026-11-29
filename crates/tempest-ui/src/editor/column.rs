@@ -1,8 +1,8 @@
-//! Mouse selection and caret geometry for column blocks.
+//! Input and caret geometry for column blocks.
 
 use super::*;
-use crate::state::column::{self, ColumnBlock};
-use tempest_text::Selection;
+use crate::state::column::{self, ColumnBlock, LineCells, corner};
+use tempest_text::{Movement, Selection};
 
 pub(crate) struct ColumnDrag {
     anchor: (usize, u32),
@@ -20,19 +20,55 @@ fn cell_at(x: f32, cell: f32) -> u32 {
     (x / cell).round() as u32
 }
 
+fn line_cells<'a>(
+    buffer: &'a Buffer,
+    tab_width: usize,
+    cell: f32,
+    viewport: &'a mut Viewport,
+    a: &'a ThemeAdapter,
+    window: &'a Window,
+) -> impl FnMut(usize) -> LineCells + 'a {
+    move |row| {
+        let line = buffer.line(row).unwrap().to_string();
+        column::measure(line.trim_end_matches('\n'), cell, tab_width, |grapheme| {
+            *viewport
+                .glyph_widths
+                .entry(grapheme.to_owned())
+                .or_insert_with(|| {
+                    f32::from(
+                        shape(
+                            grapheme.to_owned(),
+                            color(a.theme.color.text_primary),
+                            a,
+                            window,
+                        )
+                        .width(),
+                    )
+                })
+        })
+    }
+}
+
 impl Foundation {
     pub(super) fn column_press(
         &mut self,
         byte: usize,
         x: f32,
-        modifiers: Modifiers,
+        event: &MouseDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !modifiers.alt {
-            return false;
-        }
         self.input.column_drag = None;
+        let modifiers = event.modifiers;
+        if !modifiers.alt {
+            return event.click_count == 1
+                && (modifiers == Modifiers::default() || modifiers == Modifiers::shift())
+                && self
+                    .documents
+                    .active()
+                    .is_some_and(|doc| doc.views.extras.column.mode)
+                && self.column_mode_press(byte, x, modifiers.shift, window, cx);
+        }
         self.flush_pending_syntax(cx);
         self.commit_composition();
         let on_caret = self
@@ -76,6 +112,76 @@ impl Foundation {
         true
     }
 
+    fn column_mode_press(
+        &mut self,
+        byte: usize,
+        x: f32,
+        extend: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        let a = cx.global::<ThemeAdapter>();
+        let cell = cell_width(a, window);
+        let byte = byte.min(buffer.len_bytes());
+        let head = (buffer.byte_to_line(byte), cell_at(x, cell));
+        let (anchor, block) = if extend {
+            let map = self.display_map_for(doc, buffer, &doc.selections, None);
+            let tab_width = doc.indentation(&self.settings).tab_width;
+            let mut viewport = doc.viewport.borrow_mut();
+            let mut cells = line_cells(buffer, tab_width, cell, &mut viewport, a, window);
+            let anchor = match doc.views.extras.column.block_for(&doc.selections) {
+                Some(block) => block.corners(buffer, &mut cells, cell).0,
+                None => corner(
+                    buffer,
+                    doc.selections.selections[0].anchor,
+                    &mut cells,
+                    cell,
+                ),
+            };
+            let block = column::build(
+                buffer,
+                anchor,
+                head,
+                &|row| !map.is_hidden(row),
+                &mut cells,
+                cell,
+            );
+            (anchor, Some(block))
+        } else {
+            (head, None)
+        };
+        let document = doc.id;
+        self.input.drag = Some(document);
+        self.input.column_drag = Some(ColumnDrag {
+            anchor,
+            byte,
+            version: doc.version,
+            base: None,
+            started: extend,
+        });
+        if let Some((block, capped)) = block {
+            self.set_column_block(block, capped, cx);
+        } else {
+            self.documents
+                .get_mut(document)
+                .unwrap()
+                .views
+                .extras
+                .column
+                .block = None;
+            self.select_at(byte, false, false, cx);
+        }
+        true
+    }
+
     pub(super) fn column_drag(
         &mut self,
         row: &DisplayRow,
@@ -84,11 +190,8 @@ impl Foundation {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.input.drag_additive {
-            return false;
-        }
         let Some(drag) = &self.input.column_drag else {
-            return true;
+            return self.input.drag_additive;
         };
         let Some(doc) = self
             .documents
@@ -117,25 +220,7 @@ impl Foundation {
             drag.anchor,
             head,
             &|row| !map.is_hidden(row),
-            &mut |row| {
-                let line = buffer.line(row).unwrap().to_string();
-                column::measure(line.trim_end_matches('\n'), cell, tab_width, |grapheme| {
-                    *viewport
-                        .glyph_widths
-                        .entry(grapheme.to_owned())
-                        .or_insert_with(|| {
-                            f32::from(
-                                shape(
-                                    grapheme.to_owned(),
-                                    color(a.theme.color.text_primary),
-                                    a,
-                                    window,
-                                )
-                                .width(),
-                            )
-                        })
-                })
-            },
+            &mut line_cells(buffer, tab_width, cell, &mut viewport, a, window),
             cell,
         );
         if let Some((base, cells)) = &drag.base {
@@ -145,6 +230,62 @@ impl Foundation {
         self.input.column_drag.as_mut().unwrap().started = true;
         self.set_column_block(block, capped, cx);
         true
+    }
+
+    pub(crate) fn column_move(
+        &self,
+        movement: Movement,
+        extend: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(ColumnBlock, bool)> {
+        if !matches!(
+            movement,
+            Movement::Left | Movement::Right | Movement::Up | Movement::Down
+        ) {
+            return None;
+        }
+        let doc = self.documents.active()?;
+        let column = &doc.views.extras.column;
+        if !column.mode {
+            return None;
+        }
+        let block = column.block_for(&doc.selections);
+        if !extend && block.is_none() {
+            return None;
+        }
+        let buffer = doc.buffer.as_ref()?;
+        let map = self.display_map_for(doc, buffer, &doc.selections, None);
+        let a = cx.global::<ThemeAdapter>();
+        let cell = cell_width(a, window);
+        let tab_width = doc.indentation(&self.settings).tab_width;
+        let mut viewport = doc.viewport.borrow_mut();
+        let mut cells = line_cells(buffer, tab_width, cell, &mut viewport, a, window);
+        let initial;
+        let block = if let Some(block) = block {
+            block
+        } else {
+            let primary = doc.selections.selections[0];
+            initial = ColumnBlock {
+                anchor: corner(buffer, primary.anchor, &mut cells, cell),
+                head: corner(buffer, primary.head, &mut cells, cell),
+                set: SelectionSet {
+                    selections: vec![primary],
+                },
+                virtual_cells: vec![0],
+                remeasure_corners: false,
+            };
+            &initial
+        };
+        Some(column::step(
+            buffer,
+            block,
+            movement,
+            extend,
+            &|row| !map.is_hidden(row),
+            &mut cells,
+            cell,
+        ))
     }
 }
 

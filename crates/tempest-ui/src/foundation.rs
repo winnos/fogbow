@@ -2005,6 +2005,7 @@ impl Render for Foundation {
             .map(|el| crate::call_hierarchy::register(el, &context, cx))
             .map(|el| crate::recent_locations::register(el, &context, cx))
             .map(|el| crate::editor_groups::register(el, &context, cx))
+            .map(|el| crate::column::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2893,6 +2894,7 @@ impl Render for Foundation {
                                 )
                             }))
                             .children(self.file_status_elements(a))
+                            .children(self.column_status())
                             .children(
                                 self.documents
                                     .active()

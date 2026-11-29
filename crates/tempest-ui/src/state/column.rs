@@ -113,12 +113,47 @@ pub struct ColumnBlock {
     pub set: SelectionSet,
     /// Missing cells at line ends, in the same order as the selections.
     pub virtual_cells: Vec<u32>,
+    /// Edits update the selections before a window can measure their new corners.
+    pub(crate) remeasure_corners: bool,
 }
 
 impl ColumnBlock {
     pub fn has_virtual_carets(&self) -> bool {
         self.virtual_cells.iter().any(|&cells| cells != 0)
     }
+
+    pub(crate) fn corners(
+        &self,
+        buffer: &Buffer,
+        cells: &mut dyn FnMut(usize) -> LineCells,
+        cell: f32,
+    ) -> ((usize, u32), (usize, u32)) {
+        if !self.remeasure_corners {
+            return (self.anchor, self.head);
+        }
+        let primary = self.set.selections[0];
+        let (index, selection) = match self.anchor.0.cmp(&self.head.0) {
+            std::cmp::Ordering::Less => self.set.in_document_order().next().unwrap(),
+            std::cmp::Ordering::Greater => self.set.in_document_order().last().unwrap(),
+            std::cmp::Ordering::Equal => (0, primary),
+        };
+        let mut anchor = corner(buffer, selection.anchor, cells, cell);
+        let mut head = corner(buffer, primary.head, cells, cell);
+        anchor.1 = anchor.1.saturating_add(self.virtual_cells[index]);
+        head.1 = head.1.saturating_add(self.virtual_cells[0]);
+        (anchor, head)
+    }
+}
+
+pub(crate) fn corner(
+    buffer: &Buffer,
+    byte: usize,
+    cells: &mut dyn FnMut(usize) -> LineCells,
+    cell: f32,
+) -> (usize, u32) {
+    let row = buffer.byte_to_line(byte);
+    let offset = byte - buffer.line_to_byte(row);
+    (row, (cells(row).x_of(offset) / cell).round() as u32)
 }
 
 #[derive(Clone, Default)]
@@ -211,6 +246,7 @@ fn block_on_rows(
         head,
         set: SelectionSet { selections },
         virtual_cells,
+        remeasure_corners: false,
     }
 }
 
@@ -395,8 +431,8 @@ pub fn step(
     visible: &dyn Fn(usize) -> bool,
     cells: &mut dyn FnMut(usize) -> LineCells,
     cell: f32,
-) -> ColumnBlock {
-    let (mut anchor, mut head) = (block.anchor, block.head);
+) -> (ColumnBlock, bool) {
+    let (mut anchor, mut head) = block.corners(buffer, cells, cell);
     let horizontal = matches!(movement, Movement::Left | Movement::Right);
     let vertical = matches!(movement, Movement::Up | Movement::Down);
     if extend {
@@ -405,12 +441,20 @@ pub fn step(
         } else if vertical {
             head.0 = step_row(head.0, buffer.line_count(), movement, visible);
         } else {
-            return block.clone();
+            return (block.clone(), false);
         }
-        return build(buffer, anchor, head, visible, cells, cell).0;
+        let (mut block, capped) = build(buffer, anchor, head, visible, cells, cell);
+        let primary = block.set.selections[0];
+        // On the head row a keyboard extension can move the active caret into
+        // virtual space even when the whole interval is beyond the line end.
+        if head.1 > anchor.1 && primary.is_empty() && buffer.byte_to_line(primary.head) == head.0 {
+            let (_, missing) = cells(head.0).caret(head.1 as f32 * cell);
+            block.virtual_cells[0] = missing;
+        }
+        return (block, capped);
     }
     if !(horizontal || vertical) {
-        return block.clone();
+        return (block.clone(), false);
     }
 
     let mut moved = block.clone();
@@ -482,7 +526,8 @@ pub fn step(
     }
     moved.anchor = anchor;
     moved.head = head;
-    moved
+    moved.remeasure_corners = false;
+    (moved, false)
 }
 
 fn step_cell(column: u32, movement: Movement) -> u32 {
@@ -931,7 +976,7 @@ mod tests {
         let visible = |row| row != 1;
         let mut cells = |row| line(&buffer, row);
         let initial = rectangle(&buffer, (0, 2), (0, 2));
-        let block = step(
+        let (block, _) = step(
             &buffer,
             &initial,
             Movement::Down,
@@ -941,7 +986,7 @@ mod tests {
             CELL,
         );
         assert_eq!(heads_by_row(&buffer, &block), [(0, 2, 0), (2, 1, 1)]);
-        let moved = step(
+        let (moved, _) = step(
             &buffer,
             &block,
             Movement::Right,
@@ -952,7 +997,7 @@ mod tests {
         );
         assert_eq!(heads_by_row(&buffer, &moved), [(0, 3, 0), (2, 1, 2)]);
         let tab = rectangle(&buffer, (3, 0), (3, 0));
-        let across = step(
+        let (across, _) = step(
             &buffer,
             &tab,
             Movement::Right,

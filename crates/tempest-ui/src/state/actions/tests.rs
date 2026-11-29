@@ -393,6 +393,7 @@ fn enabled_rule_table() {
         CallHierarchyWindow,
         Structure,
         RecentLocations,
+        ColumnSelectionMode,
     ]
     .into_iter()
     .collect();
@@ -616,6 +617,7 @@ fn enabled_rule_table() {
                     ZoomOut,
                     ActualSize,
                     CloseOthers,
+                    ColumnSelectionMode,
                 ]
                 .into_iter()
                 .collect(),
@@ -1244,6 +1246,7 @@ fn enabled_rule_table() {
             Unsplit,
             UnsplitAll,
             OpenInOtherSplit,
+            ColumnSelectionMode,
         ]))
         .copied()
         .collect()
@@ -1571,6 +1574,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Unsplit,
         UnsplitAll,
         OpenInOtherSplit,
+        ColumnSelectionMode,
     ]
     .into_iter()
     .collect();

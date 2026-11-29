@@ -283,7 +283,18 @@ impl Foundation {
         if !SyntaxCommand::try_from(id).is_ok_and(SyntaxCommand::waits_for_tree)
             || !self.defer_syntax_command(id, cx)
         {
-            self.run_editor_command(id, cx);
+            let start = crate::measurement::now();
+            if let Some(Command::Move(movement, extend)) = command(id)
+                && let Some((block, capped)) = self.column_move(movement, extend, window, cx)
+            {
+                self.input.key_started = Some(start);
+                crate::measurement::record(|m| m.input(start));
+                self.tooltips.hide_on_input();
+                self.diagnostic_hover.hide();
+                self.set_column_block(block, capped, cx);
+            } else {
+                self.run_editor_command(id, cx);
+            }
         }
         window.notify_text_input_changed(&self.focus_handle);
     }

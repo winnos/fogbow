@@ -245,6 +245,7 @@ macro_rules! action_table {
             Unsplit, "Unsplit", "Unsplit", None, None, 3, Some(multiple_groups), true;
             UnsplitAll, "UnsplitAll", "Unsplit All", None, None, 3, Some(multiple_groups), true;
             OpenInOtherSplit, "OpenInOtherSplit", "Open in Other Split", None, None, 3, Some(tree_item_selected), false;
+            ColumnSelectionMode, "ColumnSelectionMode", "Column Selection Mode", None, key("*", CMD), 3, Some(caret_command), true;
         }
     };
 }

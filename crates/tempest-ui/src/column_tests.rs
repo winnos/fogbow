@@ -412,3 +412,291 @@ fn explicit_replacement_preserves_the_primary_range_at_a_virtual_caret(cx: &mut 
     v.simulate_keystrokes("cmd-z");
     assert_eq!(state(&owner, &v).0, "tie\nti");
 }
+
+fn mode(owner: &Entity<Foundation>, v: &VisualTestContext) -> bool {
+    owner.read_with(v, |view, _| {
+        view.documents.active().unwrap().views.extras.column.mode
+    })
+}
+
+fn active_block(
+    owner: &Entity<Foundation>,
+    v: &VisualTestContext,
+) -> crate::state::column::ColumnBlock {
+    owner.read_with(v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        doc.views
+            .extras
+            .column
+            .block_for(&doc.selections)
+            .unwrap()
+            .clone()
+    })
+}
+
+#[gpui::test]
+fn shift_cmd_8_toggles_the_mode(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd");
+    assert!(!mode(&owner, &v));
+    v.simulate_keystrokes("cmd-*");
+    assert!(mode(&owner, &v));
+    assert!(v.debug_bounds("status-column").is_some());
+    v.simulate_keystrokes("cmd-*");
+    assert!(!mode(&owner, &v));
+    assert!(v.debug_bounds("status-column").is_none());
+}
+
+#[gpui::test]
+fn shift_cmd_8_is_registered_as_cmd_star_not_shift_cmd_8(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd");
+    assert_eq!(
+        crate::state::actions::ActionId::ColumnSelectionMode
+            .spec()
+            .shortcut
+            .unwrap()
+            .keystroke(),
+        "cmd-*"
+    );
+    v.simulate_keystrokes("shift-cmd-8");
+    assert!(!mode(&owner, &v));
+    v.simulate_keystrokes("cmd-*");
+    assert!(mode(&owner, &v));
+    v.simulate_keystrokes("shift-cmd-8");
+    assert!(mode(&owner, &v));
+}
+
+#[gpui::test]
+fn cmd_8_still_opens_services(cx: &mut TestAppContext) {
+    use crate::state::dock::ToolWindowId;
+
+    let (_t, owner, mut v) = setup(cx, b"abcd");
+    assert!(!owner.read_with(&v, |view, _| view.dock.showing(ToolWindowId::Services)));
+    v.simulate_keystrokes("cmd-8");
+    assert!(owner.read_with(&v, |view, _| view.dock.showing(ToolWindowId::Services)));
+    assert!(!mode(&owner, &v));
+}
+
+#[gpui::test]
+fn the_status_bar_shows_column_only_while_the_mode_is_on(cx: &mut TestAppContext) {
+    let (_t, _owner, mut v) = setup(cx, b"abcd");
+    assert!(v.debug_bounds("status-column").is_none());
+    v.simulate_keystrokes("cmd-*");
+    let column = v.debug_bounds("status-column").unwrap();
+    let indentation = v.debug_bounds("status-indentation").unwrap();
+    assert!(column.left() >= indentation.right());
+    assert_eq!(column.center().y, indentation.center().y);
+    v.simulate_keystrokes("cmd-*");
+    assert!(v.debug_bounds("status-column").is_none());
+}
+
+#[gpui::test]
+fn the_mode_is_per_view_and_resets_when_the_tab_reopens(cx: &mut TestAppContext) {
+    let (t, owner, mut v) = setup(cx, b"abcd");
+    let a = t.path().join("a.ts");
+    let b = t.path().join("b.ts");
+    std::fs::write(&b, "other").unwrap();
+    v.simulate_keystrokes("cmd-*");
+    assert!(mode(&owner, &v));
+    owner.update(&mut v, |view, cx| view.open_document(b, cx));
+    v.run_until_parked();
+    assert!(!mode(&owner, &v));
+    owner.update(&mut v, |view, cx| view.open_document(a.clone(), cx));
+    v.run_until_parked();
+    assert!(mode(&owner, &v));
+    v.simulate_keystrokes("cmd-w");
+    assert_eq!(state(&owner, &v).0, "other");
+    owner.update(&mut v, |view, cx| view.open_document(a, cx));
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "abcd");
+    assert!(!mode(&owner, &v));
+}
+
+#[gpui::test]
+fn shift_down_over_five_lines_gives_five_carets(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nabcd\nabcd\nabcd\nabcd");
+    v.simulate_keystrokes("right right cmd-* shift-down shift-down shift-down shift-down");
+    let block = active_block(&owner, &v);
+    assert_eq!(block.anchor, (0, 2));
+    assert_eq!(block.head, (4, 2));
+    assert_eq!(
+        block.set.selections,
+        [22, 2, 7, 12, 17].map(Selection::caret)
+    );
+}
+
+#[gpui::test]
+fn shift_down_in_column_mode_over_a_cjk_line_lines_up_with_paint(cx: &mut TestAppContext) {
+    let text = "abcdef\n𠀀𠀀𠀀𠀀";
+    let (_t, owner, mut v) = setup(cx, text.as_bytes());
+    let start = at(&owner, &mut v, 4);
+    let advance = (at(&owner, &mut v, 11).x - at(&owner, &mut v, 7).x).as_f32();
+    let (byte, expected) = (7..=text.len())
+        .step_by('𠀀'.len_utf8())
+        .map(|byte| (byte, at(&owner, &mut v, byte)))
+        .min_by(|(_, a), (_, b)| {
+            (a.x - start.x)
+                .abs()
+                .as_f32()
+                .total_cmp(&(b.x - start.x).abs().as_f32())
+        })
+        .unwrap();
+    assert_ne!(
+        byte,
+        text.len(),
+        "the shaped line must differ from four ASCII cells"
+    );
+    v.simulate_click(start, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.viewport.borrow().glyph_widths.is_empty());
+    });
+    v.simulate_keystrokes("cmd-* shift-down");
+    let block = active_block(&owner, &v);
+    assert_eq!(
+        block.set.selections,
+        [Selection::caret(byte), Selection::caret(4)]
+    );
+    assert_eq!(block.virtual_cells, [0, 0]);
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let viewport = doc.viewport.borrow();
+        let measured = viewport
+            .glyph_widths
+            .get("𠀀")
+            .expect("CJK width was shaped");
+        assert!((measured - advance).abs() < 1.0);
+    });
+    let carets = quads(&mut v, &[|c| c.editor_caret]);
+    assert_eq!(carets.len(), 1);
+    let scale = v.update(|window, _| window.scale_factor());
+    assert!((carets[0].bounds.left().as_f32() - expected.x.as_f32() * scale).abs() < 1.0);
+}
+
+#[gpui::test]
+fn shift_right_enters_virtual_space(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd");
+    let end = at(&owner, &mut v, 4);
+    let cell = end.x - at(&owner, &mut v, 3).x;
+    v.simulate_keystrokes("end cmd-* right");
+    assert_eq!(state(&owner, &v).1, Selection::caret(4));
+    v.simulate_keystrokes("shift-right");
+    let block = active_block(&owner, &v);
+    assert_eq!(block.head, (0, 5));
+    assert_eq!(block.virtual_cells, [1]);
+    let carets = quads(&mut v, &[|c| c.editor_caret]);
+    assert_eq!(carets.len(), 1);
+    let scale = v.update(|window, _| window.scale_factor());
+    assert!((carets[0].bounds.left().as_f32() - (end.x + cell).as_f32() * scale).abs() < 1.0);
+    v.simulate_keystrokes("shift-left");
+    assert_eq!(active_block(&owner, &v).virtual_cells, [0]);
+}
+
+#[gpui::test]
+fn a_plain_drag_in_the_mode_builds_a_block(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz");
+    v.simulate_keystrokes("cmd-*");
+    let start = at(&owner, &mut v, 1);
+    let end = at(&owner, &mut v, 8);
+    drag(&mut v, start, end, Modifiers::default());
+    let block = active_block(&owner, &v);
+    assert_eq!((block.anchor, block.head), ((0, 1), (1, 3)));
+    assert_eq!(block.set.selections[0].range(), 6..8);
+    assert_eq!(block.set.selections[1].range(), 1..3);
+}
+
+#[gpui::test]
+fn shift_click_in_the_mode_builds_a_block_from_the_anchor(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz");
+    v.simulate_keystrokes("right shift-right cmd-*");
+    let end = at(&owner, &mut v, 8);
+    v.simulate_click(end, Modifiers::shift());
+    let block = active_block(&owner, &v);
+    assert_eq!((block.anchor, block.head), ((0, 1), (1, 3)));
+    assert_eq!(block.set.selections[0].range(), 6..8);
+    assert_eq!(block.set.selections[1].range(), 1..3);
+}
+
+#[gpui::test]
+fn plain_arrows_move_every_block_caret(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nx\nabcd");
+    v.simulate_keystrokes("right right cmd-* shift-down shift-down right");
+    let block = active_block(&owner, &v);
+    assert_eq!(block.set.selections, [10, 3, 6].map(Selection::caret));
+    assert_eq!(block.virtual_cells, [0, 0, 2]);
+    v.simulate_keystrokes("left");
+    let block = active_block(&owner, &v);
+    assert_eq!(block.set.selections, [9, 2, 6].map(Selection::caret));
+    assert_eq!(block.virtual_cells, [0, 0, 1]);
+    v.simulate_keystrokes("down");
+    let block = active_block(&owner, &v);
+    assert_eq!(block.set.selections, [9, 6].map(Selection::caret));
+    assert_eq!(block.virtual_cells, [0, 1]);
+}
+
+#[gpui::test]
+fn select_all_in_the_mode_selects_normally(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz");
+    v.simulate_keystrokes("cmd-* shift-down cmd-a");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.views.extras.column.mode);
+        assert_eq!(doc.selections.selections.len(), 1);
+        assert_eq!(doc.selections.selections[0].range(), 0..9);
+        assert!(doc.views.extras.column.block_for(&doc.selections).is_none());
+    });
+}
+
+#[gpui::test]
+fn the_mode_in_one_pane_does_not_affect_the_other_pane(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz");
+    v.dispatch_action(crate::actions::SplitRight);
+    v.simulate_keystrokes("cmd-* alt-tab");
+    assert!(!mode(&owner, &v));
+    let start = at(&owner, &mut v, 1);
+    let end = at(&owner, &mut v, 8);
+    drag(&mut v, start, end, Modifiers::default());
+    assert_eq!(state(&owner, &v).1.range(), 1..8);
+    assert!(v.debug_bounds("status-column").is_none());
+    v.simulate_keystrokes("alt-tab");
+    assert!(mode(&owner, &v));
+    assert!(v.debug_bounds("status-column").is_some());
+}
+
+#[gpui::test]
+fn column_mode_leaves_command_click_and_double_click_to_the_editor(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz");
+    v.simulate_keystrokes("cmd-*");
+    let start = at(&owner, &mut v, 1);
+    let end = at(&owner, &mut v, 8);
+    drag(
+        &mut v,
+        start,
+        end,
+        Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(state(&owner, &v).1, Selection::caret(1));
+    v.simulate_event(gpui::MouseDownEvent {
+        position: end,
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    assert_eq!(state(&owner, &v).1.range(), 5..9);
+}
+
+#[gpui::test]
+fn extending_after_typing_uses_the_edited_caret_column(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nabcd\nabcd");
+    v.simulate_keystrokes("right right cmd-* shift-down");
+    v.simulate_input("z");
+    v.simulate_keystrokes("shift-down");
+    let block = active_block(&owner, &v);
+    assert_eq!(state(&owner, &v).0, "abzcd\nabzcd\nabcd");
+    assert_eq!((block.anchor, block.head), ((0, 3), (2, 3)));
+    assert_eq!(block.set.selections, [15, 3, 9].map(Selection::caret));
+}
