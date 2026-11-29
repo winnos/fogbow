@@ -158,7 +158,8 @@ impl Recorder {
 
     pub(crate) fn snapshot_trash(&self, path: &Path) -> Option<SaveCapture> {
         let (relative, absolute) = item_path(self.0.history.root(), path)?;
-        let files = trash_files(&absolute).unwrap_or_default();
+        // Past the file limit no removal is expected, so the watcher records each deletion.
+        let files = trash_files(&absolute)?;
         let files: Vec<_> = files
             .into_iter()
             .filter_map(|path| {

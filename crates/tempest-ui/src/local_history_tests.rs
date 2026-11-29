@@ -1158,6 +1158,37 @@ fn trash_skips_snapshots_for_a_folder_of_more_than_a_thousand_files(cx: &mut Tes
 }
 
 #[gpui::test]
+fn trashing_a_folder_too_large_to_snapshot_still_records_each_deletion(cx: &mut TestAppContext) {
+    let (temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    fs::create_dir(work.root.join("big")).unwrap();
+    let paths: Vec<_> = (0..1001).map(|index| format!("big/{index}.txt")).collect();
+    for path in &paths {
+        work.write(path, "file");
+    }
+    let captures: Vec<_> = paths
+        .iter()
+        .map(|path| Capture::Content {
+            path: Path::new(path),
+            bytes: b"file",
+        })
+        .collect();
+    recorder
+        .history()
+        .record(EventKind::Save, None, &captures)
+        .unwrap();
+    move_to_test_trash(&mut work, &temp, "big");
+    send_changes(&mut work, [("big", ChangeKind::Removed)]);
+    let deleted = events(&recorder)
+        .into_iter()
+        .filter(|event| event.kind == EventKind::Delete)
+        .filter_map(|event| event.path)
+        .collect::<std::collections::HashSet<_>>();
+    assert!(deleted.contains(Path::new("big/0.txt")));
+    assert_eq!(deleted.len(), 1001);
+}
+
+#[gpui::test]
 fn watcher_subscription_follows_the_current_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("first");
