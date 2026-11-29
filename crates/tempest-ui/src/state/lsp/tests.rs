@@ -116,11 +116,7 @@ impl Fixture {
         }
     }
     pub fn messages(&self) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect()
+        crate::lsp_trace::complete_records(&std::fs::read(&self.log).unwrap_or_default()).collect()
     }
     pub(crate) fn report_typescript_version(&self) {
         std::fs::write(

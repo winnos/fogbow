@@ -296,3 +296,7 @@ mod attach_picker_tests;
 mod debug_console;
 #[cfg(test)]
 mod debug_console_tests;
+
+#[cfg(test)]
+#[path = "../tests/support/lsp_trace.rs"]
+mod lsp_trace;
