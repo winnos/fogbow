@@ -98,7 +98,9 @@ pub(super) fn prepare(
             rebuild: true,
             around: anchor.map(|(byte, _)| byte),
             cover,
-            complete: preview.is_none(),
+            // Completion measures only the committed map; a composition's
+            // preview is derived from it afterwards.
+            complete: true,
         },
     )?;
     if let Some((byte, remainder)) = anchor {

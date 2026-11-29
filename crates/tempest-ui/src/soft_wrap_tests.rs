@@ -1840,3 +1840,25 @@ fn a_parked_pane_completes_through_an_edit_in_the_other_split(cx: &mut TestAppCo
         assert!((v.y - row.display as f32 * line - top.1).abs() < 0.5);
     });
 }
+
+#[gpui::test]
+fn a_composing_pane_completes_its_map_and_then_requests_no_frames(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiê", None, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    draw_until_complete(&owner, &mut visual, &[None]);
+    assert_matches_full_build(&owner, &visual, None);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert!(view.marked_text_range(window, cx).is_some());
+        });
+        window.simulate_next_frame(app);
+    });
+    draw(&mut visual);
+    let requested = visual.update(|window, app| window.simulate_next_frame(app));
+    assert_eq!(requested, 0, "a complete map still requested frames");
+}
