@@ -548,6 +548,10 @@ exit 2
     f.view(cx).read_with(cx, |view, _| {
         assert_eq!(view.code_quality.project.problems.source, Source::Check);
     });
+    assert_eq!(
+        status(&f, cx).as_deref(),
+        Some("Project check: tsconfig.build.json")
+    );
 }
 
 #[gpui::test]

@@ -15,7 +15,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 use tempest_lsp::lifecycle::{ServerId, State};
 
 #[derive(Default)]
@@ -203,11 +203,26 @@ impl Foundation {
                     None => title,
                 })
             }
-            Source::Check => problems
-                .status
-                .message()
-                .map(str::to_owned)
-                .or_else(|| (!problems.rows.is_empty()).then(|| "Project check".into())),
+            Source::Check => {
+                let config = self
+                    .code_quality
+                    .project
+                    .tsconfig
+                    .as_deref()
+                    .filter(|path| *path != Path::new("tsconfig.json"));
+                let message = problems.status.message();
+                if let Some(config) = config {
+                    let title = format!("Project check: {}", config.display());
+                    Some(match message {
+                        Some(message) => format!("{title} · {message}"),
+                        None => title,
+                    })
+                } else {
+                    message
+                        .map(str::to_owned)
+                        .or_else(|| (!problems.rows.is_empty()).then(|| "Project check".into()))
+                }
+            }
         }
     }
 
