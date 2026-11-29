@@ -248,6 +248,7 @@ pub struct Foundation {
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
+    pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
 }
 
 impl Foundation {
@@ -265,6 +266,16 @@ impl Foundation {
                 this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
+            }
+        })
+        .detach();
+        cx.on_blur(&focus_handle, window, |this, _, _| {
+            this.end_word_expansion()
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.end_word_expansion();
             }
         })
         .detach();
@@ -454,6 +465,7 @@ impl Foundation {
             complete_after_accept: None,
             editor_aids_enabled: true,
             editor_panes: Default::default(),
+            word_expansion: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -761,6 +773,7 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.break_edit_run();
+        self.word_expansion = None;
         self.focus.set(region);
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
@@ -2030,6 +2043,7 @@ impl Render for Foundation {
             .map(|el| crate::column::register(el, &context, cx))
             .map(|el| crate::soft_wrap::register(el, &context, cx))
             .map(|el| crate::paste_simple::register(el, &context, cx))
+            .map(|el| crate::word_expansion::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

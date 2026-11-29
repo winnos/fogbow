@@ -163,3 +163,5 @@ pub mod wrap;
 pub mod sticky;
 
 pub mod smart_paste;
+
+pub mod word_expansion;

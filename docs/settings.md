@@ -480,6 +480,8 @@ expanded when recent projects are available.
 | `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
 | `ToggleSoftWrap` | Soft Wrap | Unbound | Built |
 | `PasteSimple` | Paste Simple | `alt-shift-cmd-v` | Built |
+| `CyclicExpandWord` | Cyclic Expand Word | `alt-/` | Built |
+| `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
 
 <!-- /actions -->
 
@@ -504,6 +506,7 @@ With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘�
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
 Go to Matching Bracket also uses ⇧⌘M (`shift-cmd-m`).
 Select to Block Start and End use ⌃⌥⇧[ and ⌃⌥⇧], written as `ctrl-alt-{` and `ctrl-alt-}`.
+Cyclic Expand Word uses ⌥/ and replaces the `÷` that this key types on a US layout. The backward action uses ⌥⇧/, registered as `alt-?`.
 
 Column Selection Mode uses ⇧⌘8, registered as `cmd-*`. The Edit menu also toggles it for the focused editor tab. When the status bar shows **Column**, drag, Shift-click, or use Shift with the arrow keys to select a rectangle.
 

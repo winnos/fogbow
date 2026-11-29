@@ -366,3 +366,7 @@ pub mod view_perf;
 mod smart_paste_tests;
 
 mod paste_simple;
+
+mod word_expansion;
+#[cfg(test)]
+mod word_expansion_tests;
