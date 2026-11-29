@@ -447,6 +447,9 @@ pub enum Query {
     InlayHints {
         range: std::ops::Range<usize>,
     },
+    Definitions {
+        byte: usize,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -1521,6 +1524,19 @@ async fn request_at_version(
             hints.sort_by_key(|hint| hint.byte);
             Answer::InlayHints(hints)
         }
+        Query::Definitions { byte } => Answer::Locations(
+            tempest_lsp::definition::request(connection, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(|target| {
+                    Some(DefinitionTarget {
+                        key: uri_to_key(&target.uri).ok()?,
+                        position: target.range.start,
+                        encoding,
+                    })
+                })
+                .collect(),
+        ),
     })
 }
 

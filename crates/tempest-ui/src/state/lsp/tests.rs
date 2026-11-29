@@ -2164,3 +2164,134 @@ fn inlay_refresh_reaches_the_session_with_the_current_generation() {
         assert_eq!((server, generation), (expected_server, expected_generation));
     });
 }
+
+fn definition_response(fixture: &Fixture, response: Value) {
+    std::fs::write(
+        fixture.temp.path().join("answer.json"),
+        serde_json::to_vec(&response).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn definitions_return_locations_and_links_in_server_order() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let path = fixture.root.join("target.d.ts");
+        std::fs::write(&path, "declare const target: string;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        definition_response(
+            &fixture,
+            serde_json::json!([
+                {"uri":uri,"range":protocol_range(14,20)},
+                {"uri":uri,"range":protocol_range(21,27)},
+                {"targetUri":uri,"targetRange":protocol_range(0,20),
+                    "targetSelectionRange":protocol_range(8,14)}
+            ]),
+        );
+        let source = "'😀'; target;";
+        let (session, key, generation) = open_request_session(&fixture, source).await;
+        let source_uri = tempest_lsp::sync::key_to_uri(&key).unwrap();
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Definitions {
+                byte: source.find("target").unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::Locations(targets) = answer else {
+            panic!("expected definition targets, got {answer:?}");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.position.character)
+                .collect::<Vec<_>>(),
+            [14, 21, 8],
+        );
+        let expected_key = DocumentKey::new(path).unwrap();
+        assert!(targets.iter().all(|target| {
+            target.key == expected_key
+                && target.position.line == 0
+                && target.encoding == Encoding::Utf16
+        }));
+        let messages = fixture.messages();
+        let request = messages
+            .iter()
+            .find(|message| message["method"] == "textDocument/definition")
+            .unwrap();
+        assert_eq!(
+            request["params"],
+            serde_json::json!({
+                "textDocument": {"uri":source_uri},
+                "position":{"line":0,"character":6}
+            })
+        );
+    });
+}
+
+#[test]
+fn definitions_reject_an_old_version_or_generation_before_sending() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let (session, key, generation) = open_request_session(&fixture, "target").await;
+        for (version, generation) in [(6, generation), (7, generation + 1)] {
+            let answer = query(
+                &session,
+                Some(key.clone()),
+                version,
+                generation,
+                Query::Definitions { byte: 0 },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(answer, Answer::Stale), "{answer:?}");
+        }
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|message| message["method"] == "textDocument/definition")
+        );
+    });
+}
+
+#[test]
+fn definitions_drop_non_file_uris_and_keep_file_targets() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "const target = 1;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        definition_response(
+            &fixture,
+            serde_json::json!([
+                {"uri":"zipfile:target.ts","range":protocol_range(0,6)},
+                {"uri":uri,"range":protocol_range(6,12)}
+            ]),
+        );
+        let (session, key, generation) = open_request_session(&fixture, "target").await;
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Definitions { byte: 0 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::Locations(targets) = answer else {
+            panic!("expected definition targets, got {answer:?}");
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key, DocumentKey::new(path).unwrap());
+        assert_eq!(targets[0].position.character, 6);
+    });
+}
