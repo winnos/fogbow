@@ -306,8 +306,8 @@ mod tests {
         theme_adapter::{ThemeAdapter, color},
     };
     use gpui::{
-        Bounds, Entity, EntityInputHandler, Modifiers, Pixels, Point, Quad, ScaledPixels,
-        TestAppContext, VisualTestContext, point,
+        Bounds, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, Pixels, Point,
+        Quad, ScaledPixels, TestAppContext, VisualTestContext, point,
     };
     use std::ops::Range;
     use tempest_lsp::inlay_hints::Kind;
@@ -899,6 +899,131 @@ mod tests {
         for (key, byte) in [("down", 7), ("down", 12), ("up", 7), ("up", 4)] {
             visual.simulate_keystrokes(key);
             assert_eq!(state(&owner, &visual).1, Selection::caret(byte));
+        }
+    }
+
+    const TELEX: &str = "tiế";
+
+    fn mark_telex(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, TELEX, None, window, cx);
+                assert_eq!(view.marked_text_range(window, cx), Some(3..6));
+            });
+        });
+        draw(visual);
+    }
+
+    fn unmark(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| view.unmark_text(window, cx));
+        });
+        draw(visual);
+    }
+
+    #[gpui::test]
+    fn a_hint_before_the_composition_does_not_move(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "name:")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        draw(&mut visual);
+        let before = pill(&mut visual).bounds;
+        mark_telex(&owner, &mut visual);
+        assert_eq!(pill(&mut visual).bounds, before);
+        assert_eq!(state(&owner, &visual).0, "fn(x)");
+        unmark(&owner, &mut visual);
+        assert_eq!(pill(&mut visual).bounds, before);
+        assert_eq!(state(&owner, &visual).0, "fn(tiếx)");
+    }
+
+    #[gpui::test]
+    fn a_hint_after_the_composition_moves_with_its_anchor(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Type, ": T")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        draw(&mut visual);
+        let before = pill(&mut visual).bounds;
+        mark_telex(&owner, &mut visual);
+        let preview = pill(&mut visual).bounds;
+        assert!(preview.origin.x > before.origin.x);
+        assert!(preview.origin.x > caret(&mut visual).bounds.origin.x);
+        let center = preview.center();
+        let index = point_index(&owner, &mut visual, center);
+        assert_eq!(index, 6, "pill stays attached to the preview anchor");
+        assert_eq!(state(&owner, &visual).0, "fn(x)");
+        unmark(&owner, &mut visual);
+        assert_eq!(pill(&mut visual).bounds, preview);
+        assert_eq!(state(&owner, &visual).0, "fn(tiếx)");
+    }
+
+    #[gpui::test]
+    fn the_marked_underline_starts_after_an_after_bias_pill(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "name:")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        mark_telex(&owner, &mut visual);
+        let pill = pill(&mut visual).bounds;
+        let marked = input_bounds(&owner, &mut visual, 3..6);
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let hairline = crate::theme_adapter::length(a.scales.border.hairline);
+            let bounds = Bounds::new(
+                point(marked.origin.x, marked.bottom() - hairline),
+                gpui::size(marked.size.width, hairline),
+            );
+            let expected = Bounds::from_corners(
+                window.pixel_snap_point(bounds.origin),
+                window.pixel_snap_point(bounds.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            assert!(expected.origin.x > pill.right());
+            let underlines: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color(a.theme.color.text_primary).into())
+                .map(|quad| quad.bounds)
+                .collect();
+            assert!(
+                underlines.contains(&expected),
+                "expected {expected:?}, painted {underlines:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn enter_escape_and_tab_next_to_a_hint_act_on_the_composition_only(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "name:")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        mark_telex(&owner, &mut visual);
+        let before = pill(&mut visual).bounds;
+        for key in ["enter", "escape", "tab"] {
+            // The platform IME handles the mark through its callbacks. Send the raw key
+            // without GPUI's test-only synthetic newline and tab input.
+            visual.simulate_event(KeyDownEvent {
+                keystroke: Keystroke {
+                    key: key.into(),
+                    key_char: None,
+                    modifiers: Modifiers::default(),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            });
+            assert_eq!(
+                state(&owner, &visual),
+                ("fn(x)".into(), Selection::caret(3)),
+                "{key}"
+            );
+            owner.read_with(&visual, |view, _| {
+                assert!(view.editor_focused(), "{key} moved focus");
+                assert_eq!(
+                    view.visible_snapshot().unwrap().0.serialize(),
+                    "fn(tiếx)",
+                    "{key}"
+                );
+            });
+            draw(&mut visual);
+            assert_eq!(pill(&mut visual).bounds, before, "{key}");
         }
     }
 }
