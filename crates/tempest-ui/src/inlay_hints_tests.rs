@@ -48,6 +48,8 @@ impl Harness {
         result = [hint for hint in result if position(window['start']) <= position(hint['position']) <= position(window['end'])]
         if mode == 'timeout':
             held.append((message['id'], result))
+        elif mode == 'error' or (mode == 'error-later-run' and window['start']['line'] > 0):
+            send(dict(id=message['id'], error=dict(code=-32603, message='No Project')))
         else:
             send(dict(id=message['id'], result=result))
     if method == 'textDocument/didSave':
@@ -978,5 +980,71 @@ fn a_server_refresh_uses_the_pending_edit_deadline(cx: &mut TestAppContext) {
     h.advance(1);
     h.settled(2);
     assert_eq!(h.hints(), [(6, "new:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_failed_request_retries_the_same_viewport_with_backoff(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.mode("error");
+    h.wait_for_requests(1);
+    h.until(|h| h.read(|view| !view.inlay_request_in_flight()));
+    assert!(h.hints().is_empty());
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.advance(100);
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.advance(1_000);
+    h.wait_for_requests(2);
+    h.until(|h| h.read(|view| !view.inlay_request_in_flight()));
+    assert_eq!(h.messages(HINT).len(), 2);
+    h.mode("normal");
+    h.hint(0, 5, "recovered:");
+    h.advance(1_000);
+    assert_eq!(h.messages(HINT).len(), 2);
+    h.advance(1_000);
+    h.settled(3);
+    let requests = h.messages(HINT);
+    assert_eq!(requests[0]["params"], requests[1]["params"]);
+    assert_eq!(requests[1]["params"], requests[2]["params"]);
+    assert_eq!(h.hints(), [(5, "recovered:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_partial_folded_reply_retries_every_run_without_publishing_partial_hints(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "call(20)\nhidden\ncall(30)", "a.ts", true, false);
+    h.mode("error-later-run");
+    h.answer(json!([
+        {"position":{"line":0,"character":4},"kind":2,"label":"first:"},
+        {"position":{"line":2,"character":5},"kind":2,"label":"last:"}
+    ]));
+    h.owner.update(&mut h.visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert!(doc.folds.insert(
+            buffer,
+            Fold {
+                start: 8,
+                end: buffer.line_to_byte(2) - 1,
+                closer: None
+            },
+        ));
+        view.answer_folder_trust(true, cx);
+    });
+    h.wait_for_requests(2);
+    h.until(|h| h.read(|view| !view.inlay_request_in_flight()));
+    assert!(h.hints().is_empty());
+    h.mode("normal");
+    h.advance(1_000);
+    h.settled(4);
+    let requests = h.messages(HINT);
+    assert_eq!(requests[0]["params"], requests[2]["params"]);
+    assert_eq!(requests[1]["params"], requests[3]["params"]);
+    assert_eq!(h.hints(), [(4, "first:".into()), (21, "last:".into())]);
     h.shutdown();
 }

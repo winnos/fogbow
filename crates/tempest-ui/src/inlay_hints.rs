@@ -40,6 +40,7 @@ struct Pending {
     requested: Option<(u64, Vec<Range<usize>>)>,
     timer: Option<(Delay, Task<()>)>,
     request: Option<Task<()>>,
+    failures: u32,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -52,7 +53,11 @@ struct Window {
 enum Delay {
     Edit,
     Scroll,
+    Retry,
 }
+
+const RETRY_MS: u64 = 1_000;
+const RETRY_LIMIT_MS: u64 = 30_000;
 
 impl Foundation {
     pub(crate) fn inlay_snapshot(
@@ -77,6 +82,14 @@ impl Foundation {
             .documents
             .values()
             .all(|pending| pending.timer.is_none() && pending.request.is_none())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inlay_request_in_flight(&self) -> bool {
+        self.documents
+            .active
+            .and_then(|id| self.inlay.documents.get(&id))
+            .is_some_and(|pending| pending.request.is_some())
     }
 
     pub(crate) fn sync_inlay_hints(&mut self, _: &mut Context<Self>) {
@@ -166,7 +179,7 @@ impl Foundation {
             && pending
                 .timer
                 .as_ref()
-                .is_some_and(|(delay, _)| *delay == Delay::Edit || !window_changed)
+                .is_some_and(|(delay, _)| *delay != Delay::Scroll || !window_changed)
         {
             return;
         }
@@ -186,11 +199,25 @@ impl Foundation {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let ms = match delay {
             Delay::Edit => motion.inlay_hint_delay_ms,
-            Delay::Scroll => motion.inlay_hint_scroll_delay_ms,
+            Delay::Scroll | Delay::Retry => motion.inlay_hint_scroll_delay_ms,
         };
-        let timer = cx
-            .background_executor()
-            .timer(Duration::from_secs_f64(f64::from(ms) / 1000.));
+        Self::schedule_inlay_request(
+            pending,
+            delay,
+            Duration::from_secs_f64(f64::from(ms) / 1000.),
+            document,
+            cx,
+        );
+    }
+
+    fn schedule_inlay_request(
+        pending: &mut Pending,
+        delay: Delay,
+        after: Duration,
+        document: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx.background_executor().timer(after);
         pending.timer = Some((
             delay,
             cx.spawn(async move |this, cx| {
@@ -309,13 +336,27 @@ impl Foundation {
                 if composing {
                     pending.requested = None;
                 }
-                if !complete
-                    || composing
+                if composing
                     || !pending.slot.accepts(&ticket, &current)
                     || this.lsp_attached.get(&document) != Some(&key)
                 {
                     return;
                 }
+                if !complete {
+                    // Nothing was published, so the window is not covered; retry it later.
+                    pending.requested = None;
+                    let backoff = RETRY_MS.saturating_mul(1 << pending.failures.min(5));
+                    pending.failures += 1;
+                    Self::schedule_inlay_request(
+                        pending,
+                        Delay::Retry,
+                        Duration::from_millis(backoff.min(RETRY_LIMIT_MS)),
+                        document,
+                        cx,
+                    );
+                    return;
+                }
+                pending.failures = 0;
                 let Some((first, last)) = window.ranges.first().zip(window.ranges.last()) else {
                     return;
                 };
