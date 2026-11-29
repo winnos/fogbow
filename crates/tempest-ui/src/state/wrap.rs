@@ -324,6 +324,10 @@ impl WrapMap {
         self.can_refresh(key) && self.dirty.is_empty()
     }
 
+    pub(crate) fn key(&self) -> WrapKey {
+        self.key
+    }
+
     fn reindex(&mut self, from: usize) {
         let keep = self.prefix.partition_point(|entry| entry.line < from);
         self.prefix.truncate(keep);

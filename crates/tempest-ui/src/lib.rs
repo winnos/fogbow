@@ -334,3 +334,6 @@ mod editor_groups_tests;
 mod column;
 #[cfg(test)]
 mod column_tests;
+
+#[cfg(test)]
+mod soft_wrap_tests;

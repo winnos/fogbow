@@ -32,6 +32,12 @@ pub(crate) struct EditorInput {
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
     pub line_bounds: Option<Bounds<Pixels>>,
     pub column_drag: Option<crate::editor::column::ColumnDrag>,
+    pub wrap_navigation: Option<(
+        DocumentId,
+        crate::state::editor_groups::GroupId,
+        u64,
+        crate::state::wrap::Navigation,
+    )>,
 }
 impl EditorInput {
     pub(crate) fn new(executor_epoch: Instant) -> Self {
@@ -52,6 +58,7 @@ impl EditorInput {
             bounds: None,
             line_bounds: None,
             column_drag: None,
+            wrap_navigation: None,
         }
     }
 }

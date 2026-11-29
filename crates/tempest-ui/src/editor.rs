@@ -2,6 +2,7 @@
 pub(crate) mod column;
 mod guides;
 mod pane;
+mod wrap;
 
 mod breakpoints;
 pub(crate) mod changes;
@@ -115,7 +116,7 @@ fn usage_row_ranges<'a>(
     ranges.iter().flat_map(move |(range, kind)| {
         // Starts are ordered; ends may be nested. Advance rows by each start,
         // then visit only the rows the range actually intersects.
-        while first < rows.len() && buffer.line_to_byte(rows[first].index + 1) <= range.start {
+        while first < rows.len() && wrap::row_bytes(&rows[first], buffer).end <= range.start {
             #[cfg(test)]
             USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
             first += 1;
@@ -125,7 +126,7 @@ fn usage_row_ranges<'a>(
             .take_while(move |row| {
                 #[cfg(test)]
                 USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
-                row.start < range.end
+                wrap::row_bytes(row, buffer).start < range.end
             })
             .map(move |row| (range, *kind, row))
     })
@@ -253,6 +254,9 @@ struct DisplayRow {
     breakpoint_tooltip: Option<String>,
     paused: bool,
     test_status: Option<tempest_test::Status>,
+    continuation: bool,
+    slice: Option<Range<usize>>,
+    ends_line: bool,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -280,6 +284,7 @@ pub(crate) struct Layout {
     top: f32,
     coloured: bool,
     match_min_width: f32,
+    navigation: Option<crate::state::wrap::Navigation>,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -312,18 +317,19 @@ fn find_row_ranges<'a>(
 ) -> impl Iterator<Item = (&'a std::ops::Range<usize>, &'a DisplayRow)> {
     let mut first = 0;
     rows.iter().flat_map(move |row| {
+        let bytes = wrap::row_bytes(row, buffer);
         while first < ranges.len()
-            && (ranges[first].end < row.start
-                || (!ranges[first].is_empty() && ranges[first].end == row.start))
+            && (ranges[first].end < bytes.start
+                || (!ranges[first].is_empty() && ranges[first].end == bytes.start))
         {
             first += 1;
         }
-        let end = buffer.line_to_byte(row.index + 1);
-        let last_row = row.index + 1 == buffer.line_count();
+        let last_row = row.ends_line && row.index + 1 == buffer.line_count();
         ranges[first..]
             .iter()
             .take_while(move |range| {
-                range.start < end || (last_row && range.is_empty() && range.start == end)
+                range.start < bytes.end
+                    || (last_row && range.is_empty() && range.start == bytes.end)
             })
             .map(move |range| (range, row))
     })
@@ -340,16 +346,19 @@ fn find_bounds(
 ) -> Option<Bounds<Pixels>> {
     #[cfg(test)]
     FIND_BOUNDS_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let end = buffer.line_to_byte(row.index + 1);
-    if (range.start >= end
-        && !(range.is_empty() && range.start == end && row.index + 1 == buffer.line_count()))
-        || range.end < row.start
-        || (!range.is_empty() && range.end == row.start)
+    let bytes = wrap::row_bytes(row, buffer);
+    if (range.start >= bytes.end
+        && !(range.is_empty()
+            && range.start == bytes.end
+            && row.ends_line
+            && row.index + 1 == buffer.line_count()))
+        || range.end < bytes.start
+        || (!range.is_empty() && range.end == bytes.start)
     {
         return None;
     }
     let left = row.x_for_byte(range.start.saturating_sub(row.start).min(row.len));
-    let right = if range.end >= end && row.index + 1 < buffer.line_count() {
+    let right = if range.end >= bytes.end && row.ends_line && row.index + 1 < buffer.line_count() {
         viewport.width + viewport.x
     } else {
         row.x_for_byte(range.end.saturating_sub(row.start).min(row.len))
@@ -575,6 +584,11 @@ impl Foundation {
 }
 #[cfg(test)]
 thread_local! { static SHAPED_TEXT: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
+
+#[cfg(test)]
+pub(crate) fn take_shaped_text_bytes() -> usize {
+    SHAPED_TEXT.with(|calls| calls.take().into_iter().sum())
+}
 fn shape(text: String, ink: Hsla, a: &ThemeAdapter, window: &Window) -> ShapedLine {
     let len = text.len();
     #[cfg(test)]
@@ -1071,8 +1085,12 @@ fn settle_viewport(
     cell: f32,
     a: &ThemeAdapter,
     window: &Window,
+    wrapped: Option<(&crate::state::wrap::WrapMap, crate::state::wrap::Affinity)>,
 ) -> Option<usize> {
     let line = a.scales.typography.code_md.line;
+    if let Some((map, affinity)) = wrapped {
+        return wrap::settle(v, buffer, map, head, affinity, find_reveal, line);
+    }
     v.content_height = map.display_rows(buffer.line_count()) as f32 * line;
     v.scroll_to(v.x, v.y);
     if v.last_head
@@ -1237,9 +1255,9 @@ impl Foundation {
         cell: f32,
         a: &ThemeAdapter,
         window: &Window,
-    ) {
+    ) -> Option<Rc<crate::state::wrap::WrapMap>> {
         if viewport.height <= 0. {
-            return;
+            return None;
         }
         let primary = selections.selections[0];
         let find = self
@@ -1248,14 +1266,39 @@ impl Foundation {
             .flatten()
             .map(|range| find_reveal_byte(primary, range))
             .filter(|&byte| Some(byte) != viewport.settled_input_find);
-        let revealed_head =
-            settle_viewport(viewport, buffer, map, primary.head, find, cell, a, window);
+        let wrap = viewport
+            .wrap
+            .is_some()
+            .then(|| {
+                let doc = self.documents.active()?;
+                let pane = doc.views.live;
+                let map = wrap::refresh(
+                    viewport, doc, pane, buffer, map, preview, cell, a, window, false,
+                )?;
+                let affinity = wrap::navigation(self, doc, pane, selections)
+                    .map_or_else(Default::default, |nav| nav.affinity(0));
+                Some((map, affinity))
+            })
+            .flatten();
+        let revealed_head = settle_viewport(
+            viewport,
+            buffer,
+            map,
+            primary.head,
+            find,
+            cell,
+            a,
+            window,
+            wrap.as_ref()
+                .map(|(map, affinity)| (map.as_ref(), *affinity)),
+        );
         if revealed_head.is_some() {
             viewport.settled_input_head = revealed_head;
         }
         if find.is_some() {
             viewport.settled_input_find = find;
         }
+        wrap.map(|(map, _)| map)
     }
 
     pub(crate) fn input_range_bounds(
@@ -1292,7 +1335,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
-        self.settle_input_viewport(
+        let wrap = self.settle_input_viewport(
             &buffer,
             &selections,
             preview.as_ref(),
@@ -1304,6 +1347,22 @@ impl Foundation {
         );
         if caret && row != buffer_row {
             return None;
+        }
+        if let Some(wrap) = wrap.as_deref() {
+            let affinity = wrap::navigation(self, doc, doc.views.live, &selections)
+                .map_or_else(Default::default, |nav| nav.affinity(0));
+            return Some(wrap::input_bounds(
+                wrap,
+                &buffer,
+                range,
+                (row != buffer_row).then(|| map.header(row).unwrap()),
+                affinity,
+                &v,
+                gutter,
+                bounds,
+                a,
+                window,
+            ));
         }
         let (left, right) = if row != buffer_row {
             let fold = map.header(row).expect("hidden row has a header");
@@ -1547,22 +1606,48 @@ impl Element for EditorElement {
             .and(breakpoints)
             .map(|lines| lines.enabled_lines());
         let paused_row = doc.and_then(|doc| owner.paused_row(doc));
-        let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
         let previous_size = (v.width, v.height);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
         let resized = previous_size != (v.width, v.height);
+        let wrap = doc.and_then(|doc| {
+            wrap::prepare(
+                &mut v,
+                doc,
+                self.pane,
+                &self.buffer,
+                display_map,
+                self.usages.preview.as_ref(),
+                cell,
+                a,
+                window,
+            )
+        });
+        let display_rows = wrap.as_ref().map_or_else(
+            || display_map.display_rows(self.buffer.line_count()),
+            |map| map.display_rows(),
+        );
         pane::restore_top(&mut v, &self.buffer, display_map, line_height);
         let primary = self.selections.selections[0];
         let head = primary.head;
+        let navigation = wrap.as_ref().and_then(|_| {
+            doc.and_then(|doc| wrap::navigation(owner, doc, self.pane, &self.selections))
+                .cloned()
+        });
+        let affinity = navigation
+            .as_ref()
+            .map_or_else(Default::default, |nav| nav.affinity(0));
         let input_head = v.settled_input_head.take();
         let input_find = v.settled_input_find.take();
         // An anchor query may have settled against the previous viewport's size.
         v.reveal_caret |= resized && input_head == Some(head);
         let caret_row = self.buffer.byte_to_line(head);
-        let caret_display = display_map.to_display(caret_row);
+        let caret_display = wrap.as_ref().map_or_else(
+            || display_map.to_display(caret_row),
+            |map| map.locate(&self.buffer, head, affinity).display,
+        );
         let find_reveal = self
             .find
             .as_ref()
@@ -1579,9 +1664,13 @@ impl Element for EditorElement {
             cell,
             a,
             window,
+            wrap.as_deref().map(|map| (map, affinity)),
         );
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
-        let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
+        let buffer_runs = wrap.as_ref().map_or_else(
+            || display_map.runs(v.visible.clone()).collect(),
+            |map| map.line_runs(v.visible.clone()),
+        );
         let header_windows: Vec<_> = buffer_runs
             .iter()
             .map(|run| self.buffer.line_to_byte(run.start)..self.buffer.line_to_byte(run.end))
@@ -1594,19 +1683,38 @@ impl Element for EditorElement {
         if let Some(record) = &self.usages.preview {
             crate::state::syntax::shift_candidates(Arc::make_mut(&mut candidates), record);
         }
-        let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
+        let mut diagnostics_by_line = crate::state::diagnostics::visible_diagnostics_in_runs(
             &self.diagnostics.entries,
             &self.buffer,
             &buffer_runs,
         );
-        let rows = v
-            .visible
-            .clone()
-            .zip(buffer_runs.iter().cloned().flatten())
-            .zip(row_diagnostics)
-            .map(|((display, index), row_diagnostics)| {
+        let row_sources = wrap::row_sources(
+            wrap.as_deref(),
+            v.visible.clone(),
+            &buffer_runs,
+            &self.buffer,
+        );
+        let rows = row_sources
+            .into_iter()
+            .map(|source| {
+                let (display, index) = (source.display, source.index);
                 let start = self.buffer.line_to_byte(index);
-                let (len, parts, width) = if let Some(segments) =
+                let row_diagnostics = &diagnostics_by_line[source.ordinal];
+                let continuation = source.slice.as_ref().is_some_and(|slice| !slice.first);
+                let ends_line = source.slice.as_ref().is_none_or(|slice| slice.last);
+                let (len, parts, width) = if let Some(slice) = &source.slice {
+                    let part = wrap::shape_row(
+                        &self.buffer,
+                        slice,
+                        v.tab_width,
+                        &self.syntax,
+                        row_diagnostics,
+                        a,
+                        window,
+                    );
+                    let width = part.x + f32::from(part.text.width());
+                    (part.source.end, vec![part], width)
+                } else if let Some(segments) =
                     line_index(&self.buffer, index, cell, &mut v, a, window)
                 {
                     let parts = segments.parts[segments.visible(v.x, v.width)]
@@ -1617,7 +1725,7 @@ impl Element for EditorElement {
                                 start,
                                 part,
                                 &self.syntax,
-                                &row_diagnostics,
+                                row_diagnostics,
                                 a,
                                 window,
                             )
@@ -1633,7 +1741,7 @@ impl Element for EditorElement {
                         start..start + source.len(),
                         &tabs,
                         &self.syntax,
-                        &row_diagnostics,
+                        row_diagnostics,
                         a,
                         window,
                     );
@@ -1649,21 +1757,27 @@ impl Element for EditorElement {
                         width,
                     )
                 };
+                let after_header = || {
+                    let fold_display = wrap
+                        .as_ref()
+                        .map_or(display, |map| map.fold_display_y(display));
+                    display_map.to_buffer(fold_display + 1)
+                };
                 let (fold, hidden_severity) = map.as_ref().map_or((None, None), |map| {
                     let fold = map.header(index);
                     let severity = fold.and_then(|_| {
                         let first = self.buffer.line_to_byte(index + 1);
-                        let after = map.to_buffer(display + 1);
+                        let after = after_header();
                         let end = if after == self.buffer.line_count() {
                             self.buffer.len_bytes() + 1
                         } else {
                             self.buffer.line_to_byte(after)
                         };
-                        hidden_severity(&self.diagnostics.entries, &row_diagnostics, first..end)
+                        hidden_severity(&self.diagnostics.entries, row_diagnostics, first..end)
                     });
                     (fold, severity)
                 });
-                let header = fold.map(|fold| {
+                let header = fold.filter(|_| ends_line).map(|fold| {
                     let text_right = parts
                         .last()
                         .filter(|part| part.source.end == len)
@@ -1673,18 +1787,24 @@ impl Element for EditorElement {
                         );
                     folded_header_layout(&self.buffer, fold, text_right, a, window)
                 });
-                let right = header
-                    .as_ref()
-                    .map_or(width, |header| f32::from(header.placeholder.right()));
-                v.content_width = v.content_width.max(right + s.space.step_4);
-                let chevron = if header.is_some() {
+                if wrap.is_none() {
+                    let right = header
+                        .as_ref()
+                        .map_or(width, |header| f32::from(header.placeholder.right()));
+                    v.content_width = v.content_width.max(right + s.space.step_4);
+                }
+                let chevron = if continuation {
+                    None
+                } else if fold.is_some() {
                     Some(Chevron::Folded)
                 } else if v.hovered && row_candidate(&self.buffer, &candidates, index).is_some() {
                     Some(Chevron::Expandable)
                 } else {
                     None
                 };
-                let requested_line = u32::try_from(index).ok().and_then(|row| row.checked_add(1));
+                let requested_line = (!continuation)
+                    .then(|| u32::try_from(index).ok()?.checked_add(1))
+                    .flatten();
                 let verification = live_source
                     .zip(enabled_lines.as_ref())
                     .zip(requested_line)
@@ -1704,20 +1824,23 @@ impl Element for EditorElement {
                     header,
                     hidden_severity,
                     chevron,
-                    test_status: test_file.and_then(|file| {
+                    test_status: test_file.filter(|_| !continuation).and_then(|file| {
                         let tests = &owner.tests.state;
                         let test = tests.gutter_tests_on_row(file, index).first()?;
                         Some(tests.gutter_status(file, test))
                     }),
-                    breakpoint: breakpoints.and_then(|lines| lines.at(index)).map(|line| {
-                        (
-                            breakpoint_look(
-                                line.enabled,
-                                verification.map(|(verified, _, _)| verified),
-                            ),
-                            line.options.kind(),
-                        )
-                    }),
+                    breakpoint: breakpoints
+                        .filter(|_| !continuation)
+                        .and_then(|lines| lines.at(index))
+                        .map(|line| {
+                            (
+                                breakpoint_look(
+                                    line.enabled,
+                                    verification.map(|(verified, _, _)| verified),
+                                ),
+                                line.options.kind(),
+                            )
+                        }),
                     breakpoint_tooltip: verification.and_then(|(_, resolved, message)| {
                         match (resolved, message) {
                             (Some(line), Some(message)) => {
@@ -1729,13 +1852,10 @@ impl Element for EditorElement {
                             (None, message) => message.map(str::to_owned),
                         }
                     }),
-                    paused: paused_row == Some(index),
+                    paused: !continuation && paused_row == Some(index),
                     change: change_markers.and_then(|markers| {
-                        let mut change = changes::row_change(
-                            markers,
-                            index,
-                            fold.map(|_| display_map.to_buffer(display + 1)),
-                        )?;
+                        let mut change =
+                            changes::row_change(markers, index, fold.map(|_| after_header()))?;
                         change.selected =
                             owner
                                 .git
@@ -1751,7 +1871,11 @@ impl Element for EditorElement {
                         Some(change)
                     }),
                     row: Row {
-                        diagnostics: row_diagnostics,
+                        diagnostics: if ends_line {
+                            std::mem::take(&mut diagnostics_by_line[source.ordinal])
+                        } else {
+                            row_diagnostics.clone()
+                        },
                         index,
                         start,
                         len,
@@ -1763,6 +1887,9 @@ impl Element for EditorElement {
                             window,
                         ),
                     },
+                    continuation,
+                    slice: source.slice.map(|slice| slice.bytes),
+                    ends_line,
                 }
             })
             .collect::<Vec<_>>();
@@ -1803,7 +1930,16 @@ impl Element for EditorElement {
         }
         let mark_height = s.metric.scrollbar_mark_height;
         let lane_height = (v.height - s.metric.scrollbar_inset * 2.).max(0.);
-        let marks = if let Some(map) = &map {
+        let marks = if let Some(wrap) = &wrap {
+            wrap::marks(
+                self,
+                owner,
+                wrap,
+                map.as_ref().map_or(0, DisplayMapSnapshot::generation),
+                lane_height,
+                mark_height,
+            )
+        } else if let Some(map) = &map {
             let mut cache = owner.problems.borrow_mut();
             if self.usages.preview.is_none() && map.is_empty() {
                 cache.marks(
@@ -1841,7 +1977,11 @@ impl Element for EditorElement {
             .into_iter()
             .map(|run| {
                 let first = row_offset;
-                row_offset += run.len();
+                row_offset += if wrap.is_some() {
+                    rows[first..].partition_point(|row| row.index < run.end)
+                } else {
+                    run.len()
+                };
                 let end_byte = if run.end == self.buffer.line_count() {
                     // Include zero-width marks at EOF in this half-open window.
                     self.buffer.len_bytes() + 1
@@ -1900,6 +2040,18 @@ impl Element for EditorElement {
         #[cfg(test)]
         {
             display_tests::observe_layout(&rows, gutter);
+            crate::soft_wrap_tests::observe_rows(self.pane, || {
+                rows.iter()
+                    .map(|row| crate::soft_wrap_tests::PaintedRow {
+                        index: row.index,
+                        display: row.display,
+                        continuation: row.continuation,
+                        bytes: wrap::row_bytes(row, &self.buffer),
+                        right: row.x_for_byte(row.len),
+                        placeholder: row.header.is_some(),
+                    })
+                    .collect()
+            });
             crate::editor_groups_tests::observe_rows(self.pane, || {
                 rows.iter()
                     .map(|row| {
@@ -1923,6 +2075,7 @@ impl Element for EditorElement {
             top,
             coloured,
             match_min_width,
+            navigation,
         }
     }
     fn paint(
@@ -2105,13 +2258,15 @@ impl Element for EditorElement {
                                                 - scroll_y,
                                         );
                                     let x = text_left - length(scroll_x);
-                                    let end = self.buffer.line_to_byte(row.index + 1);
-                                    if range.start < end && range.end > row.start {
+                                    let bytes = wrap::row_bytes(row, &self.buffer);
+                                    if range.start < bytes.end && range.end > bytes.start {
                                         let left = length(row.x_for_byte(
                                             range.start.saturating_sub(row.start).min(row.len),
                                         ));
-                                        let right = if range.end >= end
-                                            && row.index + 1 < self.buffer.line_count()
+                                        let right = if (!row.ends_line && range.end > bytes.end)
+                                            || (range.end >= bytes.end
+                                                && row.index + 1 < self.buffer.line_count()
+                                                && row.ends_line)
                                         {
                                             length(v.width + scroll_x)
                                         } else {
@@ -2209,7 +2364,8 @@ impl Element for EditorElement {
                                 window,
                             ));
                             for mark in self.marked.iter().chain(&self.marked_more) {
-                                let start = mark.start.max(row.start);
+                                let start =
+                                    mark.start.max(wrap::row_bytes(row, &self.buffer).start);
                                 let end = mark.end.min(row.start + row.len);
                                 if start < end {
                                     let left = row.x_for_byte(start - row.start);
@@ -2234,8 +2390,30 @@ impl Element for EditorElement {
                                 window,
                             );
                             for &(primary, selected) in &visible {
-                                let index = self.buffer.byte_to_line(selected.head);
-                                if let Some(row) = layout.rows.iter().find(|r| r.index == index) {
+                                let affinity = layout.navigation.as_ref().map_or_else(
+                                    Default::default,
+                                    |nav| {
+                                        let index = if primary {
+                                            0
+                                        } else {
+                                            1 + nav.selections().selections[1..]
+                                                .binary_search_by_key(
+                                                    &selected.range().start,
+                                                    |sel| sel.range().start,
+                                                )
+                                                .expect(
+                                                    "visible secondary selection has navigation",
+                                                )
+                                        };
+                                        nav.affinity(index)
+                                    },
+                                );
+                                if let Some(row) = wrap::caret_row(
+                                    &layout.rows,
+                                    &self.buffer,
+                                    selected.head,
+                                    affinity,
+                                ) {
                                     let offset = virtual_carets
                                         .as_ref()
                                         .map_or(0.0, |carets| carets.offset(selected, primary));
@@ -2272,15 +2450,17 @@ impl Element for EditorElement {
                 for row in &layout.rows {
                     let y = origin.y
                         + length(layout.top + row.display as f32 * layout.line_height - scroll_y);
-                    diagnostics::paint_marker(
-                        &row.diagnostics,
-                        row.hidden_severity,
-                        point(origin.x, y),
-                        a,
-                        window,
-                        #[cfg(test)]
-                        row.index,
-                    );
+                    if !row.continuation {
+                        diagnostics::paint_marker(
+                            &row.diagnostics,
+                            row.hidden_severity,
+                            point(origin.x, y),
+                            a,
+                            window,
+                            #[cfg(test)]
+                            row.index,
+                        );
+                    }
                     let strip = chevron_strip(text_left, y, a);
                     if let Some(change) = row
                         .change
@@ -2295,6 +2475,9 @@ impl Element for EditorElement {
                             a,
                             window,
                         );
+                    }
+                    if row.continuation {
+                        continue;
                     }
                     let number_right =
                         text_left - length(layout.lanes.width - layout.lanes.numbers.end);
@@ -2326,10 +2509,22 @@ impl Element for EditorElement {
                             breakpoint: row.breakpoint.is_some(),
                         },
                     );
+                    #[cfg(test)]
+                    crate::soft_wrap_tests::observe_lanes(
+                        row.index,
+                        row.display,
+                        number_bounds,
+                        run_bounds,
+                        strip,
+                        row.breakpoint.is_some(),
+                        row.chevron.is_some(),
+                    );
                     if let Some(status) = row.test_status {
                         run_lane::paint_run_icon(status, run_bounds, a, window, cx, row.index);
                     }
                     if !row.paused {
+                        #[cfg(test)]
+                        crate::soft_wrap_tests::observe_number(self.pane, row.index, row.display);
                         row.number
                             .paint(
                                 point(number_right - row.number.width(), y),
@@ -3682,7 +3877,7 @@ mod find_walk_tests {
 }
 
 #[cfg(test)]
-mod display_tests {
+pub(crate) mod display_tests {
     use super::{DisplayRow, FIND_BOUNDS_CALLS, FIND_RANGE_VISITS, SHAPED_TEXT, USAGE_ROW_LOOKUPS};
     use crate::{
         foundation::Foundation,
@@ -3962,7 +4157,7 @@ mod display_tests {
         ]);
     }
 
-    struct EditorOnly(Entity<Foundation>);
+    pub(crate) struct EditorOnly(pub(crate) Entity<Foundation>);
 
     impl gpui::Render for EditorOnly {
         fn render(

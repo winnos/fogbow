@@ -331,6 +331,12 @@ impl EditorGroups {
 #[derive(Clone, Default)]
 pub struct ViewExtras {
     pub column: super::column::ColumnState,
+    pub wrap: ViewWrap,
+}
+
+#[derive(Clone, Default)]
+pub struct ViewWrap {
+    pub override_on: Option<bool>,
 }
 
 pub struct EditorView {
@@ -478,6 +484,13 @@ impl Document {
     }
 
     pub(crate) fn views_edited(&mut self, records: &[AppliedTransaction]) {
+        for viewport in std::iter::once(&self.viewport)
+            .chain(self.views.parked.iter().map(|(_, view)| &view.viewport))
+        {
+            if let Some(map) = &mut viewport.borrow_mut().wrap {
+                Rc::make_mut(map).edited(records);
+            }
+        }
         for (_, view) in &mut self.views.parked {
             let mut viewport = view.viewport.borrow_mut();
             let old_head = Some(view.selections.selections[0].head);

@@ -1,0 +1,724 @@
+use crate::{
+    foundation::Foundation,
+    input::tests::setup,
+    state::{
+        editor_groups::GroupId,
+        folds::Fold,
+        theme::Color,
+        wrap::{Affinity, Navigation, move_row_edge},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{
+    Bounds, Entity, EntityInputHandler, Pixels, Quad, TestAppContext, VisualTestContext, size,
+};
+use std::{cell::RefCell, ops::Range, sync::Arc};
+use tempest_text::SelectionSet;
+
+pub(crate) struct PaintedRow {
+    pub index: usize,
+    pub display: usize,
+    pub continuation: bool,
+    pub bytes: Range<usize>,
+    pub right: f32,
+    pub placeholder: bool,
+}
+
+#[derive(Default)]
+struct Paint {
+    panes: Vec<(GroupId, Vec<PaintedRow>)>,
+    numbers: Vec<(GroupId, usize, usize)>,
+    lanes: Vec<PaintedLanes>,
+}
+
+struct PaintedLanes {
+    index: usize,
+    display: usize,
+    numbers: Bounds<Pixels>,
+    run: Bounds<Pixels>,
+    fold: Bounds<Pixels>,
+    breakpoint: bool,
+    chevron: bool,
+}
+
+thread_local! {
+    static PAINT: RefCell<Option<Paint>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn observe_rows(pane: GroupId, rows: impl FnOnce() -> Vec<PaintedRow>) {
+    PAINT.with_borrow_mut(|paint| {
+        if let Some(paint) = paint {
+            paint.panes.push((pane, rows()));
+        }
+    });
+}
+
+pub(crate) fn observe_number(pane: GroupId, index: usize, display: usize) {
+    PAINT.with_borrow_mut(|paint| {
+        if let Some(paint) = paint {
+            paint.numbers.push((pane, index, display));
+        }
+    });
+}
+
+pub(crate) fn observe_lanes(
+    index: usize,
+    display: usize,
+    numbers: Bounds<Pixels>,
+    run: Bounds<Pixels>,
+    fold: Bounds<Pixels>,
+    breakpoint: bool,
+    chevron: bool,
+) {
+    PAINT.with_borrow_mut(|paint| {
+        if let Some(paint) = paint {
+            paint.lanes.push(PaintedLanes {
+                index,
+                display,
+                numbers,
+                run,
+                fold,
+                breakpoint,
+                chevron,
+            });
+        }
+    });
+}
+
+fn paint(visual: &mut VisualTestContext) -> Paint {
+    PAINT.replace(Some(Paint::default()));
+    draw(visual);
+    PAINT.take().unwrap()
+}
+
+fn quads(
+    visual: &mut VisualTestContext,
+    token: impl FnOnce(&crate::state::theme::Colors) -> Color,
+) -> Vec<Quad> {
+    visual.update(|window, cx| {
+        let ink = color(token(&cx.global::<ThemeAdapter>().theme.color)).into();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == ink)
+            .collect()
+    })
+}
+
+fn draw(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn set_wrap(owner: &Entity<Foundation>, visual: &mut VisualTestContext, on: bool) {
+    owner.update(visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.views.extras.wrap.override_on = Some(on);
+        cx.notify();
+    });
+}
+
+fn setup_wrap(
+    cx: &mut TestAppContext,
+    text: &str,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_resize(size(length(720.), length(460.)));
+    set_wrap(&owner, &mut visual, true);
+    draw(&mut visual);
+    (temp, owner, visual)
+}
+
+#[gpui::test]
+fn there_is_no_horizontal_scroll_while_wrapped(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(100));
+    owner.update(&mut visual, |view, cx| view.scroll_editor(100., 0., cx));
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let v = view.documents.active().unwrap().viewport.borrow();
+        assert_eq!(v.x, 0.);
+        assert_eq!(v.content_width, v.width);
+    });
+}
+
+#[gpui::test]
+fn the_last_wrapped_row_of_a_file_scrolls_into_view(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(700));
+    owner.update(&mut visual, |view, cx| view.scroll_editor(0., f32::MAX, cx));
+    let painted = paint(&mut visual);
+    owner.read_with(&visual, |view, cx| {
+        let v = view.documents.active().unwrap().viewport.borrow();
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        assert!(v.y > 0.);
+        assert_eq!(v.y + v.height, v.content_height);
+        assert_eq!(v.visible.end, (v.content_height / line) as usize);
+        let last = painted.panes[0].1.last().unwrap();
+        assert_eq!(last.display + 1, v.visible.end);
+        assert_eq!(
+            last.bytes.end,
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .len_bytes()
+        );
+    });
+}
+
+#[gpui::test]
+fn a_long_line_paints_as_several_rows_with_one_number(cx: &mut TestAppContext) {
+    let (_temp, _owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let painted = paint(&mut visual);
+    let (pane, rows) = &painted.panes[0];
+    assert!(rows.len() >= 3);
+    assert!(rows.iter().all(|row| row.index == 0));
+    assert!(!rows[0].continuation);
+    assert!(rows[1..].iter().all(|row| row.continuation));
+    assert_eq!(painted.numbers, [(*pane, 0, 0)]);
+    assert!(
+        rows.windows(2)
+            .all(|rows| rows[0].bytes.end == rows[1].bytes.start)
+    );
+}
+
+#[gpui::test]
+fn wrapped_rows_break_at_the_text_width(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(
+        cx,
+        &format!("    {}", "abcdefghijkl界 e\u{301}\t".repeat(25)),
+    );
+    let painted = paint(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let width = view.documents.active().unwrap().viewport.borrow().width;
+        let rows = &painted.panes[0].1;
+        assert!(rows.len() > 1);
+        assert!(rows.iter().all(|row| row.right <= width));
+        assert!(rows.iter().any(|row| row.right > width / 2.));
+    });
+}
+
+fn fold_header(owner: &Entity<Foundation>, visual: &mut VisualTestContext, last: usize) {
+    owner.update(visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert!(doc.folds.insert(
+            buffer,
+            Fold {
+                start: buffer.line_to_byte(1) - 1,
+                end: buffer.line_to_byte(last + 1) - 1,
+                closer: None,
+            }
+        ));
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn a_folded_header_wraps_and_keeps_its_placeholder_on_the_last_row(cx: &mut TestAppContext) {
+    let text = format!("{}\nhidden\nafter", "header ".repeat(30));
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    fold_header(&owner, &mut visual, 1);
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let header = rows.split(|row| row.index != 0).next().unwrap();
+    assert!(header.len() > 1);
+    assert!(header.last().unwrap().placeholder);
+    assert!(
+        header[..header.len() - 1]
+            .iter()
+            .all(|row| !row.placeholder)
+    );
+    assert_eq!(rows[header.len()].index, 2);
+}
+
+#[gpui::test]
+fn hidden_rows_add_no_wrapped_rows(cx: &mut TestAppContext) {
+    let header = "header ".repeat(30);
+    let text = format!("{header}\n{}\nafter", "hidden ".repeat(500));
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let before = owner.read_with(&visual, |view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .viewport
+            .borrow()
+            .wrap
+            .as_ref()
+            .unwrap()
+            .first_display(1)
+    });
+    fold_header(&owner, &mut visual, 1);
+    draw(&mut visual);
+    owner.read_with(&visual, |view, cx| {
+        let v = view.documents.active().unwrap().viewport.borrow();
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        assert_eq!(v.wrap.as_ref().unwrap().display_rows(), before + 1);
+        assert_eq!(v.content_height, (before + 1) as f32 * line);
+    });
+}
+
+fn scaled_geometry(owner: &Entity<Foundation>, visual: &mut VisualTestContext) -> (f32, f32, f32) {
+    visual.update(|window, cx| {
+        let view = owner.read(cx);
+        let v = view.documents.active().unwrap().viewport.borrow();
+        let (_, bounds) = view.input.bounds.unwrap();
+        let s = &cx.global::<ThemeAdapter>().scales;
+        let scale = window.scale_factor();
+        (
+            f32::from(bounds.right()) * scale,
+            (f32::from(bounds.top()) + s.space.step_1 - v.y) * scale,
+            s.typography.code_md.line * scale,
+        )
+    })
+}
+
+#[gpui::test]
+fn a_selection_across_a_break_fills_the_first_row_to_the_edge(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    let end = paint(&mut visual).panes[0].1[0].bytes.end;
+    owner.update(&mut visual, |view, cx| {
+        view.select_at(end - 1, false, false, cx);
+        view.select_at(end + 2, true, false, cx);
+    });
+    draw(&mut visual);
+    let (right, y, line) = scaled_geometry(&owner, &mut visual);
+    let quads = quads(&mut visual, |c| c.editor_selection);
+    let first = quads
+        .iter()
+        .find(|quad| (quad.bounds.origin.y.as_f32() - y).abs() < 0.1)
+        .unwrap();
+    assert!((first.bounds.right().as_f32() - right).abs() < 0.1);
+    assert!(
+        quads
+            .iter()
+            .any(|quad| (quad.bounds.origin.y.as_f32() - y - line).abs() < 0.1)
+    );
+}
+
+#[gpui::test]
+fn find_and_usage_marks_paint_on_the_row_that_holds_them(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(40));
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| view.open_find(window, cx));
+        window.replace_root(cx, |_, _| {
+            crate::editor::display_tests::EditorOnly(owner.clone())
+        });
+    });
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    let within = |i: usize| rows[i].bytes.start + 2..rows[i].bytes.start + 5;
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.find.ranges = Arc::new(vec![within(1)]);
+        doc.usages
+            .replace(vec![(within(2), tempest_lsp::highlight::Kind::Read)]);
+        doc.usages.version = doc.version;
+        cx.notify();
+    });
+    draw(&mut visual);
+    let (_, y, line) = scaled_geometry(&owner, &mut visual);
+    for (quads, row) in [
+        (quads(&mut visual, |c| c.editor_find_match), 1.),
+        (quads(&mut visual, |c| c.editor_usage_read), 2.),
+    ] {
+        assert_eq!(quads.len(), 1, "marks on display row {row}");
+        assert!((quads[0].bounds.origin.y.as_f32() - y - row * line).abs() < 0.1);
+        assert!(quads[0].bounds.size.width.as_f32() > 0.);
+    }
+}
+
+#[gpui::test]
+fn the_current_line_highlight_sits_on_the_carets_display_row(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(40));
+    let painted = paint(&mut visual);
+    let row = &painted.panes[0].1[2];
+    owner.update(&mut visual, |view, cx| {
+        view.select_at(row.bytes.start + 2, false, false, cx)
+    });
+    draw(&mut visual);
+    let (_, y, line) = scaled_geometry(&owner, &mut visual);
+    let highlights = quads(&mut visual, |c| c.editor_current_line);
+    assert_eq!(highlights.len(), 1);
+    assert!((highlights[0].bounds.origin.y.as_f32() - y - row.display as f32 * line).abs() < 0.1);
+}
+
+#[gpui::test]
+fn the_caret_paints_on_the_row_of_its_affinity(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(40));
+    let boundary = paint(&mut visual).panes[0].1[0].bytes.end;
+    owner.update(&mut visual, |view, cx| {
+        view.select_at(boundary, false, false, cx);
+        view.hold_scene_caret(cx);
+    });
+    for display in [1., 0.] {
+        draw(&mut visual);
+        let (_, y, line) = scaled_geometry(&owner, &mut visual);
+        let carets: Vec<_> = quads(&mut visual, |c| c.editor_caret)
+            .into_iter()
+            .filter(|quad| {
+                quad.bounds.origin.y.as_f32() >= y - 0.1
+                    && (quad.bounds.size.height.as_f32() - line).abs() < 0.1
+            })
+            .collect();
+        assert_eq!(carets.len(), 1);
+        assert!((carets[0].bounds.origin.y.as_f32() - y - display * line).abs() < 0.1);
+        if display == 1. {
+            owner.update(&mut visual, |view, cx| {
+                let doc = view.documents.active().unwrap();
+                let map = doc.viewport.borrow();
+                let nav = move_row_edge(
+                    map.wrap.as_ref().unwrap(),
+                    doc.buffer.as_ref().unwrap(),
+                    &Navigation::new(SelectionSet::caret(0)),
+                    true,
+                    false,
+                );
+                assert_eq!(nav.selections(), &doc.selections);
+                assert_eq!(nav.affinity(0), Affinity::Upstream);
+                view.input.wrap_navigation = Some((doc.id, doc.views.live, doc.version, nav));
+                cx.notify();
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn indent_guides_run_through_continuation_rows(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &format!("    {}", "abcdefghij ".repeat(40)));
+    let (_, y, line) = scaled_geometry(&owner, &mut visual);
+    let quads = quads(&mut visual, |c| c.editor_indent_guide_active);
+    let first = quads
+        .iter()
+        .find(|quad| (quad.bounds.origin.y.as_f32() - y).abs() < 0.1)
+        .unwrap();
+    assert!(quads.iter().any(|quad| {
+        quad.bounds.origin.x == first.bounds.origin.x
+            && (quad.bounds.origin.y.as_f32() - y - line).abs() < 0.1
+    }));
+}
+
+#[gpui::test]
+fn a_very_long_line_shapes_only_visible_slices(cx: &mut TestAppContext) {
+    let text = "x".repeat(120_000);
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    owner.update(&mut visual, |view, cx| view.scroll_editor(0., 400., cx));
+    crate::editor::take_shaped_text_bytes();
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    assert!(rows[0].continuation);
+    let visible: usize = rows.iter().map(|row| row.bytes.len()).sum();
+    let shaped = crate::editor::take_shaped_text_bytes();
+    assert!(
+        shaped >= visible && shaped <= visible + rows.len() + 16,
+        "{shaped} for {visible} visible bytes"
+    );
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .segments
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+fn an_unwrapped_view_lays_out_exactly_as_before(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, "abc\n\txyz\n");
+    set_wrap(&owner, &mut visual, false);
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .enumerate()
+            .all(|(index, row)| row.index == index && row.display == index && !row.continuation)
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.bytes.clone()).collect::<Vec<_>>(),
+        [0..4, 4..9, 9..9]
+    );
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .wrap
+                .is_none()
+        );
+    });
+}
+
+#[gpui::test]
+fn each_split_pane_wraps_at_its_own_width(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(26));
+    visual.simulate_resize(size(length(1250.), length(560.)));
+    visual.dispatch_action(crate::actions::SplitRight);
+    owner.update(&mut visual, |view, cx| {
+        view.documents.groups.set_ratio(&[], 0, 0.34);
+        cx.notify();
+    });
+    let painted = paint(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let order = view.documents.groups.order();
+        let doc = view.documents.active().unwrap();
+        let left = doc.view_of(order[0]).viewport.borrow();
+        let right = doc.view_of(order[1]).viewport.borrow();
+        assert!(left.width < right.width);
+        assert!(
+            left.wrap.as_ref().unwrap().display_rows()
+                > right.wrap.as_ref().unwrap().display_rows()
+        );
+        assert_eq!(painted.panes.len(), 2);
+        for (id, rows) in &painted.panes {
+            let v = doc.view_of(*id).viewport.borrow();
+            assert_eq!(rows.len(), v.wrap.as_ref().unwrap().display_rows());
+        }
+    });
+}
+
+#[gpui::test]
+fn ime_bounds_after_enter_on_a_wrapped_line_before_any_paint(cx: &mut TestAppContext) {
+    let text = "abcdefghij ".repeat(40);
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let painted = paint(&mut visual);
+    let position = painted.panes[0].1[2].bytes.start + 4;
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.select_at(position, false, false, cx);
+            let (_, editor) = view.input.bounds.unwrap();
+            view.replace_text_in_range(None, "\n", window, cx);
+            let doc = view.documents.active().unwrap();
+            let key = doc.viewport.borrow().wrap.as_ref().unwrap().key();
+            assert_eq!(key.version, doc.version);
+            assert!(!doc.viewport.borrow().wrap.as_ref().unwrap().matches(&key));
+            let head = doc.selections.selections[0].head;
+            let bounds = view
+                .bounds_for_range(head..head, editor, window, cx)
+                .unwrap();
+            let doc = view.documents.active().unwrap();
+            let v = doc.viewport.borrow();
+            let wrap = v.wrap.as_ref().unwrap();
+            assert!(wrap.matches(&key));
+            let row = wrap.locate(doc.buffer.as_ref().unwrap(), head, Affinity::Downstream);
+            assert_eq!(row.line, 1);
+            assert!(row.display > 1);
+            let s = &cx.global::<ThemeAdapter>().scales;
+            assert_eq!(
+                bounds.top(),
+                editor.top()
+                    + length(s.space.step_1 + row.display as f32 * s.typography.code_md.line - v.y)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn the_committed_wrap_map_survives_a_composition(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, "committed");
+    let committed = owner.read_with(&visual, |view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .viewport
+            .borrow()
+            .wrap
+            .as_ref()
+            .unwrap()
+            .clone()
+    });
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let (_, editor) = view.input.bounds.unwrap();
+            let mark = "telex ".repeat(25);
+            view.replace_and_mark_text_in_range(None, &mark, None, window, cx);
+            let bounds = view
+                .bounds_for_range(mark.len()..mark.len(), editor, window, cx)
+                .unwrap();
+            assert!(
+                bounds.top()
+                    > editor.top()
+                        + length(cx.global::<ThemeAdapter>().scales.typography.code_md.line)
+            );
+        });
+    });
+    let painted = paint(&mut visual);
+    assert!(painted.panes[0].1.len() > 1);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        assert_eq!(map.display_rows(), 1);
+        assert!(map.matches(&committed.key()));
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "committed");
+    });
+}
+
+#[gpui::test]
+fn the_gutter_lanes_align_with_the_first_row(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let path = temp.path().join(crate::test_scenes::GUTTER_FILE);
+    let text = format!(
+        "describe('{}', () => {{\n    test('case', () => {{}});\n}});\n",
+        "checkout ".repeat(26),
+    );
+    std::fs::write(&path, &text).unwrap();
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let path = doc.key().unwrap().path().to_path_buf();
+        view.tests.state.expect_listing(&path, doc.version);
+        assert!(view.tests.state.set_listed(
+            &path,
+            doc.version,
+            tempest_test::list_tests_for(tempest_test::RunnerKind::Vitest, &path, &text),
+        ));
+        view.toggle_breakpoint_at(0, cx);
+    });
+    fold_header(&owner, &mut visual, 2);
+    let plain = paint(&mut visual);
+    let original = plain.lanes.iter().find(|lane| lane.index == 0).unwrap();
+    assert!(original.breakpoint && original.chevron);
+    set_wrap(&owner, &mut visual, true);
+    let wrapped = paint(&mut visual);
+    let painted: Vec<_> = wrapped
+        .lanes
+        .iter()
+        .filter(|lane| lane.index == 0)
+        .collect();
+    assert!(wrapped.panes[0].1[1].continuation);
+    assert_eq!(painted.len(), 1);
+    let first = painted[0];
+    assert_eq!(first.display, 0);
+    assert!(first.breakpoint && first.chevron);
+    for (before, after) in [
+        (original.numbers, first.numbers),
+        (original.run, first.run),
+        (original.fold, first.fold),
+    ] {
+        assert_eq!(before, after);
+    }
+    let run = crate::run_lane_tests::paint(&mut visual);
+    assert!(first.run.contains(&run.icons[&0].2.center()));
+}
+
+#[gpui::test]
+fn the_change_bar_covers_every_row_of_a_changed_line(cx: &mut TestAppContext) {
+    use crate::state::git_markers::{ChangeKind, Marker};
+
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    visual.update(|window, cx| {
+        window.replace_root(cx, |_, _| {
+            crate::editor::display_tests::EditorOnly(owner.clone())
+        });
+    });
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        view.git.marker_root = doc.path.parent().map(std::path::Path::to_path_buf);
+        assert!(doc.changes.publish(
+            doc.changes.generation,
+            vec![Marker {
+                rows: 0..1,
+                kind: ChangeKind::Modified,
+                staged: false,
+            }]
+        ));
+        cx.notify();
+    });
+    let painted = paint(&mut visual);
+    let (_, y, line) = scaled_geometry(&owner, &mut visual);
+    let mut bars = quads(&mut visual, |c| c.git_modified);
+    bars.sort_by(|left, right| {
+        left.bounds
+            .origin
+            .y
+            .as_f32()
+            .total_cmp(&right.bounds.origin.y.as_f32())
+    });
+    assert_eq!(bars.len(), painted.panes[0].1.len());
+    assert!(bars.len() > 1);
+    let delta = bars[0].bounds.origin.y.as_f32() - y;
+    for (bar, row) in bars.iter().zip(&painted.panes[0].1) {
+        assert_eq!(bar.bounds.origin.x, bars[0].bounds.origin.x);
+        let expected_y = y + delta + row.display as f32 * line;
+        assert!(
+            (bar.bounds.origin.y.as_f32() - expected_y).abs() < 0.1,
+            "{bar:?} at display row {} (expected y {expected_y})",
+            row.display
+        );
+    }
+}
+
+#[gpui::test]
+fn scrollbar_diagnostics_follow_the_wrapped_projection(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::{Diagnostic, Severity};
+
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(100));
+    let painted = paint(&mut visual);
+    let row = &painted.panes[0].1[3];
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.diagnostics.entries = Arc::new(vec![Diagnostic::local(
+            tempest_lsp::lifecycle::ServerId(0),
+            row.bytes.start + 1..row.bytes.start + 2,
+            Severity::Warning,
+            "wrap fixture",
+            None,
+            "diagnostic on a continuation".into(),
+        )]);
+        doc.diagnostics.revision += 1;
+        cx.notify();
+    });
+    draw(&mut visual);
+    let (mark_count, mark_y, mark_width) = visual.update(|window, cx| {
+        let view = owner.read(cx);
+        let v = view.documents.active().unwrap().viewport.borrow();
+        let (_, editor) = view.input.bounds.unwrap();
+        let s = &cx.global::<ThemeAdapter>().scales;
+        let height = v.height - s.metric.scrollbar_inset * 2.;
+        let projected =
+            (row.display as f32 / v.wrap.as_ref().unwrap().display_rows() as f32 * height).floor();
+        let scale = window.scale_factor();
+        let count = view.problems.borrow().marks_computations;
+        (
+            count,
+            (f32::from(editor.top()) + s.space.step_1 + s.metric.scrollbar_inset + projected)
+                * scale,
+            s.metric.scrollbar_mark_width * scale,
+        )
+    });
+    let marks = quads(&mut visual, |c| c.diag_warning);
+    assert!(marks.iter().any(|mark| {
+        (mark.bounds.origin.y.as_f32() - mark_y).abs() < 0.1
+            && (mark.bounds.size.width.as_f32() - mark_width).abs() < 0.1
+    }));
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.problems.borrow().marks_computations, mark_count);
+    });
+}

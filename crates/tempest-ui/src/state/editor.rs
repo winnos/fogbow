@@ -110,6 +110,7 @@ pub struct Viewport {
     /// The first fully visible row's byte and the scroll offset from that row.
     pub top_text: Option<(usize, f32)>,
     pub restore_top: bool,
+    pub wrap: Option<std::rc::Rc<super::wrap::WrapMap>>,
 }
 impl Viewport {
     pub fn sync_segments(&mut self, version: (u64, u64), tab_width: usize) {
