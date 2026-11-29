@@ -118,7 +118,9 @@
     "debug.console-stderr": "#F4B970",
     "debug.console-error": "#FF9B9B",
     "editor.indent-guide": "#2B313E",
-    "editor.indent-guide-active": "#465066"
+    "editor.indent-guide-active": "#465066",
+    "editor-group.splitter": "#20252E",
+    "editor-group.splitter-hover": "#465066"
   },
   "syntax": {
     "keyword": {

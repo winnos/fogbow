@@ -1031,3 +1031,20 @@ fn indent_guide_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn editor_group_splitter_tokens_match_the_squall_ramps() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#20252E", "#465066"]),
+        (Appearance::Light, ["#E1E5EC", "#AEB7C6"]),
+    ] {
+        let colors = Theme::load(appearance).unwrap().color;
+        assert_eq!(
+            [
+                colors.editor_group_splitter,
+                colors.editor_group_splitter_hover,
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}

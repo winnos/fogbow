@@ -129,6 +129,8 @@ tokens!(Colors {
     debug_console_error: Color => "debug.console-error",
     editor_indent_guide: Color => "editor.indent-guide",
     editor_indent_guide_active: Color => "editor.indent-guide-active",
+    editor_group_splitter: Color => "editor-group.splitter",
+    editor_group_splitter_hover: Color => "editor-group.splitter-hover",
 });
 
 tokens!(Syntax {
