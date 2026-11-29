@@ -181,7 +181,7 @@ fn relative_bin(cwd: &Path, bin: &Path) -> Option<PathBuf> {
 }
 
 impl Foundation {
-    fn run_file_available(&self) -> bool {
+    pub(crate) fn run_file_available(&self) -> bool {
         self.can_start_run()
             && !self.code_quality.is_shutting_down()
             && self.canonical_file_operation_root.is_some()
@@ -207,7 +207,7 @@ impl Foundation {
         self.compile_action_context(context);
     }
 
-    fn run_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::RunFile
             .spec()
             .enabled(&self.action_context(), true)
