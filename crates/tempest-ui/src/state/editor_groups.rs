@@ -498,11 +498,23 @@ impl Document {
             let old_head = Some(view.selections.selections[0].head);
             let last_was_primary = viewport.last_head == old_head;
             let settled_was_primary = viewport.settled_input_head == old_head;
+            // A parked block keeps its virtual carets while every edit stays outside it.
+            let mut block_span = view
+                .extras
+                .column
+                .block_for(&view.selections)
+                .map(|block| block_bytes(&block.set));
+            let had_block = block_span.is_some();
             for edit in records.iter().flat_map(|record| &record.edits) {
                 for selection in &mut view.selections.selections {
                     selection.anchor = shift_anchor(selection.anchor, edit);
                     selection.head = shift_anchor(selection.head, edit);
                 }
+                block_span = block_span
+                    .filter(|span| {
+                        edit.old_range.start > span.end || edit.old_range.end < span.start
+                    })
+                    .map(|span| shift_anchor(span.start, edit)..shift_anchor(span.end, edit));
                 let shift = |byte| shift_anchor(byte, edit);
                 viewport.last_head = viewport.last_head.map(shift);
                 viewport.settled_input_head = viewport.settled_input_head.map(shift);
@@ -520,6 +532,19 @@ impl Document {
             }
             if settled_was_primary {
                 viewport.settled_input_head = head;
+            }
+            if had_block {
+                let column = &mut view.extras.column;
+                match column.block.as_mut() {
+                    Some(block)
+                        if block_span.is_some()
+                            && block.set.selections.len() == view.selections.selections.len() =>
+                    {
+                        block.set = view.selections.clone();
+                        block.remeasure_corners = true;
+                    }
+                    _ => column.block = None,
+                }
             }
             view.folds.edited(records);
         }
@@ -552,6 +577,12 @@ impl Document {
         }
         changed
     }
+}
+
+fn block_bytes(set: &SelectionSet) -> std::ops::Range<usize> {
+    let start = set.selections.iter().map(|s| s.range().start).min();
+    let end = set.selections.iter().map(|s| s.range().end).max();
+    start.unwrap_or(0)..end.unwrap_or(0)
 }
 
 pub(crate) fn shift_anchor(byte: usize, edit: &AppliedEdit) -> usize {

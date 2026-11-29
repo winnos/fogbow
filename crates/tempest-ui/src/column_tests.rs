@@ -1047,7 +1047,6 @@ fn a_parked_block_survives_an_edit_below_it_from_the_other_pane(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "defect: an edit above a block parked in the other pane drops its virtual carets"]
 fn a_parked_block_survives_an_edit_above_it_from_the_other_pane(cx: &mut TestAppContext) {
     let (_t, owner, mut v) = setup(cx, b"abcd\nx\nabcd");
     v.dispatch_action(crate::actions::SplitRight);
