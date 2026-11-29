@@ -18,3 +18,6 @@ mod scripts;
 mod support;
 #[path = "run/typescript.rs"]
 mod typescript;
+
+#[path = "run/install.rs"]
+mod install;

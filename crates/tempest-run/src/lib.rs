@@ -22,3 +22,5 @@ pub use run::{RunError, RunRequest, run_script, run_script_with_env};
 pub use scripts::{Package, Script, discover_scripts};
 
 pub mod typescript;
+
+pub mod install;

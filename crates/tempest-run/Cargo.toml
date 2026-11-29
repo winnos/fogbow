@@ -11,6 +11,7 @@ serde_json.workspace = true
 tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
 shlex.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 tempest-interpreter = { path = "../tempest-interpreter" }
