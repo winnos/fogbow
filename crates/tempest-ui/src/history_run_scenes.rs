@@ -846,6 +846,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn compile_scene_rows_point_at_the_code_the_editor_shows(cx: &mut gpui::TestAppContext) {
+        let kind = HistoryRunScene::CompileTsProblems;
+        let (_temp, mut work) = fixture(kind, cx);
+        let mut rows: Vec<_> = work.read(|view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                include_str!("../../../fixtures/ts-sample/src/session/store.ts")
+            );
+            view.code_quality
+                .project
+                .problems
+                .rows
+                .values()
+                .flatten()
+                .map(|row| (row.code.clone(), row.location.clone().unwrap()))
+                .collect()
+        });
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut landed = Vec::new();
+        for (code, location) in rows {
+            work.update(|view, window, cx| view.activate_project_problem(location, window, cx));
+            work.settle();
+            work.read(|view, _| {
+                let doc = view.documents.active().unwrap();
+                let text = doc.buffer.as_ref().unwrap().serialize();
+                let head = doc.selections.selections[0].head;
+                let line = text[head..].lines().next().unwrap().to_owned();
+                landed.push((code, line));
+            });
+        }
+        assert_eq!(
+            landed,
+            [
+                (
+                    "TS2322".to_owned(),
+                    "retries: number = this.options.retries ?? \"3\";".to_owned()
+                ),
+                ("TS6133".to_owned(), "DEFAULT_RETRIES = 3;".to_owned()),
+            ]
+        );
+    }
+
+    #[gpui::test]
     fn tsconfig_chooser_scenes_reach_ready_with_three_configs_and_marked_text(
         cx: &mut TestAppContext,
     ) {
@@ -1100,7 +1144,8 @@ impl Foundation {
             root,
             concat!(
                 "src/session/store.ts(6,7): error TS6133: 'DEFAULT_RETRIES' is declared but its value is never read.\n",
-                "src/session/store.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+                "src/session/store.ts(22,11): error TS2322: Type 'number | \"3\"' is not assignable to type 'number'.\n",
+                "  Type 'string' is not assignable to type 'number'.\n",
             ),
         );
         let problems = &mut self.code_quality.project.problems;
