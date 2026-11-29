@@ -154,6 +154,8 @@ settings_schema! {
     indent_guides: bool, "editor.indentGuides", Boolean, true, None, "Show indentation guides and highlight the enclosing block.";
     soft_wrap: bool, "editor.softWrap", Boolean, false, None, "Wrap editor lines at the available width.";
     soft_wrap_files: String, "editor.softWrap.files", String, "*.md; *.markdown; *.txt; *.rst".into(), None, "Wrap matching file names by default. Separate globs with semicolons.";
+    sticky_lines: bool, "editor.stickyLines.enabled", Boolean, true, None, "Pin enclosing scope headers at the top of the editor while scrolling.";
+    sticky_lines_max: u32, "editor.stickyLines.max", Integer, 5, Some((1.0, 10.0)), "Maximum number of pinned scope headers (1–10).";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -385,6 +387,8 @@ mod tests {
             "editor.indentGuides",
             "editor.softWrap",
             "editor.softWrap.files",
+            "editor.stickyLines.enabled",
+            "editor.stickyLines.max",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

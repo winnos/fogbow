@@ -66,6 +66,8 @@ use their defaults. For example:
 | `editor.indentGuides` | `true` | Show indentation guides and highlight the enclosing block |
 | `editor.softWrap` | `false` | Wrap editor lines at the available width |
 | `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
+| `editor.stickyLines.enabled` | `true` | Pin enclosing scope headers at the top of the editor while scrolling. |
+| `editor.stickyLines.max` | `5` | Maximum number of pinned scope headers (1–10). |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require

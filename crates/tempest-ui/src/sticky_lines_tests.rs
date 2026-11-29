@@ -341,6 +341,28 @@ fn a_wrapped_header_shows_its_first_row_only(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_settings_turn_sticky_lines_off_and_cap_them(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    owner.update(&mut visual, |view, cx| {
+        view.settings.sticky_lines_max = 2;
+        cx.notify();
+    });
+    assert_eq!(lines(&paint(&mut visual)), [0, 1]);
+    owner.update(&mut visual, |view, cx| {
+        view.settings.sticky_lines = false;
+        cx.notify();
+    });
+    assert!(lines(&paint(&mut visual)).is_empty());
+    owner.update(&mut visual, |view, cx| {
+        view.settings.sticky_lines = true;
+        view.set_editor_aids_enabled(false, cx);
+    });
+    assert!(lines(&paint(&mut visual)).is_empty());
+}
+
+#[gpui::test]
 fn each_split_pane_has_its_own_stack(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = opened(cx, &source());
     scroll(&owner, &mut visual, 8);

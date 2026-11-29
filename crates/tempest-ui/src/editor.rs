@@ -1673,8 +1673,11 @@ impl Element for EditorElement {
             .and_then(|find| find.current.clone())
             .map(|range| find_reveal_byte(primary, range))
             .filter(|&byte| resized || Some(byte) != input_find);
-        let sticky_doc = doc
-            .filter(|doc| owner.editor_aids_enabled && doc.mode.language_features_enabled());
+        let sticky_doc = doc.filter(|doc| {
+            owner.editor_aids_enabled
+                && owner.settings.sticky_lines
+                && doc.mode.language_features_enabled()
+        });
         if sticky_doc.is_none() {
             v.sticky = Default::default();
             v.top_inset = 0.;
@@ -1696,7 +1699,7 @@ impl Element for EditorElement {
                 doc,
                 folds: display_map,
                 wrap: wrap.as_deref(),
-                max: 5,
+                max: owner.settings.sticky_lines_max as usize,
             };
             let reveal = find_reveal
                 .map(|byte| (byte, Default::default()))
