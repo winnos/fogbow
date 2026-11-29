@@ -503,12 +503,24 @@ impl Foundation {
                     {
                         match kind {
                             EventKind::Label => *files = checkpoint_files(&events, group),
-                            EventKind::External => {
+                            _ => {
+                                // Each external edit opens as before -> after; deletions keep
+                                // their last revision so they can be restored.
+                                let external: HashSet<_> = events
+                                    .iter()
+                                    .filter(|event| {
+                                        event.group == group && event.kind == EventKind::External
+                                    })
+                                    .filter_map(|event| event.path.clone())
+                                    .collect();
                                 let mut before: HashMap<_, _> = checkpoint_files(&events, group)
                                     .into_iter()
                                     .map(|file| (file.path, file.revision))
                                     .collect();
                                 for file in files {
+                                    if file.deleted || !external.contains(&file.path) {
+                                        continue;
+                                    }
                                     let Some(after) = file.revision.take() else {
                                         continue;
                                     };
@@ -516,7 +528,6 @@ impl Foundation {
                                     file.after = Some(after);
                                 }
                             }
-                            _ => {}
                         }
                     }
                     Ok(Some((rows, None)))

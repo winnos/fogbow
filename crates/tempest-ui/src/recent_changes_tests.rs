@@ -212,6 +212,80 @@ fn choosing_an_external_edit_shows_its_preimage_and_reverts_it(cx: &mut TestAppC
     assert_eq!(work.text(document), "before\n");
 }
 
+/// One watcher batch changes `a.txt` and removes `b.txt`; both have a stored revision.
+fn mixed_external_batch(
+    cx: &mut TestAppContext,
+    deletion_first: bool,
+) -> (tempfile::TempDir, Workbench) {
+    use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+
+    let (temp, mut work) = project(cx, false);
+    record(&work, EventKind::Save, None, &["a.txt", "b.txt"]);
+    work.write("a.txt", "after\n");
+    let mut changes = vec![
+        ProjectChange {
+            path: "a.txt".into(),
+            kind: ChangeKind::Changed,
+        },
+        ProjectChange {
+            path: "b.txt".into(),
+            kind: ChangeKind::Removed,
+        },
+    ];
+    if deletion_first {
+        changes.reverse();
+    }
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(Ok(ProjectEvent::Changes(changes)), cx);
+        });
+    });
+    work.settle();
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    open(&mut work);
+    work.keys("enter");
+    (temp, work)
+}
+
+fn assert_changed_file_shows_before_and_after(work: &mut Workbench) {
+    work.click("history-row-1");
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "before");
+        assert_eq!(diff.right.line(0), "after");
+    });
+}
+
+fn assert_mixed_batch_restores_and_reverts(work: &mut Workbench) {
+    work.click("history-row-2");
+    work.read(|view, _| {
+        let id = view.documents.active.unwrap();
+        assert!(
+            view.can_restore_history(id),
+            "the deleted file must be restorable"
+        );
+    });
+    work.click("history-row-0");
+    work.click("history-revert-group");
+    assert_eq!(fs::read(work.root.join("b.txt")).unwrap(), b"before\n");
+    assert_eq!(fs::read(work.root.join("a.txt")).unwrap(), b"before\n");
+}
+
+#[gpui::test]
+fn a_mixed_external_batch_restores_its_deletion_and_reverts_its_change(cx: &mut TestAppContext) {
+    let (_temp, mut work) = mixed_external_batch(cx, false);
+    assert_changed_file_shows_before_and_after(&mut work);
+    assert_mixed_batch_restores_and_reverts(&mut work);
+}
+
+#[gpui::test]
+fn a_deletion_first_external_batch_shows_its_change_as_before_and_after(cx: &mut TestAppContext) {
+    let (_temp, mut work) = mixed_external_batch(cx, true);
+    assert_changed_file_shows_before_and_after(&mut work);
+    assert_mixed_batch_restores_and_reverts(&mut work);
+}
+
 #[gpui::test]
 fn choosing_a_label_shows_revision_context_at_the_checkpoint(cx: &mut TestAppContext) {
     let (_temp, mut work) = project(cx, false);

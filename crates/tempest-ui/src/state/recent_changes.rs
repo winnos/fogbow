@@ -20,6 +20,7 @@ struct Group<'a> {
     kind: EventKind,
     label: Option<&'a str>,
     files: HashMap<&'a Path, &'a Event>,
+    external: bool,
 }
 
 pub fn rows(events: &[Event]) -> Vec<Row> {
@@ -37,7 +38,9 @@ fn build(events: &[Event], mut compared: impl FnMut()) -> Vec<Row> {
             kind: event.kind,
             label: None,
             files: HashMap::new(),
+            external: false,
         });
+        group.external |= event.kind == EventKind::External;
         group.at_ms = group.at_ms.max(event.at_ms);
         group.label = group.label.or(event.label.as_deref());
         if let Some(path) = event.path.as_deref() {
@@ -72,7 +75,8 @@ impl Group<'_> {
                 EventKind::Save | EventKind::Baseline => unreachable!("filtered during grouping"),
             })
             .to_owned();
-        let select = if matches!(self.kind, EventKind::External | EventKind::Label) {
+        // A watcher batch can start with a deletion and still hold external edits.
+        let select = if self.external || self.kind == EventKind::Label {
             Select::RecentGroup(id)
         } else {
             Select::Group(id)
