@@ -516,6 +516,7 @@ fn run_install_opens_one_command_run_at_the_root_and_hides_the_offer(cx: &mut Te
     let f = fixture(cx);
     f.manager(
         r#"printf '%s\n' "$PWD" "$@" > invoked
+/bin/mkdir node_modules
 "#,
     );
     dispatch_install(&f, cx);
@@ -557,7 +558,7 @@ fn a_running_install_hides_the_offer_and_quit_reaps_it(cx: &mut TestAppContext) 
 #[gpui::test]
 fn successful_install_records_the_post_install_fingerprint(cx: &mut TestAppContext) {
     let f = fixture(cx);
-    f.manager("printf '{}' > package-lock.json");
+    f.manager("/bin/mkdir node_modules && printf '{}' > package-lock.json");
     let before = hash(&f.project);
     dispatch_install(&f, cx);
     exited(&f, 0, cx);
@@ -732,4 +733,29 @@ fn switching_projects_reaps_a_running_install(cx: &mut TestAppContext) {
             .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
     });
     job.assert_stopped();
+}
+
+#[gpui::test]
+fn missing_modules_at_the_installed_fingerprint_offer_one_install_after_reopen(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new(cx, true);
+    mark_fresh(&f);
+    arm(&f, cx);
+    assert_eq!(state_on_disk(&f).installed, Some(hash(&f.project)));
+    fs::remove_dir_all(f.project.join("node_modules")).unwrap();
+    let support = f.project.with_file_name("support");
+    update(&f, cx, |view, _, cx| {
+        view.open_project(f.project.clone(), cx);
+        view.begin_folder_trust(support, cx);
+    });
+    cx.run_until_parked();
+    update(&f, cx, |view, _, _| {
+        assert!(
+            ActionId::RunInstall
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+    });
+    assert_eq!(offer(&f, cx), "npm install");
 }

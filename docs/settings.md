@@ -755,7 +755,9 @@ than the newest input is stale. pnpm includes `pnpm-workspace.yaml` in its
 inputs. Bun checks for `node_modules`.
 
 Tempest remembers the dependency fingerprint of a fresh or successful
-install. Dismissal also lasts across reopen for that fingerprint. Changing
+install. Missing `node_modules` brings the notice back even at that
+fingerprint, unless it was dismissed there. Dismissal also lasts across reopen
+for that fingerprint. Changing
 dependency fields or lockfile content can bring back the notice. Touches,
 scripts-only edits, and formatting preserve the fingerprint.
 

@@ -229,11 +229,8 @@ impl Foundation {
             && !self.code_quality.is_shutting_down()
             && !state.launching
             && !self.install_running()
-            && state
-                .assessment
-                .as_ref()
-                .zip(state.saved.as_ref())
-                .is_some_and(|(assessment, saved)| assessment.requires_install(saved))
+            && state.saved.is_some()
+            && state.assessment.as_ref().is_some_and(Assessment::is_stale)
     }
 
     pub(crate) fn install_notice(&self) -> Shown {

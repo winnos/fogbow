@@ -22,9 +22,17 @@ pub struct Assessment {
 }
 
 impl Assessment {
-    pub fn requires_install(&self, saved: &NoticeState) -> bool {
+    pub fn is_stale(&self) -> bool {
         matches!(self.freshness, Freshness::Stale(_))
-            && saved.installed.as_ref() != Some(&self.fingerprint)
+    }
+
+    // Missing modules need an install even at the fingerprint of an earlier install.
+    pub fn requires_install(&self, saved: &NoticeState) -> bool {
+        match self.freshness {
+            Freshness::Stale(Reason::MissingModules) => true,
+            Freshness::Stale(_) => saved.installed.as_ref() != Some(&self.fingerprint),
+            Freshness::Fresh | Freshness::NotApplicable => false,
+        }
     }
 }
 
@@ -121,9 +129,35 @@ mod tests {
 
     #[test]
     fn hides_for_the_installed_fingerprint() {
+        let mut assessment = stale();
+        assessment.freshness = Freshness::Stale(Reason::LockfileChanged);
         let saved = NoticeState {
             installed: Some("current".into()),
             dismissed: None,
+        };
+        assert_eq!(
+            decide(&assessment, &saved, true, false, false),
+            Shown::Hidden
+        );
+    }
+
+    #[test]
+    fn missing_modules_offer_an_install_at_the_installed_fingerprint() {
+        let saved = NoticeState {
+            installed: Some("current".into()),
+            dismissed: None,
+        };
+        assert_eq!(
+            decide(&stale(), &saved, true, false, false),
+            Shown::Card {
+                manager: "pnpm",
+                line: "pnpm install",
+                reason: "pnpm dependencies are missing".into(),
+            },
+        );
+        let saved = NoticeState {
+            dismissed: Some("current".into()),
+            ..saved
         };
         assert_eq!(decide(&stale(), &saved, true, false, false), Shown::Hidden);
     }
