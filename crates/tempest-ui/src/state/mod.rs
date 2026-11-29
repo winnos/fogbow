@@ -147,3 +147,5 @@ pub mod structure;
 pub mod call_hierarchy;
 
 pub mod recent_locations;
+
+pub mod indent_guides;

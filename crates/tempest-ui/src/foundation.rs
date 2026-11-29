@@ -239,6 +239,7 @@ pub struct Foundation {
     pub(crate) structure: crate::structure_window::StructureWindow,
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
     pub(crate) recent_locations: Option<crate::recent_locations::Session>,
+    pub(crate) editor_aids_enabled: bool,
 }
 
 impl Foundation {
@@ -439,6 +440,7 @@ impl Foundation {
             structure: crate::structure_window::StructureWindow::new(cx),
             call_hierarchy: Default::default(),
             recent_locations: None,
+            editor_aids_enabled: true,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -3380,5 +3382,15 @@ pub(crate) fn config_identity_poll(
     move |directory| {
         let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
         publish(paths);
+    }
+}
+
+impl Foundation {
+    /// Controls optional editor aids for a scripted session, independently of settings reloads.
+    pub fn set_editor_aids_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.editor_aids_enabled != enabled {
+            self.editor_aids_enabled = enabled;
+            cx.notify();
+        }
     }
 }

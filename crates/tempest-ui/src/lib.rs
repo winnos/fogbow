@@ -323,3 +323,6 @@ mod recent_locations_tests;
 pub mod view_scenes;
 #[cfg(test)]
 mod view_scenes_tests;
+
+#[cfg(test)]
+mod indent_guides_tests;

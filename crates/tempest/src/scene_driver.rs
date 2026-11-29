@@ -25,6 +25,9 @@ pub fn start(
     trust_directory: std::path::PathBuf,
     cx: &mut App,
 ) {
+    view.update(cx, |view, cx| {
+        view.set_editor_aids_enabled(view_kind(scene).is_some(), cx);
+    });
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();

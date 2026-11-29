@@ -1,4 +1,6 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+mod guides;
+
 mod breakpoints;
 pub(crate) mod changes;
 mod diagnostics;
@@ -40,6 +42,7 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
+    guides: Option<guides::Snapshot>,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -544,6 +547,7 @@ impl Foundation {
                 scope: doc.find.scope.clone(),
                 preview,
             }),
+            guides: None,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -1827,6 +1831,11 @@ impl Element for EditorElement {
             Vec::new()
         };
         let top = s.space.step_1;
+        self.guides = doc
+            .filter(|_| owner.editor_aids_enabled)
+            .map(|doc| {
+                guides::Snapshot::new(doc, &owner.settings, &self.buffer, &rows, caret_row, cell)
+            });
         drop(v);
         let mut row_offset = 0;
         let mut runs = buffer_runs
@@ -2143,6 +2152,9 @@ impl Element for EditorElement {
                                     }
                                 }
                             }
+                        }
+                        if let Some(guides) = &self.guides {
+                            guides::paint(layout, guides, text_bounds.origin, &v, a, window);
                         }
                         for row in &layout.rows {
                             let y = origin.y

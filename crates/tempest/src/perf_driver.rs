@@ -11,6 +11,9 @@ fn trust_folder_for_scene(scene: &str) -> bool {
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+    view.update(cx, |view, cx| {
+        view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+    });
     window
         .spawn(cx, async move |cx| {
             let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
