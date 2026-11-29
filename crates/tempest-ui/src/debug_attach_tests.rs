@@ -750,6 +750,49 @@ fn rejected_initialize_start_reaps_the_adapter_before_quit(cx: &mut TestAppConte
     assert_rejected_start_reaps_adapter(cx, "initialize");
 }
 
+#[gpui::test]
+fn attach_eof_before_the_reply_reaps_the_adapter_before_quit(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let mut target = Target::stub(&fixture.project);
+    let script = format!("process.on('SIGTERM', () => {{}});\n{ADAPTER}").replace(
+        "/* request */",
+        r#"
+      if (request.command === 'attach') {
+        fs.writeFileSync('adapter.pid', String(process.pid));
+        socket.destroy();
+        return;
+      }
+        "#,
+    );
+    install_adapter(&fixture, cx, &script);
+    start_attach(&fixture, cx, PORT).unwrap();
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::ConnectionClosed),
+        READY_TIMEOUT,
+    );
+    let mut adapter = Adapter::pid(&fixture.project);
+    let exit = view.update(cx, |view, _| view.shutdown_debug());
+    let exit_present = exit.is_some();
+    if let Some(exit) = exit {
+        futures::executor::block_on(exit);
+    }
+    target.assert_survived();
+    assert_eq!(
+        unsafe { libc::kill(-adapter.0, 0) },
+        -1,
+        "adapter process group {} survived Cmd-Q after attach EOF (exit future present: {exit_present})",
+        adapter.0
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    adapter.0 = 0;
+}
+
 fn start_stub(cx: &mut TestAppContext, hold: Option<&str>) -> (Fixture, Target, Adapter) {
     let fixture = node_fixture(cx, true);
     let target = Target::stub(&fixture.project);

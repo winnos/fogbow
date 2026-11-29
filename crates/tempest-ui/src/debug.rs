@@ -740,7 +740,12 @@ impl Foundation {
                             let reason = run_session(
                                 &session, events, commands, inbox, &outgoing, &cancelled,
                             );
-                            if cancelled() || matches!(reason, EndReason::StartFailed(_)) {
+                            if cancelled()
+                                || matches!(
+                                    reason,
+                                    EndReason::StartFailed(_) | EndReason::ConnectionClosed
+                                )
+                            {
                                 handle.wait_for_adapter(Duration::from_secs(1));
                             }
                             outgoing.post(Payload::Event(SessionEvent::Ended { reason }));
