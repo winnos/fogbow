@@ -542,6 +542,7 @@ impl Foundation {
         exits.extend(self.shutdown_git());
         exits.extend(self.shutdown_clone());
         exits.extend(self.code_quality.shutdown());
+        exits.extend(self.shutdown_local_history());
         exits
     }
 

@@ -141,6 +141,8 @@ settings_schema! {
     actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
     actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
+    local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
+    local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
 }
 
 /// A new user's file documents every registered default without overriding it.

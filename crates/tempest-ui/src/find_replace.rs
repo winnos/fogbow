@@ -22,7 +22,9 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
-use tempest_history::{HistoryStore, Retention};
+use tempest_history::HistoryStore;
+#[cfg(test)]
+use tempest_history::Retention;
 use tempest_project::{
     FileFingerprint, FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest,
     atomic::StagedWrite, replace_in_files_with_publish, search_project_with_overlay,
@@ -277,7 +279,8 @@ impl Foundation {
                 Err(error) => error.count(path, &mut outcome),
             }
         }
-        let history = self.git.history();
+        let retention = crate::local_history::retention(&self.settings);
+        let history = self.git.history(retention);
         let trust_directory = self.git.trust_directory().map(Path::to_owned);
         let (publish, mut publications) = futures::channel::mpsc::unbounded::<(
             StagedWrite,
@@ -290,9 +293,7 @@ impl Foundation {
             if !pending.plan.closed.is_empty() {
                 let history = history.or_else(|| {
                     trust_directory.as_ref().and_then(|directory| {
-                        HistoryStore::open(directory, Retention::default())
-                            .ok()
-                            .map(Arc::new)
+                        HistoryStore::open(directory, retention).ok().map(Arc::new)
                     })
                 });
                 applied.extend(replace_closed_files(

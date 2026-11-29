@@ -61,6 +61,8 @@ use their defaults. For example:
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
+| `localHistory.maxAgeDays` | `7` | Integer from 1 through 365, in days |
+| `localHistory.maxSizeMB` | `256` | Integer from 16 through 4096, in MiB total for all projects |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require

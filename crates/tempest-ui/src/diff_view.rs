@@ -36,6 +36,7 @@ use crate::{
 pub(crate) struct Host {
     tabs: HashMap<DocumentId, TabUi>,
     filters: HashMap<PathBuf, bool>,
+    pub(crate) local_history: crate::local_history::Host,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -243,6 +244,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_diff_tab(&mut self, cx: &mut Context<Self>) {
+        self.sync_local_history(cx);
         self.diff
             .tabs
             .retain(|id, _| self.documents.get(*id).is_some_and(|doc| doc.is_diff()));
