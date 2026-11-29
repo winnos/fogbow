@@ -10,7 +10,7 @@ use crate::{
         lsp::{Command, Query},
         markdown::{self, Block},
         requests::Ticket,
-        type_info::{Card, Content, first_code_block},
+        type_info::{Card, Content, first_code_block, without_alias_import},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -101,7 +101,9 @@ impl Foundation {
                     .spawn(async move {
                         let mut model = markdown.hover(answer.contents).await;
                         markdown::color_code_blocks(&mut model);
-                        first_code_block(&model).map_or(Content::Empty, Content::Type)
+                        first_code_block(&model)
+                            .map(without_alias_import)
+                            .map_or(Content::Empty, Content::Type)
                     })
                     .await
             } else {

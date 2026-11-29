@@ -34,9 +34,42 @@ pub fn first_code_block(document: &Document) -> Option<Block> {
     find(&document.blocks).cloned()
 }
 
+/// An alias hover ends with the `import …` line that brought the name in; the
+/// type card keeps only the declaration above it.
+pub fn without_alias_import(block: Block) -> Block {
+    let Block::Code {
+        language,
+        text,
+        spans,
+    } = block
+    else {
+        return block;
+    };
+    let body = text.trim_end_matches('\n');
+    let end = match body.rfind('\n') {
+        Some(end) if text.starts_with("(alias)") && body[end + 1..].starts_with("import ") => end,
+        _ => {
+            return Block::Code {
+                language,
+                text,
+                spans,
+            };
+        }
+    };
+    Block::Code {
+        language,
+        text: text[..end].to_owned(),
+        spans: spans
+            .into_iter()
+            .filter(|(range, _)| range.start < end)
+            .map(|(range, token)| (range.start..range.end.min(end), token))
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{TypeInfo, first_code_block};
+    use super::{TypeInfo, first_code_block, without_alias_import};
     use crate::state::markdown::{Block, Document, Inline};
     use tempest_syntax::Token;
 
@@ -99,5 +132,53 @@ mod tests {
     #[test]
     fn type_info_starts_without_a_card() {
         assert!(TypeInfo::default().card.is_none());
+    }
+
+    #[test]
+    fn an_alias_keeps_only_its_declaration() {
+        let declaration = "(alias) formatSize(size: number): string";
+        let alias = Block::Code {
+            language: Some("typescript".into()),
+            text: format!("{declaration}\nimport formatSize\n"),
+            spans: vec![(8..18, Token::Function), (41..47, Token::Keyword)],
+        };
+        assert_eq!(
+            without_alias_import(alias),
+            Block::Code {
+                language: Some("typescript".into()),
+                text: declaration.into(),
+                spans: vec![(8..18, Token::Function)],
+            }
+        );
+    }
+
+    #[test]
+    fn a_multi_line_alias_keeps_its_whole_declaration() {
+        let declaration = "(alias) type Manifest = {\n    label: string;\n}";
+        let alias = Block::Code {
+            language: None,
+            text: format!("{declaration}\nimport Manifest"),
+            spans: Vec::new(),
+        };
+        assert_eq!(
+            without_alias_import(alias),
+            Block::Code {
+                language: None,
+                text: declaration.into(),
+                spans: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_type_that_is_not_an_alias_is_unchanged() {
+        let imported = Block::Code {
+            language: None,
+            text: "const value: string\nimport value".into(),
+            spans: Vec::new(),
+        };
+        assert_eq!(without_alias_import(imported.clone()), imported);
+        assert_eq!(without_alias_import(code()), code());
+        assert_eq!(without_alias_import(prose()), prose());
     }
 }
