@@ -151,3 +151,5 @@ pub mod recent_locations;
 pub mod indent_guides;
 
 pub mod editor_groups;
+
+pub mod column;

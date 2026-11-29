@@ -28,6 +28,8 @@ pub enum DocumentEdit<'a> {
         &'a mut Option<UndoGroupToken>,
         Option<LineEnding>,
     ),
+    /// A block edit can append to a visible fold header without opening its body.
+    Column(&'a Transaction),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -201,7 +203,9 @@ impl Document {
         };
         let before = self.history.version();
         let records = match edit {
-            DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
+            DocumentEdit::Transaction(tx)
+            | DocumentEdit::Accept(tx, _)
+            | DocumentEdit::Column(tx) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
@@ -235,7 +239,8 @@ impl Document {
             self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
-            self.folds.edited(&records);
+            self.folds
+                .edited_with_header_policy(&records, matches!(edit, DocumentEdit::Column(_)));
             self.find.edited(&records);
             self.changes.edited(&records);
             self.breakpoints.edited(&records);
