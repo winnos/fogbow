@@ -330,3 +330,7 @@ mod indent_guides_tests;
 mod editor_groups;
 #[cfg(test)]
 mod editor_groups_tests;
+
+mod column;
+#[cfg(test)]
+mod column_tests;

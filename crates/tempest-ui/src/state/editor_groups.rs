@@ -329,7 +329,9 @@ impl EditorGroups {
 }
 
 #[derive(Clone, Default)]
-pub struct ViewExtras {}
+pub struct ViewExtras {
+    pub column: super::column::ColumnState,
+}
 
 pub struct EditorView {
     pub selections: SelectionSet,

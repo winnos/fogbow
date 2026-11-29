@@ -31,6 +31,7 @@ pub(crate) struct EditorInput {
     pub composition_generation: u64,
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
     pub line_bounds: Option<Bounds<Pixels>>,
+    pub column_drag: Option<crate::editor::column::ColumnDrag>,
 }
 impl EditorInput {
     pub(crate) fn new(executor_epoch: Instant) -> Self {
@@ -50,6 +51,7 @@ impl EditorInput {
             composition_generation: 0,
             bounds: None,
             line_bounds: None,
+            column_drag: None,
         }
     }
 }

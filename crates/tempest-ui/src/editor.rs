@@ -1,4 +1,5 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+pub(crate) mod column;
 mod guides;
 mod pane;
 
@@ -1988,6 +1989,7 @@ impl Element for EditorElement {
                         let viewport_bytes = layout.runs.first().map_or(0, |run| run.bytes.start)
                             ..layout.runs.last().map_or(0, |run| run.bytes.end);
                         let visible = visible_selections(&self.selections, viewport_bytes);
+                        let column_selection = column::block_for_element(self, cx).is_some();
                         for run in &layout.runs {
                             let rows = &layout.rows[run.rows.clone()];
                             let bytes = run.bytes.clone();
@@ -2066,19 +2068,22 @@ impl Element for EditorElement {
                                     c.editor_occurrence_border,
                                 )
                             });
-                            let selections = visible.iter().map(|&(primary, selected)| {
-                                (
-                                    selected.range(),
-                                    match (primary, self.focused) {
-                                        (true, true) => c.editor_selection,
-                                        (true, false) => c.editor_selection_inactive,
-                                        (false, true) => c.editor_selection_secondary,
-                                        (false, false) => c.editor_selection_secondary_inactive,
-                                    },
-                                    s.space.step_0,
-                                    c.editor_selection,
-                                )
-                            });
+                            let selections = visible
+                                .iter()
+                                .filter(|(_, selected)| !column_selection || !selected.is_empty())
+                                .map(|&(primary, selected)| {
+                                    (
+                                        selected.range(),
+                                        match (primary, self.focused) {
+                                            (true, true) => c.editor_selection,
+                                            (true, false) => c.editor_selection_inactive,
+                                            (false, true) => c.editor_selection_secondary,
+                                            (false, false) => c.editor_selection_secondary_inactive,
+                                        },
+                                        s.space.step_0,
+                                        c.editor_selection,
+                                    )
+                                });
                             for (range, background, border_width, border_color) in
                                 boxes.chain(selections)
                             {
@@ -2212,10 +2217,19 @@ impl Element for EditorElement {
                             }
                         }
                         if self.focused && self.caret_visible {
+                            let virtual_carets = column::VirtualCarets::new(
+                                column::block_for_element(self, cx),
+                                a,
+                                window,
+                            );
                             for &(primary, selected) in &visible {
                                 let index = self.buffer.byte_to_line(selected.head);
                                 if let Some(row) = layout.rows.iter().find(|r| r.index == index) {
-                                    let caret = length(row.x_for_byte(selected.head - row.start));
+                                    let offset = virtual_carets
+                                        .as_ref()
+                                        .map_or(0.0, |carets| carets.offset(selected, primary));
+                                    let caret =
+                                        length(row.x_for_byte(selected.head - row.start) + offset);
                                     window.paint_quad(fill(
                                         Bounds::new(
                                             point(
@@ -2677,13 +2691,7 @@ impl Element for EditorElement {
                     return;
                 }
                 this.input.drag_additive = false;
-                if event.modifiers.alt {
-                    if this.alt_select_at(byte, cx) {
-                        this.input.drag_additive = true;
-                        this.input.drag = Some(document);
-                    } else {
-                        this.input.drag = None;
-                    }
+                if this.column_press(byte, x, event.modifiers, window, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
@@ -2721,7 +2729,9 @@ impl Element for EditorElement {
                     drop(v);
                     owner.update(cx, |this, cx| {
                         if this.editor_focused() && this.documents.active == Some(document) {
-                            this.select_at(byte, true, false, cx);
+                            if !this.column_drag(row, byte, x, window, cx) {
+                                this.select_at(byte, true, false, cx);
+                            }
                             window.notify_text_input_changed(&this.focus_handle);
                         }
                     });
@@ -2737,7 +2747,11 @@ impl Element for EditorElement {
         let owner = self.owner.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
-                owner.update(cx, |this, _| this.input.drag = None);
+                owner.update(cx, |this, _| {
+                    this.input.drag = None;
+                    this.input.drag_additive = false;
+                    this.input.column_drag = None;
+                });
             }
         });
     }
