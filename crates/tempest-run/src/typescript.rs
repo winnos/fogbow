@@ -116,6 +116,11 @@ pub fn choose(probe: &Probe<'_>) -> Result<Choice, String> {
         } else {
             format!("node {file}")
         };
+        note.push_str(
+            " Node type stripping does not support enums, namespaces with runtime code, \
+             parameter properties, or decorators. Imports need their file extensions (such as .ts), \
+             and tsconfig paths are ignored.",
+        );
         (Runner::Node { flag }, line, note)
     } else {
         let reason = probe.node.map_or_else(
@@ -132,18 +137,25 @@ pub fn choose(probe: &Probe<'_>) -> Result<Choice, String> {
                 ));
             }
         };
-        let bin = shell_path(bin, true)?;
-        let note = format!("Using the project's {name}. {reason}");
-        (runner, format!("{bin} {file}"), note)
+        let esm = match probe.file.extension().and_then(OsStr::to_str) {
+            Some("mts") => true,
+            Some("cts") => false,
+            _ => probe.esm_package,
+        };
+        let mut note = format!("Using the project's {name}. {reason}");
+        let line = if runner == Runner::TsNode && esm {
+            note.push_str(
+                " This entry point is an ES module, so ts-node needs its ESM loader (\
+                 --loader ts-node/esm). Consider using tsx.",
+            );
+            format!("node --loader ts-node/esm {file}")
+        } else {
+            let bin = shell_path(bin, true)?;
+            format!("{bin} {file}")
+        };
+        (runner, line, note)
     };
-    if runner == Runner::TsNode && probe.esm_package {
-        note.push_str(" In this ESM package, ts-node needs its ESM loader. Consider using tsx.");
-    }
-    note.push_str(
-        " Node type stripping does not support enums, namespaces with runtime code, \
-         parameter properties, or decorators. Imports need their file extensions (such as .ts), \
-         and tsconfig paths are ignored. Edit this run configuration to use another runner.",
-    );
+    note.push_str(" Edit this run configuration to use another runner.");
     Ok(Choice { runner, line, note })
 }
 

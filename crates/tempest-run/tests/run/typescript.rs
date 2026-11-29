@@ -123,6 +123,32 @@ fn choose_explains_the_ts_node_loader_in_an_esm_package() {
 }
 
 #[test]
+fn choose_uses_the_ts_node_loader_for_esm_entry_points() {
+    for (file, esm_package) in [("src/main.ts", true), ("src/main.mts", false)] {
+        let mut probe = probe(Some("v20.19.0"));
+        probe.file = Path::new(file);
+        probe.esm_package = esm_package;
+        probe.ts_node = Some(Path::new(TS_NODE));
+        let choice = choose(&probe).unwrap();
+        assert_eq!(
+            shlex::split(&choice.line).unwrap(),
+            ["node", "--loader", "ts-node/esm", file]
+        );
+    }
+}
+
+#[test]
+fn choose_omits_node_stripping_limits_for_project_runners() {
+    for (tsx, ts_node) in [(Some(TSX), None), (None, Some(TS_NODE))] {
+        let mut probe = probe(Some("v20.19.0"));
+        probe.tsx = tsx.map(Path::new);
+        probe.ts_node = ts_node.map(Path::new);
+        let note = choose(&probe).unwrap().note;
+        assert!(!note.contains("enums"), "{note}");
+    }
+}
+
+#[test]
 fn choose_falls_back_to_tsx_when_the_node_version_is_unavailable() {
     let mut probe = probe(None);
     probe.tsx = Some(Path::new(TSX));
