@@ -275,7 +275,7 @@ expanded when recent projects are available.
 | `DuplicateLine` | Duplicate Line | `alt-shift-down` | Built |
 | `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
 | `NewLineBelow` | New Line Below | `cmd-enter` | Built |
-| `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
+| `NewLineAbove` | New Line Above | `alt-cmd-enter` | Built |
 | `MoveToMatchingBracket` | Go to Matching Bracket | `cmd-\|` | Built |
 | `MoveToBlockStart` | Go to Block Start | `ctrl-alt-[` | Built |
 | `MoveToBlockEnd` | Go to Block End | `ctrl-alt-]` | Built |

@@ -928,3 +928,20 @@ fn replace_with_regex_groups_and_literal_dollars(cx: &mut TestAppContext) {
     v.simulate_keystrokes("enter");
     assert_eq!(state(&o, &v).0, "cats cost $12");
 }
+
+#[gpui::test]
+fn option_cmd_enter_with_editor_focus_opens_a_line_above_while_the_replace_bar_is_open(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut v) = setup(cx, b"aa\naa");
+    open(&mut v);
+    text(&mut v, "aa");
+    replacement(&mut v, "z");
+    v.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    select(&owner, &mut v, &[(0, 0)]);
+    v.run_until_parked();
+    assert!(v.debug_bounds("replace-field").is_some());
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&owner, &v), ("\naa\naa".into(), Selection::caret(0)));
+    assert!(v.debug_bounds("replace-field").is_some());
+}

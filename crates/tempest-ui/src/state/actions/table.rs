@@ -58,7 +58,7 @@ macro_rules! action_table {
             DuplicateLine, "DuplicateLine", "Duplicate Line", None, key("down", ALT | SHIFT), 2, Some(text_command), true;
             DeleteLine, "DeleteLine", "Delete Line", None, key("k", SHIFT | CMD), 2, Some(text_command), true;
             NewLineBelow, "NewLineBelow", "New Line Below", None, key("enter", CMD), 2, Some(text_command), true;
-            NewLineAbove, "NewLineAbove", "New Line Above", None, key("enter", SHIFT | CMD), 2, Some(text_command), true;
+            NewLineAbove, "NewLineAbove", "New Line Above", None, key("enter", ALT | CMD), 2, Some(text_command), true;
             MoveToMatchingBracket, "MoveToMatchingBracket", "Go to Matching Bracket", None, key("|", CMD), 2, Some(caret_command), true;
             MoveToBlockStart, "MoveToBlockStart", "Go to Block Start", None, key("[", CTRL | ALT), 2, Some(caret_command), true;
             MoveToBlockEnd, "MoveToBlockEnd", "Go to Block End", None, key("]", CTRL | ALT), 2, Some(caret_command), true;

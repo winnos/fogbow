@@ -466,7 +466,7 @@ fn read_only_document_rejects_every_line_and_comment_command(cx: &mut TestAppCon
     put(&mut v, "p\nq");
     v.simulate_keystrokes(
         "alt-up alt-down shift-alt-down shift-cmd-k cmd-enter shift-cmd-enter \
-         cmd-/ alt-shift-a ctrl-alt-i tab shift-tab cmd-v cmd-x",
+         alt-cmd-enter cmd-/ alt-shift-a ctrl-alt-i tab shift-tab cmd-v cmd-x",
     );
     v.simulate_input("(");
     assert_eq!(state(&o, &v).0, "a {\nb\n}");
