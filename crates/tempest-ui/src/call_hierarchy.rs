@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        call_hierarchy::{Message, Mode, Row, Session},
+        call_hierarchy::{Message, Mode, Row, Session, Versions},
         dock::{TOOL_WINDOWS, ToolWindowId},
         documents::DocumentId,
         lsp::{Answer, CallDirection, Command, DefinitionTarget, Query},
@@ -53,6 +53,7 @@ pub(crate) struct PreviewTarget {
     pub(crate) node: Key,
     file: DocumentKey,
     open: Option<(DocumentId, u64)>,
+    stale: bool,
 }
 
 pub(crate) struct PreviewSource {
@@ -117,8 +118,15 @@ struct Origin {
 }
 
 enum Request {
-    Prepare { origin: Origin, retried: bool },
-    Calls { mode: Mode, node: Key },
+    Prepare {
+        origin: Origin,
+        version: u64,
+        retried: bool,
+    },
+    Calls {
+        mode: Mode,
+        node: Key,
+    },
 }
 
 pub(crate) fn register(
@@ -210,7 +218,11 @@ impl Foundation {
             Some(origin.key.clone()),
             version,
             Query::PrepareCallHierarchy { byte },
-            Request::Prepare { origin, retried },
+            Request::Prepare {
+                origin,
+                version,
+                retried,
+            },
             cx,
         );
     }
@@ -227,6 +239,13 @@ impl Foundation {
             return;
         };
         let (reply, incoming) = tokio::sync::oneshot::channel();
+        let versions = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.view.is_none() && doc.buffer.is_some())
+            .filter_map(|doc| Some((doc.key()?.clone(), doc.version)))
+            .collect();
         session.send(Command::Request {
             key,
             generation: server.1,
@@ -250,7 +269,7 @@ impl Foundation {
                     if this.call_hierarchy_server() != Some(server) {
                         return;
                     }
-                    this.receive_call_hierarchy(request, answer, cx);
+                    this.receive_call_hierarchy(request, answer, versions, cx);
                     cx.notify();
                 });
             }),
@@ -261,18 +280,32 @@ impl Foundation {
         &mut self,
         request: Request,
         answer: Result<Answer, Error>,
+        versions: Versions,
         cx: &mut Context<Self>,
     ) {
         match request {
-            Request::Prepare { origin, retried } => {
+            Request::Prepare {
+                origin,
+                version,
+                retried,
+            } => {
                 self.call_hierarchy.preparing = false;
+                let answer = match answer {
+                    Ok(Answer::CallHierarchyItems { .. })
+                        if self.documents.get(origin.document).is_none_or(|doc| {
+                            doc.key() != Some(&origin.key) || doc.version != version
+                        }) =>
+                    {
+                        Ok(Answer::Stale)
+                    }
+                    answer => answer,
+                };
                 match answer {
                     Ok(Answer::CallHierarchyItems { items, encoding }) if !items.is_empty() => {
-                        self.call_hierarchy.session = Some(Session::new(
-                            items,
-                            encoding,
-                            self.call_hierarchy.generation,
-                        ));
+                        let mut session =
+                            Session::new(items, encoding, self.call_hierarchy.generation);
+                        session.root_versions = versions;
+                        self.call_hierarchy.session = Some(session);
                         self.set_call_hierarchy_mode(Mode::Callers, cx);
                     }
                     Ok(Answer::CallHierarchyItems { .. }) => {
@@ -298,7 +331,7 @@ impl Foundation {
                     Ok(Answer::CallHierarchyCalls {
                         calls, truncated, ..
                     }) => {
-                        session.loaded(mode, &node, calls, truncated);
+                        session.loaded_with_versions(mode, &node, calls, truncated, &versions);
                     }
                     Ok(Answer::Stale) => session.failed(mode, &node, STALE.into()),
                     answer => session.failed(mode, &node, request_failure(answer).text()),
@@ -698,13 +731,22 @@ impl Foundation {
         let Some(session) = &self.call_hierarchy.session else {
             return;
         };
-        let Some((key, position)) = session
+        let Some((key, position, version)) = session
             .tree()
             .selected()
             .and_then(|key| session.target(key))
         else {
             return;
         };
+        if self
+            .call_hierarchy_document(&key)
+            .map_or(0, |(_, version)| version)
+            != version
+        {
+            self.call_hierarchy.session.as_mut().unwrap().error = Some(STALE.into());
+            cx.notify();
+            return;
+        }
         let target = DefinitionTarget {
             key,
             position,
@@ -730,22 +772,26 @@ impl Foundation {
         let node = session.tree().selected()?;
         let selection = session.preview(node)?;
         let file = selection.key;
-        let open = self
-            .documents
-            .tabs
-            .iter()
-            .find(|doc| doc.key() == Some(&file) && doc.view.is_none() && doc.buffer.is_some())
-            .map(|doc| (doc.id, doc.version));
+        let open = self.call_hierarchy_document(&file);
         Some((
             PreviewTarget {
                 stamp: (session.generation, session.mode),
                 node: node.clone(),
                 file,
                 open,
+                stale: open.map_or(0, |(_, version)| version) != selection.version,
             },
             selection.ranges,
             session.encoding,
         ))
+    }
+
+    fn call_hierarchy_document(&self, file: &DocumentKey) -> Option<(DocumentId, u64)> {
+        self.documents
+            .tabs
+            .iter()
+            .find(|doc| doc.key() == Some(file) && doc.view.is_none() && doc.buffer.is_some())
+            .map(|doc| (doc.id, doc.version))
     }
 
     pub(crate) fn sync_call_hierarchy_preview(&mut self, width: Pixels, cx: &mut Context<Self>) {
@@ -768,6 +814,10 @@ impl Foundation {
         let Some((target, ranges, encoding)) = selected else {
             return;
         };
+        preview.target = Some(target.clone());
+        if target.stale {
+            return;
+        }
         let path = target.file.path().to_owned();
         let snapshot = target
             .open
@@ -781,7 +831,6 @@ impl Foundation {
         } else {
             snapshot
         };
-        preview.target = Some(target.clone());
         if let Some(buffer) = buffer {
             self.adopt_call_hierarchy_preview(Ok(buffer), ranges, encoding, cx);
             return;
@@ -900,6 +949,9 @@ impl Foundation {
                     .child(path)
             }));
         let (label, selector) = match &preview.source {
+            None if preview.target.as_ref().is_some_and(|target| target.stale) => {
+                (STALE, "call-hierarchy-preview-stale")
+            }
             None if preview.target.is_some() => {
                 ("Loading preview…", "call-hierarchy-preview-loading")
             }

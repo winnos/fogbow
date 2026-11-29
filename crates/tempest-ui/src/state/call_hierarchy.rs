@@ -3,7 +3,10 @@ use super::{
     virtual_tree::{Key, Node, VirtualTree},
 };
 use serde_json::Value;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tempest_lsp::{
     lifecycle::Encoding,
     sync::{Position, Range},
@@ -21,12 +24,16 @@ pub struct Row {
     pub item: Option<CallItem>,
     pub from_ranges: Vec<Range>,
     pub recursive: bool,
+    source_version: u64,
 }
 
 pub struct Preview {
     pub key: DocumentKey,
     pub ranges: Vec<Range>,
+    pub version: u64,
 }
+
+pub type Versions = HashMap<DocumentKey, u64>;
 
 pub enum Message {
     NoSymbol,
@@ -51,6 +58,7 @@ pub struct Session {
     pub encoding: Encoding,
     pub generation: u64,
     pub error: Option<String>,
+    pub root_versions: Versions,
     callers: ModeTree,
     callees: ModeTree,
 }
@@ -67,7 +75,7 @@ impl ModeTree {
             items
                 .into_iter()
                 .enumerate()
-                .map(|(index, item)| call_node(index, item, Vec::new(), false))
+                .map(|(index, item)| call_node(index, item, Vec::new(), false, 0))
                 .collect(),
         );
         Self {
@@ -84,6 +92,7 @@ impl Session {
             encoding,
             generation,
             error: None,
+            root_versions: Versions::new(),
             callers: ModeTree::new(items.clone()),
             callees: ModeTree::new(items),
         }
@@ -127,7 +136,19 @@ impl Session {
     }
 
     pub fn loaded(&mut self, mode: Mode, key: &Key, calls: Vec<Call>, truncated: bool) {
+        self.loaded_with_versions(mode, key, calls, truncated, &Versions::new());
+    }
+
+    pub fn loaded_with_versions(
+        &mut self,
+        mode: Mode,
+        key: &Key,
+        calls: Vec<Call>,
+        truncated: bool,
+        versions: &Versions,
+    ) {
         let tree = &mut self.mode_mut(mode).tree;
+        let parent = tree.get(key).and_then(|row| row.item.as_ref());
         let mut ancestors = HashSet::new();
         let mut path = key.clone();
         while let Some(item) = tree.get(&path).and_then(|row| row.item.as_ref()) {
@@ -138,7 +159,14 @@ impl Session {
         let mut children = Vec::with_capacity(calls.len() + usize::from(truncated));
         children.extend(calls.into_iter().enumerate().map(|(index, call)| {
             let recursive = ancestors.contains(&identity(&call.item));
-            call_node(index, call.item, call.from_ranges, recursive)
+            let source = match mode {
+                Mode::Callers => Some(&call.item),
+                Mode::Callees => parent,
+            };
+            let version = source
+                .and_then(|item| versions.get(&item.key).copied())
+                .unwrap_or_default();
+            call_node(index, call.item, call.from_ranges, recursive, version)
         }));
         if truncated {
             children.push(Node {
@@ -147,6 +175,7 @@ impl Session {
                     item: None,
                     from_ranges: Vec::new(),
                     recursive: false,
+                    source_version: 0,
                 },
                 expandable: false,
                 children: None,
@@ -161,31 +190,37 @@ impl Session {
     }
 
     pub fn preview(&self, key: &Key) -> Option<Preview> {
-        let (key, ranges) = self.source(key)?;
+        let (key, ranges, version) = self.source(key)?;
         Some(Preview {
             key: key.clone(),
             ranges: ranges.to_vec(),
+            version,
         })
     }
 
-    pub fn target(&self, key: &Key) -> Option<(DocumentKey, Position)> {
-        let (key, ranges) = self.source(key)?;
-        Some((key.clone(), ranges.first()?.start))
+    pub fn target(&self, key: &Key) -> Option<(DocumentKey, Position, u64)> {
+        let (key, ranges, version) = self.source(key)?;
+        Some((key.clone(), ranges.first()?.start, version))
     }
 
-    fn source(&self, key: &Key) -> Option<(&DocumentKey, &[Range])> {
+    fn source(&self, key: &Key) -> Option<(&DocumentKey, &[Range], u64)> {
         let tree = self.tree();
         let row = tree.get(key)?;
         let item = row.item.as_ref()?;
         let (_, parent) = key.split_last()?;
         if parent.is_empty() {
-            return Some((&item.key, std::slice::from_ref(&item.selection)));
+            let version = self
+                .root_versions
+                .get(&item.key)
+                .copied()
+                .unwrap_or_default();
+            return Some((&item.key, std::slice::from_ref(&item.selection), version));
         }
         let caller = match self.mode {
             Mode::Callers => item,
             Mode::Callees => tree.get(&parent.to_vec())?.item.as_ref()?,
         };
-        Some((&caller.key, &row.from_ranges))
+        Some((&caller.key, &row.from_ranges, row.source_version))
     }
 
     fn mode_mut(&mut self, mode: Mode) -> &mut ModeTree {
@@ -200,13 +235,20 @@ fn identity(item: &CallItem) -> (&DocumentKey, Position, &str) {
     (&item.key, item.selection.start, &item.name)
 }
 
-fn call_node(index: usize, item: CallItem, from_ranges: Vec<Range>, recursive: bool) -> Node<Row> {
+fn call_node(
+    index: usize,
+    item: CallItem,
+    from_ranges: Vec<Range>,
+    recursive: bool,
+    source_version: u64,
+) -> Node<Row> {
     Node {
         part: index.to_string(),
         value: Row {
             item: Some(item),
             from_ranges,
             recursive,
+            source_version,
         },
         expandable: !recursive,
         children: None,
@@ -445,7 +487,10 @@ mod tests {
         let preview = session.preview(&child).unwrap();
         assert_eq!(preview.key, neighbor.key);
         assert_eq!(preview.ranges, [span(9), span(15)]);
-        assert_eq!(session.target(&child), Some((neighbor.key, span(9).start)));
+        assert_eq!(
+            session.target(&child),
+            Some((neighbor.key, span(9).start, 0))
+        );
     }
 
     #[test]
@@ -466,7 +511,7 @@ mod tests {
         session.loaded(Mode::Callers, &root, vec![call(neighbor.clone())], false);
         assert_eq!(
             session.target(&key(&session, 1)),
-            Some((neighbor.key, span(9).start))
+            Some((neighbor.key, span(9).start, 0))
         );
     }
 
@@ -475,7 +520,7 @@ mod tests {
         let (session, root_item, _, _files) = sample();
         assert_eq!(
             session.target(&key(&session, 0)),
-            Some((root_item.key, root_item.selection.start))
+            Some((root_item.key, root_item.selection.start, 0))
         );
     }
 

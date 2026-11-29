@@ -61,8 +61,11 @@ impl Harness {
         fs::write(&caller_path, "function caller() {}\n").unwrap();
         let script = fs::read_to_string(&fixture.server).unwrap()
             .replace("capabilities={}", if provider { "capabilities={'callHierarchyProvider':True}" } else { "capabilities={}" })
-            .replace("while True:\n    length", "held = None\nwhile True:\n    length")
-            .replace("    if method == 'shutdown':", r#"    if method in ('textDocument/prepareCallHierarchy', 'callHierarchy/incomingCalls', 'callHierarchy/outgoingCalls'):
+            .replace("while True:\n    length", "held = None\nheld_prepare = None\nwhile True:\n    length")
+            .replace("    if method == 'shutdown':", r#"    if method == 'textDocument/didChange' and held_prepare is not None:
+        send(held_prepare)
+        held_prepare = None
+    if method in ('textDocument/prepareCallHierarchy', 'callHierarchy/incomingCalls', 'callHierarchy/outgoingCalls'):
         with open(log + '.config') as src: config = json.load(src)
         params = message['params']
         ident = message['id']
@@ -74,7 +77,10 @@ impl Harness {
                 result = config['roots'][line:line + 1]
                 if config.get('prepare') == 'null': result = None
                 if config.get('prepare') == 'empty': result = []
-                send(dict(id=ident, result=result))
+                if config.get('prepare') == 'hold-first' and line == 0:
+                    held_prepare = dict(id=ident, result=result)
+                else:
+                    send(dict(id=ident, result=result))
         elif method == 'callHierarchy/outgoingCalls':
             send(dict(id=ident, result=config['outgoing']))
         else:
@@ -412,6 +418,78 @@ fn an_open_edited_file_supplies_its_buffer_instead_of_disk(cx: &mut TestAppConte
         assert!(view.call_hierarchy.preview.reads.lock().unwrap().is_empty());
     });
     assert!(!fs::read_to_string(path).unwrap().contains("// unsaved"));
+    h.close();
+}
+
+#[gpui::test]
+fn an_edit_after_loading_callers_blocks_preview_and_navigation(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    let path = caller_preview_fixture(&h).canonicalize().unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.open_document(path.clone(), cx)
+    });
+    h.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.path == path && doc.buffer.is_some())
+    });
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let origin = view
+                .documents
+                .tabs
+                .iter()
+                .find(|doc| doc.name() == "a.ts")
+                .unwrap()
+                .id;
+            view.switch_document(origin, window, cx);
+        });
+    });
+    h.open();
+    h.settled();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let caller = view
+                .documents
+                .tabs
+                .iter()
+                .find(|doc| doc.path == path)
+                .unwrap()
+                .id;
+            view.switch_document(caller, window, cx);
+            view.focus_editor(window, cx);
+        });
+    });
+    h.visual.simulate_input("\n");
+    h.visual.simulate_keystrokes("down down end");
+    let caret = h.owner.read_with(&h.visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.version > 0);
+        doc.selections.selections[0].head
+    });
+    h.click("call-hierarchy-row-1");
+    let has_highlights = h.owner.read_with(&h.visual, |view, _| {
+        preview_source(view).is_some_and(|source| !source.ranges.is_empty())
+    });
+    let shows_stale = h
+        .visual
+        .debug_bounds("call-hierarchy-preview-stale")
+        .is_some();
+    h.visual.simulate_keystrokes("enter");
+    h.owner.read_with(&h.visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let current = doc.selections.selections[0].head;
+        assert_eq!((has_highlights, shows_stale, current), (false, true, caret));
+        assert_eq!(
+            view.call_hierarchy
+                .session
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref(),
+            Some("Call hierarchy is out of date; press ⌃⌥H again")
+        );
+    });
     h.close();
 }
 
@@ -845,6 +923,34 @@ fn a_late_reply_cannot_change_a_replacement_session(cx: &mut TestAppContext) {
     h.settled();
     assert_eq!(h.requests(PREPARE).len(), 2);
     assert_eq!(h.requests(INCOMING).len(), 3);
+    assert_eq!(h.names(), ["second", "new caller"]);
+    h.close();
+}
+
+#[gpui::test]
+fn editing_while_prepare_is_in_flight_retries_at_the_new_caret(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    h.configure("prepare", json!("hold-first"));
+    h.open();
+    wait(&h.visual, || h.requests(PREPARE).len() == 1);
+    h.visual.update(|window, app| {
+        h.owner
+            .update(app, |view, cx| view.focus_editor(window, cx));
+    });
+    h.visual.simulate_input("\n");
+    h.settled();
+    let positions: Vec<_> = h
+        .requests(PREPARE)
+        .into_iter()
+        .map(|request| request["params"]["position"].clone())
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            json!({"line":0,"character":0}),
+            json!({"line":1,"character":0})
+        ]
+    );
     assert_eq!(h.names(), ["second", "new caller"]);
     h.close();
 }
