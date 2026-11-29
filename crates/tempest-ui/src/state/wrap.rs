@@ -274,12 +274,14 @@ impl WrapMap {
         }
     }
 
-    /// Measure the visible lines around `line`: at least `before` rows above it
-    /// and `after` rows from its first row down. Returns whether any line was measured.
+    /// Measure the visible lines around the row holding `byte`: at least
+    /// `before` rows above that row and `after` rows from it down, so a row
+    /// deep inside a long line still reaches the lines below it.
+    /// Returns whether any line was measured.
     pub fn cover(
         &mut self,
         buffer: &Buffer,
-        line: usize,
+        byte: usize,
         before: usize,
         after: usize,
         w: &mut Width<'_>,
@@ -287,16 +289,37 @@ impl WrapMap {
         if self.unmeasured.is_empty() || self.line_count == 0 {
             return false;
         }
-        let start = self.folds.to_display(line.min(self.line_count - 1));
+        let byte = byte.min(buffer.len_bytes());
+        let line = buffer.byte_to_line(byte).min(self.line_count - 1);
+        let start = self.folds.to_display(line);
         let rows = self.folds.display_rows(self.line_count);
         let mut fresh = Vec::new();
-        let (mut covered, mut display) = (0, start);
+        let shown = self.folds.to_buffer(start);
+        let measured = fresh.len();
+        let first = self.rows_of(buffer, shown, w, &mut fresh);
+        // A hidden line shows as its header's first row.
+        let offset = if shown == line {
+            let relative = byte - buffer.line_to_byte(line);
+            let entry = if fresh.len() > measured {
+                fresh.last().and_then(|(_, entry)| entry.as_ref())
+            } else {
+                self.entry(line)
+            };
+            entry.map_or(0, |entry| {
+                entry
+                    .breaks
+                    .partition_point(|point| point.byte as usize <= relative)
+            })
+        } else {
+            0
+        };
+        let (mut covered, mut display) = (first - offset, start + 1);
         while covered < after && display < rows {
             let line = self.folds.to_buffer(display);
             covered += self.rows_of(buffer, line, w, &mut fresh);
             display += 1;
         }
-        let (mut covered, mut display) = (0, start);
+        let (mut covered, mut display) = (offset, start);
         while covered < before && display > 0 {
             display -= 1;
             let line = self.folds.to_buffer(display);
@@ -1438,7 +1461,13 @@ mod tests {
         let mut wrap = WrapMap::deferred(&buffer, folds, key(0, 8.));
         assert_eq!(wrap.display_rows(), folds.display_rows(buffer.line_count()));
         SCANNED.set(0);
-        assert!(wrap.cover(&buffer, 150, 5, 30, &mut widths(&mut glyph)));
+        assert!(wrap.cover(
+            &buffer,
+            buffer.line_to_byte(150),
+            5,
+            30,
+            &mut widths(&mut glyph)
+        ));
         assert!(SCANNED.get() <= 35);
         let full = map(&buffer, folds, 8.);
         let top = wrap.first_display(150);
@@ -1475,7 +1504,13 @@ mod tests {
         let folds = DisplayMap::default();
         let mut glyph = |_: &str| 1.;
         let mut wrap = WrapMap::deferred(&buffer, &folds, key(0, 8.));
-        wrap.cover(&buffer, 150, 5, 10, &mut widths(&mut glyph));
+        wrap.cover(
+            &buffer,
+            buffer.line_to_byte(150),
+            5,
+            10,
+            &mut widths(&mut glyph),
+        );
         wrap.complete(&buffer, 64, &mut widths(&mut glyph));
         assert!(!wrap.is_complete());
         let mut records = Vec::new();

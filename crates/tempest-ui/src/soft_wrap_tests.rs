@@ -1862,3 +1862,54 @@ fn a_composing_pane_completes_its_map_and_then_requests_no_frames(cx: &mut TestA
     let requested = visual.update(|window, app| window.simulate_next_frame(app));
     assert_eq!(requested, 0, "a complete map still requested frames");
 }
+
+/// One line that wraps to several screens of rows, then short lines that each wrap.
+fn long_line_text() -> String {
+    let mut text = format!("{}\n", "lorem ipsum ".repeat(1_500));
+    text.push_str(&format!("{}\n", "dolor sit amet ".repeat(6)).repeat(200));
+    text
+}
+
+#[gpui::test]
+fn a_width_change_deep_inside_a_long_line_measures_the_visible_lines_below_it(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &long_line_text());
+    draw_until_complete(&owner, &mut visual, &[None]);
+    let line = line_height(&owner, &visual);
+    owner.update(&mut visual, |view, cx| {
+        let y = {
+            let doc = view.documents.active().unwrap();
+            let v = doc.viewport.borrow();
+            let screen = (v.height / line).ceil() as usize;
+            (v.wrap.as_ref().unwrap().first_display(1) - screen / 3) as f32 * line
+        };
+        view.scroll_editor(0., y, cx);
+    });
+    draw(&mut visual);
+    visual.simulate_resize(size(length(600.), length(460.)));
+    let full = full_build(&owner, &visual, None);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let v = doc.viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        let screen = (v.height / line).ceil() as usize + 1;
+        assert!(
+            full.first_display(1) >= 5 * screen,
+            "the long line wraps to only {} rows",
+            full.first_display(1)
+        );
+        assert!(!map.is_complete());
+        let visible = (v.y / line).floor() as usize..((v.y + v.height) / line).ceil() as usize;
+        assert_eq!(map.row_at(buffer, visible.start).line, 0);
+        assert!(
+            visible.end > full.first_display(3),
+            "no wrapped line below the long line is visible"
+        );
+        assert_eq!(
+            map.rows(buffer, visible.clone()),
+            full.rows(buffer, visible)
+        );
+    });
+}

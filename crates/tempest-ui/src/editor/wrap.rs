@@ -223,12 +223,10 @@ fn sync(
         let shown = map
             .locate(committed, anchor.0, Affinity::Downstream)
             .display;
-        let top =
-            committed.byte_to_line(plan.around.unwrap_or(anchor.0).min(committed.len_bytes()));
+        let top = plan.around.unwrap_or(anchor.0);
         map.cover(committed, top, screen, 2 * screen, &mut width);
         for &byte in plan.cover.reveal {
-            let line = committed.byte_to_line(byte.min(committed.len_bytes()));
-            map.cover(committed, line, screen, screen, &mut width);
+            map.cover(committed, byte, screen, screen, &mut width);
         }
         map.measure_near(
             committed,
