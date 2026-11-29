@@ -74,6 +74,7 @@ pub struct Document {
     pub view: Option<super::git_view::GitView>,
     pub breakpoints: super::breakpoints::Lines,
     pub(crate) composition_generation: u64,
+    pub inlay_hints: super::inlay_hints::Hints,
 }
 pub struct Indentation {
     pub size: usize,
@@ -240,6 +241,7 @@ impl Document {
             self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
+            self.inlay_hints.edited(&records);
             if self
                 .snippet
                 .as_mut()
@@ -513,6 +515,7 @@ impl Documents {
             view,
             breakpoints: Default::default(),
             composition_generation: 0,
+            inlay_hints: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -1381,6 +1384,38 @@ mod tests {
         );
         assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
         assert_eq!(doc.version, 3);
+    }
+
+    #[test]
+    fn an_edit_shifts_the_documents_inlay_hints() {
+        let mut documents = Documents::default();
+        let id = documents.request_open("hints.ts".into(), None).unwrap().id;
+        let doc = documents.get_mut(id).unwrap();
+        doc.buffer = Some(Buffer::new("fn(1)"));
+        doc.inlay_hints.replace(
+            0..5,
+            vec![super::super::lsp::InlayHint {
+                byte: 3,
+                label: "arg:".into(),
+                kind: tempest_lsp::inlay_hints::Kind::Parameter,
+                padding_left: false,
+                padding_right: true,
+            }],
+        );
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "  ")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(2),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        let snapshot = doc.inlay_hints.snapshot();
+        assert!(snapshot.on_row(3..=3).is_empty());
+        assert_eq!(snapshot.on_row(5..=5).len(), 1);
+        assert_eq!(doc.inlay_hints.covered(), Some(0..7));
     }
 }
 
