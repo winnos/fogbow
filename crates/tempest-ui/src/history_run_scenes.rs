@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use gpui::{Context, EntityInputHandler, Window};
+use gpui::{App, Context, EntityInputHandler, Window};
 use tempest_history::{Capture, EventKind, HistoryError, ProjectHistory, Retention};
 use tempest_process::ExitStatus;
 use tempest_run::{
@@ -183,6 +183,18 @@ impl Foundation {
             self.replace_and_mark_text_in_range(None, LABEL_MARK, None, window, cx);
             self.hold_scene_caret(cx);
         }
+    }
+
+    /// What the scene driver waits for before it captures a History or Run scene.
+    pub fn history_run_scene_settled(&self, kind: HistoryRunScene, cx: &App) -> bool {
+        // A History tab shows revisions, not an editor buffer, so it never parses a syntax tree.
+        let history_tab = self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.local_history().is_some());
+        self.history_run_scene_ready(kind)
+            && self.tree_scene_ready(cx)
+            && (history_tab || self.active_syntax_ready())
     }
 
     pub fn history_run_scene_ready(&self, kind: HistoryRunScene) -> bool {
@@ -731,6 +743,26 @@ mod tests {
             crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
             LABEL_MARK
         );
+    }
+
+    #[gpui::test]
+    fn history_tab_scenes_settle_without_an_editor_syntax_tree(cx: &mut TestAppContext) {
+        for kind in [
+            HistoryRunScene::File,
+            HistoryRunScene::Empty,
+            HistoryRunScene::Selection,
+            HistoryRunScene::Filter,
+            HistoryRunScene::Folder,
+        ] {
+            let (_temp, work) = fixture(kind, cx);
+            work.read(|view, cx| {
+                let doc = view.documents.active().unwrap();
+                assert!(doc.local_history().is_some(), "{kind:?}");
+                assert!(doc.buffer.is_none(), "{kind:?}");
+                assert!(view.history_run_scene_ready(kind), "{kind:?}");
+                assert!(view.history_run_scene_settled(kind, cx), "{kind:?}");
+            });
+        }
     }
 
     #[gpui::test]
