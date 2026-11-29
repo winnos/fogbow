@@ -45,6 +45,10 @@ impl Harness {
                 "capabilities=dict(definitionProvider=True)",
             )
             .replace(
+                "    if method in ('textDocument/didOpen',",
+                "        send(dict(method='$/progress', params=dict(token='load', value=dict(kind='end'))))\n    if method in ('textDocument/didOpen',",
+            )
+            .replace(
                 "while True:\n    length = None",
                 "held = []\nwhile True:\n    length = None",
             )
@@ -920,4 +924,98 @@ fn enter_cannot_navigate_from_a_stale_peek_origin(cx: &mut TestAppContext) {
     assert_eq!(h.text(), ORIGIN);
     assert_eq!(h.read(|view| view.documents.tabs.len()), 1);
     assert_eq!(h.status(), None);
+}
+
+#[gpui::test]
+fn the_quick_definition_scenes_require_the_expected_preview_and_visible_hint_coverage(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::scenes::InsightScene;
+
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("src/insight/peek.ts");
+    let shapes = path.with_file_name("shapes.ts");
+    let source = include_str!("../../../fixtures/ts-sample/src/insight/peek.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, source).unwrap();
+    fs::write(
+        &shapes,
+        include_str!("../../../fixtures/ts-sample/src/insight/shapes.ts"),
+    )
+    .unwrap();
+    h.open(path.canonicalize().unwrap());
+    h.until(|h| {
+        h.read(|view| {
+            view.language_server_settled()
+                && view.documents.active().is_some_and(|doc| {
+                    !doc.viewport.borrow().visible.is_empty()
+                        && view.lsp_attached.contains_key(&doc.id)
+                })
+        })
+    });
+
+    for (scene, anchor, answer, status, selector) in [
+        (
+            InsightScene::QuickDefinition,
+            source.find("formatSize(5)").unwrap() + 1,
+            json!([location(&shapes, 1, 16)]),
+            Status::Ready,
+            "quick-definition-header",
+        ),
+        (
+            InsightScene::QuickDefinitionMulti,
+            source.find("manifest: Manifest").unwrap() + "manifest: M".len(),
+            json!([location(&shapes, 13, 17), location(&shapes, 17, 17)]),
+            Status::Ready,
+            "quick-definition-counter",
+        ),
+        (
+            InsightScene::QuickDefinitionEmpty,
+            source.find(" + 1").unwrap() + " + ".len(),
+            json!([]),
+            Status::Empty,
+            "quick-definition-empty",
+        ),
+    ] {
+        h.answer(answer);
+        h.visual.update(|window, app| {
+            h.owner.update(app, |view, cx| {
+                view.document_scene_ready = false;
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                doc.inlay_hints.clear();
+                view.arrange_insight_scene(scene, window, cx);
+                assert!(!view.document_scene_ready);
+                assert!(!view.insight_scene_ready(scene));
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                doc.inlay_hints.replace(0..source.len(), Vec::new());
+                view.arrange_insight_scene(scene, window, cx);
+                assert!(!view.insight_scene_ready(scene));
+            });
+        });
+        assert!(h.read(|view| view.document_scene_ready), "{scene:?}");
+        h.wait_for(status);
+        assert_eq!(h.caret(), anchor);
+        assert!(h.visual.debug_bounds(selector).is_some());
+        if scene == InsightScene::QuickDefinition {
+            h.shown(|loaded| {
+                assert_eq!(loaded.label, "src/insight/shapes.ts:2");
+                assert_eq!(loaded.peek.rows.start, 0);
+            });
+        }
+        h.owner.update(&mut h.visual, |view, _| {
+            assert!(view.insight_scene_ready(scene));
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.inlay_hints.replace(0..1, Vec::new());
+            assert!(!view.insight_scene_ready(scene));
+        });
+    }
 }

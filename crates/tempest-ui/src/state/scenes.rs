@@ -2605,6 +2605,36 @@ pub const SCENES: &[Scene] = &[
             Step::Insight(InsightScene::TypeInfoEmpty),
         ],
     },
+    Scene {
+        name: "quick-definition",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinition),
+        ],
+    },
+    Scene {
+        name: "quick-definition-multi",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinitionMulti),
+        ],
+    },
+    Scene {
+        name: "quick-definition-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinitionEmpty),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3149,6 +3179,22 @@ mod tests {
             ("type-info", InsightScene::TypeInfo),
             ("type-info-selection", InsightScene::TypeInfoSelection),
             ("type-info-empty", InsightScene::TypeInfoEmpty),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_quick_definition_scenes_are_registered() {
+        for (name, kind) in [
+            ("quick-definition", InsightScene::QuickDefinition),
+            ("quick-definition-multi", InsightScene::QuickDefinitionMulti),
+            ("quick-definition-empty", InsightScene::QuickDefinitionEmpty),
         ] {
             let scene = find(name).expect(name);
             assert_eq!(

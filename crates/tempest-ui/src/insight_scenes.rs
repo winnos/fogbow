@@ -40,6 +40,13 @@ impl Foundation {
             self.arrange_type_info_scene(scene, window, cx);
             return;
         }
+        if matches!(
+            scene,
+            QuickDefinition | QuickDefinitionMulti | QuickDefinitionEmpty
+        ) {
+            self.arrange_quick_definition_scene(scene, window, cx);
+            return;
+        }
         if !matches!(scene, Hints | HintsDefaults | HintsTelex) {
             return;
         }
@@ -93,6 +100,12 @@ impl Foundation {
         use InsightScene::*;
         if matches!(scene, TypeInfo | TypeInfoSelection | TypeInfoEmpty) {
             return self.type_info_scene_ready(scene);
+        }
+        if matches!(
+            scene,
+            QuickDefinition | QuickDefinitionMulti | QuickDefinitionEmpty
+        ) {
+            return self.quick_definition_scene_ready(scene);
         }
         if !matches!(scene, Hints | HintsDefaults | HintsTelex)
             || !self.document_scene_ready
@@ -271,5 +284,88 @@ impl Foundation {
                 covered.start <= buffer.line_to_byte(run.start)
                     && buffer.line_to_byte(run.end) <= covered.end
             })
+    }
+
+    fn arrange_quick_definition_scene(
+        &mut self,
+        scene: InsightScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document_scene_ready {
+            return;
+        }
+        let Some(path) = self.type_info_scene_path() else {
+            return;
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            self.open_document(path, cx);
+            return;
+        };
+        if !self.editor_focused() {
+            self.focus_editor(window, cx);
+            return;
+        }
+        // Wait for the configured project to load before asking for definitions
+        // of imported symbols. The visible hint response confirms it is ready.
+        if !self.type_info_scene_hints_ready(doc) {
+            return;
+        }
+        let text = doc.buffer.as_ref().unwrap().to_string();
+        let (marker, offset) = match scene {
+            InsightScene::QuickDefinition => ("formatSize(5)", 1),
+            InsightScene::QuickDefinitionMulti => ("manifest: Manifest", "manifest: M".len()),
+            InsightScene::QuickDefinitionEmpty => (" + 1", " + ".len()),
+            _ => return,
+        };
+        let Some(start) = text.find(marker) else {
+            return;
+        };
+        self.select_at(start + offset, false, false, cx);
+        if self.show_quick_definition(window, cx) {
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn quick_definition_scene_ready(&self, scene: InsightScene) -> bool {
+        use crate::state::quick_definition::Status;
+
+        if !self.document_scene_ready || !self.editor_focused() {
+            return false;
+        }
+        let Some(path) = self.type_info_scene_path() else {
+            return false;
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            return false;
+        };
+        let Some(popup) = &self.quick_definition else {
+            return false;
+        };
+        let session = &popup.session;
+        self.type_info_scene_hints_ready(doc)
+            && match scene {
+                InsightScene::QuickDefinition => {
+                    session.status == Status::Ready
+                        && session.shown().is_some()
+                        && session.counter().is_none()
+                }
+                InsightScene::QuickDefinitionMulti => {
+                    session.status == Status::Ready
+                        && session.shown().is_some()
+                        && session.counter().as_deref() == Some("1 of 2")
+                }
+                InsightScene::QuickDefinitionEmpty => session.status == Status::Empty,
+                _ => false,
+            }
     }
 }
