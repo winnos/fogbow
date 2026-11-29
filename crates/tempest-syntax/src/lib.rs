@@ -20,6 +20,8 @@ pub mod probe;
 
 pub mod members;
 
+pub mod statement;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {
     pub id: &'static str,
