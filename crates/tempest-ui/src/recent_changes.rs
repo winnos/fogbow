@@ -19,7 +19,7 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Load {
     Pending,
-    Ready(Arc<[Row]>),
+    Ready { rows: Arc<[Row]>, filtering: bool },
     Failed,
 }
 
@@ -42,43 +42,54 @@ impl Foundation {
             cx,
         );
         let generation = self.popup_generation;
-        let read = cx
-            .background_executor()
-            .spawn(async move { store.events().map(|events| recent_changes::rows(&events)) });
+        let read = cx.background_executor().spawn(async move {
+            store.events().map(|events| {
+                let rows = recent_changes::rows(&events);
+                let state = picker(&rows, max);
+                (rows.into(), state)
+            })
+        });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.popup_generation == generation
                     && matches!(this.owned_popup(), Some(Owned::RecentChanges(_)))
                 {
-                    this.publish_recent_changes(result, cx);
+                    this.finish_recent_changes(result, cx);
                 }
             });
         })
         .detach();
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_recent_changes(
         &mut self,
         result: Result<Vec<Row>, tempest_history::HistoryError>,
         cx: &mut Context<Self>,
     ) {
-        let state = &mut self.popup.as_mut().unwrap().state;
-        let query = self.line_input.as_ref().unwrap().text();
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        self.finish_recent_changes(
+            result.map(|rows| {
+                let state = picker(&rows, max);
+                (rows.into(), state)
+            }),
+            cx,
+        );
+    }
+
+    fn finish_recent_changes(
+        &mut self,
+        result: Result<(Arc<[Row]>, Popup), tempest_history::HistoryError>,
+        cx: &mut Context<Self>,
+    ) {
         let load = match result {
-            Ok(rows) => {
-                state.set_items(
-                    rows.iter()
-                        .map(|row| Item {
-                            text: row.title.clone(),
-                            enabled: true,
-                        })
-                        .collect(),
-                );
-                if !query.is_empty() {
-                    state.set_ranked(&query, matches(&rows, &query));
+            Ok((rows, state)) => {
+                self.popup.as_mut().unwrap().state = state;
+                Load::Ready {
+                    rows,
+                    filtering: false,
                 }
-                Load::Ready(rows.into())
             }
             Err(error) => {
                 log::warn!("Could not read recent changes: {error}");
@@ -86,32 +97,68 @@ impl Foundation {
             }
         };
         self.diff.owned_popup = Some((self.popup_generation, Owned::RecentChanges(load)));
+        self.sync_recent_changes(cx);
         cx.notify();
     }
 
     pub(crate) fn recent_changes_rows(&self) -> Option<&[Row]> {
-        let Owned::RecentChanges(Load::Ready(rows)) = self.owned_popup()? else {
+        let Owned::RecentChanges(Load::Ready { rows, .. }) = self.owned_popup()? else {
             return None;
         };
         Some(rows)
     }
 
-    pub(crate) fn sync_recent_changes(&mut self) {
+    pub(crate) fn sync_recent_changes(&mut self, cx: &mut Context<Self>) {
         let Some(query) = self.line_input.as_ref().map(|input| input.text()) else {
             return;
         };
-        if self.popup.as_ref().unwrap().state.query() == query {
+        let state = &self.popup.as_ref().unwrap().state;
+        if state.query() == query {
             return;
         }
-        let Some(rows) = self.recent_changes_rows() else {
+        let generation = self.popup_generation;
+        let Some((owner, Owned::RecentChanges(Load::Ready { rows, filtering }))) =
+            self.diff.owned_popup.as_mut()
+        else {
             return;
         };
-        let matched = matches(rows, &query);
-        let popup = self.popup.as_mut().unwrap();
-        popup.state.set_ranked(&query, matched);
-        if !popup.state.filtered.is_empty() {
-            popup.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if *owner != generation || *filtering {
+            return;
         }
+        *filtering = true;
+        let rows = rows.clone();
+        let mut state = state.clone();
+        let work = cx.background_executor().spawn(async move {
+            state.set_ranked(&query, matches(&rows, &query));
+            state
+        });
+        cx.spawn(async move |this, cx| {
+            let state = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.popup_generation != generation || this.popup.is_none() {
+                    return;
+                }
+                let Some((owner, Owned::RecentChanges(Load::Ready { filtering, .. }))) =
+                    this.diff.owned_popup.as_mut()
+                else {
+                    return;
+                };
+                if *owner != generation {
+                    return;
+                }
+                *filtering = false;
+                if this.line_input.as_ref().unwrap().text() == state.query() {
+                    let popup = this.popup.as_mut().unwrap();
+                    popup.state = state;
+                    if !popup.state.filtered.is_empty() {
+                        popup.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                }
+                this.sync_recent_changes(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn recent_changes_key(
@@ -141,7 +188,10 @@ impl Foundation {
         ) {
             return false;
         }
-        self.sync_recent_changes();
+        self.sync_recent_changes(cx);
+        if key != "escape" && !self.recent_changes_query_is_current() {
+            return true;
+        }
         let popup = self.popup.as_mut().unwrap();
         match popup.state.key(key) {
             Effect::Move => {
@@ -157,12 +207,19 @@ impl Foundation {
     }
 
     fn choose_recent_change(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.recent_changes_query_is_current() {
+            return;
+        }
         let Some(row) = self.recent_changes_rows().and_then(|rows| rows.get(index)) else {
             return;
         };
         let (scope, select) = row.target.clone();
         self.dismiss_recent_changes(window, cx);
         self.open_local_history_tab(scope, Some(select), cx);
+    }
+
+    fn recent_changes_query_is_current(&self) -> bool {
+        self.popup.as_ref().unwrap().state.query() == self.line_input.as_ref().unwrap().text()
     }
 
     fn dismiss_recent_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,13 +240,20 @@ impl Foundation {
         let ring = a.theme.shadow.popover.ring;
         let size = window.viewport_size();
         let width = length(s.metric.picker_width).min(size.width);
-        let count = popup.state.filtered.len();
+        let count = if self.recent_changes_query_is_current() {
+            popup.state.filtered.len()
+        } else {
+            0
+        };
         let visible = count.max(1).min(s.metric.picker_max_rows as usize);
         let empty = match load {
             Load::Pending => "Loading recent changes…",
             Load::Failed => "Could not read recent changes",
-            Load::Ready(rows) if rows.is_empty() => "No recent changes",
-            Load::Ready(_) => "No matching changes",
+            Load::Ready { rows, .. } if rows.is_empty() => "No recent changes",
+            Load::Ready {
+                filtering: true, ..
+            } => "Filtering recent changes…",
+            Load::Ready { .. } => "No matching changes",
         };
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -312,6 +376,18 @@ fn matches(rows: &[Row], query: &str) -> Vec<RankedMatch> {
             },
         })
         .collect()
+}
+
+fn picker(rows: &[Row], max: usize) -> Popup {
+    Popup::new(
+        rows.iter()
+            .map(|row| Item {
+                text: row.title.clone(),
+                enabled: true,
+            })
+            .collect(),
+        max,
+    )
 }
 
 #[cfg(test)]

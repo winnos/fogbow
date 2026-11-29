@@ -916,6 +916,21 @@ fn history_rejected_restore_leaves_missing_parent_directories_untouched(cx: &mut
 }
 
 #[gpui::test]
+fn history_revert_prepares_a_single_file_plan_before_starting_apply(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, id) = revert_fixture(cx, "before\n", "current\n", false);
+    work.update(|view, _, cx| {
+        let stamp = view.diff_ui(id).unwrap().history.stamp;
+        view.revert_history_revision(id, stamp, None, cx);
+        assert!(
+            !view.file_operation,
+            "single-file plan was built during the action callback"
+        );
+    });
+    work.settle();
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"before\n");
+}
+
+#[gpui::test]
 fn a_read_only_target_disables_revert_even_when_text_differs(cx: &mut TestAppContext) {
     let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
     work.update(|view, _, cx| {

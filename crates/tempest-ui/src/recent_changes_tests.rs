@@ -364,6 +364,48 @@ fn five_thousand_groups_shape_only_visible_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn filtering_fifty_thousand_groups_leaves_the_input_turn_free(cx: &mut TestAppContext) {
+    use crate::state::recent_changes;
+    use tempest_history::Event;
+
+    let (_temp, mut work) = project(cx, false);
+    open(&mut work);
+    let events = (1..=50_000)
+        .map(|id| Event {
+            id: 0,
+            at_ms: id,
+            group: id,
+            kind: EventKind::Label,
+            path: None,
+            index: None,
+            object: None,
+            len: 0,
+            label: Some(format!("Checkpoint {id}")),
+            from: None,
+        })
+        .collect::<Vec<_>>();
+    let rows = recent_changes::rows(&events);
+    work.update(|view, _, cx| {
+        view.publish_recent_changes(Ok(rows), cx);
+        assert_eq!(view.popup.as_ref().unwrap().state.filtered.len(), 50_000);
+        let input = view.line_input.as_mut().unwrap();
+        input.buffer = tempest_text::Buffer::new("Checkpoint 49999");
+        view.sync_owned_popup(cx);
+        assert_ne!(
+            view.popup.as_ref().unwrap().state.query(),
+            "Checkpoint 49999",
+            "input turn synchronously scanned and ranked 50,000 groups"
+        );
+        view.line_input.as_mut().unwrap().buffer = tempest_text::Buffer::new("Checkpoint 50000");
+        view.sync_owned_popup(cx);
+    });
+    draw(&mut work);
+    work.settle();
+    assert_eq!(row_count(&work), 1);
+    assert!(work.bounds("Checkpoint 50000").is_some());
+}
+
+#[gpui::test]
 fn no_events_shows_a_static_empty_state(cx: &mut TestAppContext) {
     let (_temp, mut work) = project(cx, false);
     open(&mut work);

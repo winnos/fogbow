@@ -77,7 +77,7 @@ impl Foundation {
 
     pub(crate) fn sync_owned_popup(&mut self, cx: &mut Context<Self>) {
         match self.owned_popup() {
-            Some(Owned::RecentChanges(_)) => self.sync_recent_changes(),
+            Some(Owned::RecentChanges(_)) => self.sync_recent_changes(cx),
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             _ => {

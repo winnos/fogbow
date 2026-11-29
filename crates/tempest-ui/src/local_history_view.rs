@@ -40,7 +40,7 @@ use crate::{
             checkpoint_files, file_rows, fold_content, folder_rows, time_label, track,
         },
         popup::Popup,
-        refactor::{EditPlan, PlanError, Sources, resolve_bytes},
+        refactor::{EditPlan, PlanError, Sources, Target, resolve_bytes},
         tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -50,6 +50,12 @@ use crate::{
 struct Address {
     row: usize,
     child: Option<usize>,
+}
+
+struct Expansion {
+    row: usize,
+    first_child: usize,
+    end: usize,
 }
 
 enum RowSelection {
@@ -174,7 +180,7 @@ pub(crate) struct HistoryUi {
     pub(crate) stamp: u64,
     child: Option<usize>,
     expanded: BTreeSet<usize>,
-    visible: Vec<Address>,
+    visible: Vec<Expansion>,
     pub(crate) scroll: UniformListScrollHandle,
     #[cfg(test)]
     pub(crate) shaped: std::rc::Rc<std::cell::RefCell<BTreeSet<usize>>>,
@@ -233,31 +239,107 @@ impl HistoryUi {
         }
         self.rebuild_visible_rows(&tab.rows);
         if let Some(address) = selected {
-            let visible = self
-                .visible
-                .iter()
-                .position(|row| *row == address)
-                .unwrap_or(address.row);
             self.scroll
-                .scroll_to_item(visible, gpui::ScrollStrategy::Nearest);
+                .scroll_to_item(self.visible_index(address), gpui::ScrollStrategy::Nearest);
         }
     }
 
     fn rebuild_visible_rows(&mut self, rows: &[Row]) {
         self.visible.clear();
-        if self.expanded.is_empty() {
-            return;
+        let mut extra = 0;
+        for &row in &self.expanded {
+            let first_child = row + extra + 1;
+            let children = rows[row].child_count();
+            self.visible.push(Expansion {
+                row,
+                first_child,
+                end: first_child + children,
+            });
+            extra += children;
         }
-        for (row, item) in rows.iter().enumerate() {
-            self.visible.push(Address::parent(row));
-            if self.expanded.contains(&row) {
-                self.visible
-                    .extend((0..item.child_count()).map(|child| Address {
-                        row,
-                        child: Some(child),
-                    }));
+    }
+
+    fn visible_count(&self, parents: usize) -> usize {
+        parents
+            + self
+                .visible
+                .last()
+                .map_or(0, |group| group.end - group.row - 1)
+    }
+
+    fn visible_address(&self, index: usize) -> Address {
+        let previous = self
+            .visible
+            .partition_point(|group| group.first_child <= index);
+        let Some(group) = previous.checked_sub(1).map(|index| &self.visible[index]) else {
+            return Address::parent(index);
+        };
+        if index < group.end {
+            Address {
+                row: group.row,
+                child: Some(index - group.first_child),
+            }
+        } else {
+            Address::parent(index - (group.end - group.row - 1))
+        }
+    }
+
+    fn visible_index(&self, address: Address) -> usize {
+        match self
+            .visible
+            .binary_search_by_key(&address.row, |group| group.row)
+        {
+            Ok(group) => {
+                let first_child = self.visible[group].first_child;
+                address
+                    .child
+                    .map_or(first_child - 1, |child| first_child + child)
+            }
+            Err(0) => address.row,
+            Err(previous) => {
+                let group = &self.visible[previous - 1];
+                address.row + group.end - group.row - 1
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanding_fifty_thousand_files_does_not_materialize_each_row() {
+        let files = (0..50_000)
+            .map(|index| FolderFile {
+                path: format!("{index}.txt").into(),
+                revision: None,
+                deleted: false,
+                after: None,
+            })
+            .collect();
+        let rows = [Row::Group {
+            at_ms: 0,
+            group: 1,
+            kind: EventKind::External,
+            label: None,
+            files,
+        }];
+        let mut ui = HistoryUi::default();
+        ui.expanded.insert(0);
+        ui.rebuild_visible_rows(&rows);
+        assert_eq!(
+            ui.visible.len(),
+            1,
+            "one group should need one expansion entry"
+        );
+        let last = Address {
+            row: 0,
+            child: Some(49_999),
+        };
+        assert_eq!(ui.visible_count(rows.len()), 50_001);
+        assert_eq!(ui.visible_address(50_000), last);
+        assert_eq!(ui.visible_index(last), 50_000);
     }
 }
 
@@ -636,26 +718,10 @@ impl Foundation {
             return;
         };
 
-        let (current, count) = if ui.visible.is_empty() {
-            (selected.row, tab.rows.len())
-        } else {
-            let parent = Address::parent(selected.row);
-            let Some(index) = ui
-                .visible
-                .iter()
-                .position(|&row| row == selected)
-                .or_else(|| ui.visible.iter().position(|&row| row == parent))
-            else {
-                return;
-            };
-            (index, ui.visible.len())
-        };
+        let current = ui.visible_index(selected);
+        let count = ui.visible_count(tab.rows.len());
         let selectable = |index| {
-            let address = ui
-                .visible
-                .get(index)
-                .copied()
-                .unwrap_or_else(|| Address::parent(index));
+            let address = ui.visible_address(index);
             address.selectable(&tab.rows).then_some((index, address))
         };
         let next = if down {
@@ -749,11 +815,7 @@ impl Foundation {
             Status::Failed(error) => Some(error.as_str()),
             Status::Ready => None,
         };
-        let count = if ui.history.visible.is_empty() {
-            tab.rows.len()
-        } else {
-            ui.history.visible.len()
-        };
+        let count = ui.history.visible_count(tab.rows.len());
         let id = doc.id;
         let stamp = ui.history.stamp;
         let can_revert = self.can_revert_history(id);
@@ -871,15 +933,12 @@ impl Foundation {
                                 return Vec::new();
                             };
                             range
-                                .filter_map(|index| {
-                                    let address = if ui.visible.is_empty() {
-                                        Address::parent(index)
-                                    } else {
-                                        *ui.visible.get(index)?
-                                    };
+                                .take_while(|&index| index < ui.visible_count(tab.rows.len()))
+                                .map(|index| {
+                                    let address = ui.visible_address(index);
                                     #[cfg(test)]
                                     ui.shaped.borrow_mut().insert(index);
-                                    Some(history_row(id, index, address, tab, ui, now, cx))
+                                    history_row(id, index, address, tab, ui, now, cx)
                                 })
                                 .collect()
                         }),
@@ -1625,33 +1684,60 @@ impl Foundation {
             "Revert to {}",
             time_label(revision.revision.saved_at_ms, now_ms())
         );
-        match self.revert_plan(&[target]) {
-            Ok(plan) => self.apply_revert_and_refresh(id, plan, label, cx),
-            Err(error) => {
-                self.replace_dialog(Some(Dialog::notice(
-                    "Could not revert revision".into(),
-                    error,
-                )));
-                self.diff.tabs.get_mut(&id).unwrap().history.request = None;
-                self.sync_local_history_diff(id, cx);
-            }
+        let root = ui.store.as_ref().unwrap().root().to_owned();
+        let open_source = self
+            .history_open_file(&target.path)
+            .map(|doc| (doc.id, doc.version));
+        if open_source != target.source {
+            let relative = target.path.strip_prefix(&root).unwrap_or(&target.path);
+            self.refuse_history_revert(id, PlanError::Stale(relative.to_owned()).to_string(), cx);
+            return;
         }
+        let sources = Sources::capture(&self.documents, |_| None);
+        let work_root = root.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { build_revert_plan(&work_root, &sources, &[target]) });
+        self.diff.tabs.get_mut(&id).unwrap().history.operation =
+            Some(cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(ui) = this.diff.tabs.get_mut(&id) else {
+                        return;
+                    };
+                    ui.history.operation = None;
+                    if this.documents.active != Some(id)
+                        || ui.history.stamp != stamp
+                        || this.canonical_file_operation_root.as_deref() != Some(root.as_path())
+                    {
+                        cx.notify();
+                        return;
+                    }
+                    match result {
+                        Ok(plan) => this.apply_revert_and_refresh(id, plan, label, cx),
+                        Err(error) => this.refuse_history_revert(id, error, cx),
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
     }
 
+    fn refuse_history_revert(&mut self, id: DocumentId, error: String, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(Dialog::notice(
+            "Could not revert revision".into(),
+            error,
+        )));
+        self.diff.tabs.get_mut(&id).unwrap().history.request = None;
+        self.sync_local_history_diff(id, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn revert_plan(&self, targets: &[RevertTarget]) -> Result<EditPlan, String> {
         let root = self
             .canonical_file_operation_root
             .as_deref()
             .ok_or("Open a project to revert a revision.")?;
-        for target in targets {
-            let source = self
-                .history_open_file(&target.path)
-                .map(|doc| (doc.id, doc.version));
-            if source != target.source {
-                let relative = target.path.strip_prefix(root).unwrap_or(&target.path);
-                return Err(PlanError::Stale(relative.to_owned()).to_string());
-            }
-        }
         let sources = Sources::capture(&self.documents, |_| None);
         build_revert_plan(root, &sources, targets)
     }
@@ -1753,6 +1839,13 @@ fn build_revert_plan(
             // The displayed change can become a no-op when the disk already has the revision.
             return Err(disk_changed(relative));
         };
+        let resolved_source = match file.target {
+            Target::Open { id, version } => Some((id, version)),
+            Target::Disk { .. } | Target::Created => None,
+        };
+        if resolved_source != source {
+            return Err(PlanError::Stale(relative.to_owned()).to_string());
+        }
         if file.before.serialize() != target.text.current.as_ref() {
             return Err(disk_changed(relative));
         }
