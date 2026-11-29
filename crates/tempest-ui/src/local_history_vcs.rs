@@ -9,7 +9,7 @@ use tempest_history::{Capture, EventKind, ProjectHistory, Revision};
 use crate::{foundation::Foundation, local_history::Recorder};
 
 const MAX_FILES: usize = 500;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 impl Foundation {
     pub(crate) fn git_mutation<T, E>(

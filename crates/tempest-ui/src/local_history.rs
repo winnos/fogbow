@@ -18,6 +18,7 @@ use tempest_text::Buffer;
 
 use crate::{
     foundation::Foundation,
+    local_history_vcs::MAX_BYTES as SNAPSHOT_BYTE_LIMIT,
     refactor::{HistoryMark, Origin},
     state::{
         refactor::{EditPlan, FsOp, Target},
@@ -159,14 +160,35 @@ impl Recorder {
     pub(crate) fn snapshot_trash(&self, path: &Path) -> Option<SaveCapture> {
         let (relative, absolute) = item_path(self.0.history.root(), path)?;
         // Past the file limit no removal is expected, so the watcher records each deletion.
-        let files = trash_files(&absolute)?;
-        let files: Vec<_> = files
-            .into_iter()
-            .filter_map(|path| {
-                let (relative, absolute) = file_path(self.0.history.root(), &path)?;
-                Some((relative, read_before(&absolute).ok().flatten()?))
-            })
-            .collect();
+        let mut files = Vec::new();
+        // Files past the byte budget record only their deletion.
+        let mut omitted = Vec::new();
+        let mut remaining = SNAPSHOT_BYTE_LIMIT;
+        for path in trash_files(&absolute)? {
+            let Some((relative, absolute)) = file_path(self.0.history.root(), &path) else {
+                continue;
+            };
+            let Ok(metadata) = fs::symlink_metadata(&absolute) else {
+                continue;
+            };
+            if !metadata.is_file() || !ProjectHistory::storable_len(metadata.len()) {
+                continue;
+            }
+            if metadata.len() > remaining {
+                omitted.push(relative);
+                continue;
+            }
+            let Some(bytes) = read_before(&absolute).ok().flatten() else {
+                continue;
+            };
+            let len = bytes.len() as u64;
+            if len > remaining {
+                omitted.push(relative);
+                continue;
+            }
+            remaining -= len;
+            files.push((relative, bytes));
+        }
         Some(self.on_publication(move |history, expected| {
             expected.expect_removal(&relative);
             let captures: Vec<_> = files
@@ -174,12 +196,21 @@ impl Recorder {
                 .flat_map(|(path, bytes)| {
                     [Capture::Baseline { path, bytes }, Capture::Deleted { path }]
                 })
+                .chain(omitted.iter().map(|path| Capture::Deleted { path }))
                 .collect();
             log_result(
                 history
                     .record(EventKind::Delete, Some("Move to Trash"), &captures)
                     .map(|_| ()),
             );
+            if !omitted.is_empty() {
+                let label = format!("Move to Trash ({} files not stored)", omitted.len());
+                log_result(
+                    history
+                        .record(EventKind::Label, Some(&label), &[])
+                        .map(|_| ()),
+                );
+            }
         }))
     }
 

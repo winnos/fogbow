@@ -1189,6 +1189,47 @@ fn trashing_a_folder_too_large_to_snapshot_still_records_each_deletion(cx: &mut 
 }
 
 #[gpui::test]
+fn the_trash_snapshot_keeps_at_most_the_byte_budget_and_labels_the_rest(cx: &mut TestAppContext) {
+    let (_temp, work) = fixture(cx);
+    let recorder = history(&work);
+    fs::create_dir(work.root.join("dumps")).unwrap();
+    for index in 0..12 {
+        let mut text = format!("dump {index}\n").into_bytes();
+        text.resize(7 * 1024 * 1024, b'x');
+        work.write(&format!("dumps/{index:02}.log"), text);
+    }
+    recorder
+        .snapshot_trash(&work.root.join("dumps"))
+        .unwrap()
+        .saved();
+    let lines = events(&recorder);
+    let kept: u64 = lines
+        .iter()
+        .filter(|event| event.kind == EventKind::Baseline)
+        .map(|event| event.len)
+        .sum();
+    assert!(kept <= 64 * 1024 * 1024, "{kept} bytes kept");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|event| event.kind == EventKind::Baseline)
+            .count(),
+        9
+    );
+    assert!(
+        lines.iter().any(|event| event.kind == EventKind::Label
+            && event.label.as_deref() == Some("Move to Trash (3 files not stored)")),
+        "the omitted files must be labelled"
+    );
+    let deleted: std::collections::HashSet<_> = lines
+        .iter()
+        .filter(|event| event.kind == EventKind::Delete)
+        .filter_map(|event| event.path.clone())
+        .collect();
+    assert_eq!(deleted.len(), 12);
+}
+
+#[gpui::test]
 fn watcher_subscription_follows_the_current_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("first");
