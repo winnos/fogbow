@@ -343,6 +343,62 @@ fn target_is_visible_and_uses_syntax_and_occurrence_colors(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_full_definition_range_highlights_a_quoted_property(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("target.ts");
+    let source = "const prefix = '😀'; const obj = { \"display-name\": 1 };";
+    fs::write(&path, source).unwrap();
+    let start = source.find('"').unwrap();
+    let end = start + "\"display-name\"".len();
+    let mut target = location(&path, 0, source[..start].encode_utf16().count());
+    target["range"]["end"]["character"] = json!(source[..end].encode_utf16().count());
+    h.answer(json!([target]));
+    h.show();
+    h.shown(|loaded| assert_eq!(loaded.peek.name, Some(start..end)));
+    let row = h.visual.debug_bounds("quick-definition-row-0").unwrap();
+    h.visual.update(|window, app| {
+        let c = &app.global::<ThemeAdapter>().theme.color;
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.background == color(c.editor_occurrence).into()
+                && row
+                    .scale(window.scale_factor())
+                    .contains(&quad.bounds.center())
+        }));
+    });
+}
+
+#[gpui::test]
+fn a_module_target_on_a_comment_colors_the_fallback_window(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("target.ts");
+    let comment = "// Module documentation";
+    let source = format!("{comment}\n{}", "export const value = 42;\n".repeat(12));
+    fs::write(&path, &source).unwrap();
+    h.answer(json!([location(&path, 0, 0)]));
+    h.show();
+    h.shown(|loaded| {
+        assert_eq!(loaded.peek.rows, 0..9);
+        assert!(loaded.peek.spans.iter().any(|span| {
+            span.range == (0..comment.len()) && span.token == tempest_syntax::Token::Comment
+        }));
+        assert!(
+            loaded
+                .peek
+                .spans
+                .iter()
+                .any(|span| span.token == tempest_syntax::Token::Keyword)
+        );
+        assert!(
+            loaded
+                .peek
+                .spans
+                .iter()
+                .all(|span| span.range.end <= loaded.buffer.line_to_byte(9))
+        );
+    });
+}
+
+#[gpui::test]
 fn unopened_target_is_read_on_the_background_executor(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx);
     h.show();

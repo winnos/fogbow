@@ -2204,9 +2204,13 @@ fn definitions_return_locations_and_links_in_server_order() {
         .await
         .unwrap();
         session.shutdown().await;
-        let Answer::Locations(targets) = answer else {
+        let Answer::Definitions(definitions) = answer else {
             panic!("expected definition targets, got {answer:?}");
         };
+        let targets: Vec<_> = definitions
+            .into_iter()
+            .map(|definition| definition.target)
+            .collect();
         assert_eq!(
             targets
                 .iter()
@@ -2287,11 +2291,12 @@ fn definitions_drop_non_file_uris_and_keep_file_targets() {
         .await
         .unwrap();
         session.shutdown().await;
-        let Answer::Locations(targets) = answer else {
+        let Answer::Definitions(targets) = answer else {
             panic!("expected definition targets, got {answer:?}");
         };
         assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].key, DocumentKey::new(path).unwrap());
-        assert_eq!(targets[0].position.character, 6);
+        assert_eq!(targets[0].target.key, DocumentKey::new(path).unwrap());
+        assert_eq!(targets[0].target.position.character, 6);
+        assert_eq!(targets[0].end.character, 12);
     });
 }

@@ -1,6 +1,9 @@
 use super::{
-    editor::LONG_LINE_BYTES, file_policy::FILE_THRESHOLDS, lsp::DefinitionTarget,
-    navigation::Request, symbols::distinct_targets,
+    editor::LONG_LINE_BYTES,
+    file_policy::FILE_THRESHOLDS,
+    lsp::{Definition, DefinitionTarget},
+    navigation::Request,
+    symbols::distinct_targets,
 };
 use std::{collections::VecDeque, ops::Range};
 use tempest_syntax::{
@@ -35,14 +38,16 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// Build on a background executor when a fresh parse is needed.
+    /// Build on a background executor when a fresh parse is needed. A non-empty
+    /// target range is highlighted as answered; an empty one marks the identifier.
     pub fn new(
         buffer: Buffer,
         tree: Option<&TreeSnapshot>,
         language: Option<&LanguageConfig>,
-        byte: usize,
+        target: Range<usize>,
         label: String,
     ) -> Self {
+        let byte = target.start;
         let language = language.filter(|_| {
             FILE_THRESHOLDS
                 .mode(buffer.len_bytes() as u64)
@@ -56,7 +61,10 @@ impl Loaded {
             None
         };
         let tree = language.and(tree.or(fresh.as_ref()));
-        let peek = peek(tree, language, &buffer, byte, MAX_ROWS, CONTEXT_ROWS);
+        let mut peek = peek(tree, language, &buffer, byte, MAX_ROWS, CONTEXT_ROWS);
+        if !target.is_empty() {
+            peek.name = Some(target);
+        }
         let target_row = buffer.byte_to_line(byte);
         Self {
             buffer,
@@ -95,6 +103,7 @@ pub struct Session {
     pub origin: Request,
     pub status: Status,
     targets: Vec<DefinitionTarget>,
+    ends: Vec<Option<tempest_lsp::sync::Position>>,
     index: usize,
     loaded: VecDeque<(usize, Loaded)>,
     top_row: Option<usize>,
@@ -106,6 +115,7 @@ impl Session {
             origin,
             status: Status::Loading,
             targets: Vec::new(),
+            ends: Vec::new(),
             index: 0,
             loaded: VecDeque::new(),
             top_row: None,
@@ -113,7 +123,37 @@ impl Session {
     }
 
     pub fn set_targets(&mut self, targets: Vec<DefinitionTarget>) {
-        self.targets = distinct_targets(targets);
+        self.set_ranged_targets(targets.into_iter().map(|target| (target, None)).collect());
+    }
+
+    pub fn set_definitions(&mut self, definitions: Vec<Definition>) {
+        self.set_ranged_targets(
+            definitions
+                .into_iter()
+                .map(|definition| (definition.target, Some(definition.end)))
+                .collect(),
+        );
+    }
+
+    /// Keep each distinct target with the range end of its first answer.
+    fn set_ranged_targets(
+        &mut self,
+        targets: Vec<(DefinitionTarget, Option<tempest_lsp::sync::Position>)>,
+    ) {
+        self.targets = distinct_targets(targets.iter().map(|(target, _)| target.clone()).collect());
+        self.ends = self
+            .targets
+            .iter()
+            .map(|target| {
+                targets.iter().find_map(|(seen, end)| {
+                    (seen.key == target.key
+                        && seen.position == target.position
+                        && seen.encoding == target.encoding)
+                        .then_some(*end)
+                        .flatten()
+                })
+            })
+            .collect();
         self.index = 0;
         self.loaded.clear();
         self.top_row = None;
@@ -175,6 +215,11 @@ impl Session {
 
     pub fn target(&self) -> Option<&DefinitionTarget> {
         self.targets.get(self.index)
+    }
+
+    /// End of the shown target's answered range, when the server sent one.
+    pub fn target_end(&self) -> Option<tempest_lsp::sync::Position> {
+        self.ends.get(self.index).copied().flatten()
     }
 
     pub fn shown(&self) -> Option<&Loaded> {
@@ -395,7 +440,7 @@ mod tests {
             Buffer::new(&source),
             None,
             language_for_path("definition.ts"),
-            start,
+            start..start,
             "definition.ts:1".to_owned(),
         );
         assert_eq!(excerpt.peek.rows, 0..1);
@@ -420,7 +465,7 @@ mod tests {
             Buffer::new(&source),
             None,
             language_for_path("definition.ts"),
-            source.find("target").unwrap(),
+            source.find("target").unwrap()..source.find("target").unwrap(),
             "definition.ts:2".to_owned(),
         );
         assert_eq!(excerpt.peek.rows, 0..6);

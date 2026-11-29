@@ -42,26 +42,18 @@ pub fn peek(
         })
         .map(|node| node.byte_range());
     let mut spans = Vec::new();
-    let rows = if let (Some(tree), Some(language), Some(declaration)) =
+    let rows = if let (Some(_), Some(_), Some(declaration)) =
         (tree, language, node.and_then(enclosing_declaration))
     {
         let start = preceding_jsdoc(declaration, buffer)
             .unwrap_or(declaration)
             .start_byte();
         let end = declaration.end_byte().saturating_sub(1);
-        let rows = capped(
+        capped(
             buffer.byte_to_line(start)..buffer.byte_to_line(end) + 1,
             target_row,
             max_rows,
-        );
-        if let Ok(mut highlighter) = Highlighter::new(language) {
-            spans = highlighter.spans(
-                &tree.0,
-                buffer,
-                buffer.line_to_byte(rows.start)..buffer.line_to_byte(rows.end),
-            );
-        }
-        rows
+        )
     } else {
         capped(
             target_row.saturating_sub(context_rows)
@@ -73,6 +65,16 @@ pub fn peek(
             max_rows,
         )
     };
+    // The fallback window is coloured from the same tree as a declaration.
+    if let (Some(tree), Some(language)) = (tree, language)
+        && let Ok(mut highlighter) = Highlighter::new(language)
+    {
+        spans = highlighter.spans(
+            &tree.0,
+            buffer,
+            buffer.line_to_byte(rows.start)..buffer.line_to_byte(rows.end),
+        );
+    }
     Peek { rows, name, spans }
 }
 
@@ -247,11 +249,19 @@ mod tests {
     }
 
     #[test]
-    fn target_outside_a_declaration_gets_context_without_spans() {
+    fn target_outside_a_declaration_gets_coloured_context() {
         let source = "first();\nsecond();\ngreet();\nfourth();\nfifth();";
         let result = excerpt("sample.ts", source, "greet");
         assert_eq!(result.rows, 1..4);
-        assert!(result.spans.is_empty());
+        let second = source.find("second").unwrap();
+        let fifth = source.find("fifth").unwrap();
+        assert!(result.spans.iter().any(|span| span.range.start == second));
+        assert!(
+            result
+                .spans
+                .iter()
+                .all(|span| second <= span.range.start && span.range.end < fifth)
+        );
         let start = source.find("greet").unwrap();
         assert_eq!(result.name, Some(start..start + 5));
     }

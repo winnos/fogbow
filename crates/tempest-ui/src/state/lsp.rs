@@ -68,6 +68,12 @@ pub struct DefinitionTarget {
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
 }
+/// A definition target with the end of the range the server answered.
+#[derive(Clone, Debug)]
+pub struct Definition {
+    pub target: DefinitionTarget,
+    pub end: tempest_lsp::sync::Position,
+}
 #[derive(Clone, Debug)]
 pub struct UsageTarget {
     pub key: DocumentKey,
@@ -548,6 +554,7 @@ pub enum Answer {
         encoding: Encoding,
     },
     InlayHints(Vec<InlayHint>),
+    Definitions(Vec<Definition>),
 }
 pub enum Event {
     State {
@@ -1524,15 +1531,18 @@ async fn request_at_version(
             hints.sort_by_key(|hint| hint.byte);
             Answer::InlayHints(hints)
         }
-        Query::Definitions { byte } => Answer::Locations(
+        Query::Definitions { byte } => Answer::Definitions(
             tempest_lsp::definition::request(connection, uri, position(byte))
                 .await?
                 .into_iter()
                 .filter_map(|target| {
-                    Some(DefinitionTarget {
-                        key: uri_to_key(&target.uri).ok()?,
-                        position: target.range.start,
-                        encoding,
+                    Some(Definition {
+                        target: DefinitionTarget {
+                            key: uri_to_key(&target.uri).ok()?,
+                            position: target.range.start,
+                            encoding,
+                        },
+                        end: target.range.end,
                     })
                 })
                 .collect(),

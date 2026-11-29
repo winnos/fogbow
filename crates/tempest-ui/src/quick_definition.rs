@@ -167,7 +167,7 @@ impl Foundation {
             });
             popup.task = Some(cx.spawn(async move |this, cx| {
                 let targets = match incoming.await {
-                    Ok(Ok(Answer::Locations(targets))) => targets,
+                    Ok(Ok(Answer::Definitions(targets))) => targets,
                     _ => Vec::new(),
                 };
                 let _ = this.update(cx, |view, cx| {
@@ -175,7 +175,7 @@ impl Foundation {
                         return;
                     }
                     let popup = view.quick_definition.as_mut().unwrap();
-                    popup.session.set_targets(targets);
+                    popup.session.set_definitions(targets);
                     popup.task = None;
                     view.load_shown_target(cx);
                     cx.notify();
@@ -197,6 +197,7 @@ impl Foundation {
         else {
             return;
         };
+        let end = popup.session.target_end();
         let open = self.documents.tabs.iter().find_map(|doc| {
             if doc.key() != Some(&target.key) {
                 return None;
@@ -240,7 +241,8 @@ impl Foundation {
             };
             let language = if parse { language_for_path(path) } else { None };
             let byte = target.encoding.byte(&buffer, target.position);
-            let loaded = Loaded::new(buffer, tree.as_ref(), language, byte, label);
+            let end = end.map_or(byte, |end| target.encoding.byte(&buffer, end).max(byte));
+            let loaded = Loaded::new(buffer, tree.as_ref(), language, byte..end, label);
             let columns = excerpt_columns(&loaded, tab_width);
             Some(LoadedTarget {
                 loaded,
