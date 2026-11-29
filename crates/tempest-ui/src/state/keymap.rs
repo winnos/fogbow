@@ -194,6 +194,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
     contextual_with(ActionId::Rename, "f6", SHIFT, "ProjectTree"),
     contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
+    contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[

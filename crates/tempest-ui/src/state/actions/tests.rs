@@ -241,6 +241,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ConvertParametersToObject,
         MoveFile,
         CopyFile,
+        OpenInOtherSplit,
     ]
     .into_iter()
     .collect();
@@ -1077,7 +1078,10 @@ fn enabled_rule_table() {
                 tree_item_selected: true,
                 ..ready()
             },
-            live.iter().copied().chain([MoveFile, CopyFile]).collect(),
+            live.iter()
+                .copied()
+                .chain([MoveFile, CopyFile, OpenInOtherSplit])
+                .collect(),
         ),
         (
             ActionContext {
@@ -1239,6 +1243,7 @@ fn enabled_rule_table() {
             MoveTabToOtherSplit,
             Unsplit,
             UnsplitAll,
+            OpenInOtherSplit,
         ]))
         .copied()
         .collect()
@@ -1565,6 +1570,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         MoveTabToOtherSplit,
         Unsplit,
         UnsplitAll,
+        OpenInOtherSplit,
     ]
     .into_iter()
     .collect();

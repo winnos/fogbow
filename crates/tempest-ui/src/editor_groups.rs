@@ -16,6 +16,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -117,9 +118,68 @@ pub(crate) fn register(
             this.unsplit_editor_group(true, window, cx)
         }))
     })
+    .when(
+        ActionId::OpenInOtherSplit.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::OpenInOtherSplit, window, cx| {
+                    if let Some(path) = this.selected_tree_file(cx) {
+                        this.open_document_in_other_split(path, window, cx);
+                    }
+                }),
+            )
+        },
+    )
 }
 
 impl Foundation {
+    fn selected_tree_file(&self, cx: &App) -> Option<PathBuf> {
+        let path = self.selected_move_source(cx)?;
+        let tree = self.project.as_ref()?.read(cx);
+        let row = tree.state.row_for_key(tree.state.selected()?)?;
+        (!row.is_dir).then_some(path)
+    }
+
+    pub(crate) fn open_document_in_other_split(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_editor(window, cx);
+        self.open_path_in_other_split(path, cx);
+    }
+
+    fn open_path_in_other_split(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.project_switch_waiting {
+            return;
+        }
+        if self.refactor_path_busy(&path) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        if self.rename_destination_reserved(&path) {
+            let request = self.navigation.checkpoint(&self.documents, 0);
+            let activation = self.documents.active().map(|doc| doc.last_activation);
+            self.open_after_rename(move |view, cx| {
+                if view.navigation.origin_current(&request, &view.documents)
+                    && view.documents.active().map(|doc| doc.last_activation) == activation
+                {
+                    view.open_path_in_other_split(path.canonicalize().unwrap_or(path), cx);
+                }
+            });
+            return;
+        }
+        let groups = &mut self.documents.groups;
+        let source = groups.focused();
+        let target = groups
+            .other(source)
+            .unwrap_or_else(|| groups.split(source, Axis::Horizontal));
+        groups.focus(target);
+        self.clear_pane_input();
+        self.open_document(path, cx);
+    }
+
     pub(crate) fn editor_view_action_context(&self, context: &mut ActionContext) {
         context.editor_group_count = self.documents.groups.order().len();
         let (group, target) = self.editor_tab_target();

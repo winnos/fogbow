@@ -244,6 +244,7 @@ macro_rules! action_table {
             MoveTabToOtherSplit, "MoveTabToOtherSplit", "Move Tab to Other Split", None, None, 3, Some(can_move_tab), true;
             Unsplit, "Unsplit", "Unsplit", None, None, 3, Some(multiple_groups), true;
             UnsplitAll, "UnsplitAll", "Unsplit All", None, None, 3, Some(multiple_groups), true;
+            OpenInOtherSplit, "OpenInOtherSplit", "Open in Other Split", None, None, 3, Some(tree_item_selected), false;
         }
     };
 }

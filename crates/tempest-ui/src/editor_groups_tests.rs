@@ -787,3 +787,59 @@ fn split_move_actions_are_disabled_for_a_diff_tab_in_a_split(cx: &mut TestAppCon
     visual.dispatch_action(actions::MoveTabToOtherSplit);
     assert_eq!(focused(&owner, &visual), right);
 }
+
+#[gpui::test]
+fn shift_enter_in_the_project_tree_opens_the_selection_in_the_other_split(cx: &mut TestAppContext) {
+    use crate::state::focus::FocusRegion;
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let root = temp.path().canonicalize().unwrap();
+    let selected = root.join("selected.ts");
+    let folder = root.join("folder");
+    std::fs::write(&selected, "const selected = 1;\n").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    owner.update(&mut visual, |view, cx| view.open_project(root, cx));
+    visual.run_until_parked();
+    let source = focused(&owner, &visual);
+    let select = |visual: &mut VisualTestContext, path: &std::path::Path| {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.focus_region(FocusRegion::Tree, window, cx);
+                view.project.as_ref().unwrap().update(cx, |tree, cx| {
+                    let key = tree.state.key_for_path(path).unwrap();
+                    tree.state.select(key);
+                    cx.notify();
+                });
+            });
+        });
+    };
+    select(&mut visual, &folder);
+    visual.simulate_keystrokes("shift-enter");
+    assert!(!owner.read_with(&visual, |view, _| view.documents.groups.is_split()));
+
+    select(&mut visual, &selected);
+    visual.simulate_keystrokes("shift-enter");
+    visual.run_until_parked();
+    let [left, right] = groups(&owner, &visual);
+    assert_eq!(left, source);
+    owner.read_with(&visual, |view, _| {
+        let docs = &view.documents;
+        assert_eq!(docs.groups.focused(), right);
+        let open = docs.active().unwrap();
+        assert_eq!(open.path, selected);
+        assert_eq!(docs.groups.showing(open.id), [right]);
+        assert!(
+            docs.get(docs.groups.group(left).unwrap().active.unwrap())
+                .unwrap()
+                .path
+                .ends_with("a.ts")
+        );
+    });
+}
+
+#[gpui::test]
+fn shift_enter_in_the_editor_still_inserts_a_line_break(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.simulate_keystrokes("shift-enter");
+    assert_eq!(state(&owner, &visual).0, "\nalpha\n");
+    assert!(!owner.read_with(&visual, |view, _| view.documents.groups.is_split()));
+}
