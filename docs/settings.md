@@ -63,6 +63,11 @@ use their defaults. For example:
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
+| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript and JavaScript |
+| `editor.inlayHints.parameterNames` | `true` | Show parameter names beside literal arguments |
+| `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
+| `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
+| `editor.inlayHints.enumValues` | `true` | Show inferred enum member values |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
