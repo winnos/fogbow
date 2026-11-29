@@ -1048,3 +1048,38 @@ fn editor_group_splitter_tokens_match_the_squall_ramps() {
         );
     }
 }
+
+#[test]
+fn sticky_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#101319", "#212733", "#465066"]),
+        (Appearance::Light, ["#FCFDFE", "#E2E6ED", "#AEB7C6"]),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let colors = &theme.color;
+        assert_eq!(
+            [
+                colors.editor_sticky_background,
+                colors.editor_sticky_hover,
+                colors.editor_sticky_separator
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+        let pairs = theme.contrast_pairs();
+        for (foreground, background) in [
+            ("text.primary", "editor.sticky-background"),
+            ("text.secondary", "editor.sticky-background"),
+            ("editor.line-number", "editor.sticky-background"),
+            ("text.primary", "editor.sticky-hover"),
+            ("text.secondary", "editor.sticky-hover"),
+        ] {
+            assert!(
+                pairs.iter().any(|pair| pair.foreground == foreground
+                    && pair.background == background
+                    && pair.minimum == 4.5
+                    && pair.ratio >= pair.minimum),
+                "{foreground} on {background} in {appearance:?}"
+            );
+        }
+    }
+}

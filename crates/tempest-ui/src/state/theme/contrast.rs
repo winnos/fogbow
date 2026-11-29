@@ -780,6 +780,31 @@ impl Theme {
         ] {
             add(name, ink, "surface.editor", self.color.surface_editor, 4.5);
         }
+        for (name, ink) in [
+            ("text.primary", self.color.text_primary),
+            ("text.secondary", self.color.text_secondary),
+            ("editor.line-number", self.color.editor_line_number),
+        ] {
+            add(
+                name,
+                ink,
+                "editor.sticky-background",
+                self.color.editor_sticky_background,
+                4.5,
+            );
+        }
+        for (name, ink) in [
+            ("text.primary", self.color.text_primary),
+            ("text.secondary", self.color.text_secondary),
+        ] {
+            add(
+                name,
+                ink,
+                "editor.sticky-hover",
+                self.color.editor_sticky_hover,
+                4.5,
+            );
+        }
         pairs
     }
 }

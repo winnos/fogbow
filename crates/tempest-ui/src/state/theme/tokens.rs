@@ -131,6 +131,9 @@ tokens!(Colors {
     editor_indent_guide_active: Color => "editor.indent-guide-active",
     editor_group_splitter: Color => "editor-group.splitter",
     editor_group_splitter_hover: Color => "editor-group.splitter-hover",
+    editor_sticky_background: Color => "editor.sticky-background",
+    editor_sticky_hover: Color => "editor.sticky-hover",
+    editor_sticky_separator: Color => "editor.sticky-separator",
 });
 
 tokens!(Syntax {
