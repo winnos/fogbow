@@ -3602,4 +3602,75 @@ mod gutter {
             .tree(doc.version)
             .is_none()));
     }
+
+    #[gpui::test]
+    fn the_gutter_chevron_folds_a_region(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, REGION.as_bytes());
+        assert!(arrows(&mut visual).is_empty());
+        enter_editor(&owner, &mut visual);
+        let arrow = arrow_at(&mut visual, 0);
+        assert!(!arrow.folded);
+        click(&mut visual, arrow.strip.center());
+        assert!(arrow_at(&mut visual, 0).folded);
+        inspect(&owner, &visual, |doc| {
+            let map = doc.folds.map();
+            assert!(!map.is_hidden(0));
+            assert!(map.is_hidden(1));
+            assert!(map.is_hidden(2));
+            assert_eq!(map.to_buffer(1), 3);
+        });
+        visual.simulate_keystrokes(UNFOLD);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+}
+
+const REGION: &str = "//#region utilities\nbody();\n//#endregion\nbelow();\n";
+
+#[gpui::test]
+fn a_folded_region_survives_an_edit_above_it(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = open_folded_text(cx, REGION);
+    edit_and_parse(&owner, &mut visual, 0..0, "above();\n");
+    assert_eq!(rows(&owner, &visual), [(1, 3)]);
+    inspect(&owner, &visual, |doc| {
+        assert!(doc.syntax.tree(doc.version).is_some());
+        assert!(doc.folds.map().is_hidden(3));
+    });
+
+    let body = "above();\n".len() + REGION.find("body").unwrap();
+    edit_and_parse(&owner, &mut visual, body..body + "body".len(), "changed");
+    assert_eq!(rows(&owner, &visual), [(1, 3)]);
+    inspect(&owner, &visual, |doc| {
+        assert!(doc.syntax.tree(doc.version).is_some());
+        assert!(
+            doc.folds
+                .suspect_windows(doc.buffer.as_ref().unwrap())
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+fn a_folded_region_is_removed_when_its_end_marker_is_deleted(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = open_folded_text(cx, REGION);
+    let marker = "//#endregion";
+    let start = REGION.find(marker).unwrap();
+    owner.update(&mut visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        edit_fold_document(doc, start..start + marker.len(), "");
+        assert!(doc.folds.header(0).is_some());
+        assert!(
+            !doc.folds
+                .suspect_windows(doc.buffer.as_ref().unwrap())
+                .is_empty()
+        );
+        let windows = doc.syntax.desired();
+        view.request_syntax(id, windows, cx);
+    });
+    visual.run_until_parked();
+    assert!(rows(&owner, &visual).is_empty());
+    assert!(inspect(&owner, &visual, |doc| doc
+        .syntax
+        .tree(doc.version)
+        .is_some()));
 }
