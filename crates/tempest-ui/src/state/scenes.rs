@@ -2545,6 +2545,36 @@ pub const SCENES: &[Scene] = &[
             Step::Nav(NavScene::RecentLocationsChanged),
         ],
     },
+    Scene {
+        name: "inlay-hints",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::Hints),
+        ],
+    },
+    Scene {
+        name: "inlay-hints-defaults",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::HintsDefaults),
+        ],
+    },
+    Scene {
+        name: "inlay-hints-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::HintsTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3065,5 +3095,21 @@ mod tests {
         let scene = find("perf-debug-attach-picker").expect("attach picker perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn the_inlay_scenes_are_registered() {
+        for (name, kind) in [
+            ("inlay-hints", InsightScene::Hints),
+            ("inlay-hints-defaults", InsightScene::HintsDefaults),
+            ("inlay-hints-telex", InsightScene::HintsTelex),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
     }
 }
