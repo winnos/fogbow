@@ -905,6 +905,36 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_accept_shifts_the_parked_view() {
+        let (mut documents, id, a, b) = two_views();
+        let doc = documents.get_mut(id).unwrap();
+        doc.selections = SelectionSet::caret(5);
+        fold(doc);
+        let start = doc.folds.header(1).unwrap().start;
+        doc.viewport.borrow_mut().top_text = Some((5, 2.));
+        doc.make_live(b);
+        let transaction = Transaction::new(
+            vec![Change::new(0..0, "up\n")],
+            doc.selections.clone(),
+            SelectionSet::caret(3),
+        );
+        let mut group = None;
+        doc.apply(
+            DocumentEdit::JoinedAccept(&transaction, &[None], &mut group),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(group.is_some());
+        let parked = doc.view_of(a);
+        assert_eq!(*parked.selections, SelectionSet::caret(8));
+        assert_eq!(parked.folds.header(2).unwrap().start, start + 3);
+        let viewport = parked.viewport.borrow();
+        assert_eq!(viewport.top_text, Some((8, 2.)));
+        assert!(viewport.restore_top);
+    }
+
+    #[test]
     fn the_parked_viewport_tracks_the_primary_head_when_selections_merge() {
         let (mut documents, id, a, b) = two_views();
         let doc = documents.get_mut(id).unwrap();
