@@ -243,6 +243,7 @@ tokens!(Motion {
     find_window_drain_ms: f32 => "find-window.drain.ms",
     inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
     inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
+    syntax_error_delay_ms: f32 => "syntax-error.delay.ms",
 });
 
 tokens!(Metric {

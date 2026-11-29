@@ -49,6 +49,8 @@ impl Foundation {
             ) {
                 if self.lsp_status.server == Some(server) {
                     doc.typescript_published = generation;
+                    doc.typescript_diagnostics_revision =
+                        doc.typescript_diagnostics_revision.wrapping_add(1);
                 }
                 self.note_problems_publish(id, server);
             }

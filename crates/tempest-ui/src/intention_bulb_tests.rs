@@ -651,3 +651,37 @@ fn bulb_scene_and_color_keys_are_present_in_the_registries() {
         );
     }
 }
+
+#[gpui::test]
+fn a_local_syntax_publish_keeps_the_original_probe_deadline(cx: &mut TestAppContext) {
+    run(cx, |work, server, clock| {
+        reply(
+            server,
+            "automatic",
+            json!([{"title": "Fix syntax", "kind": "quickfix"}]),
+        );
+        let path = work.write("editor.ts", "foo(");
+        let id = work.open(&path);
+        synchronized(work);
+
+        advance(work, clock, 200);
+        work.keys("right");
+        advance(work, clock, 100);
+        assert!(work.read(|view, _| {
+            view.documents
+                .get(id)
+                .unwrap()
+                .diagnostics
+                .entries
+                .iter()
+                .any(|row| row.server == crate::state::analysis::SYNTAX_SERVER)
+        }));
+        advance(work, clock, 149);
+        assert!(requests(server).is_empty());
+        advance(work, clock, 1);
+        settled(work);
+
+        assert_eq!(requests(server).len(), 1);
+        assert!(work.read(|view, _| view.intention_bulb_kind() == Some(Bulb::Error)));
+    });
+}

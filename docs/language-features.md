@@ -393,3 +393,13 @@ The editor, diagnostic hover, error stripe, Problems rows and counts, and
 **None** also hide compiler results for the file in **Project Errors**,
 including when the file is closed. Returning to **All Problems** shows held
 diagnostics without reopening the file.
+
+JavaScript, TypeScript, JSX and TSX have local parse diagnostics labeled
+**Syntax** in Problems. New syntax errors appear after a 300 ms pause in
+typing. Fixed errors disappear as soon as the next parse finishes.
+
+**Syntax Only** and **Power Save Mode** show these local errors. In **All
+Problems** they also appear while the TypeScript server starts or is unavailable,
+including in untrusted folders. The first TypeScript publish for a file takes
+over, even if it is empty. Restarting the server restores local errors until
+the new server publishes. **None** hides them.

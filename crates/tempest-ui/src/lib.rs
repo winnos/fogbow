@@ -343,3 +343,7 @@ mod type_info_tests;
 
 #[cfg(test)]
 mod held_diagnostics_tests;
+
+mod syntax_errors;
+#[cfg(test)]
+mod syntax_errors_tests;

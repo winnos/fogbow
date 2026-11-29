@@ -396,6 +396,10 @@ impl Foundation {
             ProblemNode::Problem(problem) => {
                 let diagnostic = &problem.diagnostic;
                 let detail = diagnostic.header_detail();
+                let detail = match diagnostic.server {
+                    crate::state::analysis::SYNTAX_SERVER => "Syntax".into(),
+                    _ => detail,
+                };
                 el = el
                     .child(severity_icon(diagnostic.severity, a))
                     .child(

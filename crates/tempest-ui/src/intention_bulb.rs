@@ -4,7 +4,7 @@ use crate::{
     state::{
         actions::ActionId,
         diagnostics::gutter_marker,
-        documents::DocumentId,
+        documents::{Document, DocumentId},
         intention_bulb::{Bulb, Caret, Probe, Target},
         lsp::{Answer, Query},
         theme::{Color, Colors},
@@ -24,6 +24,24 @@ pub(crate) struct IntentionBulb {
     probe: Option<Probe>,
     task: Option<Task<()>>,
     scene: Option<(DocumentId, u64, Bulb)>,
+    visible_diagnostics_revision: Option<u64>,
+}
+
+impl IntentionBulb {
+    fn refresh_severity(&mut self, doc: &Document) {
+        let revision = doc.diagnostics.revision;
+        if self.visible_diagnostics_revision == Some(revision) {
+            return;
+        }
+        if let Some(probe) = self.probe.as_mut()
+            && let Some(actions) = &probe.actions
+            && let Some(buffer) = &doc.buffer
+        {
+            let severity = gutter_marker(&doc.diagnostics.entries, buffer, probe.caret.line);
+            probe.bulb = Bulb::from_actions(actions, severity);
+            self.visible_diagnostics_revision = Some(revision);
+        }
+    }
 }
 
 impl Foundation {
@@ -43,12 +61,11 @@ impl Foundation {
             return;
         };
         if &probe.caret.target == target
-            && probe.caret.diagnostics_revision == doc.diagnostics.revision
-            && let Some(buffer) = &doc.buffer
+            && probe.caret.diagnostics_revision == doc.typescript_diagnostics_revision
         {
-            let severity = gutter_marker(&doc.diagnostics.entries, buffer, probe.caret.line);
-            probe.bulb = Bulb::from_actions(actions, severity);
             probe.actions = Some(actions.to_vec());
+            self.intention_bulb.visible_diagnostics_revision = None;
+            self.intention_bulb.refresh_severity(doc);
         }
     }
 
@@ -67,7 +84,7 @@ impl Foundation {
         }
         Some(Caret {
             line: doc.buffer.as_ref()?.byte_to_line(target.selection.head),
-            diagnostics_revision: doc.diagnostics.revision,
+            diagnostics_revision: doc.typescript_diagnostics_revision,
             target,
         })
     }
@@ -115,6 +132,8 @@ impl Foundation {
                 actions: None,
                 bulb: None,
             });
+        } else if let Some(doc) = self.documents.active() {
+            self.intention_bulb.refresh_severity(doc);
         }
         if self.intention_bulb_blocked() {
             self.intention_bulb.task = None;

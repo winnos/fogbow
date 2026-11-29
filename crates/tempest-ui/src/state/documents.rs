@@ -84,6 +84,7 @@ pub struct Document {
     pub analysis: super::analysis::Cached,
     pub held: super::diagnostics::Diagnostics,
     pub(crate) typescript_published: Option<u64>,
+    pub(crate) typescript_diagnostics_revision: u64,
 }
 pub struct Indentation {
     pub size: usize,
@@ -537,6 +538,7 @@ impl Documents {
             analysis: Default::default(),
             held: Default::default(),
             typescript_published: None,
+            typescript_diagnostics_revision: 0,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

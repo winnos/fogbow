@@ -245,6 +245,7 @@ pub struct Foundation {
     pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) analysis: crate::analysis::Host,
+    pub(crate) syntax_errors: crate::syntax_errors::Host,
 }
 
 impl Foundation {
@@ -452,6 +453,7 @@ impl Foundation {
             quick_definition: None,
             complete_after_accept: None,
             analysis: Default::default(),
+            syntax_errors: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1828,6 +1830,7 @@ impl Foundation {
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_analysis(cx);
+        self.sync_syntax_errors();
         self.show_pending_git_trust(cx);
         self.sync_git_markers(cx);
         self.sync_hunk_popup(cx);
