@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
     ops::Range,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
@@ -315,52 +315,8 @@ impl EditPlan {
         })
     }
 
-    pub(crate) fn prepare_restore_parent(root: &Path, path: &Path) -> io::Result<()> {
-        let relative = path
-            .strip_prefix(root)
-            .ok()
-            .filter(|relative| {
-                relative
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
-            })
-            .ok_or_else(|| io::Error::other("Invalid project restore path"))?;
-        if !fs::symlink_metadata(root)?.is_dir() || checked_path(root, path)? != path {
-            return Err(io::Error::other("The restore path changed"));
-        }
-        vacant(path)?;
-        let mut dir = root.to_owned();
-        for component in relative.parent().unwrap().components() {
-            dir.push(component);
-            if checked_path(root, &dir)? != dir {
-                return Err(io::Error::other("The restore parent changed"));
-            }
-            let metadata = match fs::symlink_metadata(&dir) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    match fs::create_dir(&dir) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(error) => return Err(error),
-                    }
-                    fs::symlink_metadata(&dir)?
-                }
-                result => result?,
-            };
-            if !metadata.is_dir() {
-                return Err(io::Error::other(
-                    "The restore parent is not a project directory",
-                ));
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn push_restore(&mut self, path: PathBuf, bytes: Arc<[u8]>) -> Result<(), Conflict> {
-        self.push_op(FsOp::Create { path: path.clone() })?;
-        if !matches!(self.ops.last(), Some(FsOp::Create { path: checked }) if checked == &path) {
-            self.ops.pop();
-            return Err(Conflict::blocking(&path, "The restore path changed"));
-        }
+        self.push_op_checked(FsOp::Create { path: path.clone() }, true)?;
         self.restore_bytes.insert(path, bytes);
         Ok(())
     }
@@ -431,14 +387,27 @@ impl EditPlan {
 
     /// Add a resource operation from the tree or the server to this plan.
     pub fn push_op(&mut self, op: FsOp) -> Result<(), Conflict> {
+        self.push_op_checked(op, false)
+    }
+
+    fn push_op_checked(&mut self, op: FsOp, restore: bool) -> Result<(), Conflict> {
         let (from, to) = op.paths();
         let canonical = |path: &Path| {
             checked_path(&self.root, path).map_err(|reason| Conflict::blocking(path, reason))
         };
-        let first = canonical(from)?;
+        let first = if restore {
+            super::apply::check_restore_destination(&self.root, from)
+                .map_err(|reason| Conflict::blocking(from, reason))?;
+            from.to_owned()
+        } else {
+            canonical(from)?
+        };
         let second = to.map(canonical).transpose()?;
         let dest = second.as_deref().unwrap_or(&first);
-        check_destination(&self.root, dest).map_err(|reason| Conflict::blocking(dest, reason))?;
+        if !restore {
+            check_destination(&self.root, dest)
+                .map_err(|reason| Conflict::blocking(dest, reason))?;
+        }
         if let Some(to) = &second
             && (first == self.root || to.starts_with(&first))
         {

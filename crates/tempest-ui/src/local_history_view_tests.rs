@@ -883,6 +883,39 @@ fn history_revert_restores_line_endings_in_open_and_closed_files(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn history_rejected_restore_leaves_missing_parent_directories_untouched(cx: &mut TestAppContext) {
+    use crate::local_history_view::{ComparedText, RevertTarget};
+
+    let (_temp, mut work) = fixture(cx);
+    let parent = work.root.join("a");
+    let path = parent.join("b/c.ts");
+    work.update(|view, _, cx| {
+        let before = view.workspace_history.revision();
+        let plan = view
+            .revert_plan(&[RevertTarget {
+                path: path.clone(),
+                source: None,
+                text: ComparedText {
+                    missing: true,
+                    after: None,
+                    revision: "before\n".into(),
+                    current: "".into(),
+                },
+                block: None,
+            }])
+            .unwrap();
+        view.file_operation = true;
+        view.apply_revert(plan, "Restore deleted file".into(), cx);
+        assert_eq!(view.workspace_history.revision(), before);
+    });
+    assert!(
+        !parent.exists(),
+        "the rejected restore created its missing parents"
+    );
+    assert!(!path.exists());
+}
+
+#[gpui::test]
 fn a_read_only_target_disables_revert_even_when_text_differs(cx: &mut TestAppContext) {
     let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
     work.update(|view, _, cx| {

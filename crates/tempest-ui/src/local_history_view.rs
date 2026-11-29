@@ -1772,8 +1772,6 @@ fn build_revert_plan(
     for target in restores {
         let path = &target.path;
         let relative = path.strip_prefix(root).unwrap();
-        EditPlan::prepare_restore_parent(root, path)
-            .map_err(|error| format!("{}: {error}", relative.display()))?;
         plan.push_restore(path.clone(), Arc::from(target.text.revision.as_bytes()))
             .map_err(|conflict| format!("{}: {}", relative.display(), conflict.reason))?;
     }

@@ -18,7 +18,7 @@ use std::{
     fmt, fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -212,6 +212,49 @@ pub(super) fn check_destination(root: &Path, path: &Path) -> io::Result<()> {
     vacant(path)
 }
 
+pub(super) fn check_restore_destination(root: &Path, path: &Path) -> io::Result<()> {
+    if !path.strip_prefix(root).is_ok_and(|relative| {
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    }) || !fs::symlink_metadata(root)?.is_dir()
+        || checked_path(root, path)? != path
+    {
+        return Err(io::Error::other("The restore path changed"));
+    }
+    vacant(path)
+}
+
+fn create_restore_parents(
+    root: &Path,
+    path: &Path,
+    created: &mut Vec<(PathBuf, Stamp)>,
+) -> io::Result<()> {
+    check_restore_destination(root, path)?;
+    let mut parent = root.to_owned();
+    let relative = path.parent().unwrap().strip_prefix(root).unwrap();
+    for component in relative.components() {
+        parent.push(component);
+        if checked_path(root, &parent)? != parent {
+            return Err(io::Error::other("The restore parent changed"));
+        }
+        match fs::symlink_metadata(&parent) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&parent)?;
+                created.push((parent.clone(), Stamp::at(&parent)?));
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "The restore parent is not a project directory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_rename_destination(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     let result = check_destination(root, to);
     if result.is_ok() || from == to || from.parent() != to.parent() {
@@ -361,6 +404,7 @@ impl SaveRequest {
 pub struct Application {
     plan: EditPlan,
     entry: Entry,
+    restore_parents: Vec<(PathBuf, Stamp)>,
 }
 
 impl Application {
@@ -439,14 +483,17 @@ impl Application {
                     check_open_paths(documents, path)?;
                 } else {
                     check_merge_paths(documents, path)?;
-                    check_destination(&plan.root, path)?;
-                    if plan.restore_bytes.contains_key(path)
-                        && documents
+                    if plan.restore_bytes.contains_key(path) {
+                        check_restore_destination(&plan.root, path)?;
+                        if documents
                             .tabs
                             .iter()
                             .any(|doc| doc.view.is_none() && doc.matches_file_path(path))
-                    {
-                        return Err(io::Error::other("The restore destination is open"));
+                        {
+                            return Err(io::Error::other("The restore destination is open"));
+                        }
+                    } else {
+                        check_destination(&plan.root, path)?;
                     }
                     if let Some(copy) = &plan.tree_copy {
                         existing_at(&copy.from, &copy.stamp)?;
@@ -487,7 +534,11 @@ impl Application {
     ) -> Result<Self, ApplyError> {
         Self::validate(&plan, documents)?;
         let entry = Entry::new(plan.label.clone(), plan.root.clone());
-        let mut application = Self { plan, entry };
+        let mut application = Self {
+            plan,
+            entry,
+            restore_parents: Vec::new(),
+        };
         if let Err(error) = application.apply_open(documents, now) {
             return Err(application.rollback_error(documents, now, error));
         }
@@ -678,6 +729,8 @@ impl Application {
                 }
                 FsOp::Create { path } => {
                     let bytes = if let Some(bytes) = self.plan.restore_bytes.get(path) {
+                        create_restore_parents(&self.plan.root, path, &mut self.restore_parents)
+                            .map_err(|err| ApplyError::at(path, err))?;
                         bytes.clone()
                     } else {
                         let mut buffer = Buffer::default();
@@ -775,8 +828,15 @@ impl Application {
         documents: &mut Documents,
         now: Duration,
     ) -> Result<ReplayReport, ApplyError> {
-        self.entry
-            .replay(documents, Direction::Undo, ReplayMode::Rollback, now)
+        let result = self
+            .entry
+            .replay(documents, Direction::Undo, ReplayMode::Rollback, now);
+        for (path, created) in self.restore_parents.into_iter().rev() {
+            if Stamp::at(&path).is_ok_and(|current| current.same_item(&created)) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+        result
     }
 
     fn rollback_error(
