@@ -462,7 +462,13 @@ impl Foundation {
                 FsOp::Create { .. } => None,
             })
             .collect();
-        if files.is_empty() && renames.is_empty() {
+        let restores: Vec<_> = plan
+            .restored_files()
+            .filter_map(|(path, bytes)| {
+                Some((path.strip_prefix(root).ok()?.to_owned(), bytes.clone()))
+            })
+            .collect();
+        if files.is_empty() && renames.is_empty() && restores.is_empty() {
             return;
         }
         let kind = match origin.history {
@@ -486,6 +492,11 @@ impl Foundation {
                     path,
                     bytes: text.as_bytes(),
                 })
+                .chain(
+                    restores
+                        .iter()
+                        .map(|(path, bytes)| Capture::Content { path, bytes }),
+                )
                 .chain(
                     renames
                         .iter()

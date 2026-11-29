@@ -440,6 +440,14 @@ impl Application {
                 } else {
                     check_merge_paths(documents, path)?;
                     check_destination(&plan.root, path)?;
+                    if plan.restore_bytes.contains_key(path)
+                        && documents
+                            .tabs
+                            .iter()
+                            .any(|doc| doc.view.is_none() && doc.matches_file_path(path))
+                    {
+                        return Err(io::Error::other("The restore destination is open"));
+                    }
                     if let Some(copy) = &plan.tree_copy {
                         existing_at(&copy.from, &copy.stamp)?;
                         if !copy_tabs(documents, path).is_empty() {
@@ -647,13 +655,18 @@ impl Application {
                     (current, None)
                 }
                 FsOp::Create { path } => {
-                    let mut buffer = Buffer::default();
-                    if let Some(file) = self.plan.files.iter().find(|file| file.key.path() == path)
-                    {
-                        apply_to_buffer(&mut buffer, file.changes.clone())
-                            .map_err(|err| ApplyError::at(path, err))?;
-                    }
-                    let bytes: Arc<[u8]> = buffer.serialize().into_bytes().into();
+                    let bytes = if let Some(bytes) = self.plan.restore_bytes.get(path) {
+                        bytes.clone()
+                    } else {
+                        let mut buffer = Buffer::default();
+                        if let Some(file) =
+                            self.plan.files.iter().find(|file| file.key.path() == path)
+                        {
+                            apply_to_buffer(&mut buffer, file.changes.clone())
+                                .map_err(|err| ApplyError::at(path, err))?;
+                        }
+                        buffer.serialize().into_bytes().into()
+                    };
                     let receipt = before_write(path, &bytes);
                     let stamp = write_new(&self.plan.root, path, &bytes)
                         .map_err(|err| ApplyError::at(path, err))?;

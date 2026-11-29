@@ -9,7 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
     ops::Range,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
@@ -35,6 +35,7 @@ pub struct EditPlan {
     pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
     pub(super) tree_copy: Option<TreeCopy>,
     pub(super) resource_confirmations: Vec<Conflict>,
+    pub(super) restore_bytes: HashMap<PathBuf, Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -309,6 +310,64 @@ impl EditPlan {
             rename_stamps: HashMap::new(),
             tree_copy: None,
             resource_confirmations: Vec::new(),
+            restore_bytes: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn prepare_restore_parent(root: &Path, path: &Path) -> io::Result<()> {
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| {
+                relative
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            })
+            .ok_or_else(|| io::Error::other("Invalid project restore path"))?;
+        if !fs::symlink_metadata(root)?.is_dir() || checked_path(root, path)? != path {
+            return Err(io::Error::other("The restore path changed"));
+        }
+        vacant(path)?;
+        let mut dir = root.to_owned();
+        for component in relative.parent().unwrap().components() {
+            dir.push(component);
+            if checked_path(root, &dir)? != dir {
+                return Err(io::Error::other("The restore parent changed"));
+            }
+            let metadata = match fs::symlink_metadata(&dir) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(&dir) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error),
+                    }
+                    fs::symlink_metadata(&dir)?
+                }
+                result => result?,
+            };
+            if !metadata.is_dir() {
+                return Err(io::Error::other(
+                    "The restore parent is not a project directory",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_restore(&mut self, path: PathBuf, bytes: Arc<[u8]>) -> Result<(), Conflict> {
+        self.push_op(FsOp::Create { path: path.clone() })?;
+        if !matches!(self.ops.last(), Some(FsOp::Create { path: checked }) if checked == &path) {
+            self.ops.pop();
+            return Err(Conflict::blocking(&path, "The restore path changed"));
+        }
+        self.restore_bytes.insert(path, bytes);
+        Ok(())
+    }
+
+    pub(crate) fn restored_files(&self) -> impl Iterator<Item = (&Path, &Arc<[u8]>)> {
+        self.ops.iter().filter_map(|op| match op {
+            FsOp::Create { path } => Some((path.as_path(), self.restore_bytes.get(path)?)),
+            FsOp::Rename { .. } => None,
         })
     }
 
@@ -1154,6 +1213,7 @@ impl EditPlan {
             rename_stamps: HashMap::new(),
             tree_copy: None,
             resource_confirmations: Vec::new(),
+            restore_bytes: HashMap::new(),
         }
     }
 }

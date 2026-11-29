@@ -313,6 +313,252 @@ fn a_folder_without_events_shows_its_empty_state(cx: &mut TestAppContext) {
     assert!(work.bounds("No history for this folder yet").is_some());
 }
 
+fn watched(work: &mut Workbench, path: &str, kind: tempest_project::ChangeKind) {
+    use tempest_project::{ProjectChange, ProjectEvent};
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(ProjectEvent::Changes(vec![ProjectChange {
+                    path: path.into(),
+                    kind,
+                }])),
+                cx,
+            );
+        });
+    });
+    work.settle();
+}
+
+fn undo_folder_operation(work: &mut Workbench) {
+    work.update(|view, window, cx| {
+        view.focus_region(crate::state::focus::FocusRegion::Tree, window, cx);
+    });
+    work.keys("cmd-z");
+    assert!(work.read(|view, _| view.dialog.as_ref().unwrap().title.starts_with("Undo ")));
+    work.keys("tab enter");
+    work.settle();
+}
+
+fn show_deleted_file(work: &mut Workbench, cx: &mut TestAppContext) {
+    record_files(
+        work,
+        EventKind::Save,
+        &[(FILE, "restored\r\nwith mixed endings\n")],
+    );
+    fs::remove_file(work.root.join(FILE)).unwrap();
+    watched(work, FILE, tempest_project::ChangeKind::Removed);
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    show_folder(work, "src", None);
+    select_first_file(work);
+}
+
+#[gpui::test]
+fn a_deleted_file_displays_its_revision_against_empty_and_offers_restore(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    show_deleted_file(&mut work, cx);
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "restored");
+        let rows = &diff.layout(tab.diff.mode).rows;
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row.right.is_none()));
+    });
+    assert!(work.bounds("history-restore-file").is_some());
+}
+
+#[gpui::test]
+fn restore_keeps_crlf_line_endings(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[(FILE, "first\r\nsecond\r\n")]);
+    fs::remove_file(work.root.join(FILE)).unwrap();
+    show_folder(&mut work, "src", None);
+    select_first_file(&mut work);
+    work.click("history-restore-file");
+    assert_eq!(
+        fs::read(work.root.join(FILE)).unwrap(),
+        b"first\r\nsecond\r\n"
+    );
+}
+
+#[gpui::test]
+fn restoring_an_empty_revision_creates_the_file_and_records_the_revert(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[(FILE, "")]);
+    fs::remove_file(work.root.join(FILE)).unwrap();
+    show_folder(&mut work, "src", None);
+    select_first_file(&mut work);
+    work.click("history-restore-file");
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"");
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    let events = work.read(|view, _| view.history_recorder().unwrap().history().events().unwrap());
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::Revert
+            && event.path.as_deref() == Some(Path::new(FILE))
+            && event.len == 0
+    }));
+}
+
+#[gpui::test]
+fn restore_recreates_the_stored_bytes_and_records_one_undoable_revert(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    show_deleted_file(&mut work, cx);
+    let path = work.root.join(FILE);
+    let before = work.read(|view, _| view.workspace_history.revision());
+    work.click("history-restore-file");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"restored\r\nwith mixed endings\n"
+    );
+    assert_eq!(
+        work.read(|view, _| view.workspace_history.revision()),
+        before + 1
+    );
+    watched(&mut work, FILE, tempest_project::ChangeKind::Changed);
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    let events = work.read(|view, _| view.history_recorder().unwrap().history().events().unwrap());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::Revert)
+            .count(),
+        1
+    );
+    assert!(events.iter().all(|event| event.kind != EventKind::External));
+    undo_folder_operation(&mut work);
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn restore_recreates_missing_parents_after_an_external_folder_removal(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    fs::create_dir(work.root.join("src/nested")).unwrap();
+    fs::write(work.root.join(OTHER), "second").unwrap();
+    record_files(
+        &work,
+        EventKind::Save,
+        &[(FILE, "first"), (OTHER, "second")],
+    );
+    fs::remove_dir_all(work.root.join("src")).unwrap();
+    watched(&mut work, "src", tempest_project::ChangeKind::Removed);
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    show_folder(&mut work, "src", None);
+    work.read(|view, _| {
+        let rows = &view
+            .documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows;
+        let Row::Group { files, .. } = &rows[0] else {
+            panic!("expected the directory deletion group");
+        };
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|file| file.deleted));
+    });
+    work.click("history-disclosure-0");
+    work.click("history-row-2");
+    paint(&mut work);
+    let path = work.root.join(OTHER);
+    work.click("history-restore-file");
+    assert_eq!(fs::read(&path).unwrap(), b"second");
+    undo_folder_operation(&mut work);
+    assert!(!path.exists());
+    assert!(path.parent().unwrap().is_dir());
+}
+
+#[gpui::test]
+fn restore_refuses_a_path_recreated_since_the_diff(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    show_deleted_file(&mut work, cx);
+    let path = work.root.join(FILE);
+    fs::write(&path, "").unwrap();
+    work.click("history-restore-file");
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    assert!(work.read(|view, _| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .title
+            .starts_with("Could not restore")
+    }));
+}
+
+#[gpui::test]
+fn restore_refuses_a_symlink_ancestor_without_creating_directories_outside(
+    cx: &mut TestAppContext,
+) {
+    let (temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[(OTHER, "stored")]);
+    show_folder(&mut work, "src", None);
+    select_first_file(&mut work);
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::remove_dir_all(work.root.join("src")).unwrap();
+    std::os::unix::fs::symlink(&outside, work.root.join("src")).unwrap();
+    work.click("history-restore-file");
+    assert!(!outside.join("nested").exists());
+    assert!(work.read(|view, _| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .title
+            .starts_with("Could not restore")
+    }));
+}
+
+#[gpui::test]
+fn a_group_reverts_all_files_as_one_workspace_undo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let other = work.write("src/b.ts", "second current\n");
+    let path = work.root.join(FILE);
+    let missing = work.root.join("src/removed.ts");
+    record_files(
+        &work,
+        EventKind::Refactor,
+        &[
+            (FILE, "first before\n"),
+            ("src/b.ts", "second before\n"),
+            ("src/removed.ts", "third before\n"),
+        ],
+    );
+    show_folder(&mut work, "src", None);
+    work.click("history-revert-group");
+    assert_eq!(fs::read(&path).unwrap(), b"first before\n");
+    assert_eq!(fs::read(&other).unwrap(), b"second before\n");
+    assert_eq!(fs::read(&missing).unwrap(), b"third before\n");
+    undo_folder_operation(&mut work);
+    assert_eq!(fs::read(&path).unwrap(), b"current\n");
+    assert_eq!(fs::read(&other).unwrap(), b"second current\n");
+    assert!(!missing.exists());
+}
+
+#[gpui::test]
+fn a_group_conflict_blocks_revert_for_every_file(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let other = work.write("src/b.ts", "second current\n");
+    let mut permissions = fs::metadata(&other).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&other, permissions).unwrap();
+    record_files(
+        &work,
+        EventKind::Refactor,
+        &[(FILE, "first before\n"), ("src/b.ts", "second before\n")],
+    );
+    show_folder(&mut work, "src", None);
+    work.click("history-revert-group");
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"current\n");
+    assert_eq!(fs::read(other).unwrap(), b"second current\n");
+    assert!(work.read(|view, _| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .title
+            .starts_with("Could not revert")
+    }));
+}
+
 fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
     cx.executor().allow_parking();
     let temp = tempfile::tempdir().unwrap();
@@ -587,6 +833,7 @@ fn an_open_revert_plan_keeps_its_disk_conflict_stamp(cx: &mut TestAppContext) {
                 path: path.clone(),
                 source: Some((file, version)),
                 text: ComparedText {
+                    missing: false,
                     revision: "before\n".into(),
                     current: "current\n".into(),
                 },
@@ -741,6 +988,7 @@ fn selecting_another_row_rebuilds_the_diff_and_rejects_a_late_result(cx: &mut Te
             (
                 rows,
                 crate::local_history_view::ComparedText {
+                    missing: false,
                     revision: "newer".into(),
                     current: "current".into(),
                 },

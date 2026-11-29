@@ -93,6 +93,7 @@ struct DiffRequest {
 pub(crate) struct ComparedText {
     pub(crate) revision: Arc<str>,
     pub(crate) current: Arc<str>,
+    pub(crate) missing: bool,
 }
 
 pub(crate) struct RevertTarget {
@@ -108,6 +109,7 @@ pub(crate) struct HistoryUi {
     activation: u64,
     preferred: Option<Select>,
     task: Option<Task<()>>,
+    operation: Option<Task<()>>,
     request: Option<DiffRequest>,
     comparison: Option<ComparedText>,
     pub(crate) stamp: u64,
@@ -541,6 +543,12 @@ impl Foundation {
         let id = doc.id;
         let stamp = ui.history.stamp;
         let can_revert = self.can_revert_history(id);
+        let can_restore = self.can_restore_history(id);
+        let group = tab.status == Status::Ready && address.is_some_and(|address| {
+            address.child.is_none()
+                && matches!(&tab.rows[address.row], Row::Group { files, .. } if !files.is_empty())
+        });
+        let can_revert_group = group && self.history_write_available(&ui.history);
         let now = now_ms();
         let list = div()
             .id("local-history-revisions")
@@ -564,8 +572,34 @@ impl Foundation {
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
                     .child(if folder { "Change Groups" } else { "Revisions" })
+                    .when(can_restore, |el| {
+                        el.child(
+                            super::diff_button("history-restore-file", "Restore", true, a)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.revert_folder_history(id, stamp, true, cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    })
+                    .when(group, |el| {
+                        el.child(
+                            super::diff_button(
+                                "history-revert-group",
+                                "Revert Group",
+                                can_revert_group,
+                                a,
+                            )
+                            .when(can_revert_group, |el| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.revert_folder_history(id, stamp, false, cx);
+                                    cx.stop_propagation();
+                                }))
+                            }),
+                        )
+                    })
                     .when(
-                        !folder || address.is_some_and(|address| address.child.is_some()),
+                        !can_restore
+                            && (!folder || address.is_some_and(|address| address.child.is_some())),
                         |el| {
                             el.child(
                                 super::diff_button(
@@ -731,37 +765,45 @@ fn compare(
     revision: &FileRevision,
     buffer: Option<Buffer>,
 ) -> Result<(Arc<DiffRows>, ComparedText), String> {
+    let text = compared_text(store, path, revision, buffer)?;
+    let rows = DiffRows::build(text.revision.as_bytes(), text.current.as_bytes())?;
+    Ok((rows, text))
+}
+
+fn compared_text(
+    store: &ProjectHistory,
+    path: &Path,
+    revision: &FileRevision,
+    buffer: Option<Buffer>,
+) -> Result<ComparedText, String> {
     let before = store
         .content(&revision.object, revision.revision.len)
         .map_err(|error| format!("Could not read revision: {error}"))?;
     let after = match buffer {
-        Some(buffer) => buffer.serialize().into_bytes(),
+        Some(buffer) => Some(buffer.serialize().into_bytes()),
         None => current_file(store.root(), path)
             .map_err(|error| format!("Could not read current file: {error}"))?,
     };
-    let rows = DiffRows::build(&before, &after)?;
     let text = |bytes| {
         String::from_utf8(bytes)
             .map(Arc::from)
             .map_err(|error| error.to_string())
     };
-    Ok((
-        rows,
-        ComparedText {
-            revision: text(before)?,
-            current: text(after)?,
-        },
-    ))
+    Ok(ComparedText {
+        revision: text(before)?,
+        missing: after.is_none(),
+        current: text(after.unwrap_or_default())?,
+    })
 }
 
-fn current_file(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+fn current_file(root: &Path, path: &Path) -> io::Result<Option<Vec<u8>>> {
     let resolved = tempest_project::resolve_path(path)?;
     if resolved != path || !resolved.starts_with(root) {
         return Err(io::Error::other("This path is not a project file."));
     }
     match tempest_project::read_bounded(&resolved, 8 * 1024 * 1024) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        result => result,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
     }
 }
 
@@ -954,21 +996,189 @@ impl Foundation {
             .find(|doc| doc.view.is_none() && doc.matches_file_path(path))
     }
 
+    fn history_write_available(&self, ui: &HistoryUi) -> bool {
+        !self.file_operation && ui.operation.is_none()
+    }
+
+    pub(crate) fn can_restore_history(&self, id: DocumentId) -> bool {
+        self.diff_ui(id).is_some_and(|ui| {
+            self.history_write_available(&ui.history)
+                && ui
+                    .history
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|text| text.missing)
+        }) && self
+            .documents
+            .get(id)
+            .and_then(|doc| doc.local_history())
+            .is_some_and(|tab| tab.status == Status::Ready && matches!(tab.scope, Scope::Folder(_)))
+    }
+
     fn can_revert_history(&self, id: DocumentId) -> bool {
         let Some(tab) = self.documents.get(id).and_then(|doc| doc.local_history()) else {
             return false;
         };
         tab.status == Status::Ready
-            && !self.file_operation
             && tab.diff.content.as_ref().is_some_and(|content| {
                 content
                     .as_ref()
                     .is_ok_and(|rows| !rows.layout(tab.diff.mode).changes.is_empty())
             })
-            && self
-                .diff_ui(id)
-                .is_some_and(|ui| ui.history.comparison.is_some())
+            && self.diff_ui(id).is_some_and(|ui| {
+                self.history_write_available(&ui.history)
+                    && ui
+                        .history
+                        .comparison
+                        .as_ref()
+                        .is_some_and(|text| !text.missing)
+            })
             && self.documents.history_target_is_writable(id)
+    }
+
+    fn revert_folder_history(
+        &mut self,
+        id: DocumentId,
+        stamp: u64,
+        restore: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .documents
+            .active()
+            .filter(|doc| doc.id == id)
+            .and_then(|doc| doc.local_history())
+        else {
+            return;
+        };
+        let ui = &self.diff.tabs[&id].history;
+        if tab.status != Status::Ready
+            || !matches!(tab.scope, Scope::Folder(_))
+            || ui.stamp != stamp
+            || !self.history_write_available(ui)
+        {
+            return;
+        }
+        let Some(address) = ui.selection(tab) else {
+            return;
+        };
+        let store = ui.store.as_ref().unwrap().clone();
+        let sources = Sources::capture(&self.documents, |_| None);
+        let load_group = |files: &[FolderFile]| {
+            files
+                .iter()
+                .map(|file| {
+                    let path = store.root().join(&file.path);
+                    let revision = file
+                        .revision
+                        .clone()
+                        .ok_or_else(|| format!("No stored content for {}.", file.path.display()))?;
+                    let doc = self.history_open_file(&path);
+                    let source = doc.map(|doc| (doc.id, doc.version));
+                    let buffer = doc
+                        .filter(|doc| doc.dirty)
+                        .and_then(|doc| doc.buffer.as_ref())
+                        .map(Buffer::snapshot);
+                    Ok((path, revision, source, buffer))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let failure_title = if restore {
+            "Could not restore file"
+        } else {
+            "Could not revert group"
+        };
+        let (at_ms, target, group) = if restore {
+            let Some(revision) = address.revision(&tab.rows) else {
+                return;
+            };
+            let Some(text) = ui.comparison.clone().filter(|text| text.missing) else {
+                return;
+            };
+            let request = ui.request.as_ref().unwrap();
+            (
+                revision.revision.saved_at_ms,
+                Some(RevertTarget {
+                    path: request.path.clone(),
+                    source: request.source,
+                    text,
+                    block: None,
+                }),
+                Vec::new(),
+            )
+        } else {
+            let Row::Group { at_ms, files, .. } = &tab.rows[address.row] else {
+                return;
+            };
+            if address.child.is_some() || files.is_empty() {
+                return;
+            }
+            match load_group(files) {
+                Ok(group) => (*at_ms, None, group),
+                Err(error) => {
+                    self.replace_dialog(Some(Dialog::notice(failure_title.into(), error)));
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let label = format!("Revert to {}", time_label(at_ms, now_ms()));
+        let root = store.root().to_owned();
+        let work_root = root.clone();
+        let work = cx.background_executor().spawn(async move {
+            let targets = if let Some(target) = target {
+                vec![target]
+            } else {
+                let mut targets = Vec::new();
+                for (path, revision, source, buffer) in group {
+                    let text = compared_text(&store, &path, &revision, buffer)
+                        .map_err(|error| format!("{}: {error}", revision.path.display()))?;
+                    if text.missing || text.current != text.revision {
+                        targets.push(RevertTarget {
+                            path,
+                            source,
+                            text,
+                            block: None,
+                        });
+                    }
+                }
+                targets
+            };
+            build_revert_plan(&work_root, &sources, &targets)
+        });
+        self.diff.tabs.get_mut(&id).unwrap().history.operation =
+            Some(cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(ui) = this.diff.tabs.get_mut(&id) else {
+                        return;
+                    };
+                    ui.history.operation = None;
+                    if this.canonical_file_operation_root.as_deref() != Some(root.as_path()) {
+                        return;
+                    }
+                    let result = if this.file_operation {
+                        Err("Another file operation is in progress.".into())
+                    } else {
+                        result
+                    };
+                    match result {
+                        Ok(plan) if !plan.files.is_empty() || !plan.ops.is_empty() => {
+                            this.apply_revert_and_refresh(id, plan, label, cx);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            this.replace_dialog(Some(Dialog::notice(failure_title.into(), error)));
+                            if restore && this.documents.active == Some(id) {
+                                this.diff.tabs.get_mut(&id).unwrap().history.request = None;
+                                this.sync_local_history_diff(id, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        cx.notify();
     }
 
     pub(crate) fn revert_history_revision(
@@ -1009,32 +1219,7 @@ impl Foundation {
             time_label(revision.revision.saved_at_ms, now_ms())
         );
         match self.revert_plan(&[target]) {
-            Ok(plan) => {
-                self.apply_revert(plan, label, cx);
-                if self.refactor.applying
-                    && let Some(recorder) = self.history_recorder()
-                {
-                    let (finished, wait) = oneshot::channel();
-                    recorder.run(move |_, _| {
-                        let _ = finished.send(());
-                    });
-                    // Wait on the background executor because the history worker is a native thread.
-                    let recorded = cx
-                        .background_executor()
-                        .spawn(async move { futures::executor::block_on(wait).is_ok() });
-                    cx.spawn(async move |this, cx| {
-                        if recorded.await {
-                            let _ = this.update(cx, |this, cx| {
-                                if let Some(ui) = this.diff.tabs.get_mut(&id) {
-                                    ui.history.activation = 0;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .detach();
-                }
-            }
+            Ok(plan) => self.apply_revert_and_refresh(id, plan, label, cx),
             Err(error) => {
                 self.replace_dialog(Some(Dialog::notice(
                     "Could not revert revision".into(),
@@ -1051,61 +1236,50 @@ impl Foundation {
             .canonical_file_operation_root
             .as_deref()
             .ok_or("Open a project to revert a revision.")?;
-        let sources = Sources::capture(&self.documents, |_| None);
-        let mut plan = EditPlan::empty("Revert", EditSource::Inline, root)
-            .map_err(|error| error.to_string())?;
-        let mut paths = HashSet::new();
         for target in targets {
-            let path = &target.path;
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| "This path is outside the project.")?;
-            if !paths.insert(path) {
-                return Err(format!(
-                    "More than one revert targets {}.",
-                    relative.display()
-                ));
-            }
             let source = self
-                .history_open_file(path)
+                .history_open_file(&target.path)
                 .map(|doc| (doc.id, doc.version));
             if source != target.source {
+                let relative = target.path.strip_prefix(root).unwrap_or(&target.path);
                 return Err(PlanError::Stale(relative.to_owned()).to_string());
             }
-            let key = DocumentKey::new(path)
-                .map_err(|error| format!("{}: {error}", relative.display()))?;
-            if key.path() != path {
-                return Err(format!(
-                    "{} is no longer the same project path.",
-                    relative.display()
-                ));
-            }
-            let mut edit = resolve_bytes(
-                &key,
-                source.map(|(_, version)| version),
-                vec![target.change()],
-                &sources,
-                root,
-            )
-            .map_err(|error| match error {
-                PlanError::Stale(_) => PlanError::Stale(relative.to_owned()).to_string(),
-                PlanError::InvalidRange(_) if source.is_none() => disk_changed(relative),
-                _ => format!("Could not resolve changes to {}.", relative.display()),
-            })?;
-            if let Some(conflict) = edit.conflicts.first() {
-                return Err(format!("{}: {}", relative.display(), conflict.reason));
-            }
-            let Some(file) = edit.files.pop() else {
-                // The displayed change can become a no-op when the disk already has the revision.
-                return Err(disk_changed(relative));
-            };
-            if file.before.serialize() != target.text.current.as_ref() {
-                return Err(disk_changed(relative));
-            }
-            plan.files.push(file);
         }
-        plan.keep_open_edits_unsaved();
-        Ok(plan)
+        let sources = Sources::capture(&self.documents, |_| None);
+        build_revert_plan(root, &sources, targets)
+    }
+
+    fn apply_revert_and_refresh(
+        &mut self,
+        id: DocumentId,
+        plan: EditPlan,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_revert(plan, label, cx);
+        if self.refactor.applying
+            && let Some(recorder) = self.history_recorder()
+        {
+            let (finished, wait) = oneshot::channel();
+            recorder.run(move |_, _| {
+                let _ = finished.send(());
+            });
+            // Wait on the background executor because the history worker is a native thread.
+            let recorded = cx
+                .background_executor()
+                .spawn(async move { futures::executor::block_on(wait).is_ok() });
+            cx.spawn(async move |this, cx| {
+                if recorded.await {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(ui) = this.diff.tabs.get_mut(&id) {
+                            ui.history.activation = 0;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn apply_revert(
@@ -1119,6 +1293,78 @@ impl Foundation {
         origin.history = HistoryMark::Revert;
         self.apply_refactor(plan, origin, false, cx);
     }
+}
+
+fn build_revert_plan(
+    root: &Path,
+    sources: &Sources,
+    targets: &[RevertTarget],
+) -> Result<EditPlan, String> {
+    let mut plan =
+        EditPlan::empty("Revert", EditSource::Inline, root).map_err(|error| error.to_string())?;
+    let mut paths = HashSet::new();
+    let mut restores = Vec::new();
+    for target in targets {
+        let path = &target.path;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "This path is outside the project.")?;
+        if !paths.insert(path) {
+            return Err(format!(
+                "More than one revert targets {}.",
+                relative.display()
+            ));
+        }
+        if target.text.missing {
+            if target.source.is_some() {
+                return Err(format!("{} is open in the editor.", relative.display()));
+            }
+            restores.push(target);
+            continue;
+        }
+        let source = target.source;
+        let key =
+            DocumentKey::new(path).map_err(|error| format!("{}: {error}", relative.display()))?;
+        if key.path() != path {
+            return Err(format!(
+                "{} is no longer the same project path.",
+                relative.display()
+            ));
+        }
+        let mut edit = resolve_bytes(
+            &key,
+            source.map(|(_, version)| version),
+            vec![target.change()],
+            sources,
+            root,
+        )
+        .map_err(|error| match error {
+            PlanError::Stale(_) => PlanError::Stale(relative.to_owned()).to_string(),
+            PlanError::InvalidRange(_) if source.is_none() => disk_changed(relative),
+            _ => format!("Could not resolve changes to {}.", relative.display()),
+        })?;
+        if let Some(conflict) = edit.conflicts.first() {
+            return Err(format!("{}: {}", relative.display(), conflict.reason));
+        }
+        let Some(file) = edit.files.pop() else {
+            // The displayed change can become a no-op when the disk already has the revision.
+            return Err(disk_changed(relative));
+        };
+        if file.before.serialize() != target.text.current.as_ref() {
+            return Err(disk_changed(relative));
+        }
+        plan.files.push(file);
+    }
+    for target in restores {
+        let path = &target.path;
+        let relative = path.strip_prefix(root).unwrap();
+        EditPlan::prepare_restore_parent(root, path)
+            .map_err(|error| format!("{}: {error}", relative.display()))?;
+        plan.push_restore(path.clone(), Arc::from(target.text.revision.as_bytes()))
+            .map_err(|conflict| format!("{}: {}", relative.display(), conflict.reason))?;
+    }
+    plan.keep_open_edits_unsaved();
+    Ok(plan)
 }
 
 impl RevertTarget {

@@ -1454,3 +1454,51 @@ mod vcs {
         assert_preimage(&history(&work), "Resolve Conflict", FILE, &before);
     }
 }
+
+#[gpui::test]
+fn restoring_from_folder_history_suppresses_its_watcher_echo(cx: &mut TestAppContext) {
+    use crate::state::local_history::Scope;
+
+    cx.executor().allow_parking();
+    let (_temp, mut work) = fixture(cx);
+    work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    work.settle();
+    let recorder = history(&work);
+    let path = work.write(FILE, "before deletion");
+    seed(&recorder, FILE, b"before deletion");
+    fs::remove_file(&path).unwrap();
+    send_changes(&mut work, [(FILE, ChangeKind::Removed)]);
+    flush(&recorder);
+    work.update(|view, window, cx| {
+        view.open_local_history_tab(Scope::Folder("".into()), None, cx)
+            .unwrap();
+        view.focus_editor(window, cx);
+    });
+    work.settle();
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    work.click("history-disclosure-0");
+    work.click("history-row-1");
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    work.click("history-restore-file");
+    assert_eq!(fs::read(&path).unwrap(), b"before deletion");
+    flush(&recorder);
+    // A differing newest revision makes the watcher distinguish the write receipt
+    // from its normal unchanged-content check.
+    seed(&recorder, FILE, b"later captured text");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let events = events(&recorder);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::Revert)
+            .count(),
+        1
+    );
+    assert!(events.iter().all(|event| event.kind != EventKind::External));
+}
