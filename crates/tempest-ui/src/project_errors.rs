@@ -148,6 +148,7 @@ impl Foundation {
             .spawn(move || {
                 let result = check_typescript_project(
                     &root,
+                    std::path::Path::new("tsconfig.json"),
                     tsdk.as_deref(),
                     trusted,
                     &path,
