@@ -18,6 +18,9 @@ pub(crate) fn editor_extra(context: &ActionContext, file_name: Option<&str>) -> 
         context,
         true,
     ));
+    submenu
+        .children
+        .push(Row::action(ActionId::PutLabel, context, true));
     vec![Row::separator(), submenu]
 }
 

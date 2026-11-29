@@ -1173,6 +1173,7 @@ fn enabled_rule_table() {
             ShowHistory,
             RevertToRevision,
             ShowHistoryForSelection,
+            PutLabel,
         ]))
         .copied()
         .collect()
@@ -1488,6 +1489,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowHistory,
         RevertToRevision,
         ShowHistoryForSelection,
+        PutLabel,
     ]
     .into_iter()
     .collect();
@@ -1702,6 +1704,18 @@ fn show_history_for_selection_requires_a_selection_target() {
     let mut context = ActionContext::default();
     assert!(!spec.enabled(&context, true));
     context.history_selection = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    assert!(spec.shortcut.is_none());
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn put_label_requires_a_history_recorder() {
+    let spec = ActionId::PutLabel.spec();
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.history_ready = true;
     assert!(spec.enabled(&context, true));
     assert!(!spec.enabled(&context, false));
     assert!(spec.shortcut.is_none());

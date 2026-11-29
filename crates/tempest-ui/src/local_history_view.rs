@@ -1205,6 +1205,7 @@ impl Foundation {
                 .and_then(|doc| doc.local_history())
                 .is_some_and(|tab| tab.status == Status::Ready);
         context.history_selection = self.local_history_selection().is_some();
+        context.history_ready = self.history_recorder().is_some();
     }
 
     fn history_source(&self, path: &Path) -> HistorySource {
@@ -1785,4 +1786,9 @@ pub(crate) fn register(
             }))
         },
     )
+    .when(ActionId::PutLabel.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::PutLabel, window, cx| {
+            this.open_put_label(window, cx);
+        }))
+    })
 }

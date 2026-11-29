@@ -233,6 +233,7 @@ macro_rules! action_table {
             ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
             RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
             ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;
+            PutLabel, "PutLabel", "Put Label…", None, None, 4, Some(history_ready), true;
         }
     };
 }

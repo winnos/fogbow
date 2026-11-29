@@ -445,6 +445,7 @@ expanded when recent projects are available.
 | `ShowHistory` | Show History | Unbound | Built |
 | `RevertToRevision` | Revert to This Revision | Unbound | Built |
 | `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
+| `PutLabel` | Put Label… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -671,3 +672,7 @@ Select text in one range and open **Local History** → **Show History for
 Selection**, or use the Command Palette. Tempest tracks the selected lines
 back through consecutive revisions and lists the stored edits that touched
 them. **Revert Selection** and the diff chevrons edit only the tracked lines.
+
+Choose **Local History** → **Put Label…** in the editor context menu or find
+**Put Label…** in the Command Palette to add a project-wide label. Type a
+single-line name and press Enter to record it, or Escape to close the card.
