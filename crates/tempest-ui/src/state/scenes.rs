@@ -83,6 +83,7 @@ pub enum Step {
     Json(JsonScene),
     DockTerminalDebuggerOffer,
     Nav(NavScene),
+    View(ViewScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -263,6 +264,12 @@ pub enum NavScene {
     RecentLocationsTelex,
     RecentLocationsEmpty,
     RecentLocationsChanged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewScene {
+    RegionsFolded,
+    RegionsUnfolded,
 }
 
 #[derive(Debug)]
@@ -2531,6 +2538,28 @@ pub const SCENES: &[Scene] = &[
             Step::Nav(NavScene::RecentLocationsChanged),
         ],
     },
+    Scene {
+        name: "regions-folded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsFolded),
+        ],
+    },
+    Scene {
+        name: "regions-unfolded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsUnfolded),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3051,5 +3080,39 @@ mod tests {
         let scene = find("perf-debug-attach-picker").expect("attach picker perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn view_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("regions-folded", ViewScene::RegionsFolded),
+            ("regions-unfolded", ViewScene::RegionsUnfolded),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");
+        }
+        for scene in SCENES
+            .iter()
+            .filter(|scene| scene.steps.iter().any(|step| matches!(step, Step::View(_))))
+        {
+            assert!(
+                matches!(
+                    scene.steps,
+                    [
+                        Step::ShowShell,
+                        Step::MainTree,
+                        Step::FocusEditor,
+                        Step::View(_)
+                    ]
+                ),
+                "{}",
+                scene.name
+            );
+            assert!(
+                scene.tree_required && !scene.tooltip_required,
+                "{}",
+                scene.name
+            );
+        }
     }
 }

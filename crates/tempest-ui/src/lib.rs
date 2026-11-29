@@ -319,3 +319,7 @@ mod call_hierarchy_tests;
 mod recent_locations;
 #[cfg(test)]
 mod recent_locations_tests;
+
+pub mod view_scenes;
+#[cfg(test)]
+mod view_scenes_tests;

@@ -1,0 +1,147 @@
+//! Editor view scenes use the ordinary editor and a fixture in the open project.
+use crate::{
+    foundation::Foundation,
+    state::{documents::Document, scenes::ViewScene},
+    theme_adapter::{ThemeAdapter, length},
+};
+use gpui::{
+    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
+    point,
+};
+use std::path::Path;
+use tempest_text::Buffer;
+
+pub fn fixture(kind: ViewScene) -> &'static str {
+    match kind {
+        ViewScene::RegionsFolded | ViewScene::RegionsUnfolded => "src/editor-view/regions.ts",
+    }
+}
+
+fn region_caret(folded: bool, buffer: &Buffer) -> Option<usize> {
+    if folded {
+        Some(0)
+    } else {
+        buffer.to_string().find("turnHalf")
+    }
+}
+
+impl Foundation {
+    pub fn arrange_view_scene(
+        &mut self,
+        kind: ViewScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = root.join(fixture(kind));
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if self.view_scene_ready(kind) {
+            return;
+        }
+        match kind {
+            ViewScene::RegionsFolded => self.arrange_region_scene(true, window, cx),
+            ViewScene::RegionsUnfolded => self.arrange_region_scene(false, window, cx),
+        }
+    }
+
+    pub fn view_scene_ready(&self, kind: ViewScene) -> bool {
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.path.ends_with(fixture(kind)))
+        else {
+            return false;
+        };
+        match kind {
+            ViewScene::RegionsFolded => self.region_scene_ready(doc, true),
+            ViewScene::RegionsUnfolded => self.region_scene_ready(doc, false),
+        }
+    }
+
+    fn arrange_region_scene(&mut self, folded: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        let Some((_, bounds)) = self.input.bounds.filter(|(id, _)| *id == doc.id) else {
+            return;
+        };
+        if doc.syntax.tree(doc.version).is_none() || !self.active_syntax_ready() {
+            return;
+        }
+        let Some(caret) = region_caret(folded, buffer) else {
+            return;
+        };
+        let caret_placed = doc.selections.selections[0].head == caret;
+        let viewport = doc.viewport.clone();
+        let click = folded && viewport.borrow().hovered;
+        if !self.document_scene_ready || !caret_placed {
+            self.focus_editor(window, cx);
+            self.select_at(caret, false, false, cx);
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+        }
+        let Some(row) = self.input_range_bounds(0..0, bounds, window, cx) else {
+            return;
+        };
+        let pad = cx.global::<ThemeAdapter>().scales.metric.gutter_pad_right;
+        let position = point(
+            row.origin.x + length(viewport.borrow().x - pad / 2.),
+            row.center().y,
+        );
+        // The editor's hover handler enables expandable chevrons in the next
+        // layout. Dispatch after releasing the Foundation borrow.
+        window.defer(cx, move |window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            if click {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+    }
+
+    fn region_scene_ready(&self, doc: &Document, folded: bool) -> bool {
+        self.document_scene_ready
+            && self.active_syntax_ready()
+            && doc.syntax.tree(doc.version).is_some()
+            && doc.buffer.as_ref().is_some_and(|buffer| {
+                region_caret(folded, buffer) == Some(doc.selections.selections[0].head)
+            })
+            && if folded {
+                doc.folds.header(0).is_some()
+            } else {
+                doc.folds.is_empty() && doc.viewport.borrow().hovered
+            }
+    }
+}

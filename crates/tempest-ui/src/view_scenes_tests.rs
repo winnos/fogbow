@@ -1,0 +1,93 @@
+use crate::{
+    foundation::Foundation, git_gutter_tests::click, input::tests::setup, state::scenes::ViewScene,
+    view_scenes::fixture,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use std::path::Path;
+
+fn arrange_region_scene(
+    cx: &mut TestAppContext,
+    kind: ViewScene,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let root = temp.path().canonicalize().unwrap();
+    let relative = fixture(kind);
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .join(relative),
+        &path,
+    )
+    .unwrap();
+
+    let arrange = |visual: &mut VisualTestContext| {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                if !view.view_scene_ready(kind) {
+                    view.arrange_view_scene(kind, &root, window, cx);
+                }
+                view.view_scene_ready(kind)
+            })
+        })
+    };
+    assert!(!arrange(&mut visual), "the fixture has not loaded yet");
+    for _ in 0..12 {
+        visual.run_until_parked();
+        visual.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        if arrange(&mut visual) {
+            owner.read_with(&visual, |view, _| {
+                assert_eq!(view.documents.active().unwrap().path, path);
+                assert!(view.lsp_status.server.is_none());
+            });
+            return (temp, owner, visual);
+        }
+    }
+    panic!("{kind:?} did not reach readiness");
+}
+
+#[gpui::test]
+fn regions_folded_reaches_readiness_and_hides_the_end_marker(cx: &mut TestAppContext) {
+    let kind = ViewScene::RegionsFolded;
+    let (temp, owner, mut visual) = arrange_region_scene(cx, kind);
+    let root = temp.path().canonicalize().unwrap();
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.arrange_view_scene(kind, &root, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(view.view_scene_ready(kind));
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.folds.len(), 1);
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        let body = source.find("turnHalf").unwrap();
+        let end = source.rfind("//#endregion").unwrap();
+        let tail = source.find("quarterTurn").unwrap();
+        // Prepaint requests syntax for the text runs it laid out.
+        let ranges = doc.syntax.desired();
+        let laid_out = |byte| ranges.iter().any(|range| range.contains(&byte));
+        assert!(laid_out(0));
+        assert!(!laid_out(body));
+        assert!(!laid_out(end));
+        assert!(laid_out(tail));
+    });
+}
+
+#[gpui::test]
+fn regions_unfolded_reaches_readiness_with_the_outer_chevron_hovered(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = arrange_region_scene(cx, ViewScene::RegionsUnfolded);
+    let position = visual.update(|window, _| window.mouse_position());
+    // At readiness the same pointer position can click the outer chevron.
+    click(&mut visual, position);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.header(0).is_some());
+        assert!(!view.view_scene_ready(ViewScene::RegionsUnfolded));
+    });
+}
