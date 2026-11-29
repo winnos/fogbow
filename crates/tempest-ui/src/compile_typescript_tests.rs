@@ -231,6 +231,69 @@ fn compile_diagnostics_survive_an_empty_live_publish_and_navigate(cx: &mut TestA
 }
 
 #[gpui::test]
+fn compile_with_errors_opens_project_problems(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, ONE);
+    f.view(cx).read_with(cx, |view, _| {
+        assert!(!view.dock.showing(ToolWindowId::Problems));
+    });
+    first_result(&f, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        assert!(view.dock.showing(ToolWindowId::Problems));
+        assert_eq!(view.problems_window.model.tab, Tab::Project);
+    });
+}
+
+#[gpui::test]
+fn a_failed_compile_preparation_clears_the_previous_result(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, ONE);
+    update(&f, cx, |view, _, cx| {
+        view.settings.project_errors = false;
+        view.sync_project_errors(cx);
+    });
+    first_result(&f, cx);
+    assert_eq!(codes(&f, cx), ["TS1234"]);
+    fs::remove_file(f.project.join("node_modules/typescript/bin/tsc")).unwrap();
+    compile(&f, None, cx);
+    wait(cx, |cx| {
+        f.view(cx).read_with(cx, |view, _| {
+            matches!(
+                view.code_quality.project.problems.status,
+                Status::Unavailable(_)
+            )
+        })
+    });
+    assert!(
+        codes(&f, cx).is_empty(),
+        "stale diagnostics: {:?}",
+        codes(&f, cx)
+    );
+}
+
+#[gpui::test]
+fn a_failed_compile_launch_clears_the_previous_result(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, ONE);
+    first_result(&f, cx);
+    assert_eq!(codes(&f, cx), ["TS1234"]);
+    let support = f.project.with_file_name("support");
+    fs::write(support.join("trust.json"), "[]\n").unwrap();
+    compile(&f, None, cx);
+    wait(cx, |cx| {
+        matches!(f.state(run_id(&f, cx), cx), State::Failed(_))
+    });
+    assert!(
+        codes(&f, cx).is_empty(),
+        "stale diagnostics: {:?}",
+        codes(&f, cx)
+    );
+}
+
+#[gpui::test]
 fn compile_again_replaces_the_previous_rows(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     project(&f);

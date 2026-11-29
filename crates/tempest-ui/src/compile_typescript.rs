@@ -115,6 +115,7 @@ impl Foundation {
                     }
                     Ok(Compile::Ready(config, target)) => {
                         this.problems_window.model.tab = Tab::Project;
+                        this.runs.hooks.compile_window = Some(window.window_handle());
                         let label = format!("Compile: {}", config.display());
                         let identity = Identity::from(&target);
                         if let Some(run) = this
@@ -134,13 +135,19 @@ impl Foundation {
                     Err(error) => {
                         this.problems_window.model.tab = Tab::Project;
                         this.sync_project_errors(cx);
+                        this.runs.hooks.active_compile = None;
                         let message = match error {
                             TscError::MissingConfig => {
                                 "No TypeScript configuration was found in this project".into()
                             }
                             error => error.to_string(),
                         };
-                        this.code_quality.project.problems.status = Status::Unavailable(message);
+                        let problems = &mut this.code_quality.project.problems;
+                        if matches!(problems.source, Source::Compile(_)) {
+                            problems.clear();
+                            problems.source = Source::Check;
+                        }
+                        problems.status = Status::Unavailable(message);
                         this.show_tool_window(ToolWindowId::Problems, window, cx);
                     }
                 }
@@ -174,7 +181,10 @@ impl Foundation {
             State::Exited(status) => *status,
             State::Failed(message) => {
                 self.runs.hooks.active_compile = None;
-                self.code_quality.project.problems.status = Status::Failed(message.clone());
+                let problems = &mut self.code_quality.project.problems;
+                problems.clear();
+                problems.source = Source::Compile(config);
+                problems.status = Status::Failed(message.clone());
                 return;
             }
             _ => {
@@ -182,44 +192,53 @@ impl Foundation {
                 return;
             }
         };
+        let Some(window) = self.runs.hooks.compile_window else {
+            return;
+        };
         let parse_root = root.clone();
         let parse = cx.background_spawn(async move {
             parse_tsc_output(&parse_root, &String::from_utf8_lossy(&bytes))
         });
         cx.spawn(async move |this, cx| {
             let rows = parse.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.runs.hooks.active_compile != Some(id)
-                    || !this
-                        .runs
-                        .hooks
-                        .captures
-                        .get(&id)
-                        .is_some_and(|current| Arc::ptr_eq(current, &capture))
-                {
-                    return;
-                }
-                this.runs.hooks.active_compile = None;
-                if !this.compile_available()
-                    || this.canonical_file_operation_root.as_ref() != Some(&root)
-                {
-                    return;
-                }
-                let problems = &mut this.code_quality.project.problems;
-                problems.status = match status {
-                    ExitStatus::Code(0) => Status::Done,
-                    _ if !rows.is_empty() => Status::Done,
-                    ExitStatus::Code(code) => {
-                        Status::Failed(format!("TypeScript compiler exited with code {code}"))
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.runs.hooks.active_compile != Some(id)
+                        || !this
+                            .runs
+                            .hooks
+                            .captures
+                            .get(&id)
+                            .is_some_and(|current| Arc::ptr_eq(current, &capture))
+                    {
+                        return;
                     }
-                    ExitStatus::Signal(signal) => {
-                        Status::Failed(format!("TypeScript compiler exited by signal {signal}"))
+                    this.runs.hooks.active_compile = None;
+                    if !this.compile_available()
+                        || this.canonical_file_operation_root.as_ref() != Some(&root)
+                    {
+                        return;
                     }
-                };
-                problems.source = Source::Compile(config);
-                problems.replace(rows);
-                this.problems_window.model.tab = Tab::Project;
-                cx.notify();
+                    let problems = &mut this.code_quality.project.problems;
+                    problems.status = match status {
+                        ExitStatus::Code(0) => Status::Done,
+                        _ if !rows.is_empty() => Status::Done,
+                        ExitStatus::Code(code) => {
+                            Status::Failed(format!("TypeScript compiler exited with code {code}"))
+                        }
+                        ExitStatus::Signal(signal) => {
+                            Status::Failed(format!("TypeScript compiler exited by signal {signal}"))
+                        }
+                    };
+                    problems.source = Source::Compile(config);
+                    let has_errors = !rows.is_empty();
+                    problems.replace(rows);
+                    this.problems_window.model.tab = Tab::Project;
+                    if has_errors {
+                        this.show_tool_window(ToolWindowId::Problems, window, cx);
+                    }
+                    cx.notify();
+                })
             });
         })
         .detach();

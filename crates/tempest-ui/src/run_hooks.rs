@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use gpui::{Context, Task};
+use gpui::{AnyWindowHandle, Context, Task};
 use tempest_run::{RunConfiguration, Target};
 
 use crate::{
@@ -41,6 +41,7 @@ pub(crate) struct State {
     pub(crate) captures: HashMap<RunId, Capture>,
     pub(crate) compiles: HashMap<RunId, PathBuf>,
     pub(crate) compile_request: Option<Task<()>>,
+    pub(crate) compile_window: Option<AnyWindowHandle>,
     pub(crate) starting_compile: Option<PathBuf>,
     pub(crate) started_compile: Option<PathBuf>,
     pub(crate) active_compile: Option<RunId>,
