@@ -19,11 +19,7 @@ thread_local! {
 }
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
-    Accept(
-        &'a Transaction,
-        &'a [Option<usize>],
-        &'a mut Option<UndoGroupToken>,
-    ),
+    Accept(&'a Transaction, &'a [Option<usize>]),
     Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
@@ -31,6 +27,12 @@ pub enum DocumentEdit<'a> {
         &'a Transaction,
         &'a mut Option<UndoGroupToken>,
         Option<LineEnding>,
+    ),
+    /// An accept that starts an undo group and returns its token.
+    JoinedAccept(
+        &'a Transaction,
+        &'a [Option<usize>],
+        &'a mut Option<UndoGroupToken>,
     ),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
@@ -200,22 +202,16 @@ impl Document {
             self.pairs.clear();
         }
         let origin = match edit {
-            DocumentEdit::Accept(_, participants, _) => EditOrigin::Accept(participants),
+            DocumentEdit::Accept(_, participants) => EditOrigin::Accept(participants),
+            DocumentEdit::JoinedAccept(_, participants, _) => EditOrigin::Accept(participants),
             _ => EditOrigin::User,
         };
         let before = self.history.version();
         let records = match edit {
-            DocumentEdit::Transaction(tx) => self
+            DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
-            DocumentEdit::Accept(tx, _, ref mut group) => self
-                .history
-                .apply_joined(None, tx, buffer, &mut self.selections)
-                .map(|(record, token)| {
-                    **group = token;
-                    vec![record]
-                }),
             DocumentEdit::Merge(choice) => self
                 .history
                 .apply(&choice.transaction, buffer, &mut self.selections, kind, now)
@@ -225,6 +221,13 @@ impl Document {
             DocumentEdit::Joined(tx, ref mut group, ending) => self
                 .history
                 .apply_joined_with_line_ending(**group, tx, buffer, &mut self.selections, ending)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
+            DocumentEdit::JoinedAccept(tx, _, ref mut group) => self
+                .history
+                .apply_joined(None, tx, buffer, &mut self.selections)
                 .map(|(record, token)| {
                     **group = token;
                     vec![record]

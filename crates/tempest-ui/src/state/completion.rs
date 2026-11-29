@@ -708,7 +708,7 @@ impl super::documents::Document {
         };
         let mut undo_group = None;
         let records = match self.apply(
-            DocumentEdit::Accept(&plan.transaction, &plan.edit_participants, &mut undo_group),
+            DocumentEdit::JoinedAccept(&plan.transaction, &plan.edit_participants, &mut undo_group),
             tempest_text::EditKind::Isolated,
             now,
         ) {
