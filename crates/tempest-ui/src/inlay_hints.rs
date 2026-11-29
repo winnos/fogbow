@@ -17,8 +17,9 @@ use tempest_text::AppliedTransaction;
 #[derive(Default)]
 pub(crate) struct Host {
     connection: Option<(u64, u64)>,
+    configured: Preferences,
     documents: HashMap<DocumentId, Pending>,
-    disabled_for_driver: bool,
+    session_disabled: bool,
 }
 
 #[derive(Default)]
@@ -59,7 +60,7 @@ impl Foundation {
 
     /// Keep existing scene and performance workloads independent of live hints.
     pub fn disable_inlay_hints_for_driver(&mut self) {
-        self.inlay.disabled_for_driver = true;
+        self.inlay.session_disabled = true;
     }
 
     pub fn inlay_hints_settled(&self) -> bool {
@@ -70,19 +71,23 @@ impl Foundation {
     }
 
     pub(crate) fn sync_inlay_hints(&mut self, _: &mut Context<Self>) {
-        let wanted = preferences(&self.settings, !self.inlay.disabled_for_driver);
+        let wanted = self.inlay_preferences();
         let connection = self.inlay_connection();
         if self.inlay.connection != connection {
             self.inlay.connection = connection;
             self.inlay.documents.clear();
-            if connection.is_some()
-                && let Some(wanted) = wanted.as_ref().filter(|p| **p != Preferences::default())
-                && let Some(session) = &self.lsp_session
-            {
-                session.send(Command::Configure(wanted.clone()));
-            }
+            // The handshake sends the full configuration with every kind off.
+            self.inlay.configured = Preferences::default();
         }
-        if wanted.is_none()
+        if connection.is_some()
+            && self.inlay.configured != wanted
+            && let Some(session) = &self.lsp_session
+        {
+            session.send(Command::Configure(wanted.clone()));
+            self.inlay.configured = wanted.clone();
+            self.inlay.documents.clear();
+        }
+        if wanted == Preferences::default()
             || self.lsp_shutdown_started
             || matches!(
                 self.lsp_status.state,
@@ -187,12 +192,15 @@ impl Foundation {
             .then_some((self.lsp_epoch, connection.generation))
     }
 
+    fn inlay_preferences(&self) -> Preferences {
+        preferences(&self.settings, !self.inlay.session_disabled).unwrap_or_default()
+    }
+
     fn inlay_current(&self, document: DocumentId) -> Option<Current> {
         let (session, generation) = self.inlay_connection()?;
         let doc = self.documents.get(document)?;
         if self.lsp_shutdown_started
-            || preferences(&self.settings, !self.inlay.disabled_for_driver)?
-                == Preferences::default()
+            || self.inlay_preferences() == Preferences::default()
             || server_language(doc).is_none()
             || self.lsp_attached.get(&document) != Some(doc.key()?)
         {

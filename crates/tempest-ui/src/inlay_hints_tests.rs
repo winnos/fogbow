@@ -6,6 +6,7 @@ use crate::{
             Command,
             tests::{Fixture, runtime},
         },
+        settings::Settings,
         theme::Appearance,
     },
     theme_adapter::{ThemeAdapter, color},
@@ -715,5 +716,122 @@ fn a_refresh_with_unchanged_hints_reshapes_no_row(cx: &mut TestAppContext) {
     h.advance(250);
     h.settled(2);
     assert_eq!(geometry(&mut h), before);
+    h.shutdown();
+}
+
+impl Harness {
+    fn apply_inlay_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        self.owner.update(&mut self.visual, |view, cx| {
+            let mut settings = view.settings.clone();
+            change(&mut settings);
+            view.apply_settings(Ok(settings), cx);
+        });
+        self.draw();
+    }
+
+    fn last_configuration(&self, count: usize) -> Value {
+        let configurations = self.messages(CONFIGURE);
+        assert_eq!(configurations.len(), count);
+        let settings = &configurations[count - 1]["params"]["settings"];
+        assert_eq!(settings["completions"]["completeFunctionCalls"], true);
+        assert_eq!(settings["typescript"], settings["javascript"]);
+        settings["typescript"]["inlayHints"].clone()
+    }
+}
+
+#[gpui::test]
+fn changing_each_kind_configures_only_that_flag_and_refetches(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.settled(1);
+    let mut expected = h.last_configuration(2);
+    let kinds: [(&str, Value, fn(&mut Settings)); 4] = [
+        ("includeInlayParameterNameHints", json!("none"), |s| {
+            s.inlay_parameter_names = false;
+        }),
+        ("includeInlayVariableTypeHints", json!(true), |s| {
+            s.inlay_variable_types = true;
+        }),
+        (
+            "includeInlayFunctionLikeReturnTypeHints",
+            json!(false),
+            |s| {
+                s.inlay_return_types = false;
+            },
+        ),
+        ("includeInlayEnumMemberValueHints", json!(false), |s| {
+            s.inlay_enum_values = false;
+        }),
+    ];
+    for (i, (flag, value, change)) in kinds.into_iter().enumerate() {
+        h.hint(0, 5, flag);
+        h.apply_inlay_settings(change);
+        h.release();
+        expected[flag] = value;
+        assert_eq!(h.last_configuration(i + 3), expected);
+        h.settled(i + 2);
+        assert_eq!(h.hints(), [(5, flag.into())]);
+        let messages = h.fixture.messages();
+        let configuration = messages.iter().rposition(|m| m["method"] == CONFIGURE);
+        let request = messages.iter().rposition(|m| m["method"] == HINT);
+        assert!(configuration.unwrap() < request.unwrap());
+    }
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.last_configuration(6), expected);
+    assert_eq!(h.messages(HINT).len(), 5);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn disabling_the_master_setting_clears_hints_and_cancels_requests(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "timeout:");
+    h.settled(1);
+    let off = h.messages(CONFIGURE)[0]["params"]["settings"]["typescript"]["inlayHints"].clone();
+    h.mode("timeout");
+    h.insert(" ");
+    h.advance(250);
+    h.wait_for_requests(2);
+    let held = h.messages(HINT)[1]["id"].clone();
+    h.apply_inlay_settings(|s| s.inlay_enabled = false);
+    h.until(|h| h.messages(CONFIGURE).len() == 3);
+    assert_eq!(h.last_configuration(3), off);
+    assert!(h.hints().is_empty());
+    assert!(h.read(Foundation::inlay_hints_settled));
+    h.until(|h| {
+        h.messages("$/cancelRequest")
+            .iter()
+            .any(|m| m["params"]["id"] == held)
+    });
+    h.release();
+    h.advance(1000);
+    assert_eq!(h.messages(HINT).len(), 2);
+    assert!(h.hints().is_empty());
+    h.mode("normal");
+    h.hint(0, 6, "restored:");
+    h.apply_inlay_settings(|s| s.inlay_enabled = true);
+    h.settled(3);
+    assert_eq!(h.hints(), [(6, "restored:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn turning_off_the_last_kind_clears_without_requesting(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "call(20)", "a.ts", true, false);
+    h.hint(0, 5, "timeout:");
+    h.apply_inlay_settings(|s| {
+        s.inlay_return_types = false;
+        s.inlay_enum_values = false;
+    });
+    h.owner
+        .update(&mut h.visual, |view, cx| view.answer_folder_trust(true, cx));
+    h.settled(1);
+    let off = h.messages(CONFIGURE)[0]["params"]["settings"]["typescript"]["inlayHints"].clone();
+    h.apply_inlay_settings(|s| s.inlay_parameter_names = false);
+    assert!(h.hints().is_empty());
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.last_configuration(3), off);
+    assert_eq!(h.messages(HINT).len(), 1);
     h.shutdown();
 }
