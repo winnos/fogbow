@@ -39,6 +39,7 @@ pub enum Message {
     NoSymbol,
     Unavailable,
     NotRunning,
+    Waiting,
     Failed(String),
 }
 
@@ -48,6 +49,7 @@ impl Message {
             Self::NoSymbol => "No symbol at the caret".into(),
             Self::Unavailable => "Call hierarchy is not available for this file".into(),
             Self::NotRunning => "Language server is not running".into(),
+            Self::Waiting => "Waiting for language server…".into(),
             Self::Failed(error) => format!("Call hierarchy failed: {error}"),
         }
     }

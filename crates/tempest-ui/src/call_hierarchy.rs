@@ -30,6 +30,7 @@ pub(crate) struct CallHierarchy {
     next_request: u64,
     server: Option<(u64, u64)>,
     preparing: bool,
+    waiting: Option<Origin>,
     message: Option<Message>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) preview: Preview,
@@ -170,6 +171,7 @@ impl Foundation {
         self.call_hierarchy.generation = self.call_hierarchy.generation.wrapping_add(1);
         self.call_hierarchy.session = None;
         self.call_hierarchy.preparing = false;
+        self.call_hierarchy.waiting = None;
         self.call_hierarchy.message = None;
         self.call_hierarchy.scroll = UniformListScrollHandle::new();
         self.call_hierarchy.preview = Preview::default();
@@ -185,18 +187,30 @@ impl Foundation {
             self.call_hierarchy.message = Some(Message::Unavailable);
             return;
         };
-        let Some(connection) = self.lsp_status.connection.as_ref() else {
-            self.call_hierarchy.message = Some(Message::NotRunning);
-            return;
-        };
-        if !connection.capabilities.call_hierarchy || self.lsp_attached.get(&doc.id) != Some(key) {
-            self.call_hierarchy.message = Some(Message::Unavailable);
-            return;
-        }
         let origin = Origin {
             document: doc.id,
             key: key.clone(),
         };
+        if self.call_hierarchy_server().is_none() && self.call_hierarchy_server_starting() {
+            self.call_hierarchy.waiting = Some(origin);
+            self.call_hierarchy.message = Some(Message::Waiting);
+            return;
+        }
+        self.start_call_hierarchy(origin, cx);
+    }
+
+    fn start_call_hierarchy(&mut self, origin: Origin, cx: &mut Context<Self>) {
+        let Some(connection) = self.lsp_status.connection.as_ref() else {
+            self.call_hierarchy.message = Some(Message::NotRunning);
+            return;
+        };
+        if !connection.capabilities.call_hierarchy
+            || self.lsp_attached.get(&origin.document) != Some(&origin.key)
+        {
+            self.call_hierarchy.message = Some(Message::Unavailable);
+            return;
+        }
+        self.call_hierarchy.message = None;
         self.call_hierarchy.server = self.call_hierarchy_server();
         self.prepare_call_hierarchy(origin, false, cx);
     }
@@ -391,7 +405,19 @@ impl Foundation {
 
     pub(crate) fn sync_call_hierarchy(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.sync_call_hierarchy_server(cx);
+        if (self.call_hierarchy_server().is_some() || !self.call_hierarchy_server_starting())
+            && let Some(origin) = self.call_hierarchy.waiting.take()
+        {
+            self.start_call_hierarchy(origin, cx);
+        }
         self.sync_call_hierarchy_preview(width, cx);
+    }
+
+    fn call_hierarchy_server_starting(&self) -> bool {
+        matches!(
+            self.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Starting)
+        )
     }
 
     fn sync_call_hierarchy_server(&mut self, cx: &mut Context<Self>) {

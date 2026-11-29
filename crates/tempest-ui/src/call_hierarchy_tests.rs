@@ -43,6 +43,17 @@ impl Harness {
         symlink: bool,
         timeout: Duration,
     ) -> Self {
+        Self::start(cx, provider, running, symlink, timeout, false)
+    }
+
+    fn start(
+        cx: &mut TestAppContext,
+        provider: bool,
+        running: bool,
+        symlink: bool,
+        timeout: Duration,
+        hold_initialize: bool,
+    ) -> Self {
         cx.executor().allow_parking();
         let mut fixture = Fixture::new(false);
         fixture.environment.log = None;
@@ -61,6 +72,10 @@ impl Harness {
         fs::write(&caller_path, "function caller() {}\n").unwrap();
         let script = fs::read_to_string(&fixture.server).unwrap()
             .replace("capabilities={}", if provider { "capabilities={'callHierarchyProvider':True}" } else { "capabilities={}" })
+            .replace("    if method == 'initialize':", r#"    if method == 'initialize':
+        import time
+        while os.path.exists(log + '.hold-initialize'):
+            time.sleep(0.005)"#)
             .replace("while True:\n    length", "held = None\nheld_prepare = None\nwhile True:\n    length")
             .replace("    if method == 'shutdown':", r#"    if method == 'textDocument/didChange' and held_prepare is not None:
         send(held_prepare)
@@ -98,6 +113,9 @@ impl Harness {
                     held = None
     if method == 'shutdown':"#);
         fs::write(&fixture.server, script).unwrap();
+        if hold_initialize {
+            fs::write(fixture.log.with_extension("jsonl.hold-initialize"), "").unwrap();
+        }
         let dir = fixture.temp.path().join("support");
         if running {
             tempest_project::TrustStore::load(&dir)
@@ -143,7 +161,7 @@ impl Harness {
         h.until(|v| {
             v.editor_focused() && v.documents.active().is_some_and(|doc| doc.buffer.is_some())
         });
-        if running {
+        if running && !hold_initialize {
             h.until(|v| v.language_server_ready() && !v.lsp_versions.is_empty());
         }
         h
@@ -1010,6 +1028,34 @@ fn no_provider_has_a_message_and_sends_no_requests(cx: &mut TestAppContext) {
     h.message("Call hierarchy is not available for this file");
     assert!(h.requests(PREPARE).is_empty());
     assert!(h.requests(INCOMING).is_empty());
+    h.close();
+}
+
+#[gpui::test]
+fn a_shortcut_during_startup_prepares_when_the_server_connects(cx: &mut TestAppContext) {
+    let mut h = Harness::start(cx, true, true, false, Duration::from_secs(5), true);
+    wait(&h.visual, || h.requests("initialize").len() == 1);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert!(matches!(
+            view.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Starting)
+        ));
+        assert!(!view.language_server_ready());
+    });
+    h.open();
+    assert_eq!(
+        h.owner
+            .read_with(&h.visual, |view, _| view.call_hierarchy.message_text()),
+        "Waiting for language server…",
+    );
+    h.message("Waiting for language server…");
+    assert!(h.requests(PREPARE).is_empty());
+
+    fs::remove_file(h.fixture.log.with_extension("jsonl.hold-initialize")).unwrap();
+    h.until(Foundation::language_server_ready);
+    h.settled();
+    assert_eq!(h.requests(PREPARE).len(), 1);
+    assert_eq!(h.names(), ["first", "caller"]);
     h.close();
 }
 
