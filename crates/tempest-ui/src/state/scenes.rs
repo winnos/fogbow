@@ -2228,6 +2228,16 @@ pub const SCENES: &[Scene] = &[
             Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Selection),
         ],
     },
+    Scene {
+        name: "history-put-label",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::PutLabel),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

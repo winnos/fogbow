@@ -6,11 +6,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use tempest_history::{Capture, EventKind, HistoryError, ProjectHistory, Retention};
 
 use crate::{
     foundation::Foundation,
+    owned_popup::Owned,
     state::{
         history_run_scenes::HistoryRunScene,
         local_history::{HistoryTab, Scope, Status},
@@ -22,6 +23,7 @@ const RETRY_LINE: &str = "const DEFAULT_RETRIES = 3;";
 const FOLDER: &str = "src/session";
 const DELETED: &str = "src/session/legacy-store.ts";
 const RETRY_ROW: u32 = 5;
+const LABEL_MARK: &str = "tiếng";
 
 thread_local! {
     static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
@@ -41,7 +43,7 @@ pub fn prepare_history_run_scene(
 ) -> Result<(), HistoryError> {
     let file = match kind {
         HistoryRunScene::File | HistoryRunScene::Selection => Path::new(FILE),
-        HistoryRunScene::Empty => return Ok(()),
+        HistoryRunScene::Empty | HistoryRunScene::PutLabel => return Ok(()),
         HistoryRunScene::Folder => return seed_deleted_file(root, support),
     };
     let current = fs::read_to_string(root.join(file))?;
@@ -105,6 +107,7 @@ impl Foundation {
                     path: FILE.into(),
                     lines: RETRY_ROW..RETRY_ROW + 1,
                 },
+                HistoryRunScene::PutLabel => return self.arrange_put_label_scene(root, window, cx),
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
                 self.focus_editor(window, cx);
@@ -116,21 +119,27 @@ impl Foundation {
     }
 
     pub fn history_run_scene_ready(&self, kind: HistoryRunScene) -> bool {
-        let Some(tab) = self.history_scene_tab(kind) else {
-            return false;
-        };
+        let tab = self.history_scene_tab(kind);
         match kind {
-            HistoryRunScene::File | HistoryRunScene::Selection => {
+            HistoryRunScene::File | HistoryRunScene::Selection => tab.is_some_and(|tab| {
                 tab.status == Status::Ready
                     && tab.selected.is_some()
                     && tab.diff.content.as_ref().is_some_and(Result::is_ok)
-            }
-            HistoryRunScene::Empty => tab.status == Status::Empty,
-            HistoryRunScene::Folder => self.documents.active.is_some_and(|id| {
-                self.can_restore_history(id)
+            }),
+            HistoryRunScene::Empty => tab.is_some_and(|tab| tab.status == Status::Empty),
+            HistoryRunScene::Folder => tab.is_some_and(|tab| {
+                self.documents
+                    .active
+                    .is_some_and(|id| self.can_restore_history(id))
                     && tab.diff.path.ends_with(DELETED)
                     && tab.diff.content.as_ref().is_some_and(Result::is_ok)
             }),
+            HistoryRunScene::PutLabel => {
+                self.owned_popup() == Some(&Owned::PutLabel)
+                    && self
+                        .input_composition()
+                        .is_some_and(|mark| mark.text == LABEL_MARK)
+            }
         }
     }
 
@@ -147,6 +156,33 @@ impl Foundation {
             _ => false,
         };
         expected.then_some(tab)
+    }
+
+    fn arrange_put_label_scene(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = root.join(FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if !self.documents_ready()
+            || !self.active_syntax_ready()
+            || self.history_recorder().is_none()
+            || self.history_run_scene_ready(HistoryRunScene::PutLabel)
+        {
+            return;
+        }
+        self.open_put_label(window, cx);
+        self.replace_and_mark_text_in_range(None, LABEL_MARK, None, window, cx);
+        self.hold_scene_caret(cx);
     }
 }
 
@@ -239,6 +275,7 @@ mod tests {
             ("history-empty", HistoryRunScene::Empty),
             ("history-folder", HistoryRunScene::Folder),
             ("history-selection", HistoryRunScene::Selection),
+            ("history-put-label", HistoryRunScene::PutLabel),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -296,5 +333,37 @@ mod tests {
             assert_eq!(diff.left.line(0), "const DEFAULT_RETRIES = 2;");
             assert_eq!(diff.right.line(0), "const DEFAULT_RETRIES = 3;");
         });
+    }
+
+    #[gpui::test]
+    fn put_label_reaches_ready_with_marked_vietnamese_text(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::PutLabel;
+        let (_temp, mut work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            assert!(view.active_syntax_ready());
+            assert_eq!(view.input_composition().unwrap().text, "tiếng");
+            assert!(
+                view.line_input
+                    .as_ref()
+                    .unwrap()
+                    .buffer
+                    .serialize()
+                    .is_empty()
+            );
+        });
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("put-label-card").is_some());
+        assert!(work.bounds("put-label-input").is_some());
+        assert_eq!(
+            crate::popup::QUERY_PAINT.with(|paint| paint.borrow().clone()),
+            ("tiếng".into(), false, false)
+        );
+
+        work.keys("escape");
+        assert!(!work.read(|view, _| view.history_run_scene_ready(kind)));
     }
 }

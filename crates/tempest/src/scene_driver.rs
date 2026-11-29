@@ -2178,4 +2178,13 @@ mod tests {
             Some(HistoryRunScene::Selection)
         );
     }
+
+    #[test]
+    fn the_driver_dispatches_the_put_label_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-put-label").unwrap()),
+            Some(HistoryRunScene::PutLabel)
+        );
+    }
 }

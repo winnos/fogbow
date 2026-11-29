@@ -4,4 +4,5 @@ pub enum HistoryRunScene {
     Empty,
     Folder,
     Selection,
+    PutLabel,
 }
