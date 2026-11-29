@@ -235,10 +235,10 @@ macro_rules! action_table {
             CallHierarchyWindow, "CallHierarchyWindow", "Call Hierarchy Tool Window", None, None, 4, Some(always), true;
             ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
             RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
-            SplitRight, "SplitRight", "Split Right", None, None, 3, Some(can_split), true;
+            SplitRight, "SplitRight", "Split Right", None, key("\\", CMD), 3, Some(can_split), true;
             SplitDown, "SplitDown", "Split Down", None, None, 3, Some(can_split), true;
-            FocusNextSplit, "FocusNextSplit", "Focus Next Split", None, None, 3, Some(multiple_groups), true;
-            FocusPreviousSplit, "FocusPreviousSplit", "Focus Previous Split", None, None, 3, Some(multiple_groups), true;
+            FocusNextSplit, "FocusNextSplit", "Focus Next Split", None, key("tab", ALT), 3, Some(multiple_groups), true;
+            FocusPreviousSplit, "FocusPreviousSplit", "Focus Previous Split", None, key("tab", ALT | SHIFT), 3, Some(multiple_groups), true;
         }
     };
 }

@@ -1009,3 +1009,15 @@ fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
             .is_none()
     );
 }
+
+#[cfg(test)]
+#[test]
+fn alt_tab_is_passed_through_in_the_terminal() {
+    let strokes = Keymap::default().terminal_passthrough();
+    assert!(strokes.iter().any(|stroke| stroke.keystroke() == "alt-tab"));
+    assert!(
+        strokes
+            .iter()
+            .any(|stroke| stroke.keystroke() == "alt-shift-tab")
+    );
+}

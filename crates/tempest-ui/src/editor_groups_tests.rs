@@ -476,3 +476,111 @@ fn one_group_renders_the_same_selectors_as_before(cx: &mut TestAppContext) {
     }
     assert!(element_bounds(&mut visual, format!("editor-group-{group}")).is_none());
 }
+
+#[test]
+fn the_split_keys_reach_their_actions() {
+    let map = crate::state::keymap::Keymap::default();
+    for (action, stroke) in [
+        (ActionId::SplitRight, "cmd-\\"),
+        (ActionId::FocusNextSplit, "alt-tab"),
+        (ActionId::FocusPreviousSplit, "alt-shift-tab"),
+    ] {
+        assert_eq!(map.effective_shortcut(action).unwrap().keystroke(), stroke);
+    }
+    assert!(map.effective_shortcut(ActionId::SplitDown).is_none());
+}
+
+#[gpui::test]
+fn cmd_backslash_splits_right(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\nbeta\n");
+    visual.simulate_keystrokes("cmd-\\");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.documents.groups.order().len(), 2);
+    });
+}
+
+#[gpui::test]
+fn shift_cmd_backslash_still_goes_to_the_matching_bracket(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"g(alpha);");
+    visual.simulate_keystrokes("right cmd-|");
+    assert_eq!(state(&owner, &visual).1, Selection::caret(7));
+    assert!(!owner.read_with(&visual, |view, _| view.documents.groups.is_split()));
+}
+
+#[gpui::test]
+fn alt_tab_and_alt_shift_tab_cycle_split_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    for (key, group) in [
+        ("alt-tab", left),
+        ("alt-tab", right),
+        ("alt-shift-tab", left),
+    ] {
+        visual.simulate_keystrokes(key);
+        assert_eq!(focused(&owner, &visual), group);
+    }
+    visual.dispatch_action(actions::SplitDown);
+    let order = owner.read_with(&visual, |view, _| view.documents.groups.order());
+    assert_eq!(order.len(), 3);
+    assert_eq!(focused(&owner, &visual), order[1]);
+    for (key, group) in [
+        ("alt-tab", order[2]),
+        ("alt-tab", order[0]),
+        ("alt-shift-tab", order[2]),
+    ] {
+        visual.simulate_keystrokes(key);
+        assert_eq!(focused(&owner, &visual), group);
+    }
+}
+
+#[gpui::test]
+fn alt_tab_does_nothing_with_one_group(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let group = focused(&owner, &visual);
+    let before = state(&owner, &visual);
+    visual.simulate_keystrokes("alt-tab");
+    assert_eq!(state(&owner, &visual), before);
+    assert_eq!(focused(&owner, &visual), group);
+}
+
+#[gpui::test]
+fn tab_and_ctrl_tab_keep_their_actions_in_a_split(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let second = temp.path().join("b.ts");
+    std::fs::write(&second, b"beta\n").unwrap();
+    owner.update(&mut visual, |view, cx| view.open_document(second, cx));
+    visual.run_until_parked();
+    visual.dispatch_action(actions::SplitRight);
+    visual.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &visual).0, "    beta\n");
+    visual.simulate_keystrokes("ctrl-tab");
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            view.popup
+                .as_ref()
+                .is_some_and(|popup| popup.tabs.is_some())
+        );
+    });
+}
+
+#[gpui::test]
+fn alt_tab_while_composing_leaves_the_composition_alone(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let group = focused(&owner, &visual);
+    for key in ["alt-tab", "alt-shift-tab"] {
+        visual.simulate_keystrokes(key);
+        assert_eq!(focused(&owner, &visual), group);
+        assert_eq!(state(&owner, &visual).0, "alpha\n");
+        owner.read_with(&visual, |view, _| {
+            assert_eq!(view.composition().unwrap().text, "tiế")
+        });
+    }
+}
