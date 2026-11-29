@@ -32,6 +32,58 @@ pub(crate) fn observe_rows(pane: GroupId, rows: impl FnOnce() -> Vec<PaintedHead
     });
 }
 
+#[derive(Default)]
+struct Clips {
+    panels: Vec<(GroupId, f32)>,
+    text: Vec<(GroupId, usize, f32, f32)>,
+}
+thread_local! {
+    static CLIPS: RefCell<Option<Clips>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn observe_panel(pane: GroupId, top: Pixels) {
+    CLIPS.with_borrow_mut(|clips| {
+        if let Some(clips) = clips {
+            clips.panels.push((pane, f32::from(top)));
+        }
+    });
+}
+
+/// Records where a text row or line number paints and the top of the clip it paints under.
+pub(crate) fn observe_text(pane: GroupId, line: usize, y: Pixels, window: &gpui::Window) {
+    CLIPS.with_borrow_mut(|clips| {
+        if let Some(clips) = clips {
+            let clip = window.content_mask().bounds.origin.y;
+            clips.text.push((pane, line, f32::from(y), f32::from(clip)));
+        }
+    });
+}
+
+fn paint_clips(visual: &mut VisualTestContext) -> Clips {
+    CLIPS.replace(Some(Clips::default()));
+    paint(visual);
+    CLIPS.take().unwrap()
+}
+
+/// Every pane with pinned headers keeps scrolled text out of the inset above them.
+fn assert_nothing_above_the_stack(clips: &Clips, panes: usize) {
+    assert_eq!(clips.panels.len(), panes);
+    for &(pane, panel_top) in &clips.panels {
+        let rows: Vec<_> = clips.text.iter().filter(|row| row.0 == pane).collect();
+        assert!(
+            rows.iter().any(|row| row.2 < panel_top),
+            "a scrolled row must start above the stack in pane {pane:?}"
+        );
+        for &&(_, line, y, clip) in &rows {
+            assert!(
+                y.max(clip) >= panel_top,
+                "line {line} shows from {} above the stack top {panel_top} in pane {pane:?}",
+                y.max(clip)
+            );
+        }
+    }
+}
+
 fn paint(visual: &mut VisualTestContext) -> Panes {
     PAINT.replace(Some(Vec::new()));
     visual.update(|window, cx| {
@@ -480,4 +532,37 @@ fn a_wrapped_header_above_the_measured_rows_shows_its_first_row_only(cx: &mut Te
     assert_eq!(first, 1);
     assert_eq!(lines(&panes), [0, 1, 2]);
     assert_eq!(panes[0].1[1].bytes, [expected]);
+}
+
+fn scroll_mid_row(owner: &Entity<Foundation>, visual: &mut VisualTestContext, row: f32) {
+    owner.update(visual, |view, cx| {
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        view.scroll_editor(0., row * line, cx);
+    });
+}
+
+#[gpui::test]
+fn scrolled_text_does_not_show_above_the_sticky_rows(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll_mid_row(&owner, &mut visual, 8.5);
+    paint(&mut visual);
+    let clips = paint_clips(&mut visual);
+    assert_nothing_above_the_stack(&clips, 1);
+}
+
+#[gpui::test]
+fn split_panes_keep_scrolled_text_below_their_sticky_rows(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll_mid_row(&owner, &mut visual, 8.5);
+    paint(&mut visual);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.split_editor_group(Axis::Horizontal, window, cx)
+        })
+    });
+    paint(&mut visual);
+    scroll_mid_row(&owner, &mut visual, 9.25);
+    paint(&mut visual);
+    let clips = paint_clips(&mut visual);
+    assert_nothing_above_the_stack(&clips, 2);
 }

@@ -262,6 +262,19 @@ pub(super) fn hit(
     (bounds.contains(&position) && y >= 0. && row < count).then_some(row)
 }
 
+/// The editor's paint clip: with headers pinned, text scrolled under the top inset stays hidden
+/// so the inset keeps the editor background above the stack.
+pub(super) fn clip(layout: &Layout, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    if layout.sticky.is_empty() {
+        return bounds;
+    }
+    let inset = length(layout.top.min(f32::from(bounds.size.height)));
+    Bounds::new(
+        point(bounds.origin.x, bounds.origin.y + inset),
+        size(bounds.size.width, bounds.size.height - inset),
+    )
+}
+
 pub(super) fn paint(
     layout: &Layout,
     bounds: Bounds<Pixels>,
@@ -276,6 +289,8 @@ pub(super) fn paint(
     if layout.sticky.is_empty() {
         return;
     }
+    #[cfg(test)]
+    crate::sticky_lines_tests::observe_panel(pane, bounds.origin.y + length(layout.top));
     let c = &a.theme.color;
     let line = length(layout.line_height);
     let hairline = length(a.scales.border.hairline);

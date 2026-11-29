@@ -2221,7 +2221,8 @@ impl Element for EditorElement {
                 self.buffer.byte_to_line(range.start) != self.buffer.byte_to_line(range.end);
             let origin = bounds.origin;
             let text_left = origin.x + length(layout.lanes.width);
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let clip = sticky::clip(layout, bounds);
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 if !multi_line && v.visible.contains(&layout.caret_display) {
                     let row = layout.caret_display;
                     window.paint_quad(fill(
@@ -2456,6 +2457,10 @@ impl Element for EditorElement {
                                     layout.top + row.display as f32 * layout.line_height - scroll_y,
                                 );
                             let x = text_left - length(scroll_x);
+                            #[cfg(test)]
+                            crate::sticky_lines_tests::observe_text(
+                                self.pane, row.index, y, window,
+                            );
                             inlays::paint(
                                 &row.inlays,
                                 point(x, y),
@@ -2653,6 +2658,8 @@ impl Element for EditorElement {
                     if !row.paused {
                         #[cfg(test)]
                         crate::soft_wrap_tests::observe_number(self.pane, row.index, row.display);
+                        #[cfg(test)]
+                        crate::sticky_lines_tests::observe_text(self.pane, row.index, y, window);
                         row.number
                             .paint(
                                 point(number_right - row.number.width(), y),
