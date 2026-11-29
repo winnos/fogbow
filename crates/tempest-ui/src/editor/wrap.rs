@@ -37,6 +37,15 @@ fn key(doc: &Document, v: &Viewport, cell: f32, a: &ThemeAdapter) -> WrapKey {
     }
 }
 
+/// What a caller reads from a partly measured map besides the visible rows.
+#[derive(Clone, Copy)]
+pub(super) struct Cover<'a> {
+    /// Bytes the viewport may scroll to: a screen of rows around each is measured.
+    pub reveal: &'a [usize],
+    /// Caret bytes whose lines and neighbouring lines must be exact for row moves.
+    pub carets: &'a [usize],
+}
+
 pub(super) fn prepare(
     v: &mut Viewport,
     doc: &Document,
@@ -45,6 +54,7 @@ pub(super) fn prepare(
     buffer: &Buffer,
     folds: &DisplayMap,
     preview: Option<&AppliedTransaction>,
+    cover: Cover<'_>,
     cell: f32,
     a: &ThemeAdapter,
     window: &Window,
@@ -74,7 +84,23 @@ pub(super) fn prepare(
             }
         })
     };
-    let frame = refresh(v, doc, pane, buffer, folds, preview, cell, a, window, true)?;
+    let frame = sync(
+        v,
+        doc,
+        pane,
+        buffer,
+        folds,
+        preview,
+        cell,
+        a,
+        window,
+        Sync {
+            rebuild: true,
+            around: anchor.map(|(byte, _)| byte),
+            cover,
+            complete: preview.is_none(),
+        },
+    )?;
     if let Some((byte, remainder)) = anchor {
         v.y = wrap::restore_top(
             &frame,
@@ -82,6 +108,9 @@ pub(super) fn prepare(
             (byte.min(buffer.len_bytes()), remainder),
             line,
         );
+    }
+    if !v.wrap.as_ref().is_some_and(|map| map.is_complete()) {
+        window.request_animation_frame();
     }
     Some(frame)
 }
@@ -93,14 +122,68 @@ pub(super) fn refresh(
     buffer: &Buffer,
     folds: &DisplayMap,
     preview: Option<&AppliedTransaction>,
+    cover: Cover<'_>,
     cell: f32,
     a: &ThemeAdapter,
     window: &Window,
+) -> Option<Rc<WrapMap>> {
+    sync(
+        v,
+        doc,
+        pane,
+        buffer,
+        folds,
+        preview,
+        cell,
+        a,
+        window,
+        Sync {
+            rebuild: false,
+            around: None,
+            cover,
+            complete: false,
+        },
+    )
+}
+
+struct Sync<'a> {
     rebuild: bool,
+    /// The top text byte the caller restores itself after a rebuild or a
+    /// sibling edit. Without it the top text at the scroll offset stays put.
+    around: Option<usize>,
+    cover: Cover<'a>,
+    /// Measure one budgeted chunk of the remaining lines.
+    complete: bool,
+}
+
+fn glyph_width(
+    cache: &mut std::collections::HashMap<String, f32>,
+    g: &str,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> f32 {
+    *cache.entry(g.to_owned()).or_insert_with(|| {
+        shape(g.to_owned(), color(a.theme.color.text_primary), a, window)
+            .width()
+            .into()
+    })
+}
+
+fn sync(
+    v: &mut Viewport,
+    doc: &Document,
+    pane: GroupId,
+    buffer: &Buffer,
+    folds: &DisplayMap,
+    preview: Option<&AppliedTransaction>,
+    cell: f32,
+    a: &ThemeAdapter,
+    window: &Window,
+    plan: Sync<'_>,
 ) -> Option<Rc<WrapMap>> {
     let key = key(doc, v, cell, a);
     let current = v.wrap.as_ref().is_some_and(|map| map.can_refresh(&key));
-    if !current && !rebuild {
+    if !current && !plan.rebuild {
         return None;
     }
     if v.wrap
@@ -115,13 +198,8 @@ pub(super) fn refresh(
     } else {
         folds
     };
-    let mut glyph = |g: &str| {
-        *v.glyph_widths.entry(g.to_owned()).or_insert_with(|| {
-            shape(g.to_owned(), color(a.theme.color.text_primary), a, window)
-                .width()
-                .into()
-        })
-    };
+    let glyphs = &mut v.glyph_widths;
+    let mut glyph = |g: &str| glyph_width(glyphs, g, a, window);
     let mut width = Width {
         cell,
         tab_width: key.tab_width,
@@ -131,19 +209,74 @@ pub(super) fn refresh(
     if current {
         Rc::make_mut(v.wrap.as_mut().unwrap()).refresh(committed, committed_folds, &mut width);
     } else {
-        v.wrap = Some(Rc::new(WrapMap::build(
+        v.wrap = Some(Rc::new(WrapMap::deferred(committed, committed_folds, key)));
+    }
+    if !v.wrap.as_ref().unwrap().is_complete() {
+        let line = a.scales.typography.code_md.line;
+        let screen = (v.height / line).ceil() as usize + 1;
+        let map = Rc::make_mut(v.wrap.as_mut().unwrap());
+        // The rows shown last frame stay where they are while lines around
+        // and above them are measured.
+        let anchor = wrap::top_anchor(map, committed, v.y, line);
+        let shown = map
+            .locate(committed, anchor.0, Affinity::Downstream)
+            .display;
+        let top =
+            committed.byte_to_line(plan.around.unwrap_or(anchor.0).min(committed.len_bytes()));
+        map.cover(committed, top, screen, 2 * screen, &mut width);
+        for &byte in plan.cover.reveal {
+            let line = committed.byte_to_line(byte.min(committed.len_bytes()));
+            map.cover(committed, line, screen, screen, &mut width);
+        }
+        map.measure_near(
             committed,
-            committed_folds,
-            key.width,
+            plan.cover
+                .carets
+                .iter()
+                .map(|&byte| committed.byte_to_line(byte.min(committed.len_bytes()))),
             &mut width,
-            key,
-        )));
+        );
+        if plan.complete && current {
+            map.complete(committed, wrap::COMPLETION_BYTES, &mut width);
+        }
+        if plan.around.is_none()
+            && map
+                .locate(committed, anchor.0, Affinity::Downstream)
+                .display
+                != shown
+        {
+            v.y = wrap::restore_top(map, committed, anchor, line);
+        }
     }
     let committed = v.wrap.as_ref().unwrap();
     Some(match preview {
         Some(record) => Rc::new(committed.previewed(buffer, folds, record, &mut width)),
         None => committed.clone(),
     })
+}
+
+/// The first row of a visible line, exact even before the line is measured.
+pub(super) fn first_row(
+    map: &WrapMap,
+    buffer: &Buffer,
+    line: usize,
+    v: &mut Viewport,
+    cell: f32,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> RowSlice {
+    let glyphs = &mut v.glyph_widths;
+    let mut glyph = |g: &str| glyph_width(glyphs, g, a, window);
+    map.first_row(
+        buffer,
+        line,
+        &mut Width {
+            cell,
+            tab_width: map.key().tab_width,
+            glyph: &mut glyph,
+            extra_before: None,
+        },
+    )
 }
 
 pub(super) fn settle(
@@ -359,6 +492,16 @@ impl Foundation {
             (doc.version, self.input.composition_generation),
             doc.indentation(&self.settings).tab_width,
         );
+        let carets: Vec<_> = doc
+            .selections
+            .selections
+            .iter()
+            .map(|selection| selection.head)
+            .collect();
+        let cover = Cover {
+            reveal: &[],
+            carets: &carets,
+        };
         let map = refresh(
             &mut viewport,
             doc,
@@ -366,10 +509,10 @@ impl Foundation {
             buffer,
             &folds,
             None,
+            cover,
             cell,
             a,
             window,
-            false,
         )?;
         let defaults;
         let current = if let Some(current) = navigation(self, doc, pane, &doc.selections) {

@@ -141,7 +141,7 @@ impl View<'_> {
             let display = self.first_display(index);
             let start = buffer.line_to_byte(index);
             let parts = if let Some(wrap) = self.wrap {
-                let slice = wrap.row_at(buffer, display);
+                let slice = wrap::first_row(wrap, buffer, index, v, cell, a, window);
                 vec![wrap::shape_row(
                     buffer,
                     &slice,

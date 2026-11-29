@@ -1355,3 +1355,488 @@ fn split_panes_keep_their_own_wrap_and_folds_through_an_edit_in_the_other(cx: &m
         assert!(doc.view_of(right).viewport.borrow().wrap.is_none());
     });
 }
+
+/// Every fourth line is long enough to wrap; every line starts with a tab, so
+/// each one runs the full measurement scan.
+fn tabbed_text(lines: usize) -> String {
+    (0..lines)
+        .map(|i| {
+            if i % 4 == 0 {
+                format!("\t{}\n", "lorem ipsum ".repeat(18))
+            } else {
+                format!("\tvalue_{i};\n")
+            }
+        })
+        .collect()
+}
+
+fn line_height(owner: &Entity<Foundation>, visual: &VisualTestContext) -> f32 {
+    owner.read_with(visual, |_, cx| {
+        cx.global::<ThemeAdapter>().scales.typography.code_md.line
+    })
+}
+
+/// Scroll the active view so `line` is the top row, without painting.
+fn scroll_to_line(owner: &Entity<Foundation>, visual: &mut VisualTestContext, line: usize) {
+    let height = line_height(owner, visual);
+    owner.update(visual, |view, cx| {
+        let y = {
+            let doc = view.documents.active().unwrap();
+            let v = doc.viewport.borrow();
+            v.wrap.as_ref().unwrap().first_display(line) as f32 * height
+        };
+        view.scroll_editor(0., y, cx);
+    });
+}
+
+fn complete(owner: &Entity<Foundation>, visual: &VisualTestContext, pane: Option<GroupId>) -> bool {
+    owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let pane = pane.unwrap_or(doc.views.live);
+        let v = doc.view_of(pane).viewport.borrow();
+        v.wrap.as_ref().unwrap().is_complete()
+    })
+}
+
+/// Paint until every listed pane's map is measured, returning the frame count.
+fn draw_until_complete(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    panes: &[Option<GroupId>],
+) -> usize {
+    let mut frames = 0;
+    while !panes.iter().all(|&pane| complete(owner, visual, pane)) {
+        assert!(frames < 2_000, "the wrap map never completed");
+        draw(visual);
+        frames += 1;
+    }
+    frames
+}
+
+/// The whole-document measurement at the pane's current key.
+fn full_build(
+    owner: &Entity<Foundation>,
+    visual: &VisualTestContext,
+    pane: Option<GroupId>,
+) -> crate::state::wrap::WrapMap {
+    owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let pane = pane.unwrap_or(doc.views.live);
+        let v = doc.view_of(pane).viewport.borrow();
+        let key = v.wrap.as_ref().unwrap().key();
+        let mut glyph = |_: &str| -> f32 { unreachable!("the fixture is ASCII") };
+        crate::state::wrap::WrapMap::build(
+            doc.buffer.as_ref().unwrap(),
+            &crate::state::folds::DisplayMap::default(),
+            key.width,
+            &mut crate::state::wrap::Width {
+                cell: key.cell,
+                tab_width: key.tab_width,
+                glyph: &mut glyph,
+                extra_before: None,
+            },
+            key,
+        )
+    })
+}
+
+fn assert_matches_full_build(
+    owner: &Entity<Foundation>,
+    visual: &VisualTestContext,
+    pane: Option<GroupId>,
+) {
+    let full = full_build(owner, visual, pane);
+    owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let pane = pane.unwrap_or(doc.views.live);
+        let v = doc.view_of(pane).viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        assert_eq!(map.display_rows(), full.display_rows());
+        assert!(map.rows(buffer, 0..usize::MAX) == full.rows(buffer, 0..usize::MAX));
+    });
+}
+
+/// A tab-indented file shown from `top`, then widened, so only the rows
+/// around the viewport are measured at the new width.
+/// The resize paints the frame at the new width; no later frame has run.
+fn widened(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut visual) = setup_wrap(cx, &tabbed_text(20_000));
+    scroll_to_line(&owner, &mut visual, 10_000);
+    draw(&mut visual);
+    let width = |owner: &Entity<Foundation>, visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            doc.viewport.borrow().wrap.as_ref().unwrap().key().width
+        })
+    };
+    let before = width(&owner, &visual);
+    visual.simulate_resize(size(length(900.), length(460.)));
+    assert!(width(&owner, &visual) > before);
+    assert!(!complete(&owner, &visual, None));
+    (temp, owner, visual)
+}
+
+#[gpui::test]
+fn a_width_change_measures_only_the_rows_around_the_viewport(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &tabbed_text(20_000));
+    scroll_to_line(&owner, &mut visual, 10_000);
+    draw(&mut visual);
+    crate::state::wrap::take_scanned();
+    visual.simulate_resize(size(length(900.), length(460.)));
+    let scanned = crate::state::wrap::take_scanned();
+    let line = line_height(&owner, &visual);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let v = doc.viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        let screen = (v.height / line).ceil() as usize + 1;
+        assert!(
+            scanned >= screen && scanned <= 6 * screen,
+            "{scanned} lines measured for a {screen}-row screen"
+        );
+        assert!(!map.is_complete());
+        let top = map.row_at(buffer, (v.y / line).ceil() as usize);
+        assert_eq!(top.line, 10_000);
+    });
+}
+
+#[gpui::test]
+fn later_frames_complete_the_map_to_the_full_build(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let frames = draw_until_complete(&owner, &mut visual, &[None]);
+    assert!(frames > 1, "completion took {frames} frame");
+    assert_matches_full_build(&owner, &visual, None);
+}
+
+#[gpui::test]
+fn the_top_text_stays_put_while_chunks_land_above_it(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let line = line_height(&owner, &visual);
+    let top = |owner: &Entity<Foundation>, visual: &VisualTestContext| {
+        owner.read_with(visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let v = doc.viewport.borrow();
+            let row = v
+                .wrap
+                .as_ref()
+                .unwrap()
+                .row_at(buffer, (v.y / line).ceil() as usize);
+            (
+                row.bytes.start,
+                v.y - row.display as f32 * line,
+                row.display,
+            )
+        })
+    };
+    let (byte, remainder, before) = top(&owner, &visual);
+    while !complete(&owner, &visual, None) {
+        draw(&mut visual);
+        let (now, offset, _) = top(&owner, &visual);
+        assert_eq!(now, byte);
+        assert!((offset - remainder).abs() < 0.5, "{offset} vs {remainder}");
+    }
+    let (_, _, after) = top(&owner, &visual);
+    assert!(after > before, "no rows landed above the top text");
+}
+
+#[gpui::test]
+fn edits_during_completion_match_the_full_build(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            let byte = |view: &Foundation, line| {
+                let doc = view.documents.active().unwrap();
+                doc.buffer.as_ref().unwrap().line_to_byte(line) + 1
+            };
+            let edits = [
+                (
+                    10_001,
+                    "lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem\n\t",
+                ),
+                (
+                    17_000,
+                    "ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem\n",
+                ),
+                (
+                    2_000,
+                    "\n\n\tlorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum",
+                ),
+            ];
+            for (line, text) in edits {
+                let at = byte(view, line);
+                view.select_at(at, false, false, cx);
+                view.replace_text_in_range(None, text, window, cx);
+            }
+            let start = byte(view, 12_000);
+            let end = byte(view, 12_003);
+            view.select_at(start, false, false, cx);
+            view.select_at(end, true, false, cx);
+            view.replace_text_in_range(None, "joined", window, cx);
+        });
+    });
+    assert!(!complete(&owner, &visual, None));
+    draw_until_complete(&owner, &mut visual, &[None]);
+    assert_matches_full_build(&owner, &visual, None);
+}
+
+#[gpui::test]
+fn down_on_a_pending_wrapped_line_moves_within_it(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let (primary_byte, start) = owner.read_with(&visual, |view, _| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        (
+            buffer.line_to_byte(10_001) + 1,
+            buffer.line_to_byte(15_000) + 1,
+        )
+    });
+    // The second caret sits far below the measured rows, where no reveal reaches.
+    owner.update(&mut visual, |view, _| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.selections = SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(primary_byte),
+                tempest_text::Selection::caret(start),
+            ],
+        };
+    });
+    visual.simulate_keystrokes("down");
+    let full = full_build(&owner, &visual, None);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let head = doc.selections.selections[1].head;
+        let row = full.locate(buffer, start, Affinity::Downstream);
+        let next = full.row_at(buffer, row.display + 1);
+        assert_eq!(next.line, 15_000);
+        assert!(
+            next.bytes.contains(&head),
+            "{head} outside {:?}",
+            next.bytes
+        );
+    });
+}
+
+/// The editor's text origin and the full build's first display row of `line`.
+fn text_origin(owner: &Entity<Foundation>, visual: &mut VisualTestContext) -> (f32, f32) {
+    let byte = owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        doc.buffer.as_ref().unwrap().line_to_byte(10_001)
+    });
+    let at = character_bounds(owner, visual, byte..byte);
+    let top = owner.read_with(visual, |view, cx| {
+        let scales = &cx.global::<ThemeAdapter>().scales;
+        f32::from(view.input.bounds.unwrap().1.top()) + scales.space.step_1
+    });
+    (f32::from(at.left()), top)
+}
+
+#[gpui::test]
+fn a_hit_test_in_a_pending_region_lands_on_its_wrapped_row(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let (left, top) = text_origin(&owner, &mut visual);
+    let line = line_height(&owner, &visual);
+    scroll_to_line(&owner, &mut visual, 15_000);
+    let at = gpui::point(length(left + 1.), length(top + 1.5 * line));
+    let hit = visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.character_index_for_point(at, window, cx)
+        })
+    });
+    let full = full_build(&owner, &visual, None);
+    owner.read_with(&visual, |view, _| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        let row = full.row_at(buffer, full.first_display(15_000) + 1);
+        assert_eq!(row.line, 15_000);
+        let hit = hit.unwrap();
+        assert!(
+            (row.bytes.start..=row.bytes.end).contains(&hit),
+            "{hit} outside {:?}",
+            row.bytes
+        );
+    });
+}
+
+#[gpui::test]
+fn ime_bounds_on_a_pending_line_sit_on_its_wrapped_row(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let (_, top) = text_origin(&owner, &mut visual);
+    let line = line_height(&owner, &visual);
+    let full = full_build(&owner, &visual, None);
+    let byte = owner.read_with(&visual, |view, _| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        full.row_at(buffer, full.first_display(15_000) + 1)
+            .bytes
+            .start
+            + 2
+    });
+    scroll_to_line(&owner, &mut visual, 15_000);
+    select(&owner, &mut visual, byte);
+    let bounds = character_bounds(&owner, &mut visual, byte..byte);
+    assert!(
+        (f32::from(bounds.top()) - (top + line)).abs() < 0.5,
+        "caret top {:?} vs second row {}",
+        bounds.top(),
+        top + line
+    );
+}
+
+#[gpui::test]
+fn a_gutter_click_in_a_pending_region_toggles_the_clicked_line(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let x = paint(&mut visual).lanes[0].numbers.center().x;
+    let (_, top) = text_origin(&owner, &mut visual);
+    let line = line_height(&owner, &visual);
+    scroll_to_line(&owner, &mut visual, 15_000);
+    let full = full_build(&owner, &visual, None);
+    let rows = full.first_display(15_001) - full.first_display(15_000);
+    assert!(rows > 1);
+    crate::git_gutter_tests::click(
+        &mut visual,
+        gpui::point(x, length(top + (rows as f32 + 0.5) * line)),
+    );
+    owner.read_with(&visual, |view, _| {
+        let lines = &view.documents.active().unwrap().breakpoints;
+        assert_eq!(lines.rows().len(), 1);
+        assert!(lines.at(15_001).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_column_block_types_on_every_line_while_the_map_completes(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = widened(cx);
+    let painted = paint(&mut visual);
+    let continuation = painted.panes[0]
+        .1
+        .iter()
+        .find(|row| row.continuation && row.index % 4 == 0)
+        .unwrap();
+    let index = continuation.index;
+    let byte = continuation.bytes.start + 4;
+    let (start, before) = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        (buffer.line_to_byte(index), buffer.serialize())
+    });
+    assert!(!complete(&owner, &visual, None));
+    select(&owner, &mut visual, byte);
+    visual.simulate_keystrokes("cmd-* shift-down shift-down");
+    visual.simulate_input("Z");
+    let text = crate::input::tests::state(&owner, &visual).0;
+    let lines: Vec<_> = text.lines().skip(index).take(3).collect();
+    let column = byte - start;
+    assert_eq!(&lines[0][column..column + 1], "Z");
+    assert!(lines[1].ends_with('Z') && lines[2].ends_with('Z'));
+    draw_until_complete(&owner, &mut visual, &[None]);
+    assert_matches_full_build(&owner, &visual, None);
+    visual.simulate_keystrokes("cmd-z");
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, before);
+}
+
+#[gpui::test]
+fn scrollbar_marks_follow_the_rows_as_they_are_measured(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::{Diagnostic, Severity};
+
+    let (_temp, owner, mut visual) = widened(cx);
+    let full = full_build(&owner, &visual, None);
+    let row = owner.read_with(&visual, |view, _| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        full.row_at(buffer, full.first_display(15_000) + 1)
+    });
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.diagnostics.entries = Arc::new(vec![Diagnostic::local(
+            tempest_lsp::lifecycle::ServerId(0),
+            row.bytes.start + 1..row.bytes.start + 2,
+            Severity::Warning,
+            "wrap fixture",
+            None,
+            "diagnostic on a pending continuation".into(),
+        )]);
+        doc.diagnostics.revision += 1;
+        cx.notify();
+    });
+    draw(&mut visual);
+    let first = owner.read_with(&visual, |view, _| view.problems.borrow().marks_computations);
+    draw_until_complete(&owner, &mut visual, &[None]);
+    draw(&mut visual);
+    let (computations, mark_y) = visual.update(|window, cx| {
+        let view = owner.read(cx);
+        let v = view.documents.active().unwrap().viewport.borrow();
+        let (_, editor) = view.input.bounds.unwrap();
+        let s = &cx.global::<ThemeAdapter>().scales;
+        let height = v.height - s.metric.scrollbar_inset * 2.;
+        let projected = (row.display as f32 / full.display_rows() as f32 * height).floor();
+        (
+            view.problems.borrow().marks_computations,
+            (f32::from(editor.top()) + s.space.step_1 + s.metric.scrollbar_inset + projected)
+                * window.scale_factor(),
+        )
+    });
+    assert!(computations > first);
+    let marks = quads(&mut visual, |c| c.diag_warning);
+    assert!(
+        marks
+            .iter()
+            .any(|mark| (mark.bounds.origin.y.as_f32() - mark_y).abs() < 0.1),
+        "no mark at {mark_y}"
+    );
+}
+
+#[gpui::test]
+fn a_parked_pane_completes_through_an_edit_in_the_other_split(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup_wrap(cx, &tabbed_text(20_000));
+    visual.simulate_resize(size(length(1250.), length(530.)));
+    visual.dispatch_action(crate::actions::SplitRight);
+    draw(&mut visual);
+    let line = line_height(&owner, &visual);
+    let (left, right) = owner.read_with(&visual, |view, _| {
+        let order = view.documents.groups.order();
+        assert_eq!(view.documents.groups.focused(), order[1]);
+        (order[0], order[1])
+    });
+    owner.update(&mut visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let mut v = doc.view_of(left).viewport.borrow_mut();
+        let y = v.wrap.as_ref().unwrap().first_display(10_000) as f32 * line;
+        v.scroll_to(0., y);
+        cx.notify();
+    });
+    draw(&mut visual);
+    assert!(!complete(&owner, &visual, Some(left)));
+    let top = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        doc.view_of(left).viewport.borrow().top_text.unwrap()
+    });
+    let insertion = format!("{}\n", "inserted ".repeat(40)).repeat(3);
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            view.select_at(0, false, false, cx);
+            view.replace_text_in_range(None, &insertion, window, cx);
+        });
+    });
+    draw(&mut visual);
+    assert!(!complete(&owner, &visual, Some(left)));
+    draw_until_complete(&owner, &mut visual, &[Some(left), Some(right)]);
+    assert_matches_full_build(&owner, &visual, Some(left));
+    assert_matches_full_build(&owner, &visual, Some(right));
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.view_of(left).viewport.borrow();
+        let row = v
+            .wrap
+            .as_ref()
+            .unwrap()
+            .row_at(doc.buffer.as_ref().unwrap(), (v.y / line).ceil() as usize);
+        assert_eq!(row.bytes.start, top.0 + insertion.len());
+        assert!((v.y - row.display as f32 * line - top.1).abs() < 0.5);
+    });
+}

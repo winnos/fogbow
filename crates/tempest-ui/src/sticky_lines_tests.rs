@@ -421,3 +421,63 @@ fn a_folded_region_above_the_top_line_maps_the_stack_through_the_fold(cx: &mut T
     scroll(&owner, &mut visual, 8);
     assert_eq!(lines(&paint(&mut visual)), [0, 35]);
 }
+
+#[gpui::test]
+fn a_wrapped_header_above_the_measured_rows_shows_its_first_row_only(cx: &mut TestAppContext) {
+    let source = format!(
+        "class Receiver {{\n  read({}last = 0) {{\n    if (ready) {{\n{}    }}\n  }}\n}}\n",
+        "argument = 0, ".repeat(20),
+        "      take();\n".repeat(30_000),
+    );
+    let (_temp, owner, mut visual) = opened(cx, &source);
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.views.extras.wrap.override_on = Some(true);
+        cx.notify();
+    });
+    paint(&mut visual);
+    let deep = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        doc.buffer.as_ref().unwrap().line_to_byte(20_000)
+    });
+    owner.update(&mut visual, |view, cx| {
+        view.select_at(deep, false, false, cx)
+    });
+    scroll(&owner, &mut visual, 20_000);
+    paint(&mut visual);
+    // The resize paints the first frame at the new width.
+    PAINT.replace(Some(Vec::new()));
+    visual.simulate_resize(size(length(900.), length(460.)));
+    let panes = PAINT.take().unwrap();
+    let (complete, first) = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let viewport = doc.viewport.borrow();
+        let wrap = viewport.wrap.as_ref().unwrap();
+        (wrap.is_complete(), wrap.first_display(1))
+    });
+    assert!(!complete);
+    let mut frames = 0;
+    while !owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        doc.viewport.borrow().wrap.as_ref().unwrap().is_complete()
+    }) {
+        assert!(frames < 2_000);
+        paint(&mut visual);
+        frames += 1;
+    }
+    let expected = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let viewport = doc.viewport.borrow();
+        let wrap = viewport.wrap.as_ref().unwrap();
+        let row = wrap.row_at(buffer, wrap.first_display(1));
+        assert!(row.first && !row.last);
+        row.bytes
+    });
+    assert_eq!(first, 1);
+    assert_eq!(lines(&panes), [0, 1, 2]);
+    assert_eq!(panes[0].1[1].bytes, [expected]);
+}

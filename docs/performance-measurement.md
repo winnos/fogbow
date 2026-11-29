@@ -1604,14 +1604,19 @@ here is the one that measures their cost.
 |---|---|---|
 | `wrap_scroll_frame_p95` | Draw start to submission for 300 scroll frames with soft wrap on | 10 ms |
 | `wrap_keystroke_p95` | 100 insertion keys from a continuation row to submission with the resulting edit | 10 ms |
-| `wrap_rewrap_ms` | Window resize request to the first submitted `perf/min.js` paint at the narrower text width | 16 ms |
+| `wrap_rewrap_ms` | Window resize request to the first submitted `perf/min.js` paint at the narrower text width. That paint measures only the rows around the viewport; later frames complete the rest | 16 ms |
 | `guides_sticky_scroll_frame_p95` | Draw start to submission for 300 scroll frames with indent guides and sticky headers painted | 10 ms |
 | `column_block_keystroke_p95` | 100 insertion keys on a 500-line block to submission with the resulting edit | 10 ms |
 | `split_scroll_frame_p95` | Draw start to submission for 300 scroll frames in one of two panes showing the same file | 10 ms |
 
 The rewrap workload opens the prepared `fixtures/ts-sample/perf/min.js` from
 the source checkout. It must open in Normal mode and already have continuation
-rows before the driver reduces the window width by 20%. Report a rewrap above
-16 ms for the chunked completion follow-up. The harness checks the continuation
-count, completion marker and sample minimums. All six readings are
+rows before the driver reduces the window width by 20%. A width change
+measures the top text's line, the visible rows and one screen of margin on the
+first frame. Each later frame measures up to 128 KiB of the remaining lines
+until the map is complete, and the top text stays in place as rows land above
+it. The reading therefore covers the synchronous part only. A rewrap above
+16 ms means the visible window itself is too slow to measure. The continuation
+count is taken from the rows measured when the driver checks it. The harness
+checks the continuation count, completion marker and sample minimums. All six readings are
 informational and appear as `NOT MEASURED` when the scenario is omitted.

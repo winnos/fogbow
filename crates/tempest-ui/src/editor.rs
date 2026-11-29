@@ -1282,8 +1282,13 @@ impl Foundation {
                 if !crate::soft_wrap::enabled(&self.settings, doc, pane) {
                     return None;
                 }
+                let reveal: Vec<_> = std::iter::once(primary.head).chain(find).collect();
+                let cover = wrap::Cover {
+                    reveal: &reveal,
+                    carets: &[],
+                };
                 let map = wrap::refresh(
-                    viewport, doc, pane, buffer, map, preview, cell, a, window, false,
+                    viewport, doc, pane, buffer, map, preview, cover, cell, a, window,
                 )?;
                 let affinity = wrap::navigation(self, doc, pane, selections)
                     .map_or_else(Default::default, |nav| nav.affinity(0));
@@ -1627,6 +1632,14 @@ impl Element for EditorElement {
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
         let resized = previous_size != (v.width, v.height);
+        let reveal: Vec<_> = std::iter::once(self.selections.selections[0].head)
+            .chain(
+                self.find
+                    .as_ref()
+                    .and_then(|find| find.current.clone())
+                    .map(|range| range.start),
+            )
+            .collect();
         let wrap = doc.and_then(|doc| {
             wrap::prepare(
                 &mut v,
@@ -1636,6 +1649,10 @@ impl Element for EditorElement {
                 &self.buffer,
                 display_map,
                 self.usages.preview.as_ref(),
+                wrap::Cover {
+                    reveal: &reveal,
+                    carets: &[],
+                },
                 cell,
                 a,
                 window,

@@ -62,6 +62,12 @@ thread_local! {
     static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Lines that ran the full grapheme scan on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_scanned() -> usize {
+    SCANNED.replace(0)
+}
+
 /// Breaks and the indent for subsequent rows of one logical line.
 pub fn breaks(line: &str, width: f32, w: &mut Width<'_>) -> (Vec<Break>, f32) {
     if w.extra_before.is_none()
@@ -181,11 +187,17 @@ pub struct WrapMap {
     entries: Vec<LineWrap>,
     prefix: Vec<Prefix>,
     dirty: Vec<Range<usize>>,
+    /// Lines not measured at this width yet, each counted as one row.
+    unmeasured: Vec<Range<usize>>,
     shifted_from: Option<usize>,
     preview: bool,
 }
 
+/// Bytes measured per frame while a map completes after a width change.
+pub const COMPLETION_BYTES: usize = 128 * 1024;
+
 impl WrapMap {
+    #[cfg(test)]
     pub fn build(
         buffer: &Buffer,
         folds: &DisplayMap,
@@ -204,11 +216,178 @@ impl WrapMap {
                 .collect(),
             prefix: Vec::new(),
             dirty: Vec::new(),
+            unmeasured: Vec::new(),
             shifted_from: None,
             preview: false,
         };
         map.reindex(0);
         map
+    }
+
+    /// A map whose lines are all pending. Callers measure what they read
+    /// through `cover` and `measure_near`, and the rest through `complete`.
+    pub fn deferred(buffer: &Buffer, folds: &DisplayMap, key: WrapKey) -> Self {
+        let line_count = buffer.line_count();
+        Self {
+            key,
+            folds: folds.clone(),
+            line_count,
+            entries: Vec::new(),
+            prefix: Vec::new(),
+            dirty: Vec::new(),
+            unmeasured: (line_count > 0)
+                .then_some(0..line_count)
+                .into_iter()
+                .collect(),
+            shifted_from: None,
+            preview: false,
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.unmeasured.is_empty()
+    }
+
+    fn is_unmeasured(&self, line: usize) -> bool {
+        let index = self.unmeasured.partition_point(|range| range.end <= line);
+        self.unmeasured
+            .get(index)
+            .is_some_and(|range| range.start <= line)
+    }
+
+    /// Rows of one visible line, measuring it into `fresh` when it is pending.
+    /// Each line is passed once per pass.
+    fn rows_of(
+        &self,
+        buffer: &Buffer,
+        line: usize,
+        w: &mut Width<'_>,
+        fresh: &mut Vec<(usize, Option<LineWrap>)>,
+    ) -> usize {
+        if self.is_unmeasured(line) {
+            let entry = LineWrap::measure(buffer, line, self.key.width, w);
+            let rows = 1 + entry.as_ref().map_or(0, |entry| entry.breaks.len());
+            fresh.push((line, entry));
+            rows
+        } else {
+            1 + self.entry(line).map_or(0, |entry| entry.breaks.len())
+        }
+    }
+
+    /// Measure the visible lines around `line`: at least `before` rows above it
+    /// and `after` rows from its first row down. Returns whether any line was measured.
+    pub fn cover(
+        &mut self,
+        buffer: &Buffer,
+        line: usize,
+        before: usize,
+        after: usize,
+        w: &mut Width<'_>,
+    ) -> bool {
+        if self.unmeasured.is_empty() || self.line_count == 0 {
+            return false;
+        }
+        let start = self.folds.to_display(line.min(self.line_count - 1));
+        let rows = self.folds.display_rows(self.line_count);
+        let mut fresh = Vec::new();
+        let (mut covered, mut display) = (0, start);
+        while covered < after && display < rows {
+            let line = self.folds.to_buffer(display);
+            covered += self.rows_of(buffer, line, w, &mut fresh);
+            display += 1;
+        }
+        let (mut covered, mut display) = (0, start);
+        while covered < before && display > 0 {
+            display -= 1;
+            let line = self.folds.to_buffer(display);
+            covered += self.rows_of(buffer, line, w, &mut fresh);
+        }
+        self.adopt(fresh)
+    }
+
+    /// Measure each visible line with its visible neighbours, for row-relative moves.
+    pub fn measure_near(
+        &mut self,
+        buffer: &Buffer,
+        lines: impl IntoIterator<Item = usize>,
+        w: &mut Width<'_>,
+    ) -> bool {
+        if self.unmeasured.is_empty() || self.line_count == 0 {
+            return false;
+        }
+        let rows = self.folds.display_rows(self.line_count);
+        let mut near = Vec::new();
+        for line in lines {
+            let display = self.folds.to_display(line.min(self.line_count - 1));
+            near.extend(display.saturating_sub(1)..(display + 2).min(rows));
+        }
+        near.sort_unstable();
+        near.dedup();
+        let mut fresh = Vec::new();
+        for display in near {
+            let line = self.folds.to_buffer(display);
+            self.rows_of(buffer, line, w, &mut fresh);
+        }
+        self.adopt(fresh)
+    }
+
+    /// Measure pending lines in order until `budget` bytes have been read,
+    /// always at least one line. Returns whether any line was measured.
+    pub fn complete(&mut self, buffer: &Buffer, budget: usize, w: &mut Width<'_>) -> bool {
+        let mut fresh = Vec::new();
+        let mut spent = 0;
+        'ranges: for range in &self.unmeasured {
+            for line in range.clone() {
+                if !fresh.is_empty() && spent >= budget {
+                    break 'ranges;
+                }
+                spent += buffer.line_to_byte(line + 1) - buffer.line_to_byte(line);
+                fresh.push((line, LineWrap::measure(buffer, line, self.key.width, w)));
+            }
+        }
+        self.adopt(fresh)
+    }
+
+    fn adopt(&mut self, mut fresh: Vec<(usize, Option<LineWrap>)>) -> bool {
+        if fresh.is_empty() {
+            return false;
+        }
+        fresh.sort_unstable_by_key(|(line, _)| *line);
+        let from = fresh[0].0;
+        let mut run: Option<Range<usize>> = None;
+        for &(line, _) in &fresh {
+            match &mut run {
+                Some(lines) if lines.end == line => lines.end += 1,
+                _ => {
+                    if let Some(lines) = run.replace(line..line + 1) {
+                        self.mark_measured(lines);
+                    }
+                }
+            }
+        }
+        if let Some(lines) = run {
+            self.mark_measured(lines);
+        }
+        // Both runs are sorted, so the stable sort merges them in linear time.
+        self.entries
+            .extend(fresh.into_iter().filter_map(|(_, entry)| entry));
+        self.entries.sort_by_key(|entry| entry.line);
+        self.reindex(from);
+        true
+    }
+
+    /// Remove consecutive measured lines, which always lie in one pending range.
+    fn mark_measured(&mut self, lines: Range<usize>) {
+        let index = self
+            .unmeasured
+            .partition_point(|range| range.end <= lines.start);
+        let range = self.unmeasured[index].clone();
+        debug_assert!(range.start <= lines.start && lines.end <= range.end);
+        let parts = [range.start..lines.start, lines.end..range.end];
+        self.unmeasured.splice(
+            index..=index,
+            parts.into_iter().filter(|part| !part.is_empty()),
+        );
     }
 
     /// The edit stream advances the expected version. Geometry is usable after refresh.
@@ -237,6 +416,21 @@ impl WrapMap {
             range.end += self.dirty[after - 1].end.saturating_sub(old_end);
         }
         self.dirty.splice(first..after, [range]);
+
+        // Edited lines are measured through the pending ranges above; the
+        // lines after them keep their pending state at their new position.
+        if !self.unmeasured.is_empty() {
+            let mut unmeasured = Vec::with_capacity(self.unmeasured.len() + 1);
+            for range in self.unmeasured.drain(..) {
+                if range.start < start {
+                    unmeasured.push(range.start..range.end.min(start));
+                }
+                if range.end > old_end {
+                    unmeasured.push(shift(range.start.max(old_end))..shift(range.end));
+                }
+            }
+            self.unmeasured = unmeasured;
+        }
 
         if new_end != old_end {
             for range in &mut self.dirty[first + 1..] {
@@ -384,6 +578,17 @@ impl WrapMap {
             })
         });
         self.slice(buffer, display + offset, line, offset, entry)
+    }
+
+    /// The first row of a visible line. A pending line is measured for this
+    /// call only, so its display row still counts it as one row.
+    pub fn first_row(&self, buffer: &Buffer, line: usize, w: &mut Width<'_>) -> RowSlice {
+        let display = self.first_display(line);
+        if !self.is_unmeasured(line) {
+            return self.row_at(buffer, display);
+        }
+        let entry = LineWrap::measure(buffer, line, self.key.width, w);
+        self.slice(buffer, display, line, 0, entry.as_ref())
     }
 
     pub fn row_at(&self, buffer: &Buffer, display: usize) -> RowSlice {
@@ -1208,5 +1413,113 @@ mod tests {
         assert!(file_matches("[; *.md", "notes.md"));
         assert!(!file_matches(" ", "notes.md"));
         assert!(file_matches(patterns, "x.rst"));
+    }
+
+    fn mixed(lines: usize) -> Buffer {
+        Buffer::new(
+            &(0..lines)
+                .map(|i| {
+                    if i % 3 == 0 {
+                        format!("\t{}\n", "ab cd ".repeat(4))
+                    } else {
+                        format!("x{i}\n")
+                    }
+                })
+                .collect::<String>(),
+        )
+    }
+
+    #[test]
+    fn a_deferred_map_completes_to_the_full_build() {
+        let buffer = mixed(300);
+        let folds = fold(&buffer, 160, 170);
+        let folds = folds.map();
+        let mut glyph = |_: &str| 1.;
+        let mut wrap = WrapMap::deferred(&buffer, folds, key(0, 8.));
+        assert_eq!(wrap.display_rows(), folds.display_rows(buffer.line_count()));
+        SCANNED.set(0);
+        assert!(wrap.cover(&buffer, 150, 5, 30, &mut widths(&mut glyph)));
+        assert!(SCANNED.get() <= 35);
+        let full = map(&buffer, folds, 8.);
+        let top = wrap.first_display(150);
+        let offset = full.first_display(150) - top;
+        for row in wrap.rows(&buffer, top - 5..top + 30) {
+            let expected = full.row_at(&buffer, row.display + offset);
+            assert_eq!(
+                (row.line, row.bytes, row.indent, row.column),
+                (
+                    expected.line,
+                    expected.bytes,
+                    expected.indent,
+                    expected.column
+                )
+            );
+        }
+        let mut chunks = 0;
+        while !wrap.is_complete() {
+            assert!(wrap.complete(&buffer, 64, &mut widths(&mut glyph)));
+            chunks += 1;
+        }
+        assert!(chunks > 1);
+        assert!(!wrap.complete(&buffer, 64, &mut widths(&mut glyph)));
+        assert_eq!(wrap.display_rows(), full.display_rows());
+        assert_eq!(
+            wrap.rows(&buffer, 0..usize::MAX),
+            full.rows(&buffer, 0..usize::MAX)
+        );
+    }
+
+    #[test]
+    fn edits_while_completing_match_the_full_build_of_the_edited_text() {
+        let mut buffer = mixed(300);
+        let folds = DisplayMap::default();
+        let mut glyph = |_: &str| 1.;
+        let mut wrap = WrapMap::deferred(&buffer, &folds, key(0, 8.));
+        wrap.cover(&buffer, 150, 5, 10, &mut widths(&mut glyph));
+        wrap.complete(&buffer, 64, &mut widths(&mut glyph));
+        assert!(!wrap.is_complete());
+        let mut records = Vec::new();
+        let pending = buffer.line_to_byte(250);
+        records.push(replace(
+            &mut buffer,
+            pending..pending + 1,
+            "\tlong ab cd ab cd ab cd\nnew\n",
+        ));
+        let covered = buffer.line_to_byte(150);
+        records.push(replace(
+            &mut buffer,
+            covered + 1..covered + 3,
+            "zz zz zz zz zz zz",
+        ));
+        let across = buffer.line_to_byte(140)..buffer.line_to_byte(152) + 2;
+        records.push(replace(&mut buffer, across, "joined ab cd ab cd ab cd"));
+        let first = buffer.line_to_byte(1);
+        records.push(replace(&mut buffer, first..first, "\n\n"));
+        wrap.edited(&records);
+        wrap.refresh(&buffer, &folds, &mut widths(&mut glyph));
+        assert!(wrap.matches(&key(4, 8.)));
+        assert!(!wrap.is_complete());
+        while wrap.complete(&buffer, 64, &mut widths(&mut glyph)) {}
+        assert!(wrap.is_complete());
+        let full = map(&buffer, &folds, 8.);
+        assert_eq!(wrap.display_rows(), full.display_rows());
+        assert_eq!(
+            wrap.rows(&buffer, 0..usize::MAX),
+            full.rows(&buffer, 0..usize::MAX)
+        );
+    }
+
+    #[test]
+    fn the_first_row_of_a_pending_line_matches_the_full_build() {
+        let buffer = mixed(30);
+        let folds = DisplayMap::default();
+        let wrap = WrapMap::deferred(&buffer, &folds, key(0, 8.));
+        let full = map(&buffer, &folds, 8.);
+        let row = wrap.first_row(&buffer, 3, &mut widths(&mut |_| 1.));
+        let expected = full.row_at(&buffer, full.first_display(3));
+        assert!(row.first && !row.last);
+        assert_eq!(row.bytes, expected.bytes);
+        assert_eq!(row.display, 3);
+        assert_eq!(wrap.display_rows(), buffer.line_count());
     }
 }
