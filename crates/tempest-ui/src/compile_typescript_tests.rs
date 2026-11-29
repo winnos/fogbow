@@ -536,3 +536,274 @@ fn switching_projects_resets_the_compiler_configuration_and_results(cx: &mut Tes
         assert_eq!(view.code_quality.project.problems.source, Source::Check);
     });
 }
+
+mod chooser {
+    use super::*;
+    use crate::{owned_popup::Owned, tsconfig_chooser::SHAPED_ROWS};
+    use gpui::{EntityInputHandler, ScrollStrategy, VisualTestContext};
+
+    const BUILD: &str = "src/tsconfig.build.json";
+    const MARK: &str = "tiếng";
+    const VIETNAMESE: &str = "src/tsconfig.tiếng.json";
+
+    fn fixture(cx: &mut TestAppContext) -> Fixture {
+        let f = Fixture::new(cx, true);
+        project(&f);
+        for config in [BUILD, VIETNAMESE] {
+            fs::write(f.project.join(config), "{}").unwrap();
+        }
+        fake(&f, r#"printf '%s\n' "$@" > invoked"#);
+        f
+    }
+
+    fn open(f: &Fixture, root: &Path, cx: &mut TestAppContext) {
+        let file = root.join("src/main.ts");
+        update(f, cx, |view, window, cx| {
+            view.open_document(file.clone(), cx);
+            view.focus_editor(window, cx);
+        });
+        wait(cx, |cx| {
+            f.view(cx).read_with(cx, |view, _| {
+                view.documents.active().is_some_and(|doc| {
+                    doc.matches_file_path(&f.project.join("src/main.ts")) && doc.file.is_some()
+                })
+            })
+        });
+        update(f, cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::CompileTypeScript), cx);
+        });
+        wait(cx, |cx| {
+            f.view(cx).read_with(cx, |view, _| {
+                matches!(view.owned_popup(), Some(Owned::Tsconfig(_)))
+                    || !view.runs.model.entries().is_empty()
+            })
+        });
+        assert!(is_open(f, cx), "Compile should open the chooser");
+    }
+
+    fn is_open(f: &Fixture, cx: &mut TestAppContext) -> bool {
+        f.view(cx).read_with(cx, |view, _| {
+            matches!(view.owned_popup(), Some(Owned::Tsconfig(_)))
+        })
+    }
+
+    fn rows(f: &Fixture, cx: &mut TestAppContext) -> Vec<String> {
+        f.view(cx).read_with(cx, |view, _| {
+            let state = &view.popup.as_ref().unwrap().state;
+            state
+                .filtered
+                .iter()
+                .map(|row| state.items[row.index].text.clone())
+                .collect()
+        })
+    }
+
+    fn draw(visual: &mut VisualTestContext) {
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn keys(f: &Fixture, cx: &mut TestAppContext, keys: &str) {
+        cx.simulate_keystrokes(f.window.into(), keys);
+        cx.run_until_parked();
+    }
+
+    fn mark(f: &Fixture, cx: &mut TestAppContext) {
+        update(f, cx, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, MARK, None, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn no_run(f: &Fixture, cx: &mut TestAppContext) {
+        assert!(
+            f.view(cx)
+                .read_with(cx, |view, _| view.runs.model.entries().is_empty())
+        );
+        assert!(!f.project.join("invoked").exists());
+    }
+
+    fn selected(f: &Fixture, cx: &mut TestAppContext, config: &str) {
+        wait(cx, |cx| {
+            f.view(cx).read_with(cx, |view, _| {
+                matches!(
+                    &view.code_quality.project.problems.source,
+                    Source::Compile(path) if path == Path::new(config)
+                )
+            })
+        });
+        assert!(!is_open(f, cx));
+        assert_eq!(
+            fs::read_to_string(f.project.join("invoked")).unwrap(),
+            format!("-p\n{config}\n--noEmit\n--pretty\nfalse\n")
+        );
+    }
+
+    #[gpui::test]
+    fn two_nearest_configs_wait_for_a_clicked_row(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        no_run(&f, cx);
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        draw(&mut visual);
+        let row = visual.debug_bounds("tsconfig-row-1").unwrap();
+        crate::git_gutter_tests::click(&mut visual, row.center());
+        selected(&f, cx, VIETNAMESE);
+    }
+
+    #[gpui::test]
+    fn paths_are_relative_and_nearest_first_through_a_symlink(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let alias = f.project.with_file_name("linked");
+        symlink(&f.project, &alias).unwrap();
+        update(&f, cx, |view, _, _| view.project_root = Some(alias.clone()));
+        open(&f, &alias, cx);
+        assert_eq!(rows(&f, cx), [BUILD, VIETNAMESE, "tsconfig.json"]);
+        keys(&f, cx, "t s c");
+        assert_eq!(rows(&f, cx), [BUILD, VIETNAMESE, "tsconfig.json"]);
+    }
+
+    #[gpui::test]
+    fn typing_filters_and_enter_compiles_the_selected_configuration(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        keys(&f, cx, "b u i l d");
+        assert_eq!(rows(&f, cx), [BUILD]);
+        keys(&f, cx, "enter");
+        selected(&f, cx, BUILD);
+    }
+
+    #[gpui::test]
+    fn escape_dismisses_without_compiling(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        keys(&f, cx, "escape");
+        assert!(!is_open(&f, cx));
+        no_run(&f, cx);
+    }
+
+    #[gpui::test]
+    fn marked_text_paints_in_the_filter_and_narrows_the_list(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        mark(&f, cx);
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        draw(&mut visual);
+        assert_eq!(rows(&f, cx), [VIETNAMESE]);
+        assert_eq!(
+            crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
+            MARK
+        );
+        update(&f, cx, |view, window, cx| {
+            let range = view.marked_text_range(window, cx).unwrap();
+            assert!(
+                view.bounds_for_range(range, view.input.line_bounds.unwrap(), window, cx)
+                    .is_some()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn composing_enter_commits_before_compiling(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        mark(&f, cx);
+        keys(&f, cx, "enter");
+        assert!(is_open(&f, cx));
+        no_run(&f, cx);
+        f.view(cx).read_with(cx, |view, _| {
+            let input = view.line_input.as_ref().unwrap();
+            assert!(input.composition().is_none());
+            assert_eq!(input.buffer.serialize(), MARK);
+        });
+        keys(&f, cx, "enter");
+        selected(&f, cx, VIETNAMESE);
+    }
+
+    #[gpui::test]
+    fn composing_escape_clears_the_mark_before_dismissing(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        mark(&f, cx);
+        keys(&f, cx, "escape");
+        assert!(is_open(&f, cx));
+        assert_eq!(rows(&f, cx), [BUILD, VIETNAMESE, "tsconfig.json"]);
+        assert!(
+            f.view(cx)
+                .read_with(cx, |view, _| view.input_composition().is_none())
+        );
+        keys(&f, cx, "escape");
+        assert!(!is_open(&f, cx));
+        no_run(&f, cx);
+    }
+
+    #[gpui::test]
+    fn composing_tab_keeps_the_mark_and_query_focus(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        mark(&f, cx);
+        keys(&f, cx, "tab shift-tab");
+        assert!(is_open(&f, cx));
+        no_run(&f, cx);
+        update(&f, cx, |view, window, _| {
+            assert!(view.focus_handle.is_focused(window));
+            assert_eq!(view.input_composition().unwrap().text, MARK);
+            assert!(
+                view.line_input
+                    .as_ref()
+                    .unwrap()
+                    .buffer
+                    .serialize()
+                    .is_empty()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn two_thousand_candidates_shape_only_visible_rows(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        update(&f, cx, |view, window, cx| {
+            let configs = (0..2000)
+                .map(|id| format!("tsconfig.{id}.json").into())
+                .collect();
+            view.open_tsconfig_chooser(configs, window, cx);
+        });
+        assert_eq!(rows(&f, cx).len(), 2000);
+        let scroll = f
+            .view(cx)
+            .read_with(cx, |view, _| view.popup.as_ref().unwrap().scroll.clone());
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        for (first, selector) in [(0, "tsconfig-row-0"), (1_500, "tsconfig-row-1500")] {
+            SHAPED_ROWS.with(|rows| rows.borrow_mut().clear());
+            scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
+            draw(&mut visual);
+            let height = visual.debug_bounds("tsconfig-list").unwrap().size.height;
+            let row_height = visual.debug_bounds(selector).unwrap().size.height;
+            let visible = (f32::from(height) / f32::from(row_height)).ceil() as usize;
+            SHAPED_ROWS.with(|rows| {
+                let rows = rows.borrow();
+                assert!(rows.contains(&first));
+                assert!(
+                    rows.iter()
+                        .all(|&row| row == 0 || (first..first + visible).contains(&row))
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn no_match_shows_an_empty_state_and_enter_does_nothing(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        open(&f, &f.project, cx);
+        keys(&f, cx, "z z z");
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        draw(&mut visual);
+        assert!(visual.debug_bounds("No matching tsconfig").is_some());
+        assert!(rows(&f, cx).is_empty());
+        keys(&f, cx, "enter");
+        assert!(is_open(&f, cx));
+        no_run(&f, cx);
+    }
+}

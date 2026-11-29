@@ -23,12 +23,17 @@ use crate::{
     },
 };
 
-fn compile_target(
+enum Compile {
+    Choose(Vec<PathBuf>),
+    Ready(PathBuf, Target),
+}
+
+fn prepare_compile(
     root: PathBuf,
     config: Option<PathBuf>,
     active: Option<PathBuf>,
     tsdk: Option<PathBuf>,
-) -> Result<(PathBuf, Target), TscError> {
+) -> Result<Compile, TscError> {
     let config = match config {
         Some(config) => root
             .join(config)
@@ -39,7 +44,7 @@ fn compile_target(
             .ok_or(TscError::MissingConfig)?,
         None => match tsconfig::pick(&tsconfig::candidates(&root), active.as_deref()) {
             Pick::One(config) => config,
-            Pick::Choose(configs) => configs.into_iter().next().ok_or(TscError::MissingConfig)?,
+            Pick::Choose(configs) => return Ok(Compile::Choose(configs)),
             Pick::None => return Err(TscError::MissingConfig),
         },
     };
@@ -58,7 +63,7 @@ fn compile_target(
         "false",
     ])
     .map_err(|_| path_error())?;
-    Ok((config, Target::Command { line, cwd: root }))
+    Ok(Compile::Ready(config, Target::Command { line, cwd: root }))
 }
 
 impl Foundation {
@@ -95,7 +100,7 @@ impl Foundation {
         let tsdk = expand_tsdk(&self.settings.typescript_tsdk);
         let expected = root.clone();
         self.clear_menu(cx);
-        let task = cx.background_spawn(async move { compile_target(root, config, active, tsdk) });
+        let task = cx.background_spawn(async move { prepare_compile(root, config, active, tsdk) });
         self.runs.hooks.compile_request = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -104,9 +109,12 @@ impl Foundation {
                 {
                     return;
                 }
-                this.problems_window.model.tab = Tab::Project;
                 match result {
-                    Ok((config, target)) => {
+                    Ok(Compile::Choose(configs)) => {
+                        this.open_tsconfig_chooser(configs, window, cx);
+                    }
+                    Ok(Compile::Ready(config, target)) => {
+                        this.problems_window.model.tab = Tab::Project;
                         let label = format!("Compile: {}", config.display());
                         let identity = Identity::from(&target);
                         if let Some(run) = this
@@ -124,6 +132,7 @@ impl Foundation {
                         this.sync_project_errors(cx);
                     }
                     Err(error) => {
+                        this.problems_window.model.tab = Tab::Project;
                         this.sync_project_errors(cx);
                         let message = match error {
                             TscError::MissingConfig => {

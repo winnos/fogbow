@@ -13,8 +13,7 @@ pub(crate) enum Owned {
     PutLabel,
     RecentChanges(crate::recent_changes::Load),
     HistoryFilter(DocumentId),
-    #[allow(dead_code)]
-    Tsconfig,
+    Tsconfig(Vec<std::path::PathBuf>),
 }
 
 impl Foundation {
@@ -71,7 +70,8 @@ impl Foundation {
             Some(Owned::PutLabel) => self.put_label_key(key, window, cx),
             Some(Owned::RecentChanges(_)) => self.recent_changes_key(event, window, cx),
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
-            _ => false,
+            Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
+            None => false,
         }
     }
 
@@ -79,6 +79,7 @@ impl Foundation {
         match self.owned_popup() {
             Some(Owned::RecentChanges(_)) => self.sync_recent_changes(),
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
+            Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -96,7 +97,8 @@ impl Foundation {
         match self.owned_popup()? {
             Owned::PutLabel => Some(self.render_put_label(a, window, cx)),
             Owned::RecentChanges(load) => Some(self.render_recent_changes(load, a, window, cx)),
-            Owned::HistoryFilter(_) | Owned::Tsconfig => None,
+            Owned::HistoryFilter(_) => None,
+            Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
         }
     }
 

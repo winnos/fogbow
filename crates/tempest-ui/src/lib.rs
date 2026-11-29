@@ -319,3 +319,5 @@ mod run_typescript_tests;
 mod compile_typescript;
 #[cfg(test)]
 mod compile_typescript_tests;
+
+mod tsconfig_chooser;

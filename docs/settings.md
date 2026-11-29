@@ -730,3 +730,10 @@ ESM loader. The Run console explains the chosen runner at the top.
 To use a different command, save the temporary configuration with **Save
 Configuration**, then edit its command line under **Edit Configurations**.
 **Run File** uses that command when you run the file again.
+
+**Compile TypeScript** in the Command Palette uses the only config in the
+nearest directory that contains one. When several configs could apply, the
+chooser lists project-relative paths closest to the active file first. Type to
+filter, use the arrow keys to select, and press Enter or click a row to compile
+it. Escape closes the chooser. You can also choose **Compile TypeScript** from
+the Project tree context menu on a `tsconfig*.json` file to compile it directly.
