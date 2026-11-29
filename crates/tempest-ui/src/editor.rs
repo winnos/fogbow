@@ -1837,7 +1837,7 @@ impl Element for EditorElement {
                         .and_then(|map| map.header(index))
                         .map(|fold| fold.start - start),
                     &self.syntax,
-                    &row_diagnostics,
+                    row_diagnostics,
                     a,
                     window,
                 ) {
