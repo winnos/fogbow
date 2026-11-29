@@ -267,6 +267,18 @@ pub struct Outline {
 }
 
 impl Outline {
+    pub fn live_byte(&self, byte: usize) -> usize {
+        self.shifts.iter().fold(byte, |byte, (old, new)| {
+            if byte < old.start {
+                byte
+            } else if byte >= old.end {
+                new.end + (byte - old.end)
+            } else {
+                new.start
+            }
+        })
+    }
+
     pub fn snapshot_byte(&self, byte: usize) -> usize {
         self.shifts.iter().rev().fold(byte, |byte, (old, new)| {
             if byte < new.start {
@@ -447,5 +459,19 @@ mod tests {
         assert_eq!(entry.snapshot_byte(2), 4);
         assert_eq!(entry.snapshot_byte(28), 28);
         assert_eq!(entry.data.innermost_at(entry.snapshot_byte(30)), Some(1));
+    }
+
+    #[test]
+    fn live_and_snapshot_bytes_round_trip_outside_edited_spans() {
+        let entry = Outline {
+            version: 1,
+            generation: 0,
+            data: std::sync::Arc::new(outline()),
+            shifts: vec![(28..28, 28..31), (2..4, 2..2)],
+        };
+        for (snapshot, live) in [(1, 1), (4, 2), (27, 25), (28, 29), (30, 31)] {
+            assert_eq!(entry.live_byte(snapshot), live);
+            assert_eq!(entry.snapshot_byte(live), snapshot);
+        }
     }
 }

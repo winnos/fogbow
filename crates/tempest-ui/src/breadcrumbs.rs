@@ -10,7 +10,7 @@ use crate::{
         documents::DocumentId,
         label::single_line,
         lsp::DefinitionTarget,
-        outline::{Outline, OutlineData},
+        outline::OutlineData,
         popup::{Item, Popup},
         symbols::{Ink, Row, Status, SymbolList, SymbolSession, glyph},
     },
@@ -193,10 +193,8 @@ impl Foundation {
             .iter()
             .map(|&index| {
                 let symbol = &outline.data.nodes[index as usize];
-                let byte = crate::state::input::landing(
-                    buffer,
-                    live_byte(outline, symbol.selection.start),
-                );
+                let byte =
+                    crate::state::input::landing(buffer, outline.live_byte(symbol.selection.start));
                 Row {
                     name: single_line(&symbol.name),
                     secondary: symbol
@@ -364,18 +362,6 @@ impl Foundation {
                 ),
         )
     }
-}
-
-fn live_byte(outline: &Outline, byte: usize) -> usize {
-    outline.shifts.iter().fold(byte, |byte, (old, new)| {
-        if byte < old.start {
-            byte
-        } else if byte >= old.end {
-            new.end + (byte - old.end)
-        } else {
-            new.start
-        }
-    })
 }
 
 // Within one winning symbol a parent can still begin or end in a malformed or

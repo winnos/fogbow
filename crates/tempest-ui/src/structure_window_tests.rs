@@ -402,6 +402,22 @@ fn clicking_a_symbol_moves_the_caret_and_keeps_tree_focus(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn clicking_a_symbol_after_an_edit_uses_the_live_byte(cx: &mut TestAppContext) {
+    let mut h = open_structure(cx);
+    h.write(".mode", b"timeout");
+    h.press("escape");
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.select_at(0, false, false, cx);
+    });
+    h.edit("\n\n");
+    click_method(&mut h, 1);
+    h.owner.read_with(&h.visual, |view, _| {
+        assert_eq!(caret(view), method_start(view) + 2);
+    });
+    h.close();
+}
+
+#[gpui::test]
 fn enter_moves_the_caret_to_the_selected_symbol_and_focuses_the_editor(cx: &mut TestAppContext) {
     let mut h = open_structure(cx);
     let origin = h.owner.read_with(&h.visual, |view, _| caret(view));

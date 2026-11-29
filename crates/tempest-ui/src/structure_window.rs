@@ -668,7 +668,8 @@ impl Foundation {
             && let Some(outline) = self.active_outline().1
             && let Some(symbol) = outline.data.nodes.get(node as usize)
         {
-            self.navigate_outline_byte(symbol.selection.start, focus_editor, window, cx);
+            let byte = outline.live_byte(symbol.selection.start);
+            self.navigate_outline_byte(byte, focus_editor, window, cx);
             let doc = self.documents.active().unwrap();
             self.structure.followed_caret =
                 Some((stamp, doc.version, doc.selections.selections[0].head));
