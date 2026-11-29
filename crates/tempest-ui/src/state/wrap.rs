@@ -1,8 +1,8 @@
 //! Soft wrap geometry over the fold map, independent of window layout.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
-use tempest_text::{AppliedEdit, AppliedTransaction, Buffer};
+use tempest_text::{AppliedEdit, AppliedTransaction, Buffer, Selection, SelectionSet};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::folds::DisplayMap;
@@ -482,11 +482,166 @@ pub fn enabled(setting: bool, file_matches: bool, override_on: Option<bool>, lar
     !large && override_on.unwrap_or(setting || file_matches)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct CaretPosition {
+    goal: Option<f32>,
+    affinity: Affinity,
+}
+
+/// Pixel goals and break affinities keyed to the selections they describe.
+#[derive(Clone, Debug)]
+pub struct Navigation {
+    selections: SelectionSet,
+    positions: Vec<CaretPosition>,
+}
+
+impl Navigation {
+    pub fn new(selections: SelectionSet) -> Self {
+        let positions = vec![CaretPosition::default(); selections.selections.len()];
+        Self {
+            selections,
+            positions,
+        }
+    }
+
+    pub fn for_selections(&self, selections: &SelectionSet) -> Option<&Self> {
+        (self.selections() == selections).then_some(self)
+    }
+
+    pub fn selections(&self) -> &SelectionSet {
+        &self.selections
+    }
+
+    pub fn affinity(&self, index: usize) -> Affinity {
+        self.positions
+            .get(index)
+            .map_or(Affinity::Downstream, |position| position.affinity)
+    }
+
+    fn move_heads(
+        &self,
+        extend: bool,
+        mut target: impl FnMut(usize, CaretPosition) -> (usize, CaretPosition),
+    ) -> Self {
+        let mut moved = self.selections.clone();
+        let positions: Vec<_> = moved
+            .selections
+            .iter_mut()
+            .zip(&self.positions)
+            .map(|(selection, &position)| {
+                let (head, position) = target(selection.head, position);
+                *selection = Selection {
+                    anchor: if extend { selection.anchor } else { head },
+                    head,
+                };
+                position
+            })
+            .collect();
+        let mut selections = moved.clone();
+        selections.normalize();
+        let positions = if selections == moved {
+            positions
+        } else {
+            // A normalized head keeps the geometry computed for that byte.
+            // On a shared head, prefer the primary, then the last supplied caret.
+            let mut by_head: HashMap<_, _> = moved
+                .selections
+                .iter()
+                .zip(&positions)
+                .map(|(selection, position)| (selection.head, *position))
+                .collect();
+            if let Some(primary) = moved.selections.first() {
+                by_head.insert(primary.head, positions[0]);
+            }
+            selections
+                .selections
+                .iter()
+                .map(|selection| by_head.get(&selection.head).copied().unwrap_or_default())
+                .collect()
+        };
+        Self {
+            selections,
+            positions,
+        }
+    }
+}
+
+fn row_affinity(row: &RowSlice, byte: usize) -> Affinity {
+    if !row.last && byte == row.bytes.end {
+        Affinity::Upstream
+    } else {
+        Affinity::Downstream
+    }
+}
+
+/// Both geometry callbacks use x from the start of the display row, including
+/// continuation indent. The hit test returns a valid caret byte in that row.
+pub fn move_vertical(
+    map: &WrapMap,
+    buffer: &Buffer,
+    current: &Navigation,
+    down: bool,
+    extend: bool,
+    x_of: &mut dyn FnMut(&RowSlice, usize) -> f32,
+    byte_at: &mut dyn FnMut(&RowSlice, f32) -> usize,
+) -> Navigation {
+    let rows = map.display_rows();
+    current.move_heads(extend, |head, position| {
+        let row = map.locate(buffer, head, position.affinity);
+        let x = position
+            .goal
+            .unwrap_or_else(|| x_of(&row, head.clamp(row.bytes.start, row.bytes.end)));
+        let display = if down {
+            (row.display + 1 < rows).then_some(row.display + 1)
+        } else {
+            row.display.checked_sub(1)
+        };
+        let (byte, affinity) = if let Some(display) = display {
+            let row = map.row_at(buffer, display);
+            let byte = byte_at(&row, x);
+            (byte, row_affinity(&row, byte))
+        } else {
+            (
+                if down { buffer.len_bytes() } else { 0 },
+                Affinity::Downstream,
+            )
+        };
+        (
+            byte,
+            CaretPosition {
+                goal: Some(x),
+                affinity,
+            },
+        )
+    })
+}
+
+pub fn move_row_edge(
+    map: &WrapMap,
+    buffer: &Buffer,
+    current: &Navigation,
+    end: bool,
+    extend: bool,
+) -> Navigation {
+    current.move_heads(extend, |head, position| {
+        let row = map.locate(buffer, head, position.affinity);
+        let byte = if end { row.bytes.end } else { row.bytes.start };
+        let affinity = row_affinity(&row, byte);
+        (
+            byte,
+            CaretPosition {
+                goal: None,
+                affinity,
+            },
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::folds::{Fold, Folds};
-    use tempest_text::{Change, SelectionSet, Transaction};
+    use tempest_text::{Change, Transaction};
 
     fn widths(glyph: &mut dyn FnMut(&str) -> f32) -> Width<'_> {
         Width {
@@ -830,5 +985,174 @@ mod tests {
         let mut w = widths(&mut glyph);
         w.extra_before = Some(&|byte| if byte == 1 { 2. } else { 0. });
         assert_eq!(breaks("abc", 4., &mut w).0, [Break { byte: 2, column: 2 }]);
+    }
+
+    fn vertical(
+        map: &WrapMap,
+        buffer: &Buffer,
+        current: &Navigation,
+        down: bool,
+        extend: bool,
+    ) -> Navigation {
+        move_vertical(
+            map,
+            buffer,
+            current,
+            down,
+            extend,
+            &mut |row, byte| row.indent + (byte - row.bytes.start) as f32,
+            &mut |row, x| {
+                row.bytes.start + ((x - row.indent).round() as usize).min(row.bytes.len())
+            },
+        )
+    }
+
+    #[test]
+    fn down_moves_within_a_wrapped_line_before_leaving_it() {
+        let buffer = Buffer::new("abcdef\nxyz");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet::caret(1));
+        let inside = vertical(&map, &buffer, &start, true, false);
+        assert_eq!(inside.selections, SelectionSet::caret(4));
+        let next = vertical(&map, &buffer, &inside, true, false);
+        assert_eq!(next.selections, SelectionSet::caret(8));
+    }
+
+    #[test]
+    fn up_and_down_keep_the_x_goal_across_a_short_row() {
+        let buffer = Buffer::new("abc\nx\n  abcd");
+        let map = map(&buffer, &DisplayMap::default(), 4.);
+        let start = Navigation::new(SelectionSet::caret(3));
+        let short = vertical(&map, &buffer, &start, true, false);
+        assert_eq!(short.selections, SelectionSet::caret(5));
+        let indent = vertical(&map, &buffer, &short, true, false);
+        assert_eq!(indent.selections, SelectionSet::caret(8));
+        let continuation = vertical(&map, &buffer, &indent, true, false);
+        assert_eq!(continuation.selections, SelectionSet::caret(9));
+        let indent = vertical(&map, &buffer, &continuation, false, false);
+        assert_eq!(indent.selections, SelectionSet::caret(8));
+        let short = vertical(&map, &buffer, &indent, false, false);
+        assert_eq!(short.selections, SelectionSet::caret(5));
+        let first = vertical(&map, &buffer, &short, false, false);
+        assert_eq!(first.selections, start.selections);
+    }
+
+    #[test]
+    fn down_from_the_last_row_of_a_line_enters_the_next_visible_line() {
+        let buffer = Buffer::new("abcdef\nhidden\nhidden\nxyz");
+        let folds = fold(&buffer, 0, 2);
+        let map = map(&buffer, folds.map(), 3.);
+        let start = Navigation::new(SelectionSet::caret(5));
+        let next = vertical(&map, &buffer, &start, true, false);
+        assert_eq!(
+            next.selections,
+            SelectionSet::caret(buffer.line_to_byte(3) + 2)
+        );
+    }
+
+    #[test]
+    fn row_end_on_a_wrapped_row_lands_on_the_break_upstream() {
+        let buffer = Buffer::new("abcdefghi");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet::caret(1));
+        let edge = move_row_edge(&map, &buffer, &start, true, false);
+        assert_eq!(edge.selections, SelectionSet::caret(3));
+        assert_eq!(edge.affinity(0), Affinity::Upstream);
+        assert_eq!(map.locate(&buffer, 3, edge.affinity(0)).display, 0);
+        let same = move_row_edge(&map, &buffer, &edge, true, false);
+        assert_eq!(same.selections, edge.selections);
+        let next = vertical(&map, &buffer, &edge, true, false);
+        assert_eq!(next.selections, SelectionSet::caret(6));
+        assert_eq!(next.affinity(0), Affinity::Upstream);
+        let last = move_row_edge(&map, &buffer, &next, true, false);
+        assert_eq!(last.selections, next.selections);
+        let last = vertical(&map, &buffer, &last, true, false);
+        assert_eq!(last.selections, SelectionSet::caret(9));
+        assert_eq!(last.affinity(0), Affinity::Downstream);
+    }
+
+    #[test]
+    fn row_start_goes_to_the_continuation_rows_first_byte() {
+        let buffer = Buffer::new("abcdef");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet::caret(5));
+        let edge = move_row_edge(&map, &buffer, &start, false, false);
+        assert_eq!(edge.selections, SelectionSet::caret(3));
+        assert_eq!(edge.affinity(0), Affinity::Downstream);
+        assert_eq!(map.locate(&buffer, 3, edge.affinity(0)).display, 1);
+    }
+
+    #[test]
+    fn extend_keeps_the_anchor() {
+        let buffer = Buffer::new("abcdefghi");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet::caret(4));
+        let up = vertical(&map, &buffer, &start, false, true);
+        assert_eq!(up.selections.selections, [Selection { anchor: 4, head: 1 }]);
+        let edge = move_row_edge(&map, &buffer, &up, false, true);
+        assert_eq!(
+            edge.selections.selections,
+            [Selection { anchor: 4, head: 0 }]
+        );
+    }
+
+    #[test]
+    fn every_caret_moves_independently() {
+        let buffer = Buffer::new("abcdef\nabcdef");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet {
+            selections: vec![Selection::caret(9), Selection::caret(1)],
+        });
+        let down = vertical(&map, &buffer, &start, true, false);
+        assert_eq!(
+            down.selections.selections,
+            [Selection::caret(12), Selection::caret(4)]
+        );
+        let up = vertical(&map, &buffer, &down, false, false);
+        assert_eq!(up.selections, start.selections);
+    }
+
+    #[test]
+    fn movement_at_the_document_edges_matches_logical_movement() {
+        use tempest_text::{Movement, move_selection};
+
+        let buffer = Buffer::new("abcdef");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        for (byte, down, movement) in [
+            (1, false, Movement::DocumentStart),
+            (4, true, Movement::DocumentEnd),
+        ] {
+            let start = Navigation::new(SelectionSet::caret(byte));
+            let edge = vertical(&map, &buffer, &start, down, true);
+            let expected = move_selection(&buffer, Selection::caret(byte), movement, true, None)
+                .unwrap()
+                .selection;
+            assert_eq!(edge.selections.selections, [expected]);
+        }
+    }
+
+    #[test]
+    fn merged_carets_keep_the_primary_goal() {
+        let buffer = Buffer::new("abcd\nz");
+        let map = map(&buffer, &DisplayMap::default(), 4.);
+        let start = Navigation::new(SelectionSet {
+            selections: vec![Selection::caret(3), Selection::caret(2)],
+        });
+        let down = vertical(&map, &buffer, &start, true, false);
+        assert_eq!(down.selections, SelectionSet::caret(6));
+        let up = vertical(&map, &buffer, &down, false, false);
+        assert_eq!(up.selections, SelectionSet::caret(3));
+    }
+
+    #[test]
+    fn navigation_state_requires_the_same_selection_set() {
+        let buffer = Buffer::new("abcdefghi");
+        let map = map(&buffer, &DisplayMap::default(), 3.);
+        let start = Navigation::new(SelectionSet::caret(1));
+        let edge = move_row_edge(&map, &buffer, &start, true, true);
+        let matching = edge.selections.clone();
+        let changed = SelectionSet::caret(3);
+        assert!(edge.for_selections(&matching).is_some());
+        assert!(edge.for_selections(&changed).is_none());
     }
 }
