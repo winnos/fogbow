@@ -171,6 +171,84 @@ fn choosing_a_project_label_opens_its_group_at_that_time(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn choosing_an_external_edit_shows_its_preimage_and_reverts_it(cx: &mut TestAppContext) {
+    use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+
+    let (_temp, mut work) = project(cx, false);
+    let file = "note.txt";
+    work.write(file, "before\n");
+    let path = work.root.join(file);
+    work.open(&path);
+    fs::write(&path, "after\n").unwrap();
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(ProjectEvent::Changes(vec![ProjectChange {
+                    path: file.into(),
+                    kind: ChangeKind::Changed,
+                }])),
+                cx,
+            );
+        });
+    });
+    work.settle();
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    open(&mut work);
+    work.keys("enter");
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "before");
+        assert_eq!(diff.right.line(0), "after");
+        assert!(!diff.layout(tab.diff.mode).changes.is_empty());
+        assert!(
+            ActionId::RevertToRevision
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+    });
+    work.click("history-revert-revision");
+    let document = work.open(&path);
+    assert_eq!(work.text(document), "before\n");
+}
+
+#[gpui::test]
+fn choosing_a_label_shows_revision_context_at_the_checkpoint(cx: &mut TestAppContext) {
+    let (_temp, mut work) = project(cx, false);
+    work.write("note.txt", "later\n");
+    record(&work, EventKind::Save, None, &["note.txt"]);
+    let label = record(&work, EventKind::Label, Some("Checkpoint"), &[]);
+    let store = work.read(|view, _| view.history_recorder().unwrap().history());
+    store
+        .record(
+            EventKind::Save,
+            None,
+            &[Capture::Content {
+                path: Path::new("note.txt"),
+                bytes: b"later\n",
+            }],
+        )
+        .unwrap();
+    open(&mut work);
+    work.keys("enter");
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert!(
+            matches!(&tab.rows[tab.selected.unwrap()], Row::Group { group, files, .. }
+            if *group == label && files.iter().any(|file| file.path == Path::new("note.txt"))),
+            "the selected label must show its checkpoint files"
+        );
+    });
+    work.click("history-row-2");
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "before");
+        assert_eq!(diff.right.line(0), "later");
+    });
+}
+
+#[gpui::test]
 fn marked_text_paints_in_the_query_and_filters(cx: &mut TestAppContext) {
     let (_temp, mut work) = project(cx, false);
     labels(&mut work);

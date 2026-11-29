@@ -17,7 +17,7 @@ use gpui::{
     ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, svg, uniform_list,
 };
-use tempest_history::{FileRevision, ProjectHistory};
+use tempest_history::{EventKind, FileRevision, ProjectHistory};
 use tempest_lsp::code_action::EditSource;
 use tempest_project::DocumentKey;
 use tempest_text::{Buffer, Change, EditCommand, EditKind, Selection, SelectionSet};
@@ -36,8 +36,8 @@ use crate::{
         git_view::{DiffRows, GitView},
         line_input::LineInput,
         local_history::{
-            Block, FolderFile, HistoryTab, Row, Scope, Select, Status, change_block, file_rows,
-            fold_content, folder_rows, time_label, track,
+            Block, FolderFile, HistoryTab, Row, Scope, Select, Status, change_block,
+            checkpoint_files, file_rows, fold_content, folder_rows, time_label, track,
         },
         popup::Popup,
         refactor::{EditPlan, PlanError, Sources, resolve_bytes},
@@ -91,6 +91,7 @@ impl Address {
 struct DiffRequest {
     path: PathBuf,
     revision: u64,
+    after: Option<u64>,
     source: HistorySource,
 }
 
@@ -146,6 +147,7 @@ pub(crate) struct ComparedText {
     pub(crate) revision: Arc<str>,
     pub(crate) current: Arc<str>,
     pub(crate) missing: bool,
+    pub(crate) after: Option<Arc<str>>,
 }
 
 pub(crate) struct RevertTarget {
@@ -160,6 +162,7 @@ pub(crate) struct HistoryUi {
     store: Option<Arc<ProjectHistory>>,
     activation: u64,
     preferred: Option<Select>,
+    recent_group: Option<u64>,
     task: Option<Task<()>>,
     operation: Option<Task<()>>,
     request: Option<DiffRequest>,
@@ -292,9 +295,16 @@ impl Foundation {
                 }
             }
         }
-        if let Some(select) = select {
-            self.diff.tabs.entry(id).or_default().history.preferred = Some(select);
+        let ui = &mut self.diff.tabs.entry(id).or_default().history;
+        let recent_group = match select {
+            Some(Select::RecentGroup(group)) => Some(group),
+            _ => None,
+        };
+        if ui.recent_group != recent_group {
+            ui.activation = 0;
+            ui.recent_group = recent_group;
         }
+        ui.preferred = select;
         self.ensure_active_tab_visible();
         self.sync_local_history_tab(cx);
         cx.notify();
@@ -339,7 +349,9 @@ impl Foundation {
                 .preferred
                 .take()
                 .map(|select| match select {
-                    Select::Group(group) => RowSelection::OpenGroup(group),
+                    Select::Group(group) | Select::RecentGroup(group) => {
+                        RowSelection::OpenGroup(group)
+                    }
                     _ => RowSelection::Preferred(select),
                 })
                 .or_else(|| ui.preferred_selection(tab));
@@ -388,6 +400,7 @@ impl Foundation {
         tab.status = Status::Loading;
         tab.diff.content = None;
         let executor = cx.background_executor().clone();
+        let recent_group = ui.recent_group;
         let work = executor.clone().spawn(async move {
             let result = match scope {
                 Scope::File(path) => {
@@ -398,10 +411,34 @@ impl Foundation {
                     let events = store.events().map_err(|error| error.to_string())?;
                     Ok(Some((file_rows(&revisions, &events), None)))
                 }
-                Scope::Folder(path) => store
-                    .events()
-                    .map(|events| Some((folder_rows(&events, &path), None)))
-                    .map_err(|error| error.to_string()),
+                Scope::Folder(path) => {
+                    let events = store.events().map_err(|error| error.to_string())?;
+                    let mut rows = folder_rows(&events, &path);
+                    if let Some(group) = recent_group
+                        && let Some(Row::Group { kind, files, .. }) = rows
+                            .iter_mut()
+                            .find(|row| matches!(row, Row::Group { group: id, .. } if *id == group))
+                    {
+                        match kind {
+                            EventKind::Label => *files = checkpoint_files(&events, group),
+                            EventKind::External => {
+                                let mut before: HashMap<_, _> = checkpoint_files(&events, group)
+                                    .into_iter()
+                                    .map(|file| (file.path, file.revision))
+                                    .collect();
+                                for file in files {
+                                    let Some(after) = file.revision.take() else {
+                                        continue;
+                                    };
+                                    file.revision = before.remove(&file.path).flatten();
+                                    file.after = Some(after);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(Some((rows, None)))
+                }
                 Scope::Selection { path, lines } => {
                     debug_assert!(!executor.is_main_thread());
                     track_history(&store, &path, selection_buffer, lines, &cancelled.unwrap())
@@ -460,7 +497,8 @@ impl Foundation {
             return;
         }
         let ui = &self.diff.tabs[&id].history;
-        let Some(revision) = ui.selection(tab).and_then(|row| row.revision(&tab.rows)) else {
+        let address = ui.selection(tab);
+        let Some(revision) = address.and_then(|row| row.revision(&tab.rows)) else {
             let ui = self.diff.tabs.get_mut(&id).unwrap();
             if ui.history.request.take().is_some() {
                 ui.history.stamp += 1;
@@ -482,9 +520,13 @@ impl Foundation {
             _ => tab.diff.path.clone(),
         };
         let source = self.history_source(&path);
+        let after = address
+            .and_then(|row| row.file(&tab.rows))
+            .and_then(|file| file.after.clone());
         let request = DiffRequest {
             path: path.clone(),
             revision: revision.revision.id,
+            after: after.as_ref().map(|revision| revision.revision.id),
             source,
         };
         if ui.request.as_ref() == Some(&request) {
@@ -512,7 +554,7 @@ impl Foundation {
         diff.content = None;
         let work = cx
             .background_executor()
-            .spawn(async move { compare(&store, &path, &revision, buffer, selection) });
+            .spawn(async move { compare(&store, &path, &revision, after, buffer, selection) });
         ui.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -716,10 +758,12 @@ impl Foundation {
         let stamp = ui.history.stamp;
         let can_revert = self.can_revert_history(id);
         let can_restore = self.can_restore_history(id);
-        let group = tab.status == Status::Ready && address.is_some_and(|address| {
-            address.child.is_none()
-                && matches!(&tab.rows[address.row], Row::Group { files, .. } if !files.is_empty())
-        });
+        let group = tab.status == Status::Ready
+            && address.is_some_and(|address| {
+                address.child.is_none()
+                    && matches!(&tab.rows[address.row], Row::Group { kind, files, .. }
+                    if *kind != EventKind::Label && !files.is_empty())
+            });
         let can_revert_group = group && self.history_write_available(&ui.history);
         let now = now_ms();
         let list = div()
@@ -870,7 +914,11 @@ impl Foundation {
                             ""
                         } else if folder && address.is_some_and(|a| a.revision(&tab.rows).is_none())
                         {
-                            if address.is_some_and(|a| a.child.is_none()) {
+                            if address.is_some_and(|a| matches!(&tab.rows[a.row],
+                                Row::Group { kind: EventKind::Label, files, .. } if files.is_empty()))
+                            {
+                                "No file revisions at this label"
+                            } else if address.is_some_and(|a| a.child.is_none()) {
                                 "Select a file to see its changes"
                             } else {
                                 "No stored content for this change"
@@ -913,8 +961,18 @@ fn initial_selection(rows: &[Row], preferred: Option<&RowSelection>) -> Option<A
                         });
                     }
                 }
-                Row::Group { group, files, .. } => {
+                Row::Group {
+                    group, files, kind, ..
+                } => {
                     let child = match preferred {
+                        Some(RowSelection::OpenGroup(id))
+                            if group == id
+                                && *kind == EventKind::External
+                                && files.len() == 1
+                                && files[0].after.is_some() =>
+                        {
+                            Some(0)
+                        }
                         Some(
                             RowSelection::Preferred(Select::Group(id))
                             | RowSelection::OpenGroup(id),
@@ -949,6 +1007,7 @@ fn compare(
     store: &ProjectHistory,
     path: &Path,
     revision: &FileRevision,
+    after: Option<FileRevision>,
     buffer: Option<Buffer>,
     selection: Option<(Arc<str>, Block)>,
 ) -> Result<(Arc<DiffRows>, ComparedText), String> {
@@ -963,11 +1022,17 @@ fn compare(
                 revision,
                 current,
                 missing: false,
+                after: None,
             },
         ));
     }
-    let text = compared_text(store, path, revision, buffer)?;
-    let rows = DiffRows::build(text.revision.as_bytes(), text.current.as_bytes())?;
+    let mut text = compared_text(store, path, revision, buffer)?;
+    text.after = after
+        .as_ref()
+        .map(|after| revision_text(store, after))
+        .transpose()?;
+    let right = text.after.as_ref().unwrap_or(&text.current);
+    let rows = DiffRows::build(text.revision.as_bytes(), right.as_bytes())?;
     Ok((rows, text))
 }
 
@@ -1033,6 +1098,7 @@ fn compared_text(
     Ok(ComparedText {
         revision,
         missing: current.is_none(),
+        after: None,
         current: current.unwrap_or_default(),
     })
 }
@@ -1321,7 +1387,7 @@ impl Foundation {
                     .history
                     .comparison
                     .as_ref()
-                    .is_some_and(|text| text.missing)
+                    .is_some_and(|text| text.missing && text.after.is_none())
         }) && self
             .documents
             .get(id)
@@ -1341,11 +1407,13 @@ impl Foundation {
             })
             && self.diff_ui(id).is_some_and(|ui| {
                 self.history_write_available(&ui.history)
-                    && ui
-                        .history
-                        .comparison
-                        .as_ref()
-                        .is_some_and(|text| !text.missing)
+                    && ui.history.comparison.as_ref().is_some_and(|text| {
+                        !text.missing
+                            && text
+                                .after
+                                .as_ref()
+                                .is_none_or(|after| *after == text.current)
+                    })
             })
             && self.documents.history_target_is_writable(id)
     }
@@ -1393,7 +1461,7 @@ impl Foundation {
                         .filter(|doc| doc.dirty)
                         .and_then(|doc| doc.buffer.as_ref())
                         .map(Buffer::snapshot);
-                    Ok((path, revision, source, buffer))
+                    Ok((path, revision, file.after.clone(), source, buffer))
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
@@ -1421,10 +1489,13 @@ impl Foundation {
                 Vec::new(),
             )
         } else {
-            let Row::Group { at_ms, files, .. } = &tab.rows[address.row] else {
+            let Row::Group {
+                at_ms, kind, files, ..
+            } = &tab.rows[address.row]
+            else {
                 return;
             };
-            if address.child.is_some() || files.is_empty() {
+            if address.child.is_some() || files.is_empty() || *kind == EventKind::Label {
                 return;
             }
             match load_group(files) {
@@ -1444,9 +1515,14 @@ impl Foundation {
                 vec![target]
             } else {
                 let mut targets = Vec::new();
-                for (path, revision, source, buffer) in group {
+                for (path, revision, after, source, buffer) in group {
                     let text = compared_text(&store, &path, &revision, buffer)
                         .map_err(|error| format!("{}: {error}", revision.path.display()))?;
+                    if let Some(after) = after
+                        && (text.missing || text.current != revision_text(&store, &after)?)
+                    {
+                        return Err(disk_changed(&revision.path));
+                    }
                     if text.missing || text.current != text.revision {
                         targets.push(RevertTarget {
                             path,

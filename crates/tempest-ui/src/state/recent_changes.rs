@@ -72,12 +72,19 @@ impl Group<'_> {
                 EventKind::Save | EventKind::Baseline => unreachable!("filtered during grouping"),
             })
             .to_owned();
-        let target = (Scope::Folder(Default::default()), Select::Group(id));
+        let select = if matches!(self.kind, EventKind::External | EventKind::Label) {
+            Select::RecentGroup(id)
+        } else {
+            Select::Group(id)
+        };
+        let target = (Scope::Folder(Default::default()), select);
         let (detail, target) = match self.files.len() {
             0 => (None, target),
             1 => {
                 let (&path, &event) = self.files.iter().next().unwrap();
-                let target = if event.id != 0 && event.kind != EventKind::Delete {
+                let target = if event.id != 0
+                    && !matches!(event.kind, EventKind::Delete | EventKind::External)
+                {
                     (Scope::File(path.to_owned()), Select::Revision(event.id))
                 } else {
                     target

@@ -834,6 +834,7 @@ fn an_open_revert_plan_keeps_its_disk_conflict_stamp(cx: &mut TestAppContext) {
                 source: Some((file, version)),
                 text: ComparedText {
                     missing: false,
+                    after: None,
                     revision: "before\n".into(),
                     current: "current\n".into(),
                 },
@@ -989,6 +990,7 @@ fn selecting_another_row_rebuilds_the_diff_and_rejects_a_late_result(cx: &mut Te
                 rows,
                 crate::local_history_view::ComparedText {
                     missing: false,
+                    after: None,
                     revision: "newer".into(),
                     current: "current".into(),
                 },

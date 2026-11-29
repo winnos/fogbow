@@ -25,6 +25,7 @@ pub enum Scope {
 pub enum Select {
     Revision(u64),
     Group(u64),
+    RecentGroup(u64),
 }
 
 pub struct HistoryTab {
@@ -87,6 +88,7 @@ pub struct FolderFile {
     pub path: PathBuf,
     pub revision: Option<FileRevision>,
     pub deleted: bool,
+    pub after: Option<FileRevision>,
 }
 
 impl Row {
@@ -215,19 +217,9 @@ pub fn folder_rows(events: &[Event], folder: &Path) -> Vec<Row> {
                 .into_iter()
                 .map(|(path, event)| FolderFile {
                     path: path.to_owned(),
-                    revision: event.object.as_ref().map(|object| FileRevision {
-                        revision: Revision {
-                            id: event.id,
-                            saved_at_ms: event.at_ms,
-                            len: event.len,
-                        },
-                        object: object.clone(),
-                        path: path.to_owned(),
-                        kind: Some(event.kind),
-                        label: None,
-                        group: Some(group),
-                    }),
+                    revision: event_revision(event, path),
                     deleted: event.kind == EventKind::Delete,
+                    after: None,
                 })
                 .collect();
             Row::Group {
@@ -248,6 +240,65 @@ pub fn folder_rows(events: &[Event], folder: &Path) -> Vec<Row> {
 
 fn unlabelled_save(revision: &FileRevision) -> bool {
     revision.kind == Some(EventKind::Save) && revision.label.is_none()
+}
+
+fn event_revision(event: &Event, path: &Path) -> Option<FileRevision> {
+    Some(FileRevision {
+        revision: Revision {
+            id: event.id,
+            saved_at_ms: event.at_ms,
+            len: event.len,
+        },
+        object: event.object.clone()?,
+        path: path.to_owned(),
+        kind: Some(event.kind),
+        label: None,
+        group: Some(event.group),
+    })
+}
+
+pub(crate) fn checkpoint_files(events: &[Event], checkpoint: u64) -> Vec<FolderFile> {
+    let mut files: BTreeMap<PathBuf, &Event> = BTreeMap::new();
+    for event in events
+        .iter()
+        .take_while(|event| event.group <= checkpoint)
+        .filter(|event| event.group < checkpoint || event.kind == EventKind::Baseline)
+    {
+        let Some(path) = event.path.as_deref() else {
+            continue;
+        };
+        if event.kind == EventKind::Delete {
+            files.remove(path);
+        } else if let Some(from) = &event.from {
+            let moved: Vec<_> = files
+                .range(from.clone()..)
+                .take_while(|(path, _)| path.starts_with(from))
+                .map(|(path, event)| (path.clone(), *event))
+                .collect();
+            for (old, event) in moved {
+                files.remove(&old);
+                let relative = old.strip_prefix(from).unwrap();
+                let destination = if relative.as_os_str().is_empty() {
+                    path.to_owned()
+                } else {
+                    path.join(relative)
+                };
+                files.insert(destination, event);
+            }
+        } else if event.object.is_some() && files.get(path).is_none_or(|prior| event.id >= prior.id)
+        {
+            files.insert(path.to_owned(), event);
+        }
+    }
+    files
+        .into_iter()
+        .map(|(path, event)| FolderFile {
+            revision: event_revision(event, &path),
+            path,
+            deleted: false,
+            after: None,
+        })
+        .collect()
 }
 
 pub fn file_rows(revisions: &[FileRevision], labels: &[Event]) -> Vec<Row> {
