@@ -428,7 +428,7 @@ impl Foundation {
             .as_ref()
             .and_then(|session| tab.path.strip_prefix(session.repo.worktree()).ok())
             .unwrap_or(&tab.path);
-        Some(self.diff_pane(tab, ui, relative, "Loading diff…", a, cx))
+        Some(self.diff_pane(tab, ui, relative, "Loading diff…", None, cx))
     }
 
     fn diff_pane(
@@ -437,9 +437,10 @@ impl Foundation {
         ui: &TabUi,
         relative: &Path,
         placeholder: &str,
-        a: &ThemeAdapter,
+        change_control: Option<ChangeControl>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let c = &a.theme.color;
         let path = relative.to_string_lossy().into_owned();
@@ -529,7 +530,7 @@ impl Foundation {
                     .text_system()
                     .ch_advance(font, length(s.typography.code_md.size))
                     .unwrap_or(length(s.typography.code_md.size));
-                render_rows(Arc::clone(data), tab.mode, ui, advance, a)
+                render_rows(Arc::clone(data), tab.mode, ui, advance, a, change_control)
             }
             other => div()
                 .px(length(s.space.step_2))
@@ -629,12 +630,15 @@ pub(crate) fn diff_button(
         .child(label)
 }
 
+type ChangeControl = Box<dyn Fn(usize, &gpui::App) -> Option<AnyElement>>;
+
 pub(crate) fn render_rows(
     data: Arc<DiffRows>,
     mode: DiffMode,
     ui: &TabUi,
     advance: Pixels,
     a: &ThemeAdapter,
+    change_control: Option<ChangeControl>,
 ) -> AnyElement {
     let s = &a.scales;
     let c = &a.theme.color;
@@ -669,14 +673,19 @@ pub(crate) fn render_rows(
     let hunks = data.hunks;
     #[cfg(test)]
     let shaped = Rc::clone(&ui.shaped);
-    let list = uniform_list("diff-rows", row_count, move |range, _, _| {
+    let list = uniform_list("diff-rows", row_count, move |range, _, cx| {
         #[cfg(test)]
         shaped.borrow_mut().extend(range.clone());
         let x = scroll_horizontal.offset().x;
         range
             .map(|index| {
-                let row = data.layout(mode).rows[index];
-                style.row(index, row, &data, split, x)
+                let rows = data.layout(mode);
+                let row = rows.rows[index];
+                let control = change_control.as_ref().and_then(|control| {
+                    let change = rows.changes.binary_search(&index).ok()?;
+                    control(change, cx)
+                });
+                style.row(index, row, &data, split, x, control)
             })
             .collect()
     })
@@ -851,7 +860,15 @@ impl RowStyle {
             )
     }
 
-    fn row(self, index: usize, row: Row, data: &DiffRows, split: bool, x: Pixels) -> AnyElement {
+    fn row(
+        self,
+        index: usize,
+        row: Row,
+        data: &DiffRows,
+        split: bool,
+        x: Pixels,
+        control: Option<AnyElement>,
+    ) -> AnyElement {
         let changed = row.kind != RowKind::Context;
         let fill = |line: Option<u32>, ink| {
             if line.is_none() {
@@ -869,7 +886,8 @@ impl RowStyle {
             .h(self.height)
             .w_full()
             .flex();
-        if split {
+        let grid = grid.when(control.is_some(), |grid| grid.relative());
+        let row = if split {
             grid.child(
                 div()
                     .w(gpui::relative(0.5))
@@ -890,14 +908,14 @@ impl RowStyle {
                     .child(self.number(row.right, changed, if changed { " +" } else { "" }))
                     .child(self.text(line_text(&data.right, row.right), x, "diff-right-text")),
             )
-            .into_any_element()
         } else {
             let text = row
                 .right
                 .map(|line| data.right.line(line))
                 .unwrap_or_else(|| line_text(&data.left, row.left));
             self.unified_row(grid, row, text, x, None, None)
-        }
+        };
+        row.children(control).into_any_element()
     }
 
     pub(crate) fn preview_row(
@@ -920,6 +938,7 @@ impl RowStyle {
             staging,
             Some(index),
         )
+        .into_any_element()
     }
 
     pub(crate) fn hunk_header(
@@ -960,7 +979,7 @@ impl RowStyle {
         x: Pixels,
         staging: Option<Staging>,
         preview_index: Option<usize>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let changed = row.kind != RowKind::Context;
         grid.when(changed, |el| {
             el.bg(if row.kind == RowKind::Removed {
@@ -1000,7 +1019,6 @@ impl RowStyle {
                     el.debug_selector(move || format!("commit-preview-text-{index}"))
                 }),
         )
-        .into_any_element()
     }
 }
 

@@ -10,8 +10,8 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui::{
-    Context, Div, InteractiveElement as _, MouseButton, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, div,
+    Context, Div, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, div,
     prelude::FluentBuilder as _, svg, uniform_list,
 };
 use tempest_history::{FileRevision, ProjectHistory};
@@ -29,8 +29,11 @@ use crate::{
         documents::DocumentId,
         git_markers::normalize_crlf,
         git_view::{DiffRows, GitView},
-        local_history::{HistoryTab, Row, Scope, Select, Status, file_rows, time_label},
+        local_history::{
+            Block, HistoryTab, Row, Scope, Select, Status, change_block, file_rows, time_label,
+        },
         refactor::{EditPlan, PlanError, Sources, resolve_bytes},
+        tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -74,6 +77,7 @@ pub(crate) struct RevertTarget {
     pub(crate) path: PathBuf,
     pub(crate) source: Option<(DocumentId, u64)>,
     pub(crate) text: ComparedText,
+    pub(crate) block: Option<Block>,
 }
 
 #[derive(Default)]
@@ -495,7 +499,7 @@ impl Foundation {
                         )
                         .when(can_revert, |el| {
                             el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.revert_history_revision(id, stamp, cx);
+                                this.revert_history_revision(id, stamp, None, cx);
                                 cx.stop_propagation();
                             }))
                         }),
@@ -571,7 +575,7 @@ impl Foundation {
                         } else {
                             "Loading diff…"
                         },
-                        a,
+                        can_revert.then(|| history_change_controls(id, stamp, cx)),
                         cx,
                     ),
                 )),
@@ -828,6 +832,7 @@ impl Foundation {
         &mut self,
         id: DocumentId,
         stamp: u64,
+        change: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         if self.documents.active != Some(id) || !self.can_revert_history(id) {
@@ -842,10 +847,19 @@ impl Foundation {
             .selection(tab)
             .and_then(|address| address.revision(&tab.rows))
             .unwrap();
+        let rows = tab
+            .diff
+            .content
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .layout(tab.diff.mode);
         let target = RevertTarget {
             path: tab.diff.path.clone(),
             source: ui.request.unwrap().source,
             text: ui.comparison.clone().unwrap(),
+            block: change.map(|change| change_block(rows, change)),
         };
         let label = format!(
             "Revert to {}",
@@ -926,10 +940,7 @@ impl Foundation {
             let mut edit = resolve_bytes(
                 &key,
                 source.map(|(_, version)| version),
-                vec![Change::new(
-                    0..normalize_crlf(target.text.current.as_bytes()).len(),
-                    target.text.revision.as_ref(),
-                )],
+                vec![target.change()],
                 &sources,
                 root,
             )
@@ -967,6 +978,39 @@ impl Foundation {
     }
 }
 
+impl RevertTarget {
+    fn change(&self) -> Change {
+        let current = normalize_crlf(self.text.current.as_bytes());
+        let revision = normalize_crlf(self.text.revision.as_bytes());
+        let (right, left) = match &self.block {
+            Some(block) => (
+                line_bytes(&current, &block.right),
+                line_bytes(&revision, &block.left),
+            ),
+            None => (0..current.len(), 0..revision.len()),
+        };
+        Change::new(
+            right,
+            std::str::from_utf8(&revision[left]).expect("revision is UTF-8"),
+        )
+    }
+}
+
+fn line_bytes(text: &[u8], lines: &Range<u32>) -> Range<usize> {
+    let offset = |line| {
+        if line == 0 {
+            0
+        } else {
+            text.iter()
+                .enumerate()
+                .filter(|&(_, byte)| *byte == b'\n')
+                .nth(line as usize - 1)
+                .map_or(text.len(), |(index, _)| index + 1)
+        }
+    };
+    offset(lines.start)..offset(lines.end)
+}
+
 fn disk_changed(path: &Path) -> String {
     format!(
         "{} changed on disk after the diff was built.",
@@ -979,6 +1023,63 @@ fn now_ms() -> u64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn history_change_controls(
+    id: DocumentId,
+    stamp: u64,
+    cx: &Context<Foundation>,
+) -> super::ChangeControl {
+    let owner = cx.entity().downgrade();
+    Box::new(move |index, cx| {
+        let entity = owner.upgrade()?;
+        let owner = owner.clone();
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let selector = format!("history-revert-change-{index}");
+        let button = div()
+            .id(("history-revert-change", index))
+            .debug_selector({
+                let selector = selector.clone();
+                move || selector.clone()
+            })
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(length(s.radius.sm))
+            .bg(color(c.surface_chrome))
+            .hover(|el| el.bg(color(c.fill_hover)))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path("icons/chevron-right.svg")
+                    .size(length(s.metric.icon_sm))
+                    .text_color(color(c.text_primary)),
+            )
+            .on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.revert_history_revision(id, stamp, Some(index), cx);
+                });
+                cx.stop_propagation();
+            });
+        Some(
+            div()
+                .absolute()
+                .right(length(s.metric.scrollbar_width))
+                .top(length(s.space.step_0))
+                .h_full()
+                .w(length(s.metric.toolbar_button_width))
+                .child(entity.read(cx).tooltips.anchor(
+                    &selector,
+                    Content::Text("Revert this change".into()),
+                    button,
+                    a,
+                ))
+                .into_any_element(),
+        )
+    })
 }
 
 pub(crate) fn register(
@@ -1007,7 +1108,7 @@ pub(crate) fn register(
                     return;
                 };
                 if let Some(ui) = this.diff_ui(id) {
-                    this.revert_history_revision(id, ui.history.stamp, cx);
+                    this.revert_history_revision(id, ui.history.stamp, None, cx);
                 }
             }))
         },

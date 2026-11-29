@@ -386,13 +386,44 @@ fn a_revert_group_records_the_unsaved_preimage_and_revision_time(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_chevron_reverts_only_its_run_inside_a_hunk(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) =
+        revert_fixture(cx, "old1\nsame\nold2\n", "new1\nsame\nnew2\n", false);
+    work.click("history-revert-change-1");
+    assert_eq!(
+        fs::read(work.root.join(FILE)).unwrap(),
+        b"new1\nsame\nold2\n"
+    );
+}
+
+#[gpui::test]
+fn reverting_a_change_keeps_the_current_files_crlf_line_endings(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) =
+        revert_fixture(cx, "old\nsame\nold2\n", "new\r\nsame\r\nnew2\r\n", false);
+    work.click("diff-layout");
+    paint(&mut work);
+    work.click("history-revert-change-0");
+    assert_eq!(
+        fs::read(work.root.join(FILE)).unwrap(),
+        b"old\r\nsame\r\nnew2\r\n"
+    );
+}
+
+#[gpui::test]
+fn reverting_the_last_change_reinstates_a_last_line_without_a_newline(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = revert_fixture(cx, "same\nlast", "same\nreplacement\n", false);
+    work.click("history-revert-change-0");
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"same\nlast");
+}
+
+#[gpui::test]
 fn a_buffer_changed_since_the_diff_refuses_revert_and_rebuilds_the_diff(cx: &mut TestAppContext) {
     let (_temp, mut work, file, history) = revert_fixture(cx, "before\n", "current\n", true);
     let file = file.unwrap();
     work.update(|view, _, cx| {
         let stamp = view.diff_ui(history).unwrap().history.stamp;
         edit_revert_target(view, file, "newer\n");
-        view.revert_history_revision(history, stamp, cx);
+        view.revert_history_revision(history, stamp, Some(0), cx);
         assert!(view.dialog.as_ref().unwrap().body.contains("stale"));
     });
     work.settle();
@@ -434,6 +465,7 @@ fn an_open_revert_plan_keeps_its_disk_conflict_stamp(cx: &mut TestAppContext) {
                     revision: "before\n".into(),
                     current: "current\n".into(),
                 },
+                block: None,
             }])
             .unwrap();
         fs::write(&path, "changed on disk\n").unwrap();
@@ -449,6 +481,7 @@ fn an_open_revert_plan_keeps_its_disk_conflict_stamp(cx: &mut TestAppContext) {
 fn identical_revision_and_current_text_disable_revert(cx: &mut TestAppContext) {
     let (_temp, mut work, _, _) = revert_fixture(cx, "same\n", "same\n", false);
     assert!(!revert_enabled(&work));
+    assert!(work.bounds("history-revert-change-0").is_none());
     work.click("history-revert-revision");
     assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"same\n");
 }
@@ -465,8 +498,59 @@ fn a_read_only_target_disables_revert_even_when_text_differs(cx: &mut TestAppCon
     });
     paint(&mut work);
     assert!(!revert_enabled(&work));
+    assert!(work.bounds("history-revert-change-0").is_none());
     work.click("history-revert-revision");
     assert_eq!(work.text(file.unwrap()), "current\n");
+}
+
+#[gpui::test]
+fn change_start_controls_have_tooltips_and_do_not_scroll_the_diff(cx: &mut TestAppContext) {
+    let previous: String = (0..120).map(|line| format!("line {line}\n")).collect();
+    let current = previous
+        .replace("line 20\n", "first\n")
+        .replace("line 24\n", "second\n");
+    let (_temp, mut work, _, id) = revert_fixture(cx, &previous, &current, false);
+    work.update(|view, _, _| view.tooltips = crate::tooltip::TooltipHost::new(0.));
+    work.keys("f7");
+    paint(&mut work);
+    let control = work.bounds("history-revert-change-0").unwrap();
+    assert!(work.bounds("history-revert-change-1").is_some());
+    assert!(work.bounds("history-revert-change-2").is_none());
+    work.visual
+        .simulate_mouse_move(control.center(), None, gpui::Modifiers::default());
+    work.settle();
+    assert!(work.bounds("tooltip-panel").is_some());
+    work.read(|view, _| {
+        for selector in ["history-revert-change-0", "history-revert-change-1"] {
+            assert_eq!(
+                view.tooltips.content_for(selector),
+                Some(crate::state::tooltip::Content::Text(
+                    "Revert this change".into()
+                ))
+            );
+        }
+    });
+    let offset = |work: &Workbench| {
+        work.read(|view, _| {
+            view.diff_ui(id)
+                .unwrap()
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y
+        })
+    };
+    let top = offset(&work);
+    assert!(top < length(0.));
+    work.click("history-revert-change-0");
+    paint(&mut work);
+    assert_eq!(offset(&work), top);
+    assert_eq!(
+        fs::read_to_string(work.root.join(FILE)).unwrap(),
+        current.replace("first\n", "line 20\n")
+    );
 }
 
 #[gpui::test]

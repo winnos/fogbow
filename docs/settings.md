@@ -661,6 +661,7 @@ the file's revisions beside a diff against its current text, including unsaved
 edits. Expand a group of saves to compare its individual revisions. Use F7
 and ⇧F7 to move between changes.
 
-Select **Revert to This Revision** to replace the file's text. A revert leaves an open file
+Select **Revert to This Revision** to replace the file's text, or click a
+chevron in the diff to revert just that change. A revert leaves an open file
 unsaved and writes a closed file to disk. Undo restores the previous text in
 one step. Local History records the text before the revert.

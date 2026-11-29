@@ -3,7 +3,7 @@ use std::{cmp::Reverse, mem::MaybeUninit, ops::Range, path::PathBuf};
 
 use tempest_history::{Event, EventKind, FileRevision};
 
-use super::git_view::{DiffBase, DiffTab};
+use super::git_view::{DiffBase, DiffTab, Rows};
 
 /// All scope paths are project-relative.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,6 +146,38 @@ pub fn file_rows(revisions: &[FileRevision], labels: &[Event]) -> Vec<Row> {
         });
     }
     grouped
+}
+
+pub(crate) struct Block {
+    pub left: Range<u32>,
+    pub right: Range<u32>,
+}
+
+pub(crate) fn change_block(rows: &Rows, change: usize) -> Block {
+    let start = rows.changes[change];
+    let end = rows
+        .changes
+        .get(change + 1)
+        .copied()
+        .unwrap_or(rows.rows.len());
+    let previous = start.checked_sub(1).map(|index| rows.rows[index]);
+    let left = previous.and_then(|row| row.left).map_or(0, |line| line + 1);
+    let right = previous
+        .and_then(|row| row.right)
+        .map_or(0, |line| line + 1);
+    let (removed, added) = rows.rows[start..end]
+        .iter()
+        .take_while(|row| row.kind != super::diff_view::RowKind::Context)
+        .fold((0, 0), |(left, right), row| {
+            (
+                left + u32::from(row.left.is_some()),
+                right + u32::from(row.right.is_some()),
+            )
+        });
+    Block {
+        left: left..left + removed,
+        right: right..right + added,
+    }
 }
 
 pub fn time_label(at_ms: u64, now_ms: u64) -> String {
@@ -313,5 +345,57 @@ mod tests {
     #[test]
     fn empty_history_has_no_rows() {
         assert!(file_rows(&[], &[]).is_empty());
+    }
+
+    fn assert_blocks(left: &[u8], right: &[u8], expected: &[(Range<u32>, Range<u32>)]) {
+        use crate::state::git_view::{DiffMode, DiffRows};
+
+        let diff = DiffRows::build(left, right).unwrap();
+        for mode in [DiffMode::SideBySide, DiffMode::Unified] {
+            let rows = diff.layout(mode);
+            let blocks: Vec<_> = (0..rows.changes.len())
+                .map(|change| {
+                    let block = change_block(rows, change);
+                    (block.left, block.right)
+                })
+                .collect();
+            assert_eq!(blocks, expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_modified_run_includes_all_changed_lines_on_each_side() {
+        assert_blocks(b"a\nb\nc\nz\n", b"a\nnew\nz\n", &[(1..3, 1..2)]);
+    }
+
+    #[test]
+    fn an_insertion_anchors_the_empty_left_range() {
+        assert_blocks(b"a\nz\n", b"a\nb\nc\nz\n", &[(1..1, 1..3)]);
+    }
+
+    #[test]
+    fn a_deletion_anchors_the_empty_right_range() {
+        assert_blocks(b"a\nb\nc\nz\n", b"a\nz\n", &[(1..3, 1..1)]);
+    }
+
+    #[test]
+    fn the_first_line_and_an_empty_file_anchor_at_zero() {
+        assert_blocks(b"old\nz\n", b"new\nz\n", &[(0..1, 0..1)]);
+        assert_blocks(b"", b"new", &[(0..0, 0..1)]);
+    }
+
+    #[test]
+    fn the_last_line_is_included_with_or_without_a_terminator() {
+        assert_blocks(b"a\nold", b"a\nnew\n", &[(1..2, 1..2)]);
+        assert_blocks(b"a\n", b"a\nlast", &[(1..1, 1..2)]);
+        assert_blocks(b"a\nlast", b"a\n", &[(1..2, 1..1)]);
+    }
+
+    #[test]
+    fn two_runs_in_one_hunk_are_two_change_blocks() {
+        let left = b"one\nmiddle\nthree\n";
+        let right = b"first\nmiddle\nthird\n";
+        assert_eq!(tempest_diff::diff_lines(left, right).len(), 1);
+        assert_blocks(left, right, &[(0..1, 0..1), (2..3, 2..3)]);
     }
 }
