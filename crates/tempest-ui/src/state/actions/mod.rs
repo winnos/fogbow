@@ -179,6 +179,8 @@ pub struct ActionContext {
     pub can_split: bool,
     pub editor_group_tab_count: Option<usize>,
     pub can_soft_wrap: bool,
+    pub text_field_target: bool,
+    pub editor_region: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -221,6 +223,7 @@ impl ActionSpec {
                 | ActionId::Cut
                 | ActionId::Copy
                 | ActionId::Paste
+                | ActionId::PasteSimple
                 | ActionId::SelectAll
         );
         (!context.dialog_open
@@ -710,4 +713,8 @@ fn can_move_tab(c: &ActionContext) -> bool {
 
 fn soft_wrap(c: &ActionContext) -> bool {
     active(c) && c.can_soft_wrap
+}
+
+fn paste_simple(c: &ActionContext) -> bool {
+    writable(c) && (c.editor_region || c.text_field_target)
 }

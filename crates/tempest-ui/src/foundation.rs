@@ -1676,6 +1676,8 @@ impl Foundation {
             can_reveal: self.can_reveal,
             dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
+            text_field_target: self.text_target().is_some(),
+            editor_region: self.focus.owns(FocusRegion::Editor),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -2027,6 +2029,7 @@ impl Render for Foundation {
             .map(|el| crate::editor_groups::register(el, &context, cx))
             .map(|el| crate::column::register(el, &context, cx))
             .map(|el| crate::soft_wrap::register(el, &context, cx))
+            .map(|el| crate::paste_simple::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

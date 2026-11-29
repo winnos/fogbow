@@ -31,6 +31,7 @@ fn ready() -> ActionContext {
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
+        editor_region: true,
         ..Default::default()
     }
 }
@@ -403,6 +404,7 @@ fn enabled_rule_table() {
         SelectToBlockEnd,
         CompleteStatement,
         ColumnSelectionMode,
+        PasteSimple,
     ]
     .into_iter()
     .collect();
@@ -537,6 +539,7 @@ fn enabled_rule_table() {
                     InsertNewline,
                     Indent,
                     CompleteStatement,
+                    PasteSimple,
                 ]
                 .into_iter()
                 .collect(),
@@ -644,6 +647,7 @@ fn enabled_rule_table() {
                     SelectToBlockEnd,
                     CompleteStatement,
                     ColumnSelectionMode,
+                    PasteSimple,
                 ]
                 .into_iter()
                 .collect(),
@@ -1624,6 +1628,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         OpenInOtherSplit,
         ColumnSelectionMode,
         ToggleSoftWrap,
+        PasteSimple,
     ]
     .into_iter()
     .collect();
@@ -1855,4 +1860,62 @@ fn attach_requires_a_project_and_no_live_session() {
             );
         }
     }
+}
+
+#[test]
+fn paste_simple_stays_enabled_for_text_fields_in_dialogs_and_popups() {
+    let spec = ActionId::PasteSimple.spec();
+    let text = ActionContext {
+        has_active_tab: true,
+        text_field_target: true,
+        ..Default::default()
+    };
+    for context in [
+        ActionContext {
+            dialog_open: true,
+            run_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            clone_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            rename_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            move_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            popup_open: true,
+            ..text
+        },
+    ] {
+        assert!(spec.enabled(&context, true));
+        assert!(!spec.enabled(
+            &ActionContext {
+                text_field_target: false,
+                ..context
+            },
+            true
+        ));
+    }
+    let editor = ActionContext {
+        text_field_target: false,
+        editor_region: true,
+        ..text
+    };
+    assert!(spec.enabled(&editor, true));
+    assert!(!spec.enabled(
+        &ActionContext {
+            read_only: true,
+            ..editor
+        },
+        true
+    ));
 }

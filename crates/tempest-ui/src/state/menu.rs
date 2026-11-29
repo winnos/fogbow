@@ -394,6 +394,7 @@ mod tests {
     fn editor_menu_rows_and_their_enabled_state() {
         let ready = ActionContext {
             editor_focused: true,
+            editor_region: true,
             has_active_tab: true,
             has_selection: true,
             server_ready: true,

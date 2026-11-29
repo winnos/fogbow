@@ -257,6 +257,7 @@ macro_rules! action_table {
             OpenInOtherSplit, "OpenInOtherSplit", "Open in Other Split", None, None, 3, Some(tree_item_selected), false;
             ColumnSelectionMode, "ColumnSelectionMode", "Column Selection Mode", None, key("*", CMD), 3, Some(caret_command), true;
             ToggleSoftWrap, "ToggleSoftWrap", "Soft Wrap", None, None, 3, Some(soft_wrap), true;
+            PasteSimple, "PasteSimple", "Paste Simple", None, key("v", ALT | SHIFT | CMD), 3, Some(paste_simple), true;
         }
     };
 }

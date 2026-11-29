@@ -364,3 +364,5 @@ pub mod view_perf;
 
 #[cfg(test)]
 mod smart_paste_tests;
+
+mod paste_simple;

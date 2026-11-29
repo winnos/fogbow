@@ -120,6 +120,7 @@ pub const MENUS: &[Menu] = &[
             A(Cut),
             A(Copy),
             A(Paste),
+            A(PasteSimple),
             A(SelectAll),
             A(ColumnSelectionMode),
             S,
@@ -261,9 +262,10 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(MENUS[2].rows[7], A(ColumnSelectionMode)));
+        assert!(matches!(MENUS[2].rows[6], A(PasteSimple)));
+        assert!(matches!(MENUS[2].rows[8], A(ColumnSelectionMode)));
         assert!(matches!(
-            MENUS[2].rows[9],
+            MENUS[2].rows[10],
             Submenu {
                 title: Heading::Action(Find),
                 ..
@@ -321,6 +323,7 @@ mod tests {
                 Cut,
                 Copy,
                 Paste,
+                PasteSimple,
                 SelectAll,
                 ColumnSelectionMode,
                 Find,

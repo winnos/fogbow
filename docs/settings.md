@@ -479,6 +479,7 @@ expanded when recent projects are available.
 | `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
 | `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
 | `ToggleSoftWrap` | Soft Wrap | Unbound | Built |
+| `PasteSimple` | Paste Simple | `alt-shift-cmd-v` | Built |
 
 <!-- /actions -->
 
@@ -497,6 +498,8 @@ the copy. Undo sends the copy to the Trash if it is unchanged.
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
+
+⌘V re-indents pasted blocks to the caret’s indentation. Paste Simple (⌥⇧⌘V) keeps the copied indentation.
 
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
 Go to Matching Bracket also uses ⇧⌘M (`shift-cmd-m`).
