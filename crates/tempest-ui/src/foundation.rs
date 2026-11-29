@@ -2001,6 +2001,7 @@ impl Render for Foundation {
             .map(|el| crate::structure_window::register(el, &context, cx))
             .map(|el| crate::call_hierarchy::register(el, &context, cx))
             .map(|el| crate::recent_locations::register(el, &context, cx))
+            .map(|el| crate::inlay_hints::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

@@ -737,6 +737,12 @@ impl Harness {
         assert_eq!(settings["typescript"], settings["javascript"]);
         settings["typescript"]["inlayHints"].clone()
     }
+
+    fn toggle(&mut self) {
+        self.visual
+            .dispatch_action(crate::actions::ToggleInlayHints);
+        self.draw();
+    }
 }
 
 #[gpui::test]
@@ -834,4 +840,48 @@ fn turning_off_the_last_kind_clears_without_requesting(cx: &mut TestAppContext) 
     assert_eq!(h.last_configuration(3), off);
     assert_eq!(h.messages(HINT).len(), 1);
     h.shutdown();
+}
+
+#[gpui::test]
+fn toggle_hides_then_restores_hints_without_writing_settings(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    let config = h.fixture.temp.path().join("settings.json");
+    let settings = b"{\"editor.inlayHints.enabled\":true}\n";
+    fs::write(&config, settings).unwrap();
+    h.owner.update(&mut h.visual, |view, _| {
+        view.config_directory = config.parent().map(ToOwned::to_owned);
+    });
+    h.hint(0, 5, "timeout:");
+    h.settled(1);
+    let enabled = h.last_configuration(2);
+    h.toggle();
+    assert!(h.hints().is_empty());
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    assert_eq!(
+        h.last_configuration(3)["includeInlayParameterNameHints"],
+        "none"
+    );
+    assert!(h.read(|view| view.settings.inlay_enabled));
+    assert_eq!(fs::read(&config).unwrap(), settings);
+    h.toggle();
+    h.settled(2);
+    assert_eq!(h.last_configuration(4), enabled);
+    assert_eq!(h.hints(), [(5, "timeout:".into())]);
+    assert_eq!(fs::read(&config).unwrap(), settings);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_new_foundation_starts_with_hints_on_after_a_toggle(cx: &mut TestAppContext) {
+    let mut first = Harness::capable(cx, "call(20)");
+    first.settled(1);
+    first.toggle();
+    first.shutdown();
+    let mut next = Harness::capable(cx, "call(20)");
+    next.hint(0, 5, "timeout:");
+    next.settled(1);
+    assert_eq!(next.hints(), [(5, "timeout:".into())]);
+    next.shutdown();
 }

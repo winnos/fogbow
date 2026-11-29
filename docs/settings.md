@@ -452,6 +452,7 @@ expanded when recent projects are available.
 | `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
 | `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
 | `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
+| `ToggleInlayHints` | Toggle Inlay Hints | Unbound | Built |
 
 <!-- /actions -->
 

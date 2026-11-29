@@ -1,7 +1,9 @@
 use crate::{
+    actions,
     foundation::Foundation,
     lsp::server_language,
     state::{
+        actions::{ActionContext, ActionId},
         documents::{Document, DocumentId},
         inlay_hints::{Snapshot, preferences, request_windows},
         lsp::{Answer, Command, Query},
@@ -9,7 +11,7 @@ use crate::{
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Context, Task};
+use gpui::{Context, Div, Stateful, Task, prelude::*};
 use std::{collections::HashMap, ops::Range, time::Duration};
 use tempest_lsp::{inlay_hints::Preferences, lifecycle::State};
 use tempest_text::AppliedTransaction;
@@ -335,4 +337,31 @@ fn same_hints(before: &Snapshot, after: &Snapshot) -> bool {
                 && a.pad_left == b.pad_left
                 && a.pad_right == b.pad_right
         })
+}
+
+impl Foundation {
+    pub(crate) fn toggle_inlay_hints(&mut self, cx: &mut Context<Self>) {
+        self.inlay.session_disabled = !self.inlay.session_disabled;
+        cx.notify();
+    }
+}
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    element.when(
+        ActionId::ToggleInlayHints.spec().enabled(context, true),
+        |el| {
+            el.on_action(cx.listener(|this, _: &actions::ToggleInlayHints, _, cx| {
+                if ActionId::ToggleInlayHints
+                    .spec()
+                    .enabled(&this.action_context(), true)
+                {
+                    this.toggle_inlay_hints(cx);
+                }
+            }))
+        },
+    )
 }

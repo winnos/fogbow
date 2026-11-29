@@ -392,6 +392,7 @@ fn enabled_rule_table() {
         CallHierarchyWindow,
         Structure,
         RecentLocations,
+        ToggleInlayHints,
     ]
     .into_iter()
     .collect();
@@ -584,6 +585,7 @@ fn enabled_rule_table() {
                     ZoomOut,
                     ActualSize,
                     CloseOthers,
+                    ToggleInlayHints,
                 ]
                 .into_iter()
                 .collect(),
@@ -1199,6 +1201,7 @@ fn enabled_rule_table() {
             DebugAttach,
             ShowCallHierarchy,
             RecentLocations,
+            ToggleInlayHints,
         ]))
         .copied()
         .collect()
@@ -1516,6 +1519,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CallHierarchyWindow,
         ShowCallHierarchy,
         RecentLocations,
+        ToggleInlayHints,
     ]
     .into_iter()
     .collect();
