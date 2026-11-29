@@ -400,7 +400,7 @@ not fill a physical-input result or a user verdict.
 | ⌥⌘R reaches Tempest and toggles Use Regular Expression on this machine. | pending-user |
 | ⌥⌘L reaches Tempest and toggles Find in Selection on this machine. | pending-user |
 | ⌥⏎ reaches Tempest and selects all matches on this machine. | pending-user |
-| ⌥⌘⏎ reaches Tempest and runs Replace All on this machine. | pending-user |
+| ⌥⌘⏎ runs Replace All while the Find or Replace field has focus. | pending-user |
 | Type in the editor with the bar open on a large file; highlights do not flicker. | pending-user |
 | Type a query; the counter does not flicker or show `Searching…` before 200 ms. | pending-user |
 | Replace All on `checker.ts` does not visibly freeze. | pending-user |
@@ -1504,6 +1504,39 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `recent-locations-telex` | pending-manager | pending-manager | The filter underlines the marked `xoá` text and keeps the matching line in `src/session/store.ts`. |
 | `recent-locations-empty` | pending-manager | pending-manager | The focused filter sits above the static **No recent locations** message. |
 | `recent-locations-changed` | pending-manager | pending-manager | The header reads **Recently Changed Locations** and **Show changed only** is checked. The edited `outline.ts` and `store.ts` snippets are visible. The visit to `callers.ts` is hidden. |
+
+## M3 Inlay hints
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `inlay-hints` | Squall Dark | The editor shows parameter names, inferred variable and return types, and enum values. The selection spans the `timeoutMs:` hint at `500`, and the primary caret sits just after the hint at `250`. | pending-manager |
+| `inlay-hints` | Squall Light | The editor shows parameter names, inferred variable and return types, and enum values. The selection spans the `timeoutMs:` hint at `500`, and the primary caret sits just after the hint at `250`. | pending-manager |
+| `inlay-hints-defaults` | Squall Dark | Parameter names, return types, and enum values are visible. Variable names have no type pills. | pending-manager |
+| `inlay-hints-defaults` | Squall Light | Parameter names, return types, and enum values are visible. Variable names have no type pills. | pending-manager |
+| `inlay-hints-telex` | Squall Dark | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
+| `inlay-hints-telex` | Squall Light | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
+
+## Type Info
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `type-info` | Squall Dark | A syntax-coloured function type appears below the caret in `formatSize`. | pending-manager |
+| `type-info` | Squall Light | A syntax-coloured function type appears below the caret in `formatSize`. | pending-manager |
+| `type-info-selection` | Squall Dark | The card shows the property type and anchors at the start of the selected `parcel.size` expression. | pending-manager |
+| `type-info-selection` | Squall Light | The card shows the property type and anchors at the start of the selected `parcel.size` expression. | pending-manager |
+| `type-info-empty` | Squall Dark | The card at the `+` operator reads **No type information**. | pending-manager |
+| `type-info-empty` | Squall Light | The card at the `+` operator reads **No type information**. | pending-manager |
+
+## Quick Definition
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `quick-definition` | Squall Dark | The popup shows the project-relative path and line in `shapes.ts`, the function's JSDoc, the highlighted `formatSize` name, and **Open**. | pending-manager |
+| `quick-definition` | Squall Light | The popup shows the project-relative path and line in `shapes.ts`, the function's JSDoc, the highlighted `formatSize` name, and **Open**. | pending-manager |
+| `quick-definition-multi` | Squall Dark | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
+| `quick-definition-multi` | Squall Light | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
+| `quick-definition-empty` | Squall Dark | The popup at the number literal shows **No definition found**. | pending-manager |
+| `quick-definition-empty` | Squall Light | The popup at the number literal shows **No definition found**. | pending-manager |
 
 ### File History scenes
 

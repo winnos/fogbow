@@ -116,11 +116,7 @@ impl Fixture {
         }
     }
     pub fn messages(&self) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
-            .lines()
-            .map(|s| serde_json::from_str(s).unwrap())
-            .collect()
+        crate::lsp_trace::complete_records(&std::fs::read(&self.log).unwrap_or_default()).collect()
     }
     pub(crate) fn report_typescript_version(&self) {
         std::fs::write(
@@ -1988,5 +1984,319 @@ fn call_hierarchy_truncates_calls_over_the_limit() {
         assert!(truncated);
         assert_eq!(calls.len(), CALL_LIMIT);
         assert!(calls.iter().all(|call| call.item.name == "probe"));
+    });
+}
+
+fn inlay_fixture(encoding: &str, response: serde_json::Value) -> Fixture {
+    let fixture = request_fixture(false, Some(response));
+    let source = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace(
+            r#"capabilities=json.loads("{}")"#,
+            &format!("capabilities=dict(inlayHintProvider=True, positionEncoding={encoding:?})"),
+        )
+        .replace(
+            "'textDocument/references'):",
+            "'textDocument/references','textDocument/inlayHint'):",
+        );
+    std::fs::write(&fixture.server, source).unwrap();
+    fixture
+}
+
+#[test]
+fn inlay_positions_use_the_negotiated_encoding_and_arrive_in_byte_order() {
+    runtime().block_on(async {
+        let text = "Việt😀 Nam";
+        let start = "Việt".len();
+        let end = "Việt😀 ".len();
+        for (encoding, start_column, end_column) in [("utf-16", 4, 7), ("utf-8", start, end)] {
+            let fixture = inlay_fixture(
+                encoding,
+                serde_json::json!([
+                    {"position":{"line":0,"character":end_column},"label":"name:","kind":2,"paddingRight":true},
+                    {"position":{"line":0,"character":start_column},"label":": string","kind":1,"paddingLeft":true}
+                ]),
+            );
+            let (session, key, generation) = open_request_session(&fixture, text).await;
+            let answer = query(
+                &session,
+                Some(key),
+                7,
+                generation,
+                Query::InlayHints { range: start..end },
+            )
+            .await
+            .unwrap();
+            session.shutdown().await;
+            let Answer::InlayHints(hints) = answer else {
+                panic!("expected inlay hints: {answer:?}");
+            };
+            assert_eq!(
+                hints,
+                [
+                    InlayHint {
+                        byte: start,
+                        label: ": string".into(),
+                        kind: tempest_lsp::inlay_hints::Kind::Type,
+                        padding_left: true,
+                        padding_right: false,
+                    },
+                    InlayHint {
+                        byte: end,
+                        label: "name:".into(),
+                        kind: tempest_lsp::inlay_hints::Kind::Parameter,
+                        padding_left: false,
+                        padding_right: true,
+                    },
+                ]
+            );
+            let messages = fixture.messages();
+            let request = messages.iter().find(|msg| msg["method"] == "textDocument/inlayHint").unwrap();
+            assert_eq!(request["params"]["range"], serde_json::json!({
+                "start":{"line":0,"character":start_column},
+                "end":{"line":0,"character":end_column}
+            }));
+        }
+    });
+}
+
+#[test]
+fn inlay_request_for_a_stale_version_sends_nothing() {
+    runtime().block_on(async {
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let (session, key, generation) = open_request_session(&fixture, "const x = 1;").await;
+        let answer = query(
+            &session,
+            Some(key),
+            6,
+            generation,
+            Query::InlayHints { range: 0..12 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        assert!(matches!(answer, Answer::Stale), "{answer:?}");
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|msg| msg["method"] == "textDocument/inlayHint")
+        );
+    });
+}
+
+#[test]
+fn inlay_configure_sends_one_full_settings_notification() {
+    runtime().block_on(async {
+        use tempest_lsp::inlay_hints::{Preferences, configuration};
+
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let (session, key, generation) = open_request_session(&fixture, "const x = 1;").await;
+        let preferences = Preferences {
+            return_types: true,
+            ..Default::default()
+        };
+        session.send(Command::Configure(preferences.clone()));
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::InlayHints { range: 0..12 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        assert!(matches!(answer, Answer::InlayHints(hints) if hints.is_empty()));
+        let configurations: Vec<_> = fixture
+            .messages()
+            .into_iter()
+            .filter(|msg| msg["method"] == "workspace/didChangeConfiguration")
+            .collect();
+        assert_eq!(configurations.len(), 2, "{configurations:?}");
+        assert_eq!(
+            configurations[1],
+            serde_json::json!({
+                "jsonrpc":"2.0","method":"workspace/didChangeConfiguration",
+                "params":configuration(&preferences)
+            })
+        );
+    });
+}
+
+#[test]
+fn inlay_refresh_reaches_the_session_with_the_current_generation() {
+    runtime().block_on(async {
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let source = std::fs::read_to_string(&fixture.server).unwrap().replace(
+            "    if method == 'shutdown':",
+            r#"    if method == 'textDocument/didOpen':
+        send(dict(id='refresh', method='workspace/inlayHint/refresh'))
+    if method == 'shutdown':"#,
+        );
+        std::fs::write(&fixture.server, source).unwrap();
+        let path = fixture.root.join("refresh.ts");
+        std::fs::write(&path, "").unwrap();
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        session.send(Command::Open {
+            key: DocumentKey::new(path).unwrap(),
+            language: "typescript".into(),
+            buffer: Buffer::new(""),
+            version: 7,
+        });
+        let (expected_server, expected_generation) = loop {
+            if let Event::State {
+                server,
+                connection: Some(connection),
+                ..
+            } = next(&mut events).await
+            {
+                break (server, connection.generation);
+            }
+        };
+        let (server, generation) = loop {
+            if let Event::InlayHintRefresh { server, generation } = next(&mut events).await {
+                break (server, generation);
+            }
+        };
+        session.shutdown().await;
+        assert_eq!((server, generation), (expected_server, expected_generation));
+    });
+}
+
+fn definition_response(fixture: &Fixture, response: Value) {
+    std::fs::write(
+        fixture.temp.path().join("answer.json"),
+        serde_json::to_vec(&response).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn definitions_return_locations_and_links_in_server_order() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let path = fixture.root.join("target.d.ts");
+        std::fs::write(&path, "declare const target: string;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        definition_response(
+            &fixture,
+            serde_json::json!([
+                {"uri":uri,"range":protocol_range(14,20)},
+                {"uri":uri,"range":protocol_range(21,27)},
+                {"targetUri":uri,"targetRange":protocol_range(0,20),
+                    "targetSelectionRange":protocol_range(8,14)}
+            ]),
+        );
+        let source = "'😀'; target;";
+        let (session, key, generation) = open_request_session(&fixture, source).await;
+        let source_uri = tempest_lsp::sync::key_to_uri(&key).unwrap();
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Definitions {
+                byte: source.find("target").unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::Definitions(definitions) = answer else {
+            panic!("expected definition targets, got {answer:?}");
+        };
+        let targets: Vec<_> = definitions
+            .into_iter()
+            .map(|definition| definition.target)
+            .collect();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.position.character)
+                .collect::<Vec<_>>(),
+            [14, 21, 8],
+        );
+        let expected_key = DocumentKey::new(path).unwrap();
+        assert!(targets.iter().all(|target| {
+            target.key == expected_key
+                && target.position.line == 0
+                && target.encoding == Encoding::Utf16
+        }));
+        let messages = fixture.messages();
+        let request = messages
+            .iter()
+            .find(|message| message["method"] == "textDocument/definition")
+            .unwrap();
+        assert_eq!(
+            request["params"],
+            serde_json::json!({
+                "textDocument": {"uri":source_uri},
+                "position":{"line":0,"character":6}
+            })
+        );
+    });
+}
+
+#[test]
+fn definitions_reject_an_old_version_or_generation_before_sending() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let (session, key, generation) = open_request_session(&fixture, "target").await;
+        for (version, generation) in [(6, generation), (7, generation + 1)] {
+            let answer = query(
+                &session,
+                Some(key.clone()),
+                version,
+                generation,
+                Query::Definitions { byte: 0 },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(answer, Answer::Stale), "{answer:?}");
+        }
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|message| message["method"] == "textDocument/definition")
+        );
+    });
+}
+
+#[test]
+fn definitions_drop_non_file_uris_and_keep_file_targets() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "const target = 1;").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        definition_response(
+            &fixture,
+            serde_json::json!([
+                {"uri":"zipfile:target.ts","range":protocol_range(0,6)},
+                {"uri":uri,"range":protocol_range(6,12)}
+            ]),
+        );
+        let (session, key, generation) = open_request_session(&fixture, "target").await;
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Definitions { byte: 0 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::Definitions(targets) = answer else {
+            panic!("expected definition targets, got {answer:?}");
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].target.key, DocumentKey::new(path).unwrap());
+        assert_eq!(targets[0].target.position.character, 6);
+        assert_eq!(targets[0].end.character, 12);
     });
 }

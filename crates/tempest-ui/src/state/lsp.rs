@@ -60,12 +60,19 @@ pub enum Command {
     Save(DocumentKey),
     Close(DocumentKey),
     Trace(String),
+    Configure(tempest_lsp::inlay_hints::Preferences),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
     pub key: DocumentKey,
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
+}
+/// A definition target with the end of the range the server answered.
+#[derive(Clone, Debug)]
+pub struct Definition {
+    pub target: DefinitionTarget,
+    pub end: tempest_lsp::sync::Position,
 }
 #[derive(Clone, Debug)]
 pub struct UsageTarget {
@@ -443,6 +450,12 @@ pub enum Query {
         item: Arc<Value>,
         direction: CallDirection,
     },
+    InlayHints {
+        range: std::ops::Range<usize>,
+    },
+    Definitions {
+        byte: usize,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -493,6 +506,14 @@ pub struct Call {
     pub from_ranges: Vec<Range>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub byte: usize,
+    pub label: String,
+    pub kind: tempest_lsp::inlay_hints::Kind,
+    pub padding_left: bool,
+    pub padding_right: bool,
+}
 #[derive(Debug)]
 pub enum Answer {
     Completion(CompletionAnswer),
@@ -532,6 +553,8 @@ pub enum Answer {
         truncated: bool,
         encoding: Encoding,
     },
+    InlayHints(Vec<InlayHint>),
+    Definitions(Vec<Definition>),
 }
 pub enum Event {
     State {
@@ -584,6 +607,10 @@ pub enum Event {
         uri: String,
         position: Position,
         responder: Responder,
+    },
+    InlayHintRefresh {
+        server: ServerId,
+        generation: u64,
     },
 }
 
@@ -978,6 +1005,13 @@ async fn sync_documents(
                         }
                         Ok(())
                     }
+                    Command::Configure(preferences) => {
+                        if let Some(connection) = current_connection(&documents, server) {
+                            tempest_lsp::inlay_hints::configure(&connection, &preferences).await
+                        } else {
+                            Ok(())
+                        }
+                    }
                 };
                 if let Err(error) = result {
                     let _ = events.send(Event::Error(error.to_string()));
@@ -1111,6 +1145,16 @@ async fn sync_documents(
                             local,
                             buffer: buffer.snapshot(),
                             encoding: connection.encoding,
+                        });
+                    }
+                }
+                ServerEvent::InlayHintRefresh { server: id } => {
+                    if id == server.id()
+                        && let Some(connection) = current_connection(&documents, server)
+                    {
+                        let _ = events.send(Event::InlayHintRefresh {
+                            server: id,
+                            generation: connection.generation,
                         });
                     }
                 }
@@ -1468,6 +1512,41 @@ async fn request_at_version(
             encoding,
         },
         Query::CallHierarchyCalls { .. } => unreachable!(),
+        Query::InlayHints { range } => {
+            let range = Range {
+                start: position(range.start),
+                end: position(range.end),
+            };
+            let mut hints: Vec<_> = tempest_lsp::inlay_hints::request(connection, uri, range)
+                .await?
+                .into_iter()
+                .map(|hint| InlayHint {
+                    byte: encoding.byte(&buffer, hint.position),
+                    label: hint.label,
+                    kind: hint.kind,
+                    padding_left: hint.padding_left,
+                    padding_right: hint.padding_right,
+                })
+                .collect();
+            hints.sort_by_key(|hint| hint.byte);
+            Answer::InlayHints(hints)
+        }
+        Query::Definitions { byte } => Answer::Definitions(
+            tempest_lsp::definition::request(connection, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(|target| {
+                    Some(Definition {
+                        target: DefinitionTarget {
+                            key: uri_to_key(&target.uri).ok()?,
+                            position: target.range.start,
+                            encoding,
+                        },
+                        end: target.range.end,
+                    })
+                })
+                .collect(),
+        ),
     })
 }
 

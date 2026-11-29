@@ -151,6 +151,11 @@ settings_schema! {
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
     breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
     breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
+    inlay_enabled: bool, "editor.inlayHints.enabled", Boolean, true, None, "Show inline hints in TypeScript and JavaScript.";
+    inlay_parameter_names: bool, "editor.inlayHints.parameterNames", Boolean, true, None, "Show parameter names beside literal arguments.";
+    inlay_variable_types: bool, "editor.inlayHints.variableTypes", Boolean, false, None, "Show inferred variable types.";
+    inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
+    inlay_enum_values: bool, "editor.inlayHints.enumValues", Boolean, true, None, "Show inferred enum member values.";
     local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
     local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
 }
@@ -381,6 +386,11 @@ mod tests {
             "json.schemas",
             "editor.breadcrumbs.enabled",
             "editor.breadcrumbs.placement",
+            "editor.inlayHints.enabled",
+            "editor.inlayHints.parameterNames",
+            "editor.inlayHints.variableTypes",
+            "editor.inlayHints.returnTypes",
+            "editor.inlayHints.enumValues",
             "localHistory.maxAgeDays",
             "localHistory.maxSizeMB",
         ];

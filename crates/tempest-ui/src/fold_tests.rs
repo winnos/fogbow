@@ -718,7 +718,7 @@ mod line_units {
     #[gpui::test]
     fn new_line_above_a_folded_header_keeps_it_folded(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = open_folded(cx);
-        visual.simulate_keystrokes("shift-cmd-enter");
+        visual.simulate_keystrokes("alt-cmd-enter");
         assert_lines(&owner, &mut visual, &format!("\n{SOURCE}"), &[(1, 3)]);
         assert_eq!(state(&owner, &visual).1, Selection::caret(0));
     }

@@ -1903,6 +1903,8 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structure_nav: Option<StructureNavReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlay: Option<InlayReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryReadings>,
 }
 
@@ -2183,6 +2185,9 @@ impl Measurement {
         {
             run.editor_paint = Some((version, at));
         }
+        if let Some(run) = &mut self.inlay {
+            run.painted(target, at);
+        }
         for key in &mut self.completion_keys {
             if key.target == target && key.start <= at {
                 key.painted.push(at);
@@ -2366,6 +2371,9 @@ impl Measurement {
             debug_attach_picker.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.structure_nav {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.inlay {
             run.submitted(draw_start, submitted);
         }
         if let Some(history) = &mut self.history {
@@ -2691,6 +2699,61 @@ mod tests {
         run.crumb_painted(7, 4, 81, 9.);
         run.submitted(8., 10.);
         assert_eq!(run.caret_ms, [4.]);
+    }
+
+    #[test]
+    fn inlay_readings_record_submitted_frames() {
+        let mut m = Measurement {
+            inlay: Some(InlayReadings::new(7)),
+            ..Measurement::default()
+        };
+        let layout = |m: &mut Measurement, row, shaped_labels| {
+            m.inlay.as_mut().unwrap().layout(InlayViewport {
+                first_row: row,
+                rows: 40,
+                visible_hints: 80,
+                shaped_labels,
+            });
+        };
+        layout(&mut m, 0, 80);
+        m.edit_painted(Target::Document(7, 1, 0), 1.);
+        m.submitted(2., 3., None, None);
+        assert!(!m.inlay.as_ref().unwrap().ready());
+
+        layout(&mut m, 0, 80);
+        m.edit_painted(Target::Document(7, 1, 0), 4.);
+        m.submitted(3., 5., None, None);
+        assert!(m.inlay.as_ref().unwrap().ready());
+        m.inlay.as_mut().unwrap().scrolling = true;
+
+        layout(&mut m, 0, 80);
+        m.edit_painted(Target::Document(7, 1, 0), 6.);
+        m.submitted(5., 7., None, None);
+        assert!(m.inlay.as_ref().unwrap().scroll.is_empty());
+
+        layout(&mut m, 8, 81);
+        m.edit_painted(Target::Document(7, 1, 0), 9.);
+        m.submitted(8., 11., None, None);
+        let run = m.inlay.as_mut().unwrap();
+        assert_eq!(run.scroll.len(), 1);
+        assert_eq!(run.scroll[0].ms, 3.);
+        assert_eq!(run.scroll[0].visible_hints, 80);
+        assert_eq!(run.scroll[0].shaped_labels, 81);
+        run.request_key(2, 12.);
+
+        for (id, version) in [(9, 2), (7, 1)] {
+            layout(&mut m, 8, 80);
+            m.edit_painted(Target::Document(id, version, 0), 14.);
+            m.submitted(13., 16., None, None);
+            assert!(m.inlay.as_ref().unwrap().keystrokes.is_empty());
+        }
+        layout(&mut m, 8, 80);
+        m.edit_painted(Target::Document(7, 2, 0), 18.);
+        m.submitted(17., 20., None, None);
+        let run = m.inlay.as_ref().unwrap();
+        assert_eq!(run.scroll.len(), 1);
+        assert_eq!(run.keystrokes.len(), 1);
+        assert_eq!(run.keystrokes[0].ms, 8.);
     }
 }
 
@@ -4188,6 +4251,154 @@ fn submitted_paint<T>(paint: &mut Option<(T, f64)>, start: f64, end: f64) -> Opt
         .take()
         .filter(|(_, at)| *at >= start)
         .map(|(data, _)| data)
+}
+
+thread_local! {
+    // Like fold work, count only on the measuring UI thread.
+    static INLAY_LABELS_SHAPED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn measure_inlay_labels(enabled: bool) {
+    INLAY_LABELS_SHAPED.set(enabled.then_some(0));
+}
+
+pub(crate) fn count_inlay_label() {
+    if let Some(count) = INLAY_LABELS_SHAPED.get() {
+        INLAY_LABELS_SHAPED.set(Some(count + 1));
+    }
+}
+
+pub(crate) fn take_inlay_labels() -> usize {
+    INLAY_LABELS_SHAPED.replace(Some(0)).unwrap_or_default()
+}
+
+#[derive(Debug, Serialize)]
+pub struct InlaySample {
+    pub ms: f64,
+    pub visible_hints: usize,
+    pub shaped_labels: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct InlayViewport {
+    pub(crate) first_row: usize,
+    pub(crate) rows: usize,
+    pub(crate) visible_hints: usize,
+    pub(crate) shaped_labels: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InlayReadings {
+    pub scroll: Vec<InlaySample>,
+    pub keystrokes: Vec<InlaySample>,
+    pub complete: bool,
+    #[serde(skip)]
+    document: u64,
+    #[serde(skip)]
+    last_row: Option<usize>,
+    #[serde(skip)]
+    ready: bool,
+    #[serde(skip)]
+    pub(crate) scrolling: bool,
+    #[serde(skip)]
+    key: Option<(u64, f64)>,
+    #[serde(skip)]
+    layout: Option<InlayViewport>,
+    #[serde(skip)]
+    paint: Option<((u64, InlayViewport), f64)>,
+}
+
+impl InlayReadings {
+    pub const SCROLL_SAMPLES: usize = 300;
+    pub const KEY_SAMPLES: usize = 100;
+
+    pub(crate) fn new(document: u64) -> Self {
+        Self {
+            scroll: Vec::with_capacity(Self::SCROLL_SAMPLES),
+            keystrokes: Vec::with_capacity(Self::KEY_SAMPLES),
+            complete: false,
+            document,
+            last_row: None,
+            ready: false,
+            scrolling: false,
+            key: None,
+            layout: None,
+            paint: None,
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    pub(crate) fn layout(&mut self, viewport: InlayViewport) {
+        self.layout = Some(viewport);
+    }
+
+    pub(crate) fn request_key(&mut self, version: u64, at: f64) {
+        self.scrolling = false;
+        self.key = Some((version, at));
+    }
+
+    fn painted(&mut self, target: Target, at: f64) {
+        if let Some(viewport) = self.layout.take()
+            && let Target::Document(id, version, _) = target
+            && id == self.document
+        {
+            self.paint = Some(((version, viewport), at));
+        }
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        let Some((version, viewport)) = submitted_paint(&mut self.paint, start, end) else {
+            return;
+        };
+        let InlayViewport {
+            first_row,
+            rows,
+            visible_hints,
+            shaped_labels,
+        } = viewport;
+        self.ready |= visible_hints == 2 * rows && shaped_labels == visible_hints && rows > 0;
+        let moved = self
+            .last_row
+            .replace(first_row)
+            .is_some_and(|last| last != first_row);
+        if self.scrolling && moved && self.scroll.len() < Self::SCROLL_SAMPLES {
+            self.scroll.push(InlaySample {
+                ms: end - start,
+                visible_hints,
+                shaped_labels,
+            });
+        }
+        if let Some((expected, at)) = self.key
+            && version == expected
+            && at <= start
+        {
+            self.key = None;
+            self.keystrokes.push(InlaySample {
+                ms: end - at,
+                visible_hints,
+                shaped_labels,
+            });
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), &'static str> {
+        if self.scroll.len() < Self::SCROLL_SAMPLES || self.keystrokes.len() < Self::KEY_SAMPLES {
+            return Err("300 submitted inlay scroll frames and 100 submitted keystrokes");
+        }
+        if self
+            .scroll
+            .iter()
+            .chain(&self.keystrokes)
+            .any(|sample| sample.visible_hints == 0 || sample.shaped_labels > sample.visible_hints)
+        {
+            return Err("visible inlay hints and no excess label shaping on every sampled frame");
+        }
+        self.complete = true;
+        Ok(())
+    }
 }
 
 /// Local History model, worker handoff and submitted list frame timings.

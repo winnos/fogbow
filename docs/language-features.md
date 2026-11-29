@@ -299,3 +299,84 @@ shows the schema description, and the list marks deprecated suggestions.
 Hover over a key or value, or press F1 with the caret on it, to read its schema
 description. Completion and hover work offline with the resolved schema in
 JSON, JSONC and JSON5 files up to 2 MiB.
+
+## Inlay hints
+
+In TypeScript and JavaScript, the running language server can show inline
+parameter names beside literal arguments, inferred variable types, inferred
+function return types, and inferred enum member values. By default, parameter
+names, return types, and enum values are on.
+
+Use the `editor.inlayHints` [settings](settings.md#settings) to choose which
+kinds appear or to turn them all off. Save the settings to refresh hints in
+the open editor. **Toggle Inlay Hints** in the Command Palette hides or
+restores the configured hints for the current session without changing
+`settings.json`.
+
+## Type info
+
+In TypeScript and JavaScript, press **Ctrl+Shift+P** or choose **Type Info**
+from the Command Palette to see a symbol or expression's type. With one
+expression selected, the editor anchors the card at the start of the selection
+and queries a position within the expression, such as the property in a member
+access. Type Info needs a running language server.
+
+The card shows the first code block in the server's hover response with syntax
+colouring. When there is no type to show, it says **No type information**.
+Press **Escape**, move the caret, make an edit, or switch tabs to dismiss it.
+
+## Quick Definition
+
+Press **⌥Space** or **⌘Y** in the editor, or choose **Quick Definition** from
+the Command Palette, to read the definition at the caret. The source preview
+shows the path and line number, with syntax colouring and the target name
+highlighted. Open files use the current editor contents, including unsaved
+edits. When the language server has no definition, the popup says **No
+definition found**.
+
+Scroll with the wheel, ↑ and ↓, Page Up and Page Down, or Home and End. Press
+**Escape** or click outside the popup to close it. Typing or moving the editor
+caret also dismisses it. Use **⌘Y** if macOS or your input method reserves
+**⌥Space**.
+
+When there are several definitions, the header shows the current definition
+and the total. Use **Tab** or **Shift+Tab**, or click the next or previous
+chevron, to cycle through them. Press **Enter** or click **Open** to jump
+to the shown definition in the editor. Use **Back** (⌘[) to return to the
+original caret.
+
+## Member navigation
+
+In JavaScript and TypeScript, press **Ctrl+Shift+Up** or **Ctrl+Shift+Down** to
+move each caret to the previous or next member name. Stops include nested
+declarations, methods, class fields, interface properties, and `const` or
+`let` declarations initialized with functions. Movement stops at the first
+and last members. Member navigation works without a language server.
+
+Choose **Select to Previous Member** or **Select to Next Member** from the
+Command Palette to extend each selection from its original anchor.
+
+## Block and bracket navigation
+
+Press **Ctrl+Option+[** or **Ctrl+Option+]** to move to the start or end of
+the enclosing brace pair. Repeat the shortcut to move to the next enclosing
+pair. Movement stops at the outermost pair.
+
+Add **Shift** to either shortcut to extend each selection from its original
+anchor. Press **Shift+Command+M** or **Shift+Command+\\** to go to the matching
+parenthesis, square bracket, or brace. The editor uses the syntax tree when
+available and a bounded text scan otherwise.
+
+## Complete Current Statement
+
+Press **Shift+Command+Enter** in JavaScript or TypeScript to close missing
+parentheses, brackets, or braces. Tempest follows the file’s semicolon style
+and puts the caret on the next line, indented inside a newly opened block.
+One undo restores the changes at all carets.
+
+With the completion popup open, the same shortcut accepts the selected item
+before completing the statement. One undo reverses both changes.
+
+In other file types the shortcut opens a line below. In JavaScript and TypeScript,
+the shortcut leaves the text as it is if a current syntax tree is unavailable
+when the command runs.

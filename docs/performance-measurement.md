@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1589,6 +1589,29 @@ including the background disk reads.
 The harness validates the completed workload, row counts, disk snippet count
 and minimum sample counts. All readings are informational and appear as
 `NOT MEASURED` when the scenario is omitted.
+
+## Inlay hints
+
+Run `scripts/perf.sh <label> perf-inlay` with the frozen binary. The driver
+opens an in-memory TypeScript buffer of 20,000 calls. A seeded source supplies
+a parameter hint and a type hint per row in each requested window. The driver
+waits for a submitted frame with hints on every visible row, scrolls through
+300 submitted frames with a changed first row, then sends 100 alternating
+insert and Backspace keystrokes inside a call. Each keystroke must reach a
+submitted paint of the edited revision.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `inlay_scroll_frame_p95` | Draw start to submission while scrolling the hinted buffer | 10 ms |
+| `inlay_keystroke_p95` | Key dispatch to submission while edits shift the hints | 10 ms |
+
+The harness checks for a completed workload, the minimum sample counts and
+visible hints on every sample. It rejects any sample where display layout
+shapes more inlay labels than the viewport contains hints. Both readings are
+informational and appear as `NOT MEASURED` when the scenario is omitted.
+
+The readings cover layout, paint and edit-driven hint shifts. Server response
+time and the cost of applying asynchronous replies fall outside this workload.
 
 ## Local History and Recent Changes
 

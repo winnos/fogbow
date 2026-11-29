@@ -4,6 +4,8 @@ pub(crate) mod changes;
 mod diagnostics;
 mod run_lane;
 
+mod inlays;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -40,6 +42,7 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
+    inlays: crate::state::inlay_hints::Snapshot,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -214,9 +217,13 @@ struct Row {
     len: usize,
     parts: Vec<TextSegment>,
     number: ShapedLine,
+    inlays: Vec<inlays::Pill>,
 }
 impl Row {
     fn x_for_byte(&self, byte: usize) -> f32 {
+        if !self.inlays.is_empty() {
+            return inlays::x_for_byte(&self.parts, &self.inlays, byte);
+        }
         let part = self
             .parts
             .iter()
@@ -230,6 +237,9 @@ impl Row {
             .iter()
             .find(|p| x <= p.x + f32::from(p.text.width()))
             .unwrap_or_else(|| self.parts.last().unwrap());
+        if !self.inlays.is_empty() {
+            return self.start + inlays::hit_test_part(part, x);
+        }
         self.start + part.hit_test(x)
     }
 }
@@ -511,6 +521,7 @@ impl Foundation {
             tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), record);
             diagnostics.edited(std::slice::from_ref(record));
         }
+        let inlays = self.inlay_snapshot(doc, preview.as_ref());
         Some(EditorElement {
             owner: cx.entity(),
             document: doc.id,
@@ -544,6 +555,7 @@ impl Foundation {
                 scope: doc.find.scope.clone(),
                 preview,
             }),
+            inlays,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -851,6 +863,7 @@ fn position_x(
     v: &mut Viewport,
     a: &ThemeAdapter,
     window: &Window,
+    map: &DisplayMap,
 ) -> f32 {
     let row = buffer.byte_to_line(byte);
     let start = buffer.line_to_byte(row);
@@ -864,12 +877,23 @@ fn position_x(
         )
         .x_for_byte(byte - start)
     } else {
+        if let Some(x) = inlays::position_x(v, buffer, row, start, byte, map, a, window) {
+            return x;
+        }
         let source = buffer.line(row).unwrap().to_string();
         let (text, tabs) = expand_tabs(source.trim_end_matches('\n'), v.tab_width);
         f32::from(
             shape(text, color(a.theme.color.text_primary), a, window)
                 .x_for_index(display_byte(byte - start, &tabs)),
         )
+    }
+}
+
+fn position_x_in(
+    map: &DisplayMap,
+) -> impl Fn(&Buffer, usize, f32, &mut Viewport, &ThemeAdapter, &Window) -> f32 + '_ {
+    move |buffer, byte, cell, viewport, theme, window| {
+        position_x(buffer, byte, cell, viewport, theme, window, map)
     }
 }
 
@@ -1091,6 +1115,7 @@ fn settle_viewport(
         v.reveal_caret = true;
     }
     let revealed_head = v.reveal_caret.then_some(head);
+    let position_x = position_x_in(map);
     for byte in revealed_head.into_iter().chain(find_reveal) {
         let x = position_x(buffer, byte, cell, v, a, window);
         v.content_width = v.content_width.max(x + line);
@@ -1162,6 +1187,7 @@ impl Foundation {
                 (doc.version, self.input.composition_generation),
                 doc.indentation(&self.settings).tab_width,
             );
+            inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, None));
             self.settle_input_viewport(
                 buffer,
                 &doc.selections,
@@ -1186,6 +1212,7 @@ impl Foundation {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
                 }
+                let position_x = position_x_in(&map);
                 let text_right = position_x(buffer, fold.start, cell, &mut v, a, window);
                 let header = folded_header_layout(buffer, fold, text_right, a, window);
                 let local = point(press.x - text_left + length(v.x), press.y - top);
@@ -1296,6 +1323,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, preview.as_ref()));
         self.settle_input_viewport(
             &buffer,
             &selections,
@@ -1309,6 +1337,7 @@ impl Foundation {
         if range.is_empty() && row != buffer_row {
             return None;
         }
+        let position_x = position_x_in(&map);
         let (left, right) = if row != buffer_row {
             let fold = map.header(row).expect("hidden row has a header");
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
@@ -1370,6 +1399,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, preview.as_ref()));
         self.settle_input_viewport(
             &buffer,
             &selections,
@@ -1387,6 +1417,7 @@ impl Foundation {
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
         let row = map.to_buffer(display);
         if let Some(fold) = map.header(row) {
+            let position_x = position_x_in(&map);
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
             let header = folded_header_layout(&buffer, fold, text_right, a, window);
             if x >= header.text_right {
@@ -1406,6 +1437,8 @@ impl Foundation {
                 .find(|p| p.x + p.width >= x)
                 .unwrap_or_else(|| parts.last().unwrap());
             start + shape_part(&buffer, start, part, a, window).hit_test(x)
+        } else if let Some(byte) = inlays::hit_test(&v, &buffer, row, start, x, &map, a, window) {
+            start + byte
         } else {
             let source = buffer.line(row).unwrap().to_string();
             let source = source.trim_end_matches('\n');
@@ -1549,6 +1582,10 @@ impl Element for EditorElement {
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
+        if !v.inlays.is_empty() && self.inlays.is_empty() {
+            v.content_width = 0.;
+        }
+        v.inlays = self.inlays.clone();
         let previous_size = (v.width, v.height);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
@@ -1604,6 +1641,7 @@ impl Element for EditorElement {
             .zip(row_diagnostics)
             .map(|((display, index), row_diagnostics)| {
                 let start = self.buffer.line_to_byte(index);
+                let mut row_inlays = Vec::new();
                 let (len, parts, width) = if let Some(segments) =
                     line_index(&self.buffer, index, cell, &mut v, a, window)
                 {
@@ -1622,6 +1660,21 @@ impl Element for EditorElement {
                         })
                         .collect();
                     (segments.len, parts, segments.width)
+                } else if let Some(built) = inlays::row(
+                    &v,
+                    &self.buffer,
+                    index,
+                    start,
+                    map.as_ref()
+                        .and_then(|map| map.header(index))
+                        .map(|fold| fold.start - start),
+                    &self.syntax,
+                    &row_diagnostics,
+                    a,
+                    window,
+                ) {
+                    row_inlays = built.pills;
+                    (built.len, built.parts, built.width)
                 } else {
                     let source = self.buffer.line(index).unwrap().to_string();
                     let source = source.trim_end_matches('\n');
@@ -1662,6 +1715,7 @@ impl Element for EditorElement {
                     (fold, severity)
                 });
                 let header = fold.map(|fold| {
+                    let position_x = position_x_in(display_map);
                     let text_right = parts
                         .last()
                         .filter(|part| part.source.end == len)
@@ -1760,6 +1814,7 @@ impl Element for EditorElement {
                             a,
                             window,
                         ),
+                        inlays: row_inlays,
                     },
                 }
             })
@@ -1883,6 +1938,13 @@ impl Element for EditorElement {
                     doc.syntax.set_header_windows(header_windows);
                 }
                 this.request_syntax(self.document, ranges, cx);
+                this.inlay_viewport(
+                    self.document,
+                    rows.first()
+                        .map(|row| row.index)
+                        .zip(rows.last().map(|row| row.index)),
+                    cx,
+                );
             });
         }
         #[cfg(test)]
@@ -2150,6 +2212,14 @@ impl Element for EditorElement {
                                     layout.top + row.display as f32 * layout.line_height - scroll_y,
                                 );
                             let x = text_left - length(scroll_x);
+                            inlays::paint(
+                                &row.inlays,
+                                point(x, y),
+                                layout.line_height,
+                                a,
+                                window,
+                                cx,
+                            );
                             for part in &row.parts {
                                 part.text
                                     .paint(
@@ -2849,6 +2919,7 @@ mod tests {
                     tabs: vec![],
                 }],
                 number: super::shape("1".into(), ink, a, window),
+                inlays: Vec::new(),
             };
             for byte in [0, 1, 4, 7, 18, 19] {
                 assert_eq!(row.hit_test(row.x_for_byte(byte)), byte, "byte {byte}");
@@ -3001,6 +3072,7 @@ mod tests {
                     .map(|p| super::shape_part(&buffer, 0, p, a, window))
                     .collect(),
                 number: super::shape("1".into(), ink, a, window),
+                inlays: Vec::new(),
             };
             let seam = index.parts[1].bytes.start;
             assert_eq!(seam, 1026, "combining cluster belongs to the first segment");

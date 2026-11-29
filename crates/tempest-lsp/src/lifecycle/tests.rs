@@ -77,6 +77,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
                 "definition":{"linkSupport":true},
                 "hover":{"contentFormat":["markdown","plaintext"]},
+                "inlayHint":{},
                 "completion":{
                     "completionItem":{
                         "snippetSupport":true,
@@ -123,6 +124,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                     "documentChanges":true, "resourceOperations":["create","rename"],
                     "failureHandling":"undo", "changeAnnotationSupport":{"groupsOnLabel":false}
                 },
+                "inlayHint":{"refreshSupport":true},
                 "fileOperations":{"willRename":true}, "executeCommand":{}
             },
             "window":{"workDoneProgress":true}
@@ -183,7 +185,29 @@ fn assert_function_call_setting(message: &Value) {
     assert_eq!(message["method"], "workspace/didChangeConfiguration");
     assert_eq!(
         message["params"],
-        json!({"settings":{"completions":{"completeFunctionCalls":true}}})
+        json!({"settings":{
+            "completions":{"completeFunctionCalls":true},
+            "typescript":{"inlayHints":{
+                "includeInlayParameterNameHints":"none",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName":false,
+                "includeInlayVariableTypeHints":false,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName":false,
+                "includeInlayFunctionParameterTypeHints":false,
+                "includeInlayPropertyDeclarationTypeHints":false,
+                "includeInlayFunctionLikeReturnTypeHints":false,
+                "includeInlayEnumMemberValueHints":false
+            }},
+            "javascript":{"inlayHints":{
+                "includeInlayParameterNameHints":"none",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName":false,
+                "includeInlayVariableTypeHints":false,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName":false,
+                "includeInlayFunctionParameterTypeHints":false,
+                "includeInlayPropertyDeclarationTypeHints":false,
+                "includeInlayFunctionLikeReturnTypeHints":false,
+                "includeInlayEnumMemberValueHints":false
+            }}
+        }})
     );
 }
 #[test]
@@ -1283,5 +1307,45 @@ fn ready_connection_carries_the_server_capabilities() {
         assert!(capabilities.hover);
         assert!(!capabilities.implementation);
         server.shutdown().await;
+    });
+}
+
+#[test]
+fn inlay_hint_refresh_is_acknowledged_and_reported_by_the_lifecycle() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let path = process_peer_source(root.path());
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "    elif method == 'test/crash':",
+            r#"    elif method == 'test/refresh':
+        send({'jsonrpc':'2.0','id':'refresh','method':'workspace/inlayHint/refresh'})
+    elif message.get('id') == 'refresh':
+        send({'jsonrpc':'2.0','method':'test/refreshReply','params':message})
+    elif method == 'test/crash':"#,
+        );
+        std::fs::write(path, source).unwrap();
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        ready(&mut events, server.id(), 1).await;
+        server
+            .connection()
+            .unwrap()
+            .router
+            .notify("test/refresh", Value::Null)
+            .await
+            .unwrap();
+        let mut refresh = None;
+        let reply = loop {
+            match events.recv().await.unwrap() {
+                Event::InlayHintRefresh { server } => refresh = Some(server),
+                Event::Notification { method, params, .. } if method == "test/refreshReply" => {
+                    break params;
+                }
+                _ => (),
+            }
+        };
+        server.shutdown().await;
+        assert_eq!(reply, json!({"jsonrpc":"2.0","id":"refresh","result":null}));
+        assert_eq!(refresh, Some(server.id()));
     });
 }

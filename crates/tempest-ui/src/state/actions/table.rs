@@ -58,7 +58,7 @@ macro_rules! action_table {
             DuplicateLine, "DuplicateLine", "Duplicate Line", None, key("down", ALT | SHIFT), 2, Some(text_command), true;
             DeleteLine, "DeleteLine", "Delete Line", None, key("k", SHIFT | CMD), 2, Some(text_command), true;
             NewLineBelow, "NewLineBelow", "New Line Below", None, key("enter", CMD), 2, Some(text_command), true;
-            NewLineAbove, "NewLineAbove", "New Line Above", None, key("enter", SHIFT | CMD), 2, Some(text_command), true;
+            NewLineAbove, "NewLineAbove", "New Line Above", None, key("enter", ALT | CMD), 2, Some(text_command), true;
             MoveToMatchingBracket, "MoveToMatchingBracket", "Go to Matching Bracket", None, key("|", CMD), 2, Some(caret_command), true;
             MoveToBlockStart, "MoveToBlockStart", "Go to Block Start", None, key("[", CTRL | ALT), 2, Some(caret_command), true;
             MoveToBlockEnd, "MoveToBlockEnd", "Go to Block End", None, key("]", CTRL | ALT), 2, Some(caret_command), true;
@@ -75,7 +75,7 @@ macro_rules! action_table {
             SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("g", CTRL | CMD), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, Some(find), true;
             ReplaceOne, "ReplaceOne", "Replace", None, None, 2, Some(replace_command), true;
-            ReplaceAll, "ReplaceAll", "Replace All", None, key("enter", ALT | CMD), 2, Some(replace_command), true;
+            ReplaceAll, "ReplaceAll", "Replace All", None, None, 2, Some(replace_command), true;
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
             ToggleComment, "ToggleComment", "Toggle Comment", None, key("/", CMD), 2, Some(comment), true;
@@ -235,6 +235,16 @@ macro_rules! action_table {
             CallHierarchyWindow, "CallHierarchyWindow", "Call Hierarchy Tool Window", None, None, 4, Some(always), true;
             ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
             RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
+            ToggleInlayHints, "ToggleInlayHints", "Toggle Inlay Hints", None, None, 3, Some(active), true;
+            TypeInfo, "TypeInfo", "Type Info", None, key("p", CTRL | SHIFT), 3, Some(type_info), true;
+            QuickDefinition, "QuickDefinition", "Quick Definition", None, key("space", ALT), 3, Some(quick_definition), true;
+            PreviousMember, "PreviousMember", "Previous Member", None, key("up", CTRL | SHIFT), 3, Some(caret_command), true;
+            NextMember, "NextMember", "Next Member", None, key("down", CTRL | SHIFT), 3, Some(caret_command), true;
+            SelectToPreviousMember, "SelectToPreviousMember", "Select to Previous Member", None, None, 3, Some(caret_command), true;
+            SelectToNextMember, "SelectToNextMember", "Select to Next Member", None, None, 3, Some(caret_command), true;
+            SelectToBlockStart, "SelectToBlockStart", "Select to Block Start", None, key("{", CTRL | ALT), 3, Some(caret_command), true;
+            SelectToBlockEnd, "SelectToBlockEnd", "Select to Block End", None, key("}", CTRL | ALT), 3, Some(caret_command), true;
+            CompleteStatement, "CompleteStatement", "Complete Current Statement", None, key("enter", SHIFT | CMD), 3, Some(text_command), true;
             ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
             RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
             ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;

@@ -320,6 +320,23 @@ mod recent_locations;
 #[cfg(test)]
 mod recent_locations_tests;
 
+#[cfg(test)]
+#[path = "../tests/support/lsp_trace.rs"]
+mod lsp_trace;
+
+mod inlay_hints;
+
+#[cfg(test)]
+mod inlay_hints_tests;
+
+pub mod insight_scenes;
+mod quick_definition;
+#[cfg(test)]
+mod quick_definition_tests;
+mod type_info;
+#[cfg(test)]
+mod type_info_tests;
+
 mod local_history;
 #[cfg(test)]
 mod local_history_tests;

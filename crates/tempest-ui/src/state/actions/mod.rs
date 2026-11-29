@@ -691,6 +691,14 @@ fn call_hierarchy(c: &ActionContext) -> bool {
     c.can_call_hierarchy
 }
 
+fn type_info(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
+}
+
+fn quick_definition(c: &ActionContext) -> bool {
+    caret_plain(c)
+}
+
 fn history_target(c: &ActionContext) -> bool {
     c.history_target
 }

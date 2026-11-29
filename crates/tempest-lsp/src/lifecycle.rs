@@ -74,6 +74,9 @@ pub enum Event {
         position: crate::sync::Position,
         responder: rpc::Responder,
     },
+    InlayHintRefresh {
+        server: ServerId,
+    },
 }
 pub struct Options {
     pub root: PathBuf,
@@ -210,7 +213,7 @@ async fn handshake(
     router
         .notify(
             "workspace/didChangeConfiguration",
-            json!({"settings":{"completions":{"completeFunctionCalls":true}}}),
+            crate::inlay_hints::configuration(&Default::default()),
         )
         .await?;
     Ok((encoding, ServerCapabilities::parse(&result["capabilities"])))
@@ -422,6 +425,7 @@ async fn supervise(
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
         register_refactor_requests(&router, id, &events);
+        crate::inlay_hints::register(&router, id, &events);
         let trace = options.trace.clone();
         let transport = Transport {
             router: router.clone(),

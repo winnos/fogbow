@@ -148,6 +148,10 @@ pub mod call_hierarchy;
 
 pub mod recent_locations;
 
+pub mod inlay_hints;
+pub mod quick_definition;
+pub mod type_info;
+
 pub mod local_history;
 
 pub(crate) mod history_run_menu;

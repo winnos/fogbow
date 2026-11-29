@@ -71,7 +71,7 @@ pub fn encode(key: &str, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
                 "space" | "@" | "2" => 0,
                 "?" | "8" => 0x7f,
                 _ => match key.as_bytes() {
-                    [byte @ (b'a'..=b'z' | b'A'..=b'Z' | b'['..=b'_')] => byte & 0x1f,
+                    [byte @ (b'a'..=b'z' | b'A'..=b'Z' | b'['..=b'_' | b'{'..=b'}')] => byte & 0x1f,
                     _ => return None,
                 },
             };
@@ -137,6 +137,26 @@ mod tests {
         assert_eq!(encode("[", alt_control, false).unwrap(), b"\x1b\x1b");
         assert_eq!(encode("]", alt_control, false).unwrap(), b"\x1b\x1d");
         assert_eq!(encode("i", alt_control, false).unwrap(), b"\x1b\x09");
+    }
+
+    #[test]
+    fn control_shifted_brackets_map_to_c0_with_optional_alt_prefix() {
+        let control = Mods {
+            control: true,
+            ..Mods::default()
+        };
+        let alt_control = Mods {
+            alt: true,
+            ..control
+        };
+        for (key, byte) in [("{", 0x1b), ("|", 0x1c), ("}", 0x1d)] {
+            assert_eq!(encode(key, control, false), Some(vec![byte]), "{key}");
+            assert_eq!(
+                encode(key, alt_control, false),
+                Some(vec![0x1b, byte]),
+                "{key}"
+            );
+        }
     }
 
     #[test]

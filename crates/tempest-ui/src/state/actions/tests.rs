@@ -392,6 +392,15 @@ fn enabled_rule_table() {
         CallHierarchyWindow,
         Structure,
         RecentLocations,
+        ToggleInlayHints,
+        QuickDefinition,
+        PreviousMember,
+        NextMember,
+        SelectToPreviousMember,
+        SelectToNextMember,
+        SelectToBlockStart,
+        SelectToBlockEnd,
+        CompleteStatement,
     ]
     .into_iter()
     .collect();
@@ -487,6 +496,7 @@ fn enabled_rule_table() {
                     DeleteToLineStart,
                     InsertNewline,
                     Indent,
+                    CompleteStatement,
                 ]
                 .into_iter()
                 .collect(),
@@ -584,6 +594,15 @@ fn enabled_rule_table() {
                     ZoomOut,
                     ActualSize,
                     CloseOthers,
+                    ToggleInlayHints,
+                    QuickDefinition,
+                    PreviousMember,
+                    NextMember,
+                    SelectToPreviousMember,
+                    SelectToNextMember,
+                    SelectToBlockStart,
+                    SelectToBlockEnd,
+                    CompleteStatement,
                 ]
                 .into_iter()
                 .collect(),
@@ -1072,6 +1091,7 @@ fn enabled_rule_table() {
                 .copied()
                 .filter(|id| !matches!(id, CollapseSelections | UnselectLastOccurrence))
                 .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
+                .chain([TypeInfo])
                 .collect(),
         ),
         (
@@ -1199,6 +1219,16 @@ fn enabled_rule_table() {
             DebugAttach,
             ShowCallHierarchy,
             RecentLocations,
+            ToggleInlayHints,
+            TypeInfo,
+            QuickDefinition,
+            PreviousMember,
+            NextMember,
+            SelectToPreviousMember,
+            SelectToNextMember,
+            SelectToBlockStart,
+            SelectToBlockEnd,
+            CompleteStatement,
             ShowHistory,
             RevertToRevision,
             ShowHistoryForSelection,
@@ -1526,6 +1556,16 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CallHierarchyWindow,
         ShowCallHierarchy,
         RecentLocations,
+        ToggleInlayHints,
+        TypeInfo,
+        QuickDefinition,
+        PreviousMember,
+        NextMember,
+        SelectToPreviousMember,
+        SelectToNextMember,
+        SelectToBlockStart,
+        SelectToBlockEnd,
+        CompleteStatement,
         ShowHistory,
         RevertToRevision,
         ShowHistoryForSelection,
@@ -1655,6 +1695,10 @@ fn editor_rule_families_follow_the_action_during_composition() {
         assert_eq!(
             ActionId::DeleteToLineStart.spec().enabled(&context, true),
             command && text
+        );
+        assert_eq!(
+            ActionId::QuickDefinition.spec().enabled(&context, true),
+            plain
         );
     }
 }

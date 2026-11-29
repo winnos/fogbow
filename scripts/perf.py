@@ -824,6 +824,7 @@ STRUCTURE_NAV_INFORMATIONAL_ROWS = {
     'call_hierarchy_expand_ms': None,
     'recent_locations_open_ms': 100,
 }
+INLAY_INFORMATIONAL_ROWS = {'inlay_scroll_frame_p95': 10, 'inlay_keystroke_p95': 10}
 
 def fold_readings(record):
     if record is None:
@@ -1116,6 +1117,35 @@ def structure_nav_readings(record):
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     delta = 'structure_nav_keystroke_delta_p95'
     values[delta] = values['structure_nav_keystroke_p95'] - values[delta]
+    return values
+
+
+def inlay_readings(record):
+    if record is None:
+        return dict.fromkeys(INLAY_INFORMATIONAL_ROWS)
+    workload = record.get('inlay') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-inlay requires a completed workload record')
+    values = {}
+    for name, phase, minimum in [
+        ('inlay_scroll_frame_p95', 'scroll', 300),
+        ('inlay_keystroke_p95', 'keystrokes', 100),
+    ]:
+        samples = workload.get(phase)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} samples')
+        timings = []
+        for sample in samples:
+            if not isinstance(sample, dict):
+                raise RuntimeError(f'{name} has an invalid sample')
+            visible = sample.get('visible_hints')
+            shaped = sample.get('shaped_labels')
+            ms = sample.get('ms')
+            if (type(visible) is not int or visible <= 0 or type(shaped) is not int
+                    or not 0 <= shaped <= visible or not search_timing(ms)):
+                raise RuntimeError(f'{name} has an invalid sample')
+            timings.append(ms)
+        values[name] = sorted(timings)[(len(timings) * 95 + 99) // 100 - 1]
     return values
 
 
@@ -1556,6 +1586,7 @@ def compare(limits, values, snippet=None):
                             *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items(),
                             *STRUCTURE_NAV_INFORMATIONAL_ROWS.items(),
+                            *INLAY_INFORMATIONAL_ROWS.items(),
                             *HISTORY_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -1576,6 +1607,7 @@ def compare(limits, values, snippet=None):
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
               or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
               or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
+              or name in INLAY_INFORMATIONAL_ROWS
               or name in HISTORY_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
@@ -1638,7 +1670,7 @@ def arguments():
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
-                                      'perf-debug-attach-picker', 'perf-structure-nav', 'perf-history'}:
+                                      'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay', 'perf-history'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1782,6 +1814,7 @@ def run_set(destination, scenarios, identity, window, options):
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
     structure_nav = None
+    inlay = None
     history = None
     files = []
     memory = {}
@@ -1838,6 +1871,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-debug-console': debug_console = result
                 elif scenario == 'perf-debug-attach-picker': debug_attach_picker = result
                 elif scenario == 'perf-structure-nav': structure_nav = result
+                elif scenario == 'perf-inlay': inlay = result
                 elif scenario == 'perf-history': history = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1861,6 +1895,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(debug_console_readings(debug_console))
     values.update(debug_attach_picker_readings(debug_attach_picker))
     values.update(structure_nav_readings(structure_nav))
+    values.update(inlay_readings(inlay))
     values.update(history_readings(history))
     snippet = None
     if completion is not None:
