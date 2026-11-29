@@ -275,6 +275,7 @@
     "intentions.width": 336,
     "intentions.preview.width": 420,
     "history.list.width": 300,
+    "notice.card.width": 320,
     "breakpoint-popover.width": 360
   }
 }

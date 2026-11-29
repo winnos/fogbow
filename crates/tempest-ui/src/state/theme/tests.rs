@@ -987,3 +987,8 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
 fn squall_scales_include_the_history_list_width() {
     assert_eq!(Scales::load().unwrap().metric.history_list_width, 300.);
 }
+
+#[test]
+fn squall_scales_include_the_install_notice_card_width() {
+    assert_eq!(Scales::load().unwrap().metric.notice_card_width, 320.);
+}

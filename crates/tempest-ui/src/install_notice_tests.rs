@@ -132,12 +132,267 @@ fn exited(f: &Fixture, code: i32, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn install_card_fits_inside_the_right_stripe_and_above_the_status_bar(cx: &mut TestAppContext) {
+    use crate::theme_adapter::{ThemeAdapter, length};
+    use gpui::{VisualTestContext, size};
+
+    let f = fixture(cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    let (metric, inset, margin, stripe, status) = cx.update(|app| {
+        let s = &app.global::<ThemeAdapter>().scales;
+        (
+            s.metric.notice_card_width,
+            s.space.step_2,
+            s.space.step_3,
+            s.metric.stripe_width,
+            s.metric.statusbar_height,
+        )
+    });
+    for width in [800., 360.] {
+        visual.simulate_resize(size(length(width), length(600.)));
+        visual.run_until_parked();
+        let card = visual.debug_bounds("install-notice").unwrap();
+        let bounds = visual.update(|window, _| window.viewport_size());
+        assert_eq!(card.right(), bounds.width - length(stripe + inset));
+        assert_eq!(card.bottom(), bounds.height - length(status + inset));
+        assert_eq!(
+            card.size.width,
+            length(metric.min(width - stripe - 2. * margin))
+        );
+        assert!(card.left() >= length(margin));
+        for selector in [
+            "install-notice-run",
+            "install-notice-dismiss",
+            "install-notice-close",
+        ] {
+            let control = visual.debug_bounds(selector).unwrap();
+            assert!(control.left() >= card.left() && control.right() <= card.right());
+            assert!(control.top() >= card.top() && control.bottom() <= card.bottom());
+        }
+    }
+}
+
+#[gpui::test]
+fn install_card_waits_behind_dialogs_popups_and_menus(cx: &mut TestAppContext) {
+    use crate::state::{dialog::Dialog, menu::Row, refactor_scenes::RefactorScene, tooltip::Rect};
+    use gpui::VisualTestContext;
+
+    let f = fixture(cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    let source = f.project.join("src/refactor/consumer.ts");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(
+        &source,
+        "const namedExample = 1;\nconsole.log(namedExample);\n",
+    )
+    .unwrap();
+    update(&f, cx, |view, _, cx| view.open_document(source.clone(), cx));
+    cx.run_until_parked();
+
+    for (surface, open) in [
+        ("dialog", 0),
+        ("run dialog", 1),
+        ("rename dialog", 2),
+        ("move dialog", 3),
+        ("clone dialog", 4),
+        ("popup", 5),
+        ("menu", 6),
+    ] {
+        assert!(visual.debug_bounds("install-notice").is_some(), "{surface}");
+        update(&f, cx, |view, window, cx| {
+            match open {
+                0 => view.dialog = Some(Dialog::trust(f.project.display().to_string())),
+                1 => view.open_run_dialog(window, cx),
+                2 => view.arrange_symbol_rename_scene(RefactorScene::RenameDialog, window, cx),
+                3 => view.open_move_dialog(source.clone(), window, cx),
+                4 => view.show_clone_dialog(f.project.clone(), window, cx),
+                5 => view.open_palette(window, cx),
+                6 => view.open_choice_menu(
+                    vec![Row::choice("Run Install".into(), 0)],
+                    Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: 0.,
+                        height: 0.,
+                    },
+                    cx,
+                ),
+                _ => unreachable!(),
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        f.view(cx).read_with(cx, |view, _| {
+            assert!(
+                match open {
+                    0 => view.dialog.is_some(),
+                    1 => view.run_dialog.is_some(),
+                    2 => view.rename.dialog_open(),
+                    3 => view.move_dialog.is_some(),
+                    4 => view.clone_dialog.is_some(),
+                    5 => view.popup.is_some(),
+                    6 => view.menu.is_some(),
+                    _ => unreachable!(),
+                },
+                "{surface} did not open"
+            );
+        });
+        assert!(visual.debug_bounds("install-notice").is_none(), "{surface}");
+        assert_eq!(offer(&f, cx), "npm install");
+        update(&f, cx, |view, window, cx| {
+            match open {
+                0 => view.dialog = None,
+                1 => view.run_dialog = None,
+                2 => view.cancel_symbol_rename(cx),
+                3 => view.move_dialog = None,
+                4 => view.clone_dialog = None,
+                5 => view.close_popup(window, cx),
+                6 => view.clear_menu(cx),
+                _ => unreachable!(),
+            }
+            view.focus_editor(window, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert!(visual.debug_bounds("install-notice").is_some());
+}
+
+#[gpui::test]
+fn history_filter_hides_the_install_card_and_closing_it_restores_the_card(cx: &mut TestAppContext) {
+    use crate::state::local_history::Scope;
+    use gpui::VisualTestContext;
+
+    let f = fixture(cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    fs::write(f.project.join("note.txt"), "current\n").unwrap();
+    let id = update(&f, cx, |view, _, cx| {
+        view.open_local_history_tab(Scope::File("note.txt".into()), None, cx)
+            .unwrap()
+    });
+    cx.run_until_parked();
+    assert!(visual.debug_bounds("install-notice").is_some());
+    update(&f, cx, |view, window, cx| {
+        view.open_history_filter(id, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(visual.debug_bounds("install-notice").is_none());
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("install-notice").is_some());
+}
+
+#[gpui::test]
+fn the_install_card_occludes_the_editor_and_its_close_dismisses_without_taking_focus(
+    cx: &mut TestAppContext,
+) {
+    use crate::{git_gutter_tests::click, state::focus::FocusRegion};
+    use gpui::VisualTestContext;
+
+    let f = fixture(cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    let path = f.project.join("notes.txt");
+    fs::write(&path, "sample text\n".repeat(100)).unwrap();
+    update(&f, cx, |view, window, cx| {
+        view.open_document(path, cx);
+        view.focus_editor(window, cx);
+    });
+    cx.run_until_parked();
+    let caret = |cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.focus.owner(), FocusRegion::Editor);
+            view.caret_position().unwrap()
+        })
+    };
+    let original = caret(cx);
+    let focus = visual.update(|window, cx| window.focused(cx));
+    assert!(focus.is_some());
+    let card = visual.debug_bounds("install-notice").unwrap();
+    let covered = card.center();
+    click(&mut visual, covered);
+    assert_eq!(caret(cx), original);
+    assert_eq!(visual.update(|window, cx| window.focused(cx)), focus);
+    let close = visual
+        .debug_bounds("install-notice-close")
+        .unwrap()
+        .center();
+    click(&mut visual, close);
+    cx.run_until_parked();
+    assert!(visual.debug_bounds("install-notice").is_none());
+    assert_eq!(caret(cx), original);
+    assert_eq!(visual.update(|window, cx| window.focused(cx)), focus);
+    assert_eq!(state_on_disk(&f).dismissed, Some(hash(&f.project)));
+    click(&mut visual, covered);
+    assert_ne!(caret(cx), original);
+}
+
+#[gpui::test]
+fn install_card_buttons_dismiss_or_hide_immediately_on_run(cx: &mut TestAppContext) {
+    use crate::git_gutter_tests::click;
+    use gpui::VisualTestContext;
+
+    let dismissed = fixture(cx);
+    let mut visual = VisualTestContext::from_window(dismissed.window.into(), cx);
+    let button = visual
+        .debug_bounds("install-notice-dismiss")
+        .unwrap()
+        .center();
+    click(&mut visual, button);
+    cx.run_until_parked();
+    assert!(visual.debug_bounds("install-notice").is_none());
+    assert_eq!(
+        state_on_disk(&dismissed).dismissed,
+        Some(hash(&dismissed.project))
+    );
+
+    let f = fixture(cx);
+    f.manager(JOB);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    let button = visual.debug_bounds("install-notice-run").unwrap().center();
+    click(&mut visual, button);
+    assert!(visual.debug_bounds("install-notice").is_none());
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.dock.showing(ToolWindowId::Run))
+    });
+    assert!(visual.debug_bounds("install-notice").is_none());
+    update(&f, cx, |view, _, cx| view.request_quit(cx));
+}
+
+#[gpui::test]
+fn install_card_stays_out_of_welcome_and_the_projectless_workbench(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+
+    let f = fixture(cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("install-notice").is_some());
+    update(&f, cx, |view, _, cx| {
+        view.welcome = Some(crate::welcome::Welcome::new());
+        view.project_root = None;
+        view.project = None;
+        assert!(view.welcome_visible());
+        assert!(!view.install_card_can_render());
+        cx.notify();
+    });
+    assert!(visual.debug_bounds("install-notice").is_none());
+    let note = f.project.join("note.txt");
+    fs::write(&note, "standalone\n").unwrap();
+    update(&f, cx, |view, _, cx| view.open_document(note, cx));
+    cx.run_until_parked();
+    f.view(cx).read_with(cx, |view, _| {
+        assert!(view.is_projectless_workbench());
+        assert!(!view.welcome_visible());
+    });
+    assert!(visual.debug_bounds("install-notice").is_none());
+}
+
+#[gpui::test]
 fn unarmed_does_not_evaluate_a_trusted_project(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     update(&f, cx, |view, _, cx| view.sync_project_errors(cx));
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
     assert_eq!(checks(&f, cx), 0);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("install-notice").is_none());
 }
 
 #[gpui::test]

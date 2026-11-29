@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use futures::{FutureExt, future::Shared};
-use gpui::{AppContext, Context, Div, EntityId, Global, Stateful, Task, Window, prelude::*};
+use gpui::{
+    AnyElement, AppContext, Context, Div, EntityId, Global, Stateful, Task, Window, div,
+    prelude::*, svg,
+};
 use tempest_process::ExitStatus;
 use tempest_project::ProjectChange;
 use tempest_run::{
@@ -19,6 +22,7 @@ use crate::{
         install_notice::{Assessment, Shown, decide},
         runs::{Identity, RunId, State as RunState},
     },
+    theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 
 pub struct Armed;
@@ -333,4 +337,154 @@ pub(crate) fn register(
             )
         },
     )
+}
+
+impl Foundation {
+    pub(crate) fn install_card_can_render(&self) -> bool {
+        self.project.is_some()
+            && self.project_root.is_some()
+            && !self.runs.install.launching
+            && self.dialog.is_none()
+            && self.run_dialog.is_none()
+            && !self.rename.dialog_open()
+            && self.move_dialog.is_none()
+            && self.clone_dialog.is_none()
+            && self.popup.is_none()
+            && self.menu.is_none()
+    }
+
+    pub(crate) fn render_install_notice(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.install_card_can_render() {
+            return None;
+        }
+        let Shown::Card { line, reason, .. } = self.install_notice() else {
+            return None;
+        };
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let popover = a.theme.shadow.popover;
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .h(length(s.metric.button_height))
+                .min_w(length(s.metric.button_min_width))
+                .px(length(s.space.step_3))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(length(s.radius.md))
+                .cursor_pointer()
+                .font_weight(weight(&s.typography.ui_sm_strong))
+        };
+
+        let card = div()
+            .id("install-notice")
+            .debug_selector(|| "install-notice".into())
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .w(length(s.metric.notice_card_width))
+            .max_w_full()
+            .p(length(s.space.step_3))
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .bg(color(c.surface_raised))
+            .rounded(length(s.radius.md))
+            .border(length(popover.ring.width))
+            .border_color(color(popover.ring.color))
+            .shadow(shadow(popover))
+            .text_size(length(s.typography.ui_sm.size))
+            .line_height(length(s.typography.ui_sm.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(
+                        svg()
+                            .path("icons/package.svg")
+                            .size(length(s.metric.icon_sm))
+                            .flex_shrink_0()
+                            .text_color(color(c.accent_fg)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(weight(&s.typography.ui_sm_strong))
+                            .child("Dependencies out of date"),
+                    )
+                    .child(
+                        div()
+                            .id("install-notice-close")
+                            .debug_selector(|| "install-notice-close".into())
+                            .flex_shrink_0()
+                            .p(length(s.space.step_1))
+                            .rounded(length(s.radius.md))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(color(c.fill_hover)))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(length(s.metric.icon_sm))
+                                    .text_color(color(c.text_secondary)),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.dismiss_install_notice(cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(color(c.text_secondary))
+                    .child(reason),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(length(s.space.step_2))
+                    .child(
+                        button("install-notice-dismiss")
+                            .bg(color(c.fill_active))
+                            .hover(|el| el.bg(color(c.fill_hover)))
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_install_notice(cx)))
+                            .child("Dismiss"),
+                    )
+                    .child(
+                        button("install-notice-run")
+                            .bg(color(c.accent_base))
+                            .hover(|el| el.bg(color(c.accent_hover)))
+                            .text_color(color(c.text_on_accent))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.run_install(window, cx)),
+                            )
+                            .child(format!("Run {line}")),
+                    ),
+            );
+        // Keep two step_3 margins in the width budget, including the right inset.
+        Some(
+            div()
+                .absolute()
+                .left(length(2. * s.space.step_3 - s.space.step_2))
+                .right(length(s.metric.stripe_width + s.space.step_2))
+                .bottom(length(s.metric.statusbar_height + s.space.step_2))
+                .flex()
+                .justify_end()
+                .child(card)
+                .into_any_element(),
+        )
+    }
 }

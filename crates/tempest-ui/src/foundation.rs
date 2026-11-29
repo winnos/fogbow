@@ -2902,6 +2902,7 @@ impl Render for Foundation {
             .children(self.render_clone_dialog(a, cx))
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
+            .children(self.render_install_notice(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }
