@@ -447,6 +447,7 @@ expanded when recent projects are available.
 | `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
 | `PutLabel` | Put Label… | Unbound | Built |
 | `RecentChanges` | Recent Changes | `alt-shift-c` | Built |
+| `FilterHistory` | Filter Revisions | Unbound | Built |
 
 <!-- /actions -->
 
@@ -686,3 +687,10 @@ restore the stored versions of all files in that group.
 
 The default Option-Shift-C binding replaces typing **Ç** in Tempest while the
 shortcut is available. Press it again to close the popup.
+
+Click **Filter revisions** in a History tab or choose **Filter Revisions** from
+the Command Palette. Type any part of the stored file text to narrow the
+revisions. Folder history keeps change groups whose stored files contain the
+text. Press ↑ or ↓ to compare revisions while typing. Enter returns focus to
+the revision list and keeps the filter. Escape clears the text, and Escape on
+an empty field returns focus to the list.

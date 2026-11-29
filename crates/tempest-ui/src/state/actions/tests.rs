@@ -1175,6 +1175,7 @@ fn enabled_rule_table() {
             ShowHistoryForSelection,
             PutLabel,
             RecentChanges,
+            FilterHistory,
         ]))
         .copied()
         .collect()
@@ -1492,6 +1493,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowHistoryForSelection,
         PutLabel,
         RecentChanges,
+        FilterHistory,
     ]
     .into_iter()
     .collect();
@@ -1753,4 +1755,19 @@ fn recent_changes_requires_history_and_a_free_query() {
     }
     assert_eq!(spec.shortcut.unwrap().keystroke(), "alt-shift-c");
     assert!(spec.palette_listable);
+}
+
+#[test]
+fn filter_revisions_is_listed_for_the_history_view() {
+    let spec = ActionId::FilterHistory.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            history_view: true,
+            ..Default::default()
+        },
+        true
+    ));
 }

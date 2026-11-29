@@ -235,6 +235,7 @@ macro_rules! action_table {
             ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;
             PutLabel, "PutLabel", "Put Label…", None, None, 4, Some(history_ready), true;
             RecentChanges, "RecentChanges", "Recent Changes", None, key("c", ALT | SHIFT), 4, Some(can_open_recent_changes), true;
+            FilterHistory, "FilterHistory", "Filter Revisions", None, None, 4, Some(history_view), true;
         }
     };
 }

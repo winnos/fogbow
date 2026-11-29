@@ -9,6 +9,7 @@ use std::{
 
 use tempest_diff::{Hunk, LineKind};
 use tempest_history::{Event, EventKind, FileRevision, Revision};
+use unicode_normalization::UnicodeNormalization;
 
 use super::git_view::{DiffBase, DiffTab, Rows};
 
@@ -54,10 +55,11 @@ pub enum Status {
     Loading,
     Ready,
     Empty,
+    NoMatches,
     Failed(String),
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Row {
     Revision {
         revision: FileRevision,
@@ -80,11 +82,47 @@ pub enum Row {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderFile {
     pub path: PathBuf,
     pub revision: Option<FileRevision>,
     pub deleted: bool,
+}
+
+impl Row {
+    pub(crate) fn matching_content(
+        &self,
+        mut matches: impl FnMut(&FileRevision) -> bool,
+    ) -> Option<Self> {
+        match self {
+            Self::Revision { revision } if matches(revision) => Some(self.clone()),
+            Self::Group { files, .. }
+                if files
+                    .iter()
+                    .filter_map(|file| file.revision.as_ref())
+                    .any(&mut matches) =>
+            {
+                Some(self.clone())
+            }
+            Self::Saves { revisions, .. } => {
+                let mut revisions: Vec<_> = revisions
+                    .iter()
+                    .filter(|revision| matches(revision))
+                    .cloned()
+                    .collect();
+                match revisions.len() {
+                    0 => None,
+                    1 => revisions.pop().map(|revision| Self::Revision { revision }),
+                    count => Some(Self::Saves { count, revisions }),
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn fold_content(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).nfc().collect()
 }
 
 impl Row {

@@ -1659,3 +1659,432 @@ fn selection_history_is_reachable_from_the_editor_submenu(cx: &mut TestAppContex
     work.settle();
     assert_eq!(comparison(&work), ("stored".into(), "current".into()));
 }
+
+const FILTER_FIELD: &str = "history-filter-input";
+const FILTER_MARK: &str = "tiếng";
+
+fn filter_fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench, DocumentId) {
+    let (temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "Old TIẾNG line", None);
+    seed(&work, EventKind::Refactor, "Unrelated line", Some("tiếng"));
+    seed(&work, EventKind::Baseline, "New tiếng line", None);
+    let id = show(&mut work, None);
+    paint(&mut work);
+    (temp, work, id)
+}
+
+fn filter_text(work: &mut Workbench, text: &str) {
+    work.visual.simulate_input(text);
+    work.settle();
+}
+
+fn filter_count(work: &Workbench) -> usize {
+    work.read(|view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows
+            .len()
+    })
+}
+
+fn filter_is_focused(work: &Workbench, id: DocumentId) -> bool {
+    work.read(|view, _| {
+        view.owned_popup() == Some(&crate::owned_popup::Owned::HistoryFilter(id))
+            && view.focus.owns(crate::state::focus::FocusRegion::Query)
+    })
+}
+
+#[gpui::test]
+fn filter_click_focuses_the_inline_query_without_an_overlay(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, FILTER_MARK);
+    paint(&mut work);
+    assert!(filter_is_focused(&work, id));
+    assert!(work.bounds("picker-panel").is_none());
+    assert_eq!(
+        crate::popup::QUERY_PAINT.with(|paint| paint.borrow().clone()),
+        (FILTER_MARK.into(), false, false)
+    );
+}
+
+#[gpui::test]
+fn filter_action_focuses_the_revision_query(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.visual.update(|window, cx| {
+        use crate::{actions, state::actions::ActionId};
+        window.dispatch_action(actions::action(ActionId::FilterHistory), cx);
+    });
+    work.settle();
+    assert!(filter_is_focused(&work, id));
+}
+
+#[gpui::test]
+fn filter_matches_content_case_insensitively_and_preserves_order(cx: &mut TestAppContext) {
+    let (_temp, mut work, _) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "TIẾNG");
+    assert_eq!(filter_count(&work), 2);
+    assert_eq!(comparison(&work).0, "New tiếng line");
+    work.keys("down");
+    assert_eq!(comparison(&work).0, "Old TIẾNG line");
+    work.keys("escape");
+    assert_eq!(filter_count(&work), 3);
+}
+
+#[gpui::test]
+fn filter_cancels_on_new_query_and_rejects_late_results(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    work.update(|view, window, cx| {
+        use gpui::EntityInputHandler as _;
+        view.replace_text_in_range(None, "Old", window, cx);
+        view.sync_owned_popup(cx);
+        let (old_stamp, cancelled) = view.history_filter_request_for_test(id).unwrap();
+        view.replace_text_in_range(None, " ", window, cx);
+        view.sync_owned_popup(cx);
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        assert_ne!(
+            view.history_filter_request_for_test(id).unwrap().0,
+            old_stamp
+        );
+        view.finish_history_filter(id, old_stamp, Vec::new(), cx);
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .rows
+                .len(),
+            3
+        );
+    });
+    work.settle();
+    assert_eq!(filter_count(&work), 1);
+    assert_eq!(comparison(&work).0, "Old TIẾNG line");
+}
+
+#[gpui::test]
+fn filter_uses_marked_text_before_commit(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    work.mark(FILTER_MARK);
+    paint(&mut work);
+    assert!(filter_is_focused(&work, id));
+    assert_eq!(filter_count(&work), 2);
+    work.read(|view, _| {
+        assert_eq!(view.input_composition().unwrap().text, FILTER_MARK);
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .filter
+                .is_empty()
+        );
+    });
+    assert_eq!(
+        crate::popup::QUERY_PAINT.with(|paint| paint.borrow().clone()),
+        (FILTER_MARK.into(), false, false)
+    );
+}
+
+#[gpui::test]
+fn filter_enter_during_composition_only_commits_the_mark(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    work.mark(FILTER_MARK);
+    work.keys("enter");
+    assert!(filter_is_focused(&work, id));
+    work.read(|view, _| {
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), FILTER_MARK);
+    });
+    assert_eq!(filter_count(&work), 2);
+}
+
+#[gpui::test]
+fn filter_escape_during_composition_only_clears_the_mark(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "Old");
+    work.mark(" unmatched");
+    assert_eq!(filter_count(&work), 0);
+    work.keys("escape");
+    assert!(filter_is_focused(&work, id));
+    work.read(|view, _| {
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "Old");
+    });
+    assert_eq!(filter_count(&work), 1);
+}
+
+#[gpui::test]
+fn filter_tab_during_composition_keeps_the_mark_and_focus(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    work.mark(FILTER_MARK);
+    work.keys("tab");
+    assert!(filter_is_focused(&work, id));
+    work.read(|view, _| assert_eq!(view.input_composition().unwrap().text, FILTER_MARK));
+    assert_eq!(filter_count(&work), 2);
+}
+
+#[gpui::test]
+fn filter_enter_keeps_the_query_and_returns_focus_to_the_revisions(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, FILTER_MARK);
+    work.keys("enter");
+    assert!(!filter_is_focused(&work, id));
+    assert!(work.read(|view, _| view.action_context().history_list_focused));
+    assert_eq!(filter_count(&work), 2);
+    work.keys("down");
+    assert_eq!(comparison(&work).0, "Old TIẾNG line");
+    work.click(FILTER_FIELD);
+    work.read(|view, _| assert_eq!(view.line_input.as_ref().unwrap().text(), FILTER_MARK));
+}
+
+#[gpui::test]
+fn filter_escape_clears_then_closes_an_empty_query(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, FILTER_MARK);
+    work.keys("escape");
+    assert!(filter_is_focused(&work, id));
+    assert_eq!(filter_count(&work), 3);
+    work.keys("escape");
+    assert!(!filter_is_focused(&work, id));
+    assert!(work.read(|view, _| view.action_context().history_list_focused));
+}
+
+#[gpui::test]
+fn filter_arrows_move_the_revision_even_while_the_query_has_focus(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, FILTER_MARK);
+    work.keys("down");
+    assert_eq!(comparison(&work).0, "Old TIẾNG line");
+    work.keys("up");
+    assert_eq!(comparison(&work).0, "New tiếng line");
+    assert!(filter_is_focused(&work, id));
+}
+
+#[gpui::test]
+fn filter_tree_click_keeps_committed_text_and_tree_focus(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "Old");
+    work.mark(" unmatched");
+    work.click("tree-row-0");
+    work.read(|view, _| {
+        assert!(view.focus.owns(crate::state::focus::FocusRegion::Tree));
+        assert!(view.popup.is_none() && view.line_input.is_none());
+        assert_eq!(
+            view.documents
+                .get(id)
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .filter,
+            "Old"
+        );
+    });
+    assert_eq!(filter_count(&work), 1);
+}
+
+#[gpui::test]
+fn filter_tab_switch_keeps_committed_text_when_returning(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    let file = work.open(&work.root.join(FILE));
+    show(&mut work, None);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "Old");
+    work.mark(" unmatched");
+    work.update(|view, window, cx| view.switch_document(file, window, cx));
+    work.settle();
+    work.read(|view, _| {
+        assert!(!view.focus.owns(crate::state::focus::FocusRegion::Query));
+        assert!(view.popup.is_none() && view.line_input.is_none());
+        assert_eq!(
+            view.documents
+                .get(id)
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .filter,
+            "Old"
+        );
+    });
+    show(&mut work, None);
+    assert_eq!(filter_count(&work), 1);
+    assert_eq!(comparison(&work).0, "Old TIẾNG line");
+}
+
+#[gpui::test]
+fn filter_replacement_popup_keeps_committed_text(cx: &mut TestAppContext) {
+    let (_temp, mut work, id) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "Old");
+    work.mark(" unmatched");
+    work.update(|view, window, cx| view.open_put_label(window, cx));
+    work.settle();
+    assert!(!filter_is_focused(&work, id));
+    work.read(|view, _| {
+        assert_eq!(
+            view.owned_popup(),
+            Some(&crate::owned_popup::Owned::PutLabel)
+        );
+        assert!(view.line_input.as_ref().unwrap().text().is_empty());
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .filter,
+            "Old"
+        );
+    });
+    assert_eq!(filter_count(&work), 1);
+}
+
+#[gpui::test]
+fn filter_without_a_match_shows_the_empty_state_and_clears_the_diff(cx: &mut TestAppContext) {
+    let (_temp, mut work, _) = filter_fixture(cx);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "unmatched");
+    paint(&mut work);
+    assert!(work.bounds("No revision contains this text").is_some());
+    assert_eq!(filter_count(&work), 0);
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert!(tab.selected.is_none() && tab.diff.content.is_none());
+    });
+}
+
+#[gpui::test]
+fn filter_selection_only_searches_revisions_that_touched_the_range(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, changed) = selection_fixture(cx);
+    show_selection(&mut work);
+    work.click(FILTER_FIELD);
+    let text = comparison(&work).0;
+    filter_text(&mut work, &text);
+    work.read(|view, _| {
+        let rows = &view
+            .documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows;
+        assert!(
+            matches!(&rows[..], [Row::Revision { revision }] if revision.revision.id == changed)
+        );
+    });
+    work.keys("escape");
+    filter_text(&mut work, "unmatched");
+    assert_eq!(filter_count(&work), 0);
+}
+
+#[gpui::test]
+fn filter_folder_keeps_a_group_when_one_of_its_files_matches(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let expected = record_files(
+        &work,
+        EventKind::Refactor,
+        &[(FILE, "unrelated"), (OTHER, "match")],
+    );
+    record_files(&work, EventKind::Vcs, &[(FILE, "different")]);
+    show_folder(&mut work, "src", None);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "MATCH");
+    work.read(|view, _| {
+        let rows = &view
+            .documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows;
+        assert!(matches!(&rows[..], [Row::Group { group, files, .. }]
+            if *group == expected && files.len() == 2));
+    });
+}
+
+#[gpui::test]
+fn filter_does_not_expose_unmatched_saves_in_a_collapsed_group(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let expected = seed(&work, EventKind::Save, "only match", None);
+    seed(&work, EventKind::Save, "different", None);
+    show(&mut work, None);
+    work.click(FILTER_FIELD);
+    filter_text(&mut work, "match");
+    work.read(|view, _| {
+        let rows = &view
+            .documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows;
+        assert!(
+            matches!(&rows[..], [Row::Revision { revision }] if revision.revision.id == expected)
+        );
+    });
+    assert_eq!(comparison(&work).0, "only match");
+    work.keys("escape");
+    work.read(|view, _| {
+        let rows = &view
+            .documents
+            .active()
+            .unwrap()
+            .local_history()
+            .unwrap()
+            .rows;
+        assert!(matches!(&rows[..], [Row::Saves { count: 2, .. }]));
+    });
+}
+
+#[gpui::test]
+fn filter_focus_blocks_global_chords_and_has_the_install_popup_exclusion(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    let (_temp, mut work, id) = filter_fixture(cx);
+    let file = work.open(&work.root.join(FILE));
+    show(&mut work, None);
+    assert!(work.read(|view, _| {
+        ActionId::RecentChanges
+            .spec()
+            .enabled(&view.action_context(), true)
+    }));
+    work.click(FILTER_FIELD);
+    work.read(|view, _| {
+        let context = view.action_context();
+        assert!(context.popup_open);
+        assert!(!ActionId::RecentChanges.spec().enabled(&context, true));
+    });
+    work.keys("alt-shift-c");
+    assert!(filter_is_focused(&work, id));
+    let before = work.read(|view, _| view.line_input.as_ref().unwrap().text());
+    work.keys("ctrl-shift-r");
+    assert!(filter_is_focused(&work, id));
+    work.read(|view, _| {
+        assert_eq!(view.line_input.as_ref().unwrap().text(), before);
+        assert_eq!(
+            view.documents
+                .get(file)
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            "current\n"
+        );
+    });
+}

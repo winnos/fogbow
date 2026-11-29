@@ -13,29 +13,33 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui::{
-    Context, Div, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, div,
-    prelude::FluentBuilder as _, svg, uniform_list,
+    Context, Div, InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, svg, uniform_list,
 };
 use tempest_history::{FileRevision, ProjectHistory};
 use tempest_lsp::code_action::EditSource;
 use tempest_project::DocumentKey;
-use tempest_text::{Buffer, Change};
+use tempest_text::{Buffer, Change, EditCommand, EditKind, Selection, SelectionSet};
 
 use crate::{
     actions,
     foundation::Foundation,
+    owned_popup::Owned,
     refactor::{HistoryMark, Origin},
     state::{
         actions::{ActionContext, ActionId},
         dialog::Dialog,
         documents::DocumentId,
+        focus::FocusRegion,
         git_markers::normalize_crlf,
         git_view::{DiffRows, GitView},
+        line_input::LineInput,
         local_history::{
             Block, FolderFile, HistoryTab, Row, Scope, Select, Status, change_block, file_rows,
-            folder_rows, time_label, track,
+            fold_content, folder_rows, time_label, track,
         },
+        popup::Popup,
         refactor::{EditPlan, PlanError, Sources, resolve_bytes},
         tooltip::Content,
     },
@@ -113,11 +117,27 @@ impl SelectionHistory {
     }
 }
 
-struct SelectionTracking(Arc<AtomicBool>);
+struct CancelOnDrop(Arc<AtomicBool>);
 
-impl Drop for SelectionTracking {
+impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct HistoryFilter {
+    query: String,
+    preview: Option<String>,
+    source: Option<Arc<[Row]>>,
+    task: Option<(Task<()>, CancelOnDrop)>,
+    stamp: u64,
+}
+
+impl HistoryFilter {
+    fn cancel(&mut self) {
+        self.task = None;
+        self.stamp += 1;
     }
 }
 
@@ -146,7 +166,8 @@ pub(crate) struct HistoryUi {
     comparison: Option<ComparedText>,
     selection_source: Option<HistorySource>,
     selection_history: Option<SelectionHistory>,
-    selection_tracking: Option<SelectionTracking>,
+    selection_tracking: Option<CancelOnDrop>,
+    filter: HistoryFilter,
     pub(crate) stamp: u64,
     child: Option<usize>,
     expanded: BTreeSet<usize>,
@@ -167,6 +188,56 @@ impl HistoryUi {
             row: tab.selected?,
             child: self.child,
         })
+    }
+
+    fn preferred_selection(&self, tab: &HistoryTab) -> Option<RowSelection> {
+        let address = self.selection(tab)?;
+        let select = match &tab.rows[address.row] {
+            Row::Group { group, .. } => {
+                if let Some(file) = address.file(&tab.rows) {
+                    return Some(RowSelection::GroupFile {
+                        group: *group,
+                        path: file.path.clone(),
+                    });
+                }
+                Select::Group(*group)
+            }
+            _ => Select::Revision(address.revision(&tab.rows)?.revision.id),
+        };
+        Some(RowSelection::Preferred(select))
+    }
+
+    fn set_rows(&mut self, tab: &mut HistoryTab, rows: Vec<Row>, preferred: Option<&RowSelection>) {
+        tab.rows = rows;
+        self.expanded.clear();
+        let selected = initial_selection(&tab.rows, preferred);
+        tab.selected = selected.map(|address| address.row);
+        self.child = selected.and_then(|address| address.child);
+        tab.status = if selected.is_some() {
+            Status::Ready
+        } else {
+            Status::Empty
+        };
+        if let Some(address) = selected {
+            let expand_group = matches!(
+                (preferred, &tab.rows[address.row]),
+                (Some(RowSelection::OpenGroup(requested)), Row::Group { group, files, .. })
+                    if requested == group && !files.is_empty()
+            );
+            if address.child.is_some() || expand_group {
+                self.expanded.insert(address.row);
+            }
+        }
+        self.rebuild_visible_rows(&tab.rows);
+        if let Some(address) = selected {
+            let visible = self
+                .visible
+                .iter()
+                .position(|row| *row == address)
+                .unwrap_or(address.row);
+            self.scroll
+                .scroll_to_item(visible, gpui::ScrollStrategy::Nearest);
+        }
     }
 
     fn rebuild_visible_rows(&mut self, rows: &[Row]) {
@@ -251,6 +322,7 @@ impl Foundation {
         let activation = doc.last_activation;
         let selection_source = matches!(tab.scope, Scope::Selection { .. })
             .then(|| self.history_source(&tab.diff.path));
+        let editing_filter = self.owned_popup() == Some(&Owned::HistoryFilter(id));
         let ui = &mut self.diff.tabs.entry(id).or_default().history;
         if ui.preferred.is_some()
             || ui.activation != activation
@@ -267,24 +339,12 @@ impl Foundation {
                     Select::Group(group) => RowSelection::OpenGroup(group),
                     _ => RowSelection::Preferred(select),
                 })
-                .or_else(|| {
-                    let address = ui.selection(tab)?;
-                    let select = match &tab.rows[address.row] {
-                        Row::Group { group, .. } => {
-                            if let Some(file) = address.file(&tab.rows) {
-                                return Some(RowSelection::GroupFile {
-                                    group: *group,
-                                    path: file.path.clone(),
-                                });
-                            }
-                            Select::Group(*group)
-                        }
-                        _ => Select::Revision(address.revision(&tab.rows)?.revision.id),
-                    };
-                    Some(RowSelection::Preferred(select))
-                });
+                .or_else(|| ui.preferred_selection(tab));
             self.load_local_history_rows(id, activation, tab.scope.clone(), store, preferred, cx);
         } else {
+            if !editing_filter && ui.filter.query != tab.filter {
+                self.sync_history_filter(id, tab.filter.clone(), cx);
+            }
             self.sync_local_history_diff(id, cx);
         }
     }
@@ -310,7 +370,10 @@ impl Foundation {
         ui.selection_source = selection_source;
         ui.selection_history = None;
         let cancelled = selection_source.map(|_| Arc::new(AtomicBool::new(false)));
-        ui.selection_tracking = cancelled.clone().map(SelectionTracking);
+        ui.selection_tracking = cancelled.clone().map(CancelOnDrop);
+        ui.filter.cancel();
+        ui.filter.query.clear();
+        ui.filter.source = None;
         ui.stamp += 1;
         let stamp = ui.stamp;
         let tab = self
@@ -323,11 +386,11 @@ impl Foundation {
         tab.diff.content = None;
         let executor = cx.background_executor().clone();
         let work = executor.clone().spawn(async move {
-            match scope {
+            let result = match scope {
                 Scope::File(path) => {
                     let revisions = store.revisions(&path).map_err(|error| error.to_string())?;
                     if revisions.is_empty() {
-                        return Ok(Some((Vec::new(), None)));
+                        return Ok(Some((Vec::new(), None, Arc::default())));
                     }
                     let events = store.events().map_err(|error| error.to_string())?;
                     Ok(Some((file_rows(&revisions, &events), None)))
@@ -341,7 +404,11 @@ impl Foundation {
                     track_history(&store, &path, selection_buffer, lines, &cancelled.unwrap())
                         .map(|result| result.map(|(rows, tracked)| (rows, Some(tracked))))
                 }
-            }
+            }?;
+            Ok::<_, String>(result.map(|(rows, tracked)| {
+                let source = Arc::from(rows.clone());
+                (rows, tracked, source)
+            }))
         });
         ui.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -362,43 +429,20 @@ impl Foundation {
                 else {
                     return;
                 };
-                ui.expanded.clear();
-                tab.selected = None;
-                ui.child = None;
-                tab.status = match result {
-                    Ok(Some((rows, tracked))) => {
+                match result {
+                    Ok(Some((rows, tracked, source))) => {
                         ui.selection_history = tracked;
-                        tab.rows = rows;
-                        if let Some(address) = initial_selection(&tab.rows, preferred.as_ref()) {
-                            tab.selected = Some(address.row);
-                            ui.child = address.child;
-                            let expand_group = match (&preferred, &tab.rows[address.row]) {
-                                (
-                                    Some(RowSelection::OpenGroup(requested)),
-                                    Row::Group { group, files, .. },
-                                ) => requested == group && !files.is_empty(),
-                                _ => false,
-                            };
-                            if address.child.is_some() || expand_group {
-                                ui.expanded.insert(address.row);
-                            }
-                            Status::Ready
-                        } else {
-                            Status::Empty
-                        }
+                        ui.filter.source = Some(source);
+                        ui.set_rows(tab, rows, preferred.as_ref());
                     }
                     Ok(None) => return,
-                    Err(error) => Status::Failed(format!("Could not read history: {error}")),
-                };
-                ui.rebuild_visible_rows(&tab.rows);
-                if let Some(selected) = ui.selection(tab) {
-                    let visible = ui
-                        .visible
-                        .iter()
-                        .position(|row| *row == selected)
-                        .unwrap_or(selected.row);
-                    ui.scroll
-                        .scroll_to_item(visible, gpui::ScrollStrategy::Nearest);
+                    Err(error) => {
+                        ui.expanded.clear();
+                        ui.rebuild_visible_rows(&tab.rows);
+                        tab.selected = None;
+                        ui.child = None;
+                        tab.status = Status::Failed(format!("Could not read history: {error}"));
+                    }
                 }
                 cx.notify();
             });
@@ -409,7 +453,7 @@ impl Foundation {
         let Some(tab) = self.documents.get(id).and_then(|doc| doc.local_history()) else {
             return;
         };
-        if tab.status != Status::Ready {
+        if !matches!(tab.status, Status::Ready | Status::NoMatches) {
             return;
         }
         let ui = &self.diff.tabs[&id].history;
@@ -528,6 +572,10 @@ impl Foundation {
             cx.propagate();
             return;
         }
+        self.step_local_history_selection(down, cx);
+    }
+
+    fn step_local_history_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some((id, tab)) = self
             .documents
             .active()
@@ -652,6 +700,7 @@ impl Foundation {
             Status::Empty if folder => Some("No history for this folder yet"),
             Status::Empty if selection => Some("No changes in the selected lines yet"),
             Status::Empty => Some("No history for this file yet"),
+            Status::NoMatches => Some("No revision contains this text"),
             Status::Failed(error) => Some(error.as_str()),
             Status::Ready => None,
         };
@@ -742,6 +791,7 @@ impl Foundation {
                         },
                     ),
             )
+            .child(self.render_history_filter(doc.id, &tab.filter, a, cx))
             .when_some(message, |el, message| {
                 let message = message.to_owned();
                 el.child(
@@ -1220,6 +1270,10 @@ impl Foundation {
                 .is_some_and(|tab| tab.status == Status::Ready);
         context.history_selection = self.local_history_selection().is_some();
         context.history_ready = self.history_recorder().is_some();
+        context.history_view = self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.local_history().is_some());
     }
 
     fn history_source(&self, path: &Path) -> HistorySource {
@@ -1806,4 +1860,314 @@ pub(crate) fn register(
         }))
     })
     .map(|el| crate::recent_changes::register(el, context, cx))
+    .when(
+        ActionId::FilterHistory.spec().enabled(context, true),
+        |el| {
+            el.on_action(cx.listener(|this, _: &actions::FilterHistory, window, cx| {
+                if let Some(id) = this.documents.active {
+                    this.open_history_filter(id, window, cx);
+                }
+            }))
+        },
+    )
+}
+
+const FILTER_PLACEHOLDER: &str = "Filter revisions";
+
+impl Foundation {
+    pub(crate) fn open_history_filter(
+        &mut self,
+        id: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .documents
+            .active()
+            .filter(|doc| doc.id == id)
+            .and_then(|doc| doc.local_history())
+        else {
+            return;
+        };
+        if self.history_filter_focused(id) {
+            return;
+        }
+        let buffer = Buffer::new(&tab.filter);
+        self.open_owned_popup(Owned::HistoryFilter(id), Popup::input_only(), window, cx);
+        self.line_input = Some(LineInput {
+            selections: SelectionSet::caret(buffer.len_bytes()),
+            buffer,
+            ..LineInput::default()
+        });
+    }
+
+    fn history_filter_focused(&self, id: DocumentId) -> bool {
+        self.owned_popup() == Some(&Owned::HistoryFilter(id))
+            && self.documents.active == Some(id)
+            && self.focus.owns(FocusRegion::Query)
+    }
+
+    pub(crate) fn sync_history_filter_input(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        let focused = self.history_filter_focused(id);
+        let Some(input) = &self.line_input else {
+            return;
+        };
+        let mut committed = input.buffer.serialize();
+        let preview = (focused && input.composition().is_some()).then(|| input.text());
+        // The shared focus change can commit a mark before the popup sees the blur.
+        let committed_on_blur = !focused
+            && self
+                .diff_ui(id)
+                .is_some_and(|ui| ui.history.filter.preview.as_ref() == Some(&committed));
+        if let Some(tab) = self
+            .documents
+            .get_mut(id)
+            .and_then(|doc| doc.local_history_mut())
+        {
+            if committed_on_blur {
+                committed.clone_from(&tab.filter);
+            } else {
+                tab.filter.clone_from(&committed);
+            }
+        }
+        let query = preview.clone().unwrap_or(committed);
+        if let Some(ui) = self.diff.tabs.get_mut(&id) {
+            ui.history.filter.preview = preview;
+        }
+        if !focused {
+            self.popup_generation += 1;
+            self.popup = None;
+            self.diff.owned_popup = None;
+            self.close_line_input(cx);
+            if self.focus.owns(FocusRegion::Query) {
+                self.focus.set(FocusRegion::Editor);
+            }
+            cx.notify();
+        }
+        self.sync_history_filter(id, query, cx);
+    }
+
+    pub(crate) fn history_filter_key(
+        &mut self,
+        id: DocumentId,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
+            "up" | "down" => self.step_local_history_selection(key == "down", cx),
+            "escape"
+                if self
+                    .line_input
+                    .as_ref()
+                    .is_some_and(|input| !input.buffer.is_empty()) =>
+            {
+                let now = self.input_now();
+                let input = self.line_input.as_mut().unwrap();
+                input.selections.selections[0] = Selection {
+                    anchor: 0,
+                    head: input.buffer.len_bytes(),
+                };
+                input.edit(EditCommand::Insert(""), EditKind::Isolated, now);
+                self.sync_history_filter_input(id, cx);
+                self.reset_caret(cx);
+                window.notify_text_input_changed(&self.focus_handle);
+            }
+            "enter" | "escape" => {
+                self.sync_history_filter_input(id, cx);
+                self.close_popup(window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn sync_history_filter(&mut self, id: DocumentId, query: String, cx: &mut Context<Self>) {
+        let Some(tab) = self.documents.get(id).and_then(|doc| doc.local_history()) else {
+            return;
+        };
+        if matches!(tab.status, Status::Loading | Status::Failed(_)) {
+            return;
+        }
+        let Some(ui) = self.diff.tabs.get_mut(&id).map(|ui| &mut ui.history) else {
+            return;
+        };
+        let (Some(store), Some(rows)) = (ui.store.clone(), ui.filter.source.clone()) else {
+            return;
+        };
+        let filter = &mut ui.filter;
+        if filter.query == query {
+            return;
+        }
+        filter.query.clone_from(&query);
+        filter.cancel();
+        let stamp = filter.stamp;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let executor = cx.background_executor().clone();
+        let work = executor.clone().spawn({
+            let cancelled = cancelled.clone();
+            async move {
+                debug_assert!(!executor.is_main_thread());
+                if query.is_empty() {
+                    Some(rows.to_vec())
+                } else {
+                    search_history_content(&store, &rows, &query, &cancelled)
+                }
+            }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(rows) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_history_filter(id, stamp, rows, cx)
+                });
+            }
+        });
+        filter.task = Some((task, CancelOnDrop(cancelled)));
+    }
+
+    pub(crate) fn finish_history_filter(
+        &mut self,
+        id: DocumentId,
+        stamp: u64,
+        rows: Vec<Row>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ui) = self.diff.tabs.get_mut(&id).map(|ui| &mut ui.history) else {
+            return;
+        };
+        if ui.filter.stamp != stamp {
+            return;
+        }
+        ui.filter.task = None;
+        let Some(tab) = self
+            .documents
+            .get_mut(id)
+            .and_then(|doc| doc.local_history_mut())
+        else {
+            return;
+        };
+        let preferred = ui.preferred_selection(tab);
+        ui.set_rows(tab, rows, preferred.as_ref());
+        if !ui.filter.query.is_empty() && tab.rows.is_empty() {
+            tab.status = Status::NoMatches;
+        }
+        self.sync_local_history_diff(id, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_filter_request_for_test(
+        &self,
+        id: DocumentId,
+    ) -> Option<(u64, Arc<AtomicBool>)> {
+        let filter = &self.diff_ui(id)?.history.filter;
+        let (_, cancelled) = filter.task.as_ref()?;
+        Some((filter.stamp, cancelled.0.clone()))
+    }
+
+    fn render_history_filter(
+        &self,
+        id: DocumentId,
+        query: &str,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let focused = self.history_filter_focused(id);
+        let placeholder = query.is_empty();
+        div()
+            .id("history-filter-input")
+            .debug_selector(|| "history-filter-input".into())
+            .relative()
+            .mx(length(s.space.step_2))
+            .my(length(s.space.step_1))
+            .h(length(s.metric.picker_input_height))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(length(s.radius.sm))
+            .bg(color(c.surface_raised))
+            .border(length(s.border.hairline))
+            .border_color(color(if focused {
+                c.focus_ring
+            } else {
+                c.border_default
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if this.history_filter_focused(id) {
+                        this.query_pointer(
+                            event.position,
+                            event.modifiers.shift,
+                            event.click_count,
+                            window,
+                            cx,
+                        );
+                        if let Some(popup) = &mut this.popup {
+                            popup.query_dragging = true;
+                        }
+                    } else {
+                        this.open_history_filter(id, window, cx);
+                    }
+                }),
+            )
+            .when_else(
+                focused,
+                |el| el.child(self.owned_popup_query(FILTER_PLACEHOLDER, true, cx)),
+                |el| {
+                    el.child(
+                        div()
+                            .px(length(s.metric.picker_input_padding_x))
+                            .truncate()
+                            .text_color(color(if placeholder {
+                                c.text_secondary
+                            } else {
+                                c.text_primary
+                            }))
+                            .child(if placeholder {
+                                FILTER_PLACEHOLDER.to_owned()
+                            } else {
+                                query.to_owned()
+                            }),
+                    )
+                },
+            )
+    }
+}
+
+fn search_history_content(
+    store: &ProjectHistory,
+    rows: &[Row],
+    query: &str,
+    cancelled: &AtomicBool,
+) -> Option<Vec<Row>> {
+    let query = fold_content(query);
+    let mut blobs = HashMap::new();
+    let mut filtered = Vec::new();
+    for row in rows {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(row) = row.matching_content(|revision| {
+            if cancelled.load(Ordering::Relaxed) {
+                return false;
+            }
+            *blobs.entry(revision.object.clone()).or_insert_with(|| {
+                match revision_text(store, revision) {
+                    Ok(text) => fold_content(&text).contains(&query),
+                    Err(error) => {
+                        log::warn!("Could not search local history: {error}");
+                        false
+                    }
+                }
+            })
+        }) {
+            filtered.push(row);
+        }
+    }
+    (!cancelled.load(Ordering::Relaxed)).then_some(filtered)
 }
