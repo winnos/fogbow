@@ -37,6 +37,7 @@ pub(crate) struct Host {
     tabs: HashMap<DocumentId, TabUi>,
     filters: HashMap<PathBuf, bool>,
     pub(crate) local_history: crate::local_history::Host,
+    pub(crate) owned_popup: Option<(u64, crate::owned_popup::Owned)>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

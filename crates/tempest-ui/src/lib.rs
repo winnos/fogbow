@@ -300,3 +300,7 @@ mod local_history_view_tests;
 pub(crate) use diff_view::local_history_view;
 
 pub mod history_run_scenes;
+
+mod owned_popup;
+
+mod local_history_label;
