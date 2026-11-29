@@ -2213,6 +2213,71 @@ class StructureNavTests(unittest.TestCase):
                     perf.structure_nav_readings(record)
 
 
+class InlayTests(unittest.TestCase):
+    def record(self):
+        def samples(timings):
+            return [{'ms': ms, 'visible_hints': 80, 'shaped_labels': 80} for ms in timings]
+
+        return {'inlay': {
+            'complete': True,
+            'scroll': samples([18] * 15 + [12] + [8] * 284),
+            'keystrokes': samples([15] * 5 + [9] + [7] * 94),
+        }}
+
+    def test_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-inlay', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-inlay']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-inlay'])
+
+    def test_readings_report_both_nearest_rank_percentiles(self):
+        self.assertEqual(perf.inlay_readings(self.record()), {
+            'inlay_scroll_frame_p95': 12, 'inlay_keystroke_p95': 9,
+        })
+
+    def test_requires_completed_workload(self):
+        record = self.record()
+        record['inlay']['complete'] = False
+        with self.assertRaisesRegex(RuntimeError, 'completed workload'):
+            perf.inlay_readings(record)
+
+    def test_requires_enough_samples_in_both_phases(self):
+        for field, minimum in [('scroll', 300), ('keystrokes', 100)]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['inlay'][field].pop()
+                with self.assertRaisesRegex(RuntimeError, f'at least {minimum}'):
+                    perf.inlay_readings(record)
+
+    def test_rejects_invalid_frames_in_both_phases(self):
+        for field in ['scroll', 'keystrokes']:
+            for changes in [{'visible_hints': 0, 'shaped_labels': 0}, {'shaped_labels': 81},
+                            {'ms': float('nan')}]:
+                with self.subTest(field=field, changes=changes):
+                    record = self.record()
+                    record['inlay'][field][-1].update(changes)
+                    with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
+                        perf.inlay_readings(record)
+
+    def test_compare_reports_both_rows_without_gating(self):
+        rows, missed = perf.compare({}, perf.inlay_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('inlay_')], [
+            'inlay_scroll_frame_p95 | informational | 12.000 ms | informational; above report threshold 10 ms',
+            'inlay_keystroke_p95 | informational | 9.000 ms | informational; report above 10 ms',
+        ])
+
+    def test_compare_reports_both_unmeasured_rows(self):
+        rows, missed = perf.compare({}, perf.inlay_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('inlay_')], [
+            'inlay_scroll_frame_p95 | informational | n/a | NOT MEASURED',
+            'inlay_keystroke_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+
 if __name__ == '__main__':
     import sys
 
