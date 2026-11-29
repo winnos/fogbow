@@ -312,3 +312,15 @@ kinds appear or to turn them all off. Save the settings to refresh hints in
 the open editor. **Toggle Inlay Hints** in the Command Palette hides or
 restores the configured hints for the current session without changing
 `settings.json`.
+
+## Type info
+
+In TypeScript and JavaScript, press **Ctrl+Shift+P** or choose **Type Info**
+from the Command Palette to see a symbol or expression's type. With one
+expression selected, the editor anchors the card at the start of the selection
+and queries a position within the expression, such as the property in a member
+access. Type Info needs a running language server.
+
+The card shows the first code block in the server's hover response with syntax
+colouring. When there is no type to show, it says **No type information**.
+Press **Escape**, move the caret, make an edit, or switch tabs to dismiss it.
