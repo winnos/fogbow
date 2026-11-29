@@ -310,3 +310,5 @@ mod owned_popup_tests;
 mod recent_changes;
 #[cfg(test)]
 mod recent_changes_tests;
+
+mod run_hooks;
