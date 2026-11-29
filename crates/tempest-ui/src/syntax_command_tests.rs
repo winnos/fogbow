@@ -2361,3 +2361,89 @@ fn non_syntax_actions_cannot_enter_the_pending_command_slot(cx: &mut TestAppCont
     });
     drop(held);
 }
+
+const MEMBER_SOURCE: &str = "function first() {}\nfunction second() {}\nfunction third() {}";
+
+#[gpui::test]
+fn member_navigation_default_keys_go_in_both_directions(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    let first = MEMBER_SOURCE.find("first").unwrap();
+    let second = MEMBER_SOURCE.find("second").unwrap();
+    select(&o, &mut v, &[(first, first)]);
+    v.simulate_keystrokes("ctrl-shift-down");
+    assert_eq!(state(&o, &v).1, Selection::caret(second));
+    v.simulate_keystrokes("ctrl-shift-up");
+    assert_eq!(state(&o, &v).1, Selection::caret(first));
+}
+
+#[gpui::test]
+fn member_navigation_carets_move_independently_and_merge(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    let first = MEMBER_SOURCE.find("first").unwrap();
+    let second = MEMBER_SOURCE.find("second").unwrap();
+    let third = MEMBER_SOURCE.find("third").unwrap();
+    select(&o, &mut v, &[(first, first), (second, second)]);
+    v.simulate_keystrokes("ctrl-shift-down");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![Selection::caret(second), Selection::caret(third)]
+        );
+    });
+    v.simulate_keystrokes("ctrl-shift-down");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![Selection::caret(third)]
+        );
+    });
+}
+
+#[gpui::test]
+fn member_navigation_works_without_a_language_server(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    o.read_with(&v, |s, _| assert!(!s.action_context().server_ready));
+    v.simulate_keystrokes("ctrl-shift-down");
+    assert_eq!(
+        state(&o, &v).1,
+        Selection::caret(MEMBER_SOURCE.find("first").unwrap())
+    );
+}
+
+#[gpui::test]
+fn member_navigation_leaves_plain_text_caret_in_place(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    file_type(&t, &o, &mut v, "a.txt");
+    select(&o, &mut v, &[(3, 3)]);
+    v.simulate_keystrokes("ctrl-shift-down ctrl-shift-up");
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+}
+
+#[gpui::test]
+fn member_navigation_waits_for_a_fresh_tree_after_an_edit(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    let first = MEMBER_SOURCE.find("first").unwrap();
+    let second = MEMBER_SOURCE.find("second").unwrap();
+    select(&o, &mut v, &[(first, first)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x ctrl-shift-down");
+    assert_eq!(state(&o, &v).1, Selection::caret(first + 1));
+    o.read_with(&v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        let pending = doc.syntax.pending_command.unwrap();
+        assert_eq!(ActionId::from(pending.id).spec().identifier, "NextMember");
+        assert_eq!(pending.version, doc.version);
+        assert!(doc.syntax.tree(doc.version).is_none());
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).1, Selection::caret(second + 1));
+}
+
+#[gpui::test]
+fn member_navigation_leaves_caret_at_last_member(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    let third = MEMBER_SOURCE.find("third").unwrap();
+    select(&o, &mut v, &[(third, third)]);
+    v.simulate_keystrokes("ctrl-shift-down");
+    assert_eq!(state(&o, &v).1, Selection::caret(third));
+}

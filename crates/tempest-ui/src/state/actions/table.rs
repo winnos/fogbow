@@ -238,6 +238,8 @@ macro_rules! action_table {
             ToggleInlayHints, "ToggleInlayHints", "Toggle Inlay Hints", None, None, 3, Some(active), true;
             TypeInfo, "TypeInfo", "Type Info", None, key("p", CTRL | SHIFT), 3, Some(type_info), true;
             QuickDefinition, "QuickDefinition", "Quick Definition", None, key("space", ALT), 3, Some(quick_definition), true;
+            PreviousMember, "PreviousMember", "Previous Member", None, key("up", CTRL | SHIFT), 3, Some(caret_command), true;
+            NextMember, "NextMember", "Next Member", None, key("down", CTRL | SHIFT), 3, Some(caret_command), true;
         }
     };
 }

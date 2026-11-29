@@ -394,6 +394,8 @@ fn enabled_rule_table() {
         RecentLocations,
         ToggleInlayHints,
         QuickDefinition,
+        PreviousMember,
+        NextMember,
     ]
     .into_iter()
     .collect();
@@ -588,6 +590,8 @@ fn enabled_rule_table() {
                     CloseOthers,
                     ToggleInlayHints,
                     QuickDefinition,
+                    PreviousMember,
+                    NextMember,
                 ]
                 .into_iter()
                 .collect(),
@@ -1207,6 +1211,8 @@ fn enabled_rule_table() {
             ToggleInlayHints,
             TypeInfo,
             QuickDefinition,
+            PreviousMember,
+            NextMember,
         ]))
         .copied()
         .collect()
@@ -1527,6 +1533,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleInlayHints,
         TypeInfo,
         QuickDefinition,
+        PreviousMember,
+        NextMember,
     ]
     .into_iter()
     .collect();

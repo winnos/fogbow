@@ -197,6 +197,8 @@ commands! {
     InsertNewline => Command::Edit(EditCommand::Newline),
     Indent => Command::Indent(false),
     Outdent => Command::Indent(true),
+    PreviousMember => Command::Syntax(SyntaxCommand::PreviousMember),
+    NextMember => Command::Syntax(SyntaxCommand::NextMember),
 }
 impl Foundation {
     pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {

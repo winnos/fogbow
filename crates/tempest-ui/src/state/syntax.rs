@@ -46,6 +46,8 @@ syntax_commands! {
     ExpandSelection,
     ShrinkSelection,
     DuplicateLine,
+    PreviousMember,
+    NextMember,
 }
 impl SyntaxCommand {
     pub(crate) fn waits_for_tree(self) -> bool {
@@ -744,6 +746,24 @@ impl super::documents::Document {
                     changed = self
                         .apply(&tx, tempest_text::EditKind::Isolated, now)
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            SyntaxCommand::PreviousMember | SyntaxCommand::NextMember => {
+                let doc = &mut *self;
+                if let Some(tree) = doc.syntax.tree(doc.version) {
+                    let search = match id {
+                        SyntaxCommand::PreviousMember => {
+                            tempest_syntax::members::previous_member
+                        }
+                        _ => tempest_syntax::members::next_member,
+                    };
+                    for selection in &mut doc.selections.selections {
+                        if let Some(target) = search(tree, selection.head) {
+                            *selection = tempest_text::Selection::caret(target);
+                        }
+                    }
+                    doc.selections.normalize();
+                    doc.history.break_group();
                 }
             }
         }
