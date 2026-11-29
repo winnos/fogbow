@@ -13,6 +13,7 @@ mod highlight;
 pub mod structure;
 
 mod regions;
+pub mod sticky;
 pub use highlight::{Highlighter, Span, Token, shift_spans};
 pub use structure::{FoldCandidate, fold_candidates, fold_candidates_all};
 mod usage;
