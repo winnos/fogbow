@@ -369,6 +369,8 @@ mod tests {
             "actionsOnSave.eslintFix",
             "actionsOnSave.reformat",
             "json.schemas",
+            "localHistory.maxAgeDays",
+            "localHistory.maxSizeMB",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
