@@ -2288,6 +2288,16 @@ pub const SCENES: &[Scene] = &[
             Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RunTsTsx),
         ],
     },
+    Scene {
+        name: "compile-ts-problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::CompileTsProblems),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

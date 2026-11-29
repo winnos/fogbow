@@ -23,6 +23,8 @@ use crate::{
         dock::ToolWindowId,
         history_run_scenes::HistoryRunScene,
         local_history::{HistoryTab, Scope, Status},
+        problems_window::Tab,
+        project_problems::{Source, Status as ProjectStatus},
         runs::{Identity, State},
         scenes::Step,
         terminal::{Emulator, Stream},
@@ -73,6 +75,7 @@ pub fn prepare_history_run_scene(
             }
             return Ok(());
         }
+        HistoryRunScene::CompileTsProblems => return Ok(()),
     };
     let current = fs::read_to_string(root.join(file))?;
     let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
@@ -148,6 +151,9 @@ impl Foundation {
                 }
                 HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
                     return self.arrange_typescript_run_scene(kind, root, window, cx);
+                }
+                HistoryRunScene::CompileTsProblems => {
+                    return self.arrange_compile_typescript_scene(root, window, cx);
                 }
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
@@ -227,6 +233,13 @@ impl Foundation {
                             && self.runs.consoles.contains_key(&run.id)
                     })
                     && self.runs.header_timer.is_none()
+            }
+            HistoryRunScene::CompileTsProblems => {
+                self.problems_window_showing()
+                    && self.problems_window.model.tab == Tab::Project
+                    && self.code_quality.project.problems.status == ProjectStatus::Done
+                    && matches!(&self.code_quality.project.problems.source, Source::Compile(config) if config == Path::new("tsconfig.json"))
+                    && !self.code_quality.project.problems.rows.is_empty()
             }
         }
     }
@@ -373,6 +386,7 @@ mod tests {
             ("history-filter", HistoryRunScene::Filter),
             ("run-ts-node", HistoryRunScene::RunTsNode),
             ("run-ts-tsx", HistoryRunScene::RunTsTsx),
+            ("compile-ts-problems", HistoryRunScene::CompileTsProblems),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -542,6 +556,37 @@ mod tests {
             });
         }
     }
+
+    #[gpui::test]
+    fn compile_scene_reaches_ready_with_injected_rows_and_the_compile_header(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let kind = HistoryRunScene::CompileTsProblems;
+        let (_temp, mut work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            assert_eq!(
+                view.project_problems_header().as_deref(),
+                Some("Compile: tsconfig.json")
+            );
+            assert_eq!(
+                view.code_quality
+                    .project
+                    .problems
+                    .rows
+                    .values()
+                    .flatten()
+                    .count(),
+                2
+            );
+            assert!(view.runs.model.entries().is_empty());
+        });
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("problems-project-source").is_some());
+    }
 }
 
 fn seed_recent_changes(root: &Path, support: &Path) -> Result<(), HistoryError> {
@@ -661,5 +706,44 @@ impl Foundation {
             .set_state(id, State::Exited(ExitStatus::Code(0)));
         self.runs.scene = Some((Step::HistoryRun(kind), now));
         self.show_tool_window(ToolWindowId::Run, window, cx);
+    }
+}
+
+impl Foundation {
+    fn arrange_compile_typescript_scene(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.project_errors = false;
+        self.sync_project_errors(cx);
+        let file = root.join(FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&file))
+        {
+            self.open_document(file, cx);
+            return;
+        }
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return;
+        }
+        let rows = tempest_format::parse_tsc_output(
+            root,
+            concat!(
+                "src/session/store.ts(6,7): error TS6133: 'DEFAULT_RETRIES' is declared but its value is never read.\n",
+                "src/session/store.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+            ),
+        );
+        let problems = &mut self.code_quality.project.problems;
+        problems.source = Source::Compile("tsconfig.json".into());
+        problems.status = ProjectStatus::Done;
+        problems.replace(rows);
+        self.problems_window.model.tab = Tab::Project;
+        self.show_tool_window(ToolWindowId::Problems, window, cx);
+        self.hold_scene_caret(cx);
+        cx.notify();
     }
 }

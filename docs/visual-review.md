@@ -1446,3 +1446,9 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 |---|---|---|---|
 | `run-ts-node` | pending-manager | pending-manager | The Project tree and `main.ts` are visible. The Run console starts with the Node.js type-stripping explanation and shows the sample output and exit status. |
 | `run-ts-tsx` | pending-manager | pending-manager | The Run console explains that the project uses tsx because the detected Node.js version lacks type stripping. The sample output and exit status are visible. |
+
+### Compile TypeScript
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `compile-ts-problems` | pending-manager | pending-manager | Project Errors shows the Compile source, a project-relative file group and two navigable compiler diagnostics. |

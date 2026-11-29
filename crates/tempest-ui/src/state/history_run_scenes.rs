@@ -10,4 +10,5 @@ pub enum HistoryRunScene {
     Filter,
     RunTsNode,
     RunTsTsx,
+    CompileTsProblems,
 }

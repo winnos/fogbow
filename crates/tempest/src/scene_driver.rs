@@ -2223,4 +2223,13 @@ mod tests {
             assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
         }
     }
+
+    #[test]
+    fn the_driver_reads_the_compile_problems_kind_from_the_scene_steps() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("compile-ts-problems").unwrap()),
+            Some(HistoryRunScene::CompileTsProblems)
+        );
+    }
 }
