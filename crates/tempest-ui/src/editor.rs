@@ -1437,6 +1437,8 @@ impl Foundation {
                 .find(|p| p.x + p.width >= x)
                 .unwrap_or_else(|| parts.last().unwrap());
             start + shape_part(&buffer, start, part, a, window).hit_test(x)
+        } else if let Some(byte) = inlays::hit_test(&v, &buffer, row, start, x, &map, a, window) {
+            start + byte
         } else {
             let source = buffer.line(row).unwrap().to_string();
             let source = source.trim_end_matches('\n');

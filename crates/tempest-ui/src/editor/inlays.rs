@@ -234,6 +234,25 @@ pub(super) fn hit_test_part(part: &TextSegment, x: f32) -> usize {
     }
 }
 
+pub(super) fn hit_test(
+    v: &Viewport,
+    buffer: &Buffer,
+    index: usize,
+    start: usize,
+    x: f32,
+    map: &DisplayMap,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<usize> {
+    let built = geometry_row(v, buffer, index, start, map, a, window)?;
+    let part = built
+        .parts
+        .iter()
+        .find(|part| x <= part.x + f32::from(part.text.width()))
+        .or_else(|| built.parts.last())?;
+    Some(hit_test_part(part, x))
+}
+
 pub(super) fn paint(
     pills: &[Pill],
     origin: Point<Pixels>,
@@ -286,7 +305,10 @@ mod tests {
         },
         theme_adapter::{ThemeAdapter, color},
     };
-    use gpui::{Bounds, Entity, Modifiers, Pixels, Quad, TestAppContext, VisualTestContext, point};
+    use gpui::{
+        Bounds, Entity, EntityInputHandler, Modifiers, Pixels, Point, Quad, ScaledPixels,
+        TestAppContext, VisualTestContext, point,
+    };
     use std::ops::Range;
     use tempest_lsp::inlay_hints::Kind;
     use tempest_text::{Buffer, Selection, SelectionSet};
@@ -799,6 +821,65 @@ mod tests {
                 Some((6, true))
             );
         });
+    }
+
+    fn point_index(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        at: Point<ScaledPixels>,
+    ) -> usize {
+        visual.update(|window, app| {
+            let at = at.map(|axis| (axis.as_f32() / window.scale_factor()).into());
+            owner.update(app, |view, cx| {
+                view.character_index_for_point(at, window, cx).unwrap()
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn index_at_a_point_on_a_pill_is_the_anchor(cx: &mut TestAppContext) {
+        let text = "😀abc";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        for (byte, kind) in [(0, Kind::Parameter), (5, Kind::Type), (7, Kind::Other)] {
+            set_hints(&owner, &mut visual, [hint(byte, kind, "name:")]);
+            draw(&mut visual);
+            let center = pill(&mut visual).bounds.center();
+            let index = point_index(&owner, &mut visual, center);
+            assert_eq!(
+                index,
+                text[..byte].encode_utf16().count(),
+                "source byte {byte}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn index_at_point_round_trips_on_a_hinted_row(cx: &mut TestAppContext) {
+        let text = "😀\tquả\tđỏ";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(4, Kind::Parameter, "name:"),
+                hint(5, Kind::Type, ": T"),
+            ],
+        );
+        for byte in text
+            .char_indices()
+            .map(|(byte, _)| byte)
+            .chain([text.len()])
+        {
+            select(&owner, &mut visual, Selection::caret(byte));
+            draw(&mut visual);
+            let caret = caret(&mut visual).bounds;
+            let index = point_index(&owner, &mut visual, point(caret.origin.x, caret.center().y));
+            assert_eq!(
+                index,
+                text[..byte].encode_utf16().count(),
+                "source byte {byte}"
+            );
+        }
     }
 
     #[gpui::test]
