@@ -110,14 +110,10 @@ pub fn complete_statements(
         let literal = multiline_literal_at(root, head);
         let first = line.start + leading(&line.text).len();
         let statement = if let Some(literal) = literal {
-            Some(statement_at(
-                root,
-                literal.start_byte(),
-                literal.start_position().row,
-            )?)
+            statement_at(root, literal.start_byte(), literal.start_position().row)
         } else if first < line.code_end && !line.comment_only {
             let probe = head.clamp(first, line.code_end - 1);
-            Some(statement_at(root, probe, line.row)?)
+            statement_at(root, probe, line.row)
         } else {
             None
         };
@@ -127,27 +123,17 @@ pub fn complete_statements(
             positions[index] = position;
             continue;
         }
-        let completion = if let Some(node) = statement {
-            let last_byte = if !is_header(node) && !node.has_error() {
-                node.end_byte()
-            } else {
-                literal.map_or(0, |literal| literal.end_byte())
-            };
-            let last_row = (last_byte > line.end())
-                .then(|| current_line(root, buffer, last_byte - 1))
-                .flatten();
-            complete_line(
-                tree,
-                buffer,
-                node,
-                last_row.as_ref().unwrap_or(&line),
-                language,
-                indent,
-                semicolons,
-            )?
-        } else {
-            Completion::below(line.end(), leading(&line.text))
-        };
+        let last_byte = statement
+            .filter(|&node| !is_header(node) && !node.has_error())
+            .or(literal)
+            .map_or(0, |node| node.end_byte());
+        let last_row = (last_byte > line.end())
+            .then(|| current_line(root, buffer, last_byte - 1))
+            .flatten();
+        let line = last_row.as_ref().unwrap_or(&line);
+        let completion = statement
+            .and_then(|node| complete_line(tree, buffer, node, line, language, indent, semicolons))
+            .unwrap_or_else(|| Completion::below(line.end(), leading(&line.text)));
         if let Some((at, suffix)) = completion.suffix {
             insertions.entry((at, false)).or_insert((suffix, 0));
         }
@@ -801,6 +787,17 @@ mod tests {
             "example.ts",
             "start();\nconst msg = `first\n  |\nsecond` // note",
             "start();\nconst msg = `first\n  \nsecond`; // note\n|",
+            SPACES,
+        );
+    }
+
+    #[test]
+    fn an_unresolved_caret_does_not_cancel_another_statements_completion() {
+        check(
+            "closing brace and call",
+            "example.ts",
+            "if (ready) {\n  work();\n}|\nnext()|",
+            "if (ready) {\n  work();\n}\n|\nnext();\n|",
             SPACES,
         );
     }
