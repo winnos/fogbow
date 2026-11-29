@@ -140,3 +140,10 @@ pub(crate) mod debug_console;
 pub(crate) mod save_actions;
 
 pub(crate) mod inspector_offer;
+
+pub mod outline;
+pub mod structure;
+
+pub mod call_hierarchy;
+
+pub mod recent_locations;

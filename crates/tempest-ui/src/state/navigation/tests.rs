@@ -211,3 +211,230 @@ fn edit_locations_are_capped_at_fifty_and_stop_at_the_oldest() {
     history.record_edit(location(&key, 0), &buffer);
     assert_eq!(history.edit_target().unwrap().byte, 0);
 }
+
+fn recent_entries(history: &History) -> Vec<(usize, bool)> {
+    history
+        .recent()
+        .iter()
+        .map(|entry| (entry.location.byte, entry.changed))
+        .collect()
+}
+
+#[test]
+fn recent_jump_records_origin_then_target() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 2), location(&key, 10));
+    history.settle_recent(|_| None);
+    assert_eq!(recent_entries(&history), [(2, false), (10, false)]);
+}
+
+#[test]
+fn recent_back_records_both_ends_using_the_live_caret() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 2), location(&key, 10));
+    history.moved(Direction::Back, Some(location(&key, 12)));
+    history.settle_recent(|_| None);
+    assert_eq!(
+        recent_entries(&history),
+        [(10, false), (12, false), (2, false)]
+    );
+}
+
+#[test]
+fn recent_forward_records_both_ends_using_the_live_caret() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 2), location(&key, 10));
+    history.moved(Direction::Back, Some(location(&key, 12)));
+    history.moved(Direction::Forward, Some(location(&key, 4)));
+    history.settle_recent(|_| None);
+    assert_eq!(
+        recent_entries(&history),
+        [(10, false), (2, false), (4, false), (12, false)]
+    );
+}
+
+#[test]
+fn recent_edit_records_a_changed_location() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new("const number = 3;");
+    let mut history = History::default();
+    history.record_edit(location(&key, 6), &buffer);
+    history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    assert_eq!(recent_entries(&history), [(6, true)]);
+}
+
+#[test]
+fn recent_plain_caret_motion_records_nothing() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.observe(Some(location(&key, 2)));
+    history.settle_recent(|_| None);
+    history.observe(Some(location(&key, 17)));
+    history.settle_recent(|_| None);
+    assert!(history.recent().is_empty());
+}
+
+#[test]
+fn recent_merge_keeps_the_newer_location_and_either_change_flag() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(30));
+    let mut history = History::default();
+    history.record_edit(location(&key, buffer.line_to_byte(6)), &buffer);
+    history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    history.jumped(
+        location(&key, buffer.line_to_byte(20)),
+        location(&key, buffer.line_to_byte(11)),
+    );
+    history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    assert_eq!(recent_entries(&history), [(40, false), (22, true)]);
+}
+
+#[test]
+fn recent_keeps_locations_six_lines_apart() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(30));
+    let mut history = History::default();
+    history.jumped(location(&key, 0), location(&key, 12));
+    history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    assert_eq!(recent_entries(&history), [(0, false), (12, false)]);
+}
+
+#[test]
+fn recent_closed_file_only_merges_exact_bytes() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 2), location(&key, 3));
+    history.jumped(location(&key, 3), location(&key, 3));
+    history.settle_recent(|_| None);
+    assert_eq!(recent_entries(&history), [(2, false), (3, false)]);
+}
+
+#[test]
+fn recent_visited_limit_evicts_only_the_oldest_visit() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(160));
+    let mut history = History::default();
+    history.jumped(location(&key, 0), location(&key, 12));
+    history.record_edit(location(&key, 24), &buffer);
+    for row in (3..27).step_by(2) {
+        history.jumped(location(&key, row * 12), location(&key, (row + 1) * 12));
+        history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    }
+    let expected: Vec<_> = (1..27).map(|row| (row * 12, row == 2)).collect();
+    assert_eq!(RECENT_VISITED, 25);
+    assert_eq!(recent_entries(&history), expected);
+}
+
+#[test]
+fn recent_changed_limit_evicts_only_the_oldest_change() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(170));
+    let mut history = History::default();
+    history.jumped(location(&key, 0), location(&key, 12));
+    for row in 2..28 {
+        history.record_edit(location(&key, row * 12), &buffer);
+        history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+    }
+    let expected: Vec<_> = [0, 1]
+        .into_iter()
+        .chain(3..28)
+        .map(|row| (row * 12, row >= 3))
+        .collect();
+    assert_eq!(RECENT_CHANGED, 25);
+    assert_eq!(recent_entries(&history), expected);
+}
+
+#[test]
+fn recent_locations_shift_and_collapse_through_edits() {
+    let (temp, _docs, key) = fixture();
+    let other_path = temp.path().join("other.ts");
+    std::fs::write(&other_path, "different file").unwrap();
+    let other = DocumentKey::new(other_path).unwrap();
+    let mut history = History::default();
+    history.jumped(location(&key, 10), location(&other, 10));
+    history.settle_recent(|_| None);
+
+    history.edited(&key, &(0..0), &(0..7));
+    assert_eq!(recent_entries(&history), [(17, false), (10, false)]);
+    history.edited(&key, &(14..19), &(14..15));
+    assert_eq!(recent_entries(&history), [(14, false), (10, false)]);
+}
+
+#[test]
+fn recent_keys_rekey_and_forget_cover_locations_outside_the_other_stacks() {
+    let (temp, _docs, key) = fixture();
+    let old_path = temp.path().join("old.ts");
+    std::fs::write(&old_path, "visited file").unwrap();
+    let old = DocumentKey::new(&old_path).unwrap();
+    let mut history = History::default();
+    history.observe(Some(location(&old, 3)));
+    history.observe(Some(location(&key, 1)));
+    history.settle_recent(|_| None);
+    assert!(history.keys().any(|stored| stored == &old));
+
+    let new_path = temp.path().join("new.ts");
+    std::fs::rename(old_path, &new_path).unwrap();
+    let new = DocumentKey::new(&new_path).unwrap();
+    history.rekey(|stored| (stored == &old).then(|| new.clone()));
+    assert_eq!(history.recent()[0].location, location(&new, 3));
+    assert!(!history.keys().any(|stored| stored == &old));
+    history.forget(&new_path.canonicalize().unwrap());
+    assert!(history.recent().is_empty());
+    assert!(!history.keys().any(|stored| stored == &new));
+}
+
+#[test]
+fn recent_rekey_does_not_record_the_old_path_when_the_active_file_is_renamed() {
+    let (temp, _docs, key) = fixture();
+    let new_path = temp.path().join("renamed.ts");
+    let mut history = History::default();
+    history.observe(Some(location(&key, 4)));
+    std::fs::rename(key.path(), &new_path).unwrap();
+    let new = DocumentKey::new(new_path).unwrap();
+    history.rekey(|stored| (stored == &key).then(|| new.clone()));
+    history.observe(Some(location(&new, 4)));
+    history.settle_recent(|_| None);
+    assert!(history.recent().is_empty());
+}
+
+#[test]
+fn recent_removal_adjusts_the_back_cursor_and_removes_matching_edits() {
+    let (_temp, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(80));
+    let mut history = History::default();
+    history.jumped(location(&key, 0), location(&key, 11));
+    history.jumped(location(&key, 11), location(&key, 24));
+    history.jumped(location(&key, 24), location(&key, 36));
+    history.moved(Direction::Back, Some(location(&key, 36)));
+    history.record_edit(location(&key, 48), &buffer);
+    history.record_edit(location(&key, 12), &buffer);
+    history.settle_recent(|place| Some(buffer.byte_to_line(place.byte)));
+
+    let index = history
+        .recent()
+        .iter()
+        .position(|entry| entry.changed && entry.location.byte == 12)
+        .unwrap();
+    let removed = history
+        .remove_recent(index, |place| {
+            place.key == key && place.byte.abs_diff(12) <= 1
+        })
+        .unwrap();
+    assert_eq!(removed.location, location(&key, 12));
+    assert!(removed.changed);
+    assert_eq!(history.target(Direction::Back), Some(&location(&key, 0)));
+    assert_eq!(
+        history.target(Direction::Forward),
+        Some(&location(&key, 36))
+    );
+    assert_eq!(history.edit_target(), Some(&location(&key, 48)));
+    assert!(
+        !history
+            .recent()
+            .iter()
+            .any(|entry| entry.location.byte == 12)
+    );
+}

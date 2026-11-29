@@ -805,6 +805,18 @@ DEBUG_CONSOLE_INFORMATIONAL_ROWS = {
 DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS = {
     'debug_attach_picker_open_ms': 100, 'debug_attach_picker_filter_p95': 16,
 }
+STRUCTURE_NAV_INFORMATIONAL_ROWS = {
+    'structure_window_scroll_frame_p95': 10,
+    'structure_window_filter_results_p95': 150,
+    'structure_window_apply_ms': 16,
+    'structure_nav_keystroke_p95': 10,
+    'breadcrumbs_caret_p95': 10,
+    'structure_nav_keystroke_delta_p95': 2,
+    'call_hierarchy_scroll_frame_p95': 10,
+    'call_hierarchy_adopt_ms': 16,
+    'call_hierarchy_expand_ms': None,
+    'recent_locations_open_ms': 100,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1052,6 +1064,52 @@ def debug_attach_picker_readings(record):
         'debug_attach_picker_open_ms': opened,
         'debug_attach_picker_filter_p95': sorted(samples)[(len(samples) * 95 + 99) // 100 - 1],
     }
+
+
+def structure_nav_readings(record):
+    if record is None:
+        return dict.fromkeys(STRUCTURE_NAV_INFORMATIONAL_ROWS)
+    workload = record.get('structure_nav') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-structure-nav requires a completed workload record')
+    count = workload.get('symbol_count')
+    if type(count) is not int or count < 50000:
+        raise RuntimeError('perf-structure-nav requires at least 50000 symbols')
+    apply = workload.get('apply_ms')
+    if not search_timing(apply):
+        raise RuntimeError('structure_window_apply_ms has an invalid timing')
+    values = {'structure_window_apply_ms': apply}
+    for field, minimum, label in [
+        ('call_hierarchy_count', 5000, 'caller rows'),
+        ('recent_locations_count', 50, 'recent locations'),
+        ('recent_locations_disk_count', 25, 'snippets from disk'),
+    ]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-structure-nav requires at least {minimum} {label}')
+    for field in ['call_hierarchy_adopt_ms', 'recent_locations_open_ms']:
+        timing = workload.get(field)
+        if not search_timing(timing):
+            raise RuntimeError(f'{field} has an invalid timing')
+        values[field] = timing
+    values['call_hierarchy_expand_ms'] = None
+    for name, field, minimum in [
+        ('structure_window_scroll_frame_p95', 'scroll_ms', 300),
+        ('structure_window_filter_results_p95', 'filter_ms', 100),
+        ('structure_nav_keystroke_p95', 'typing_ms', 100),
+        ('breadcrumbs_caret_p95', 'caret_ms', 100),
+        ('structure_nav_keystroke_delta_p95', 'baseline_ms', 100),
+        ('call_hierarchy_scroll_frame_p95', 'call_hierarchy_scroll_ms', 300),
+    ]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    delta = 'structure_nav_keystroke_delta_p95'
+    values[delta] = values['structure_nav_keystroke_p95'] - values[delta]
+    return values
 
 
 def test_tree_readings(record):
@@ -1460,7 +1518,8 @@ def compare(limits, values, snippet=None):
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
                             *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
-                            *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items()]:
+                            *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items(),
+                            *STRUCTURE_NAV_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1470,13 +1529,16 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
+        elif name == 'call_hierarchy_expand_ms' and name in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED (server-bound; in-memory workload)')
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
-              or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS) and name in values:
+              or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
+              or name in STRUCTURE_NAV_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1538,7 +1600,7 @@ def arguments():
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
-                                      'perf-debug-attach-picker'}:
+                                      'perf-debug-attach-picker', 'perf-structure-nav'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1681,6 +1743,7 @@ def run_set(destination, scenarios, identity, window, options):
     refactor = None
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
+    structure_nav = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1703,7 +1766,10 @@ def run_set(destination, scenarios, identity, window, options):
                                       destination, f'{scenario}-{name}', window)
                     files.append((name, result))
                 continue
-            for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
+            projects = [('large', LARGE)] if scenario != 'perf-structure-nav' else []
+            if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
+                projects.append(('sample', fixture))
+            for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
                                                          display=display, window=window, fresh_since=fresh),
@@ -1732,6 +1798,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 elif scenario == 'perf-debug-console': debug_console = result
                 elif scenario == 'perf-debug-attach-picker': debug_attach_picker = result
+                elif scenario == 'perf-structure-nav': structure_nav = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1753,6 +1820,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
     values.update(debug_attach_picker_readings(debug_attach_picker))
+    values.update(structure_nav_readings(structure_nav))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

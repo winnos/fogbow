@@ -61,6 +61,8 @@ use their defaults. For example:
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
+| `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
+| `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -294,7 +296,7 @@ expanded when recent projects are available.
 | `FoldAll` | Fold All | `alt-cmd-{` | Built |
 | `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
-| `Structure` | Structure | `cmd-7` | Not built |
+| `Structure` | Structure | `cmd-7` | Built |
 | `Git` | Git | `cmd-9` | Not built |
 | `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
@@ -442,6 +444,9 @@ expanded when recent projects are available.
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `DebugDetach` | Detach Debugger | Unbound | Built |
 | `DebugAttach` | Attach to Node.js/Chrome… | Unbound | Built |
+| `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
+| `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
+| `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
 
 <!-- /actions -->
 

@@ -15,6 +15,7 @@ pub enum SymbolList {
     Structure,
     Workspace,
     Targets,
+    Siblings,
 }
 #[derive(Clone)]
 pub struct Row {

@@ -2798,3 +2798,620 @@ fn debug_attach_picker_workload_opens_and_filters_the_painted_picker(
         Some(true)
     );
 }
+
+#[cfg(test)]
+mod structure_nav_ui_tests {
+    use super::{now, record, tests::SessionGuard};
+    use crate::{foundation::Foundation, run_tests::Fixture};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn structure_nav_workload_paints_after_real_editor_and_filter_keys(cx: &mut TestAppContext) {
+        let fixture = crate::run_tests::Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        let frame = |visual: &mut VisualTestContext,
+                     action: &mut dyn FnMut(&mut VisualTestContext)| {
+            let started = now();
+            action(visual);
+            visual.run_until_parked();
+            record(|m| m.submitted(started, now(), None, None));
+        };
+
+        frame(&mut visual, &mut |visual| {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    view.lsp_environment.path = fixture.project.clone().into_os_string();
+                    view.lsp_environment.log = None;
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    view.begin_perf_structure_nav(file.path(), window, cx)
+                        .unwrap();
+                })
+            });
+        });
+        for enabled in [false, true] {
+            frame(&mut visual, &mut |visual| {
+                visual.update(|window, app| {
+                    owner.update(app, |view, cx| {
+                        view.prepare_perf_structure_typing(enabled, window, cx);
+                    })
+                });
+            });
+            owner.read_with(&visual, |view, _| {
+                view.type_perf_structure_nav(enabled).unwrap()
+            });
+            frame(&mut visual, &mut |visual| visual.simulate_keystrokes("x"));
+        }
+        frame(&mut visual, &mut |visual| {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.prepare_perf_breadcrumbs(cx));
+            })
+        });
+        owner.read_with(&visual, |view, _| view.move_perf_breadcrumbs().unwrap());
+        frame(&mut visual, &mut |visual| {
+            visual.simulate_keystrokes("down")
+        });
+        frame(&mut visual, &mut |visual| {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.scroll_perf_structure(100, cx));
+            })
+        });
+        frame(&mut visual, &mut |visual| {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| view.focus_perf_structure_filter(window, cx));
+            })
+        });
+        owner.read_with(&visual, |view, _| view.filter_perf_structure("9").unwrap());
+        frame(&mut visual, &mut |visual| visual.simulate_keystrokes("9"));
+        record(|m| {
+            let run = m.structure_nav.as_ref().unwrap();
+            assert!(run.fixture_rendered());
+            assert!(run.apply_ms.is_some());
+            assert_eq!(run.baseline_ms.len(), 1);
+            assert_eq!(run.typing_ms.len(), 1);
+            assert_eq!(run.caret_ms.len(), 1);
+            assert_eq!(run.scroll_ms.len(), 1);
+            assert_eq!(run.filter_ms.len(), 1);
+        })
+        .unwrap();
+    }
+
+    fn begin_fixture(
+        fixture: &Fixture,
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        path: &std::path::Path,
+    ) {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.lsp_environment.path = fixture.project.clone().into_os_string();
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                view.begin_perf_structure_nav(path, window, cx).unwrap();
+            });
+        });
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn structure_nav_workload_paints_a_real_call_tree_and_scrolls_it(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        begin_fixture(&fixture, &owner, &mut visual, file.path());
+
+        let started = now();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.begin_perf_call_hierarchy(window, cx).unwrap()
+            });
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            let run = m.structure_nav.as_ref().unwrap();
+            assert_eq!(run.call_hierarchy_count, 5_000);
+            assert!(run.call_hierarchy_adopt_ms.is_some());
+        });
+
+        let started = now();
+        visual.update(|_, app| {
+            owner.update(app, |view, cx| view.scroll_perf_call_hierarchy(100, cx));
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            assert_eq!(
+                m.structure_nav
+                    .as_ref()
+                    .unwrap()
+                    .call_hierarchy_scroll_ms
+                    .len(),
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn structure_nav_workload_waits_for_closed_file_snippets_before_measuring_the_popup(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new(cx, false);
+        let file = tempfile::Builder::new()
+            .suffix(".ts")
+            .tempfile_in(&fixture.project)
+            .unwrap();
+        let stress = fixture.project.join("stress");
+        std::fs::create_dir(&stress).unwrap();
+        for index in 0..25 {
+            std::fs::write(
+                stress.join(format!("entry-{index:05}.ts")),
+                "export const value = 1;\n",
+            )
+            .unwrap();
+        }
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        let _session = SessionGuard::new();
+        begin_fixture(&fixture, &owner, &mut visual, file.path());
+
+        let (release, gate) = tokio::sync::oneshot::channel();
+        crate::recent_locations::READ_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+        let started = now();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_perf_recent_locations(window, cx).unwrap()
+            });
+        });
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            assert_eq!(
+                m.structure_nav.as_ref().unwrap().recent_locations_open_ms,
+                None
+            );
+        });
+
+        let started = now();
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        record(|m| {
+            m.submitted(started, now(), None, None);
+            let run = m.structure_nav.as_ref().unwrap();
+            assert_eq!(run.recent_locations_count, 50);
+            assert_eq!(run.recent_locations_disk_count, 25);
+            assert!(run.recent_locations_open_ms.is_some());
+        });
+    }
+}
+
+const PERF_STRUCTURE_NAV_EDIT_COLUMN: usize = "function symbol00000() { /* ".len();
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_structure_nav(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<String, &'static str> {
+        use crate::state::{measurement::StructureNavReadings, outline::Outline};
+
+        let mut file = tempest_project::open_file(path)
+            .map_err(|_| "the Structure navigation fixture file")?;
+        let key = file.disk.key().clone();
+        let uri = tempest_lsp::sync::key_to_uri(&key).map_err(|_| "the Structure fixture URI")?;
+        let (buffer, data) = perf_structure_nav_fixture();
+        file.size_bytes = buffer.len_bytes() as u64;
+        file.buffer = buffer;
+
+        let open = self
+            .documents
+            .request_open(path.to_owned(), None)
+            .ok_or("a new Structure navigation fixture tab")?;
+        self.documents.complete_open(open.id, Ok(file));
+        let doc = self
+            .documents
+            .get(open.id)
+            .ok_or("the Structure fixture document")?;
+        let outline = Outline {
+            version: doc.version,
+            generation: 0,
+            data: std::sync::Arc::new(data),
+            shifts: Vec::new(),
+        };
+        record(|m| m.structure_nav = Some(StructureNavReadings::new(open.id)))
+            .ok_or("measurement enabled")?;
+        self.outline.use_measurement_outline(open.id, key, outline);
+        self.prepare_perf_structure_typing(false, window, cx);
+        Ok(uri)
+    }
+
+    pub fn prepare_perf_structure_typing(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::dock::ToolWindowId;
+        self.settings.breadcrumbs_enabled = enabled;
+        self.structure.model.autoscroll = true;
+        if self.dock.showing(ToolWindowId::Structure) != enabled {
+            self.toggle_tool_window(ToolWindowId::Structure, window, cx);
+        }
+        let doc = self
+            .documents
+            .active()
+            .expect("the Structure fixture document");
+        let buffer = doc.buffer.as_ref().expect("the Structure fixture buffer");
+        let line = buffer.line_to_byte(usize::from(enabled));
+        self.place_navigation(doc.id, line + PERF_STRUCTURE_NAV_EDIT_COLUMN, cx);
+        self.focus_editor(window, cx);
+    }
+
+    pub fn prepare_perf_breadcrumbs(&mut self, cx: &mut gpui::Context<Self>) {
+        let doc = self.documents.active().expect("the Structure fixture tab");
+        let line = doc
+            .buffer
+            .as_ref()
+            .expect("the Structure fixture buffer")
+            .line_to_byte(2);
+        self.place_navigation(doc.id, line, cx);
+    }
+
+    pub fn focus_perf_structure_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.focus_structure_filter(window, cx);
+        cx.notify();
+    }
+
+    pub fn scroll_perf_structure(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::StructureNavReadings;
+        record(|m| {
+            if let Some(run) = &mut m.structure_nav {
+                run.scrolling = true;
+            }
+        });
+        let index = (step * 17) % StructureNavReadings::SYMBOLS;
+        self.structure
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn filter_perf_structure(&self, query: &str) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let at = now();
+        record(|m| {
+            let run = m.structure_nav.as_mut()?;
+            run.scrolling = false;
+            run.request(StructureNavInput::Filter(query.into()), at);
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn type_perf_structure_nav(&self, enabled: bool) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let doc = self.documents.active()?;
+        let head = doc.selections.selections[0].head + 1;
+        let at = now();
+        record(|m| {
+            m.structure_nav.as_mut()?.request(
+                StructureNavInput::Typing {
+                    version: doc.version + 1,
+                    head,
+                    enabled,
+                },
+                at,
+            );
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn move_perf_breadcrumbs(&self) -> Option<()> {
+        use crate::state::measurement::StructureNavInput;
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let line = buffer.byte_to_line(doc.selections.selections[0].head) + 1;
+        let head = buffer.line_to_byte(line);
+        let at = now();
+        record(|m| {
+            m.structure_nav.as_mut()?.request(
+                StructureNavInput::Caret {
+                    version: doc.version,
+                    head,
+                },
+                at,
+            );
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn finish_perf_structure_nav(&self) -> Result<(), &'static str> {
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .ok_or("Structure navigation measurements")?
+                .finish()
+        })
+        .ok_or("measurement enabled")?
+    }
+
+    pub(crate) fn perf_structure_nav_paint(
+        &self,
+        document: u64,
+        query: &str,
+        rows: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        let scroll = self.structure.scroll.clone();
+        let query = query.to_owned();
+        let focused = self.structure_filter_focused();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                let at = now();
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.structure_painted(document, &query, rows, y, focused, at);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+fn perf_structure_nav_fixture() -> (tempest_text::Buffer, crate::state::outline::OutlineData) {
+    use crate::state::{lsp::SymbolNode, measurement::StructureNavReadings, outline::OutlineData};
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    let mut nodes = Vec::with_capacity(StructureNavReadings::SYMBOLS);
+    for index in 0..StructureNavReadings::SYMBOLS {
+        let name = format!("symbol{index:05}");
+        let start = text.len();
+        let selection = start + "function ".len();
+        writeln!(text, "function {name}() {{ /*  */ return 0; }}").unwrap();
+        nodes.push(SymbolNode {
+            selection: selection..selection + name.len(),
+            name,
+            detail: None,
+            kind: 12,
+            deprecated: false,
+            range: start..text.len() - 1,
+            depth: 0,
+        });
+    }
+    (
+        tempest_text::Buffer::new(&text),
+        OutlineData::new(nodes, false),
+    )
+}
+
+pub fn structure_nav_requested_symbols(
+    log: impl std::io::BufRead,
+    uri: &str,
+) -> std::io::Result<bool> {
+    for line in log.lines() {
+        let line = line?;
+        let record: serde_json::Value = serde_json::from_str(&line)?;
+        if record["direction"] == "Sent"
+            && record["message"]["method"] == "textDocument/documentSymbol"
+            && record["message"]["params"]["textDocument"]["uri"] == uri
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_call_hierarchy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), &'static str> {
+        use crate::state::{
+            call_hierarchy::{Mode, Session},
+            dock::ToolWindowId,
+            lsp::{Call, CallItem},
+            measurement::StructureNavReadings,
+        };
+        use tempest_lsp::{
+            lifecycle::Encoding,
+            sync::{Position, Range},
+        };
+
+        let key = self
+            .documents
+            .active()
+            .and_then(|doc| doc.key())
+            .ok_or("the call hierarchy fixture document")?;
+        let raw = std::sync::Arc::new(serde_json::Value::Null);
+        let item = |line| {
+            let selection = Range {
+                start: Position { line, character: 9 },
+                end: Position {
+                    line,
+                    character: 20,
+                },
+            };
+            CallItem {
+                name: format!("symbol{line:05}"),
+                detail: None,
+                kind: 12,
+                deprecated: false,
+                key: key.clone(),
+                range: selection,
+                selection,
+                raw: raw.clone(),
+            }
+        };
+        let root = item(0);
+        let calls = (1..=StructureNavReadings::CALLERS)
+            .map(|line| {
+                let item = item(line);
+                Call {
+                    from_ranges: vec![item.selection],
+                    item,
+                }
+            })
+            .collect();
+        let generation = self.call_hierarchy.begin_measurement();
+        let mut session = Session::new(vec![root], Encoding::Utf16, generation);
+        let (root, _) = session
+            .set_mode(Mode::Callers)
+            .pop()
+            .ok_or("the expanded call hierarchy root")?;
+        self.show_tool_window(ToolWindowId::CallHierarchy, window, cx);
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .map(|run| run.begin_call_hierarchy(generation, now()))
+        })
+        .flatten()
+        .ok_or("Structure navigation measurements")?;
+        session.loaded(Mode::Callers, &root, calls, false);
+        self.call_hierarchy.session = Some(session);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn scroll_perf_call_hierarchy(&self, step: usize, cx: &mut gpui::Context<Self>) {
+        use crate::state::measurement::StructureNavReadings;
+        record(|m| {
+            if let Some(run) = &mut m.structure_nav {
+                run.call_hierarchy_scrolling = true;
+            }
+        });
+        let index = 1 + (step * 17) % StructureNavReadings::CALLERS;
+        self.call_hierarchy
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub(crate) fn perf_call_hierarchy_paint(
+        &self,
+        generation: u64,
+        rows: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        let scroll = self.call_hierarchy.scroll.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.call_hierarchy_painted(generation, rows, y, now());
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    pub fn open_perf_recent_locations(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), &'static str> {
+        use crate::state::{measurement::StructureNavReadings as Readings, navigation::Location};
+        use tempest_project::DocumentKey;
+
+        if self.recent_locations().is_some() {
+            return Err("a closed Recent Locations popup before measurement");
+        }
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .ok_or("the recent locations fixture root")?;
+        let doc = self
+            .documents
+            .active()
+            .ok_or("the active recent locations fixture document")?;
+        let buffer = doc
+            .buffer
+            .as_ref()
+            .ok_or("the open recent locations fixture buffer")?;
+        let active =
+            Location::active(&self.documents).ok_or("the recent locations fixture caret")?;
+        let mut history = crate::state::navigation::History::default();
+        for index in 0..Readings::RECENT_FROM_DISK {
+            let path = root.join(format!("stress/entry-{index:05}.ts"));
+            let key = DocumentKey::new(path).map_err(|_| "the closed stress fixture file")?;
+            history.record_visit(Location { key, byte: 0 });
+        }
+        // Spacing the edits more than five lines apart keeps each anchor distinct.
+        for index in 0..(Readings::RECENT_LOCATIONS - Readings::RECENT_FROM_DISK) {
+            let location = Location {
+                key: active.key.clone(),
+                byte: buffer.line_to_byte(index * 6),
+            };
+            history.record_edit(location, buffer);
+        }
+        self.history = history;
+        let at = now();
+        self.open_recent_locations(window, cx);
+        if self.recent_locations().is_none() {
+            return Err("the opened Recent Locations popup");
+        }
+        let session = self.recent_locations.as_mut().unwrap();
+        if session.entries.len() != Readings::RECENT_LOCATIONS
+            || session.measure_disk_loads() != Readings::RECENT_FROM_DISK
+        {
+            return Err("50 recent locations with 25 closed-file snippets");
+        }
+        record(|m| {
+            m.structure_nav
+                .as_mut()
+                .map(|run| run.begin_recent_locations(self.popup_generation, at))
+        })
+        .flatten()
+        .ok_or("Structure navigation measurements")
+    }
+
+    pub(crate) fn perf_recent_locations_paint(
+        &self,
+        generation: u64,
+        rows: usize,
+        disk: usize,
+    ) -> impl IntoElement + use<> {
+        use gpui::Styled;
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                record(|m| {
+                    if let Some(run) = &mut m.structure_nav {
+                        run.recent_locations_painted(generation, rows, disk, now());
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}

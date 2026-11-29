@@ -981,6 +981,16 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
             Color::parse(disabled_border).unwrap()
         );
     }
+    let metric = Scales::load().unwrap().metric;
+    assert_eq!(metric.breadcrumbs_height, 24.);
+    assert_eq!(metric.breadcrumbs_crumb_max_width, 180.);
+}
+
+#[test]
+fn recent_location_metrics_set_a_four_line_preview() {
+    let metric = Scales::load().unwrap().metric;
+    assert_eq!(metric.recent_locations_width, 680.);
+    assert_eq!(metric.recent_locations_snippet_lines, 4.);
 }
 
 #[test]

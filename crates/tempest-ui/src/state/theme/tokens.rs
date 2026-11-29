@@ -390,6 +390,10 @@ tokens!(Metric {
     intentions_preview_width: f32 => "intentions.preview.width",
     breakpoint_popover_width: f32 => "breakpoint-popover.width",
     debug_console_input_max_lines: f32 => "debug.console.input-max-lines",
+    breadcrumbs_height: f32 => "breadcrumbs.height",
+    breadcrumbs_crumb_max_width: f32 => "breadcrumbs.crumb.max-width",
+    recent_locations_width: f32 => "recent-locations.width",
+    recent_locations_snippet_lines: f32 => "recent-locations.snippet.lines",
 
 });
 
