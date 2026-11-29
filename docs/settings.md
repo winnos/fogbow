@@ -633,6 +633,8 @@ open, and ⌃⌘G selects all matches from the open Find bar. The editor reserve
 ⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
 ↓ to see the selected change, and press Enter to apply it or review its
 changes in Refactor Preview.
+⌥⌘Enter runs Replace All in the Find or Replace field and New Line Above when
+the editor has focus.
 
 ## Project check
 

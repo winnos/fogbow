@@ -366,3 +366,18 @@ Add **Shift** to either shortcut to extend each selection from its original
 anchor. Press **Shift+Command+M** or **Shift+Command+\\** to go to the matching
 parenthesis, square bracket, or brace. The editor uses the syntax tree when
 available and a bounded text scan otherwise.
+
+## Complete Current Statement
+
+Press **Shift+Command+Enter** in JavaScript or TypeScript to close missing
+parentheses, brackets, or braces. Tempest follows the file’s semicolon style
+and puts the caret on the next line, indented inside a newly opened block.
+One undo restores the changes at all carets.
+
+With the completion popup open, the same shortcut accepts the selected item
+before completing the statement. Undo once to reverse statement completion
+and again to reverse the accepted suggestion.
+
+In plain text the shortcut opens a line below. In JavaScript and TypeScript,
+the shortcut leaves the text as it is if a current syntax tree is unavailable
+when the command runs.

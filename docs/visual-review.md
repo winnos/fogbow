@@ -400,7 +400,7 @@ not fill a physical-input result or a user verdict.
 | ⌥⌘R reaches Tempest and toggles Use Regular Expression on this machine. | pending-user |
 | ⌥⌘L reaches Tempest and toggles Find in Selection on this machine. | pending-user |
 | ⌥⏎ reaches Tempest and selects all matches on this machine. | pending-user |
-| ⌥⌘⏎ reaches Tempest and runs Replace All on this machine. | pending-user |
+| ⌥⌘⏎ runs Replace All while the Find or Replace field has focus. | pending-user |
 | Type in the editor with the bar open on a large file; highlights do not flicker. | pending-user |
 | Type a query; the counter does not flicker or show `Searching…` before 200 ms. | pending-user |
 | Replace All on `checker.ts` does not visibly freeze. | pending-user |

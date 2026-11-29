@@ -28,7 +28,7 @@ to change them. Tooltips show the effective bindings.
 | `ToggleFindInSelection` | `alt-cmd-l` (⌥⌘L) | Find in Selection |
 | `SelectAllMatches` | `alt-enter` (⌥⏎) | Turn matches into selections, close the bar and focus the editor |
 | `ReplaceOne` | Unbound | Replace the current match and select the next one |
-| `ReplaceAll` | `alt-cmd-enter` (⌥⌘⏎) | Replace every match in one transaction |
+| `ReplaceAll` | `alt-cmd-enter` (⌥⌘⏎) in the Find and Replace fields | Replace every match in one transaction |
 | `SelectAllOccurrences` | `shift-cmd-l` (⇧⌘L) | With the editor focused, select occurrences of the word under the caret |
 
 ⇧⌘L keeps its occurrence-selection meaning while the bar is open.
