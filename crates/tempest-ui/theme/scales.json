@@ -274,10 +274,11 @@
     "welcome.width": 600,
     "intentions.width": 336,
     "intentions.preview.width": 420,
+    "breakpoint-popover.width": 360,
+    "debug.console.input-max-lines": 6,
     "breadcrumbs.height": 24,
     "breadcrumbs.crumb.max-width": 180,
     "recent-locations.width": 680,
-    "recent-locations.snippet.lines": 4,
-    "breakpoint-popover.width": 360
+    "recent-locations.snippet.lines": 4
   }
 }

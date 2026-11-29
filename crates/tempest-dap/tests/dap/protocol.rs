@@ -118,6 +118,31 @@ fn source_breakpoint_serialises_hit_condition_and_omits_it_when_absent() {
 }
 
 #[test]
+fn completion_range_maps_utf16_offsets_to_bytes() {
+    let text = "x\n😀.name";
+    let mut item: tempest_dap::protocol::CompletionItem =
+        serde_json::from_value(json!({"label": "name", "start": 5, "length": 4})).unwrap();
+    assert_eq!(tempest_dap::completion_range(text, &item), Some(7..11));
+    item.length = None;
+    assert_eq!(tempest_dap::completion_range(text, &item), Some(7..7));
+    item.start = Some(3);
+    assert_eq!(tempest_dap::completion_range(text, &item), None);
+    item.start = Some(2);
+    item.length = Some(1);
+    assert_eq!(tempest_dap::completion_range(text, &item), None);
+    item.length = Some(8);
+    assert_eq!(tempest_dap::completion_range(text, &item), None);
+    item.length = Some(u32::MAX);
+    assert_eq!(tempest_dap::completion_range(text, &item), None);
+}
+
+#[test]
+fn completion_range_is_none_without_a_start() {
+    let item = serde_json::from_value(json!({"label": "name", "length": 2})).unwrap();
+    assert_eq!(tempest_dap::completion_range("name", &item), None);
+}
+
+#[test]
 fn capabilities_decode_the_breakpoint_flags_and_exception_filters() {
     let capabilities: Capabilities = serde_json::from_value(json!({
         "supportsConditionalBreakpoints": true,
@@ -151,6 +176,7 @@ fn capabilities_decode_the_breakpoint_flags_and_exception_filters() {
                     default: true,
                 },
             ],
+            completions: false,
         }
     );
     assert_eq!(

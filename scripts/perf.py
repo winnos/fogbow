@@ -799,6 +799,12 @@ JSON_VALIDATE_INFORMATIONAL_ROWS = {
     'json_validate_p95': 50, 'json_validate_large_p95': 50,
     'json_validate_ui_p95': None, 'json_validate_large_ui_p95': None,
 }
+DEBUG_CONSOLE_INFORMATIONAL_ROWS = {
+    'debug_console_stream_frame_p95': 10, 'debug_console_scroll_frame_p95': 10,
+}
+DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS = {
+    'debug_attach_picker_open_ms': 100, 'debug_attach_picker_filter_p95': 16,
+}
 STRUCTURE_NAV_INFORMATIONAL_ROWS = {
     'structure_window_scroll_frame_p95': 10,
     'structure_window_filter_results_p95': 150,
@@ -1012,6 +1018,52 @@ def debug_breakpoints_readings(record):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
+
+
+def debug_console_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_CONSOLE_INFORMATIONAL_ROWS)
+    workload = record.get('debug_console') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-debug-console requires a completed workload record')
+    for field, minimum in [('row_count', 10_000), ('object_entries', 50)]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-debug-console requires at least {minimum} {field}')
+    rebuilds = workload.get('index_rebuilds_streaming')
+    if type(rebuilds) is not int or not 0 <= rebuilds <= workload['object_entries']:
+        raise RuntimeError('perf-debug-console requires at most one index rebuild per object entry')
+    values = {}
+    for name, field, minimum in [('debug_console_stream_frame_p95', 'stream_ms', 200),
+                                 ('debug_console_scroll_frame_p95', 'scroll_ms', 300)]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def debug_attach_picker_readings(record):
+    if record is None:
+        return dict.fromkeys(DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS)
+    workload = record.get('debug_attach_picker') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-debug-attach-picker requires a completed workload record')
+    count = workload.get('row_count')
+    if type(count) is not int or count < 5_000:
+        raise RuntimeError('perf-debug-attach-picker requires at least 5000 process rows')
+    opened = workload.get('open_ms')
+    samples = workload.get('filter_ms')
+    if not isinstance(samples, list) or len(samples) < 20:
+        raise RuntimeError('perf-debug-attach-picker requires at least 20 filter samples')
+    if not search_timing(opened) or not all(map(search_timing, samples)):
+        raise RuntimeError('perf-debug-attach-picker has invalid timings')
+    return {
+        'debug_attach_picker_open_ms': opened,
+        'debug_attach_picker_filter_p95': sorted(samples)[(len(samples) * 95 + 99) // 100 - 1],
+    }
 
 
 def structure_nav_readings(record):
@@ -1465,6 +1517,8 @@ def compare(limits, values, snippet=None):
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
+                            *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items(),
                             *STRUCTURE_NAV_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -1481,8 +1535,10 @@ def compare(limits, values, snippet=None):
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
-              or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
-              or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS) and name in values:
+              or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
+              or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
+              or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
+              or name in STRUCTURE_NAV_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1543,7 +1599,8 @@ def arguments():
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
-                                      'perf-debug-breakpoints', 'perf-structure-nav'}:
+                                      'perf-debug-breakpoints', 'perf-debug-console',
+                                      'perf-debug-attach-picker', 'perf-structure-nav'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1684,7 +1741,9 @@ def run_set(destination, scenarios, identity, window, options):
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     refactor = None
-    json_validate = debug_breakpoints = structure_nav = None
+    json_validate = debug_breakpoints = None
+    debug_console = debug_attach_picker = None
+    structure_nav = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1737,6 +1796,8 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-problems-tree': problems_tree = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
+                elif scenario == 'perf-debug-console': debug_console = result
+                elif scenario == 'perf-debug-attach-picker': debug_attach_picker = result
                 elif scenario == 'perf-structure-nav': structure_nav = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1757,6 +1818,8 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(problems_tree_readings(problems_tree))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
+    values.update(debug_console_readings(debug_console))
+    values.update(debug_attach_picker_readings(debug_attach_picker))
     values.update(structure_nav_readings(structure_nav))
     snippet = None
     if completion is not None:

@@ -1,12 +1,15 @@
 //! Shell sessions and PTY delivery for the Terminal dock panel.
 use crate::{
     actions,
+    dock_panels::header_control,
     foundation::Foundation,
     grid::Grid,
     project_switch::{Shutdown, bounded_exit},
+    run_panel::run_url_label,
     state::{
         actions::{ActionContext, ActionId},
         dock::ToolWindowId,
+        inspector_offer::{InspectorOffer, Matcher},
         label,
         terminal::{self, Chunk, Emulator, Stream, paste_bytes},
     },
@@ -32,7 +35,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tempest_process::{ProcessError, Spec, pty};
+use tempest_process::{ExitStatus, ProcessError, Spec, pty};
 
 const INITIAL_SIZE: pty::Size = pty::Size { rows: 24, cols: 80 };
 const WRITE_CHUNK: usize = 64 * 1024;
@@ -141,23 +144,117 @@ impl Drop for Process {
     }
 }
 
+#[derive(Default)]
+struct OfferState {
+    matcher: Matcher,
+    offer: Option<InspectorOffer>,
+    foreground_group: Option<libc::pid_t>,
+    shell_group: Option<libc::pid_t>,
+    dismissed: bool,
+}
+
+impl OfferState {
+    fn visible(&self) -> Option<&InspectorOffer> {
+        self.offer.as_ref().filter(|_| !self.dismissed)
+    }
+
+    fn clear(&mut self) -> bool {
+        self.foreground_group = None;
+        self.offer.take().is_some()
+    }
+
+    fn feed(&mut self, bytes: &[u8], foreground: impl FnOnce() -> Option<libc::pid_t>) -> bool {
+        let banner = self.matcher.feed(bytes);
+        if self.offer.is_none() && banner.is_none() {
+            return false;
+        }
+        let group = foreground();
+        // Background inspectors can print while the shell owns the foreground.
+        let expired = self
+            .foreground_group
+            .zip(group)
+            .is_some_and(|(previous, current)| {
+                previous != current && Some(previous) != self.shell_group
+            });
+        if expired {
+            self.clear();
+        }
+        let Some(offer) = banner else {
+            return expired;
+        };
+        let changed = self.visible() != Some(&offer);
+        self.offer = Some(offer);
+        self.foreground_group = group;
+        self.dismissed = false;
+        changed
+    }
+
+    fn pty_chunk(
+        &mut self,
+        event: pty::Event,
+        foreground: impl FnOnce() -> Option<libc::pid_t>,
+    ) -> (Chunk<ExitStatus>, bool) {
+        match event {
+            pty::Event::Output(bytes) => {
+                let offer_changed = self.feed(&bytes, foreground);
+                (Chunk::Output(Stream::Pty, bytes), offer_changed)
+            }
+            pty::Event::Exited(status) => {
+                let offer_changed = self.clear();
+                (Chunk::Exited(status), offer_changed)
+            }
+        }
+    }
+}
+
 pub(crate) struct Session {
     pub(crate) grid: Arc<Grid>,
     pub(crate) marked: Option<MarkedText>,
     pub(crate) input: Option<thread_channel::Sender<Input>>,
     title: String,
     process: Option<Process>,
+    offer: Arc<Mutex<OfferState>>,
 }
 
 impl Session {
     pub(crate) fn scene(title: &str, emulator: Emulator) -> Self {
+        Self::scene_with_output(title, emulator, &[])
+    }
+
+    pub(crate) fn scene_with_output(title: &str, mut emulator: Emulator, bytes: &[u8]) -> Self {
+        let mut offer = OfferState::default();
+        if !bytes.is_empty() {
+            offer.feed(bytes, || None);
+            emulator.feed_scene_once(bytes);
+        }
         Self {
             grid: Grid::new(emulator),
             marked: None,
             input: None,
             title: title.into(),
             process: None,
+            offer: Arc::new(Mutex::new(offer)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_shell_group(&self, group: libc::pid_t) {
+        self.offer.lock().unwrap().shell_group = Some(group);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_pty_event(&self, event: pty::Event) -> bool {
+        self.inject_pty_event_with_foreground(event, || None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_pty_event_with_foreground(
+        &self,
+        event: pty::Event,
+        foreground: impl FnOnce() -> Option<libc::pid_t>,
+    ) -> bool {
+        let (_, offer_changed) = self.offer.lock().unwrap().pty_chunk(event, foreground);
+        offer_changed
     }
 
     fn stop(mut self) -> Option<BoxFuture<'static, ()>> {
@@ -238,16 +335,28 @@ impl TerminalPanel {
         let drain_grid = grid.clone();
         let drain_display = display.clone();
         let drain_killed = killed.clone();
+        let drain_handle = handle.clone();
+        let offer = Arc::new(Mutex::new(OfferState {
+            shell_group: Some(handle.child_group()),
+            ..OfferState::default()
+        }));
+        let drain_offer = offer.clone();
         thread::spawn(move || {
             terminal::drain(
                 |receive| loop {
-                    let event = receive.read(session.events())?;
-                    match event {
-                        pty::Event::Exited(status) => return Ok(Chunk::Exited(status)),
-                        pty::Event::Output(bytes) if !drain_killed.load(Ordering::Acquire) => {
-                            return Ok(Chunk::Output(Stream::Pty, bytes));
+                    match receive.read(session.events())? {
+                        pty::Event::Output(_) if drain_killed.load(Ordering::Acquire) => {}
+                        event => {
+                            let (chunk, offer_changed) = drain_offer
+                                .lock()
+                                .unwrap()
+                                .pty_chunk(event, || drain_handle.foreground_group());
+                            // An inactive grid may stay dirty until the user opens it.
+                            if offer_changed {
+                                let _ = wake.unbounded_send(());
+                            }
+                            return Ok(chunk);
                         }
-                        pty::Event::Output(_) => {}
                     }
                 },
                 &drain_grid.emulator,
@@ -265,6 +374,9 @@ impl TerminalPanel {
                     let _ = exited.send(());
                 },
             );
+            if drain_offer.lock().unwrap().clear() {
+                let _ = wake.unbounded_send(());
+            }
             let _ = replies.send(Input::Exited);
         });
         cx.spawn(async move |panel, cx| {
@@ -296,6 +408,7 @@ impl TerminalPanel {
                 display,
                 title,
             }),
+            offer,
         });
         self.active = self.sessions.len() - 1;
         Ok(())
@@ -491,10 +604,44 @@ impl Foundation {
         self.terminal
             .get_or_insert_with(|| {
                 let panel = cx.new(|_| TerminalPanel::default());
-                cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                cx.observe(&panel, |this, _, cx| {
+                    this.refresh_terminal_attach_offers(cx);
+                    cx.notify();
+                })
+                .detach();
                 panel
             })
             .clone()
+    }
+
+    pub(crate) fn terminal_inspector_offers(&self, cx: &App) -> Vec<(String, InspectorOffer)> {
+        let Some(panel) = &self.terminal else {
+            return Vec::new();
+        };
+        panel
+            .read(cx)
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let offer = session.offer.lock().unwrap().visible().cloned()?;
+                Some((session.title.clone(), offer))
+            })
+            .collect()
+    }
+
+    pub(crate) fn clear_terminal_inspector_offers(&self, host: &str, port: u16, cx: &App) {
+        if let Some(panel) = &self.terminal {
+            for session in &panel.read(cx).sessions {
+                let mut state = session.offer.lock().unwrap();
+                if state
+                    .offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.endpoint() == (host, port))
+                {
+                    state.clear();
+                }
+            }
+        }
     }
 
     pub(crate) fn ensure_shell_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +690,80 @@ impl Foundation {
         exits.extend(self.shutdown_clone());
         exits.extend(self.code_quality.shutdown());
         exits
+    }
+
+    fn terminal_debugger_offer(
+        &self,
+        session: &Session,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let target = session.offer.lock().unwrap().visible().cloned()?;
+        let controller = &self.debug.controller;
+        if controller.live() && controller.attach_target() == Some(target.endpoint()) {
+            return None;
+        }
+
+        let enabled = self.debug_start_disabled_reason().is_none();
+        let label = format!("Debugger listening on {}", target.address());
+        let attach_state = session.offer.clone();
+        let dismiss_state = session.offer.clone();
+        let dismiss_target = target.clone();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        Some(
+            div()
+                .debug_selector(|| "terminal-debugger-offer".into())
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .gap(length(s.space.step_1_5))
+                .px(length(s.metric.dock_tab_padding_x))
+                .border_b(length(s.border.hairline))
+                .border_color(color(c.border_subtle))
+                .bg(color(c.surface_chrome))
+                .child(run_url_label(&label, a).flex_1())
+                .child(
+                    header_control(
+                        "terminal-attach-debugger",
+                        "Attach Debugger",
+                        "icons/bug.svg",
+                        enabled,
+                        a,
+                    )
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            let still_visible =
+                                attach_state.lock().unwrap().visible() == Some(&target);
+                            if still_visible
+                                && let Err(reason) =
+                                    this.start_attach(target.host.clone(), target.port, window, cx)
+                            {
+                                this.show_attach_refusal(reason, cx);
+                            }
+                        }))
+                    }),
+                )
+                .child(
+                    header_control(
+                        "terminal-debugger-offer-dismiss",
+                        "",
+                        "icons/x.svg",
+                        true,
+                        a,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        {
+                            let mut state = dismiss_state.lock().unwrap();
+                            if state.visible() == Some(&dismiss_target) {
+                                state.dismissed = true;
+                            }
+                        }
+                        this.refresh_terminal_attach_offers(cx);
+                        cx.notify();
+                    })),
+                ),
+        )
     }
 
     pub(crate) fn terminal_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
@@ -670,6 +891,11 @@ impl Foundation {
                 el.child(crate::dock_panels::terminal_notice(a))
             })
             .children(error.map(|error| div().text_color(color(c.diag_error)).child(error)))
+            .children(
+                sessions
+                    .get(active)
+                    .and_then(|session| self.terminal_debugger_offer(session, a, cx)),
+            )
             .child(grid.unwrap_or_else(|| {
                 div()
                     .debug_selector(|| "dock-empty".into())

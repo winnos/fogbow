@@ -230,6 +230,8 @@ macro_rules! action_table {
             CancelActionsOnSave, "CancelActionsOnSave", "Cancel Actions on Save", None, None, 3, Some(save_actions_running), true;
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
+            DebugDetach, "DebugDetach", "Detach Debugger", None, None, 5, Some(debug_attached), true;
+            DebugAttach, "DebugAttach", "Attach to Node.js/Chrome…", None, None, 5, Some(|context| context.has_project && !context.debug_live), true;
             CallHierarchyWindow, "CallHierarchyWindow", "Call Hierarchy Tool Window", None, None, 4, Some(always), true;
             ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
             RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;

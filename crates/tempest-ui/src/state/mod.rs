@@ -136,7 +136,10 @@ pub(crate) mod quality_edit;
 
 pub(crate) mod reformat;
 
+pub(crate) mod debug_console;
 pub(crate) mod save_actions;
+
+pub(crate) mod inspector_offer;
 
 pub mod outline;
 pub mod structure;

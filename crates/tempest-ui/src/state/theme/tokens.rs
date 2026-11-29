@@ -124,6 +124,9 @@ tokens!(Colors {
     checkbox_border_disabled: Color => "checkbox.border-disabled",
     checkbox_fill_checked: Color => "checkbox.fill-checked",
     checkbox_glyph_checked: Color => "checkbox.glyph-checked",
+    debug_console_input: Color => "debug.console-input",
+    debug_console_stderr: Color => "debug.console-stderr",
+    debug_console_error: Color => "debug.console-error",
 });
 
 tokens!(Syntax {
@@ -386,6 +389,7 @@ tokens!(Metric {
     intentions_width: f32 => "intentions.width",
     intentions_preview_width: f32 => "intentions.preview.width",
     breakpoint_popover_width: f32 => "breakpoint-popover.width",
+    debug_console_input_max_lines: f32 => "debug.console.input-max-lines",
     breadcrumbs_height: f32 => "breadcrumbs.height",
     breadcrumbs_crumb_max_width: f32 => "breadcrumbs.crumb.max-width",
     recent_locations_width: f32 => "recent-locations.width",
@@ -471,7 +475,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 80] {
+    pub fn entries(&self) -> [(&'static str, Color); 83] {
         [
             (
                 "editor.snippet-placeholder",
@@ -583,6 +587,9 @@ impl Colors {
             ("intention.bulb-error", self.intention_bulb_error),
             ("status.schema-unavailable", self.status_schema_unavailable),
             ("border.disabled", self.border_disabled),
+            ("debug.console-input", self.debug_console_input),
+            ("debug.console-stderr", self.debug_console_stderr),
+            ("debug.console-error", self.debug_console_error),
         ]
     }
 }
@@ -598,7 +605,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                80,
+                83,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

@@ -34,6 +34,12 @@ const SELECTION_TRANSCRIPT: &str = concat!(
     "?? packages/demo/\r\n",
     "\x1b[32mts-sample \x1b[36m❯ \x1b[0m",
 );
+const DEBUGGER_OFFER_TRANSCRIPT: &str = concat!(
+    "\x1b[32mts-sample \x1b[36m❯\x1b[0m node --inspect server.js\r\n",
+    "Debugger listening on ws://127.0.0.1:9229/inspector\r\n",
+    "Listening on :3000\r\n",
+    "\x1b[?25l",
+);
 const DEV_SERVER_TRANSCRIPT: &str = concat!(
     "\x1b[?25l> ts-sample@1.0.0 dev\r\n> vite\r\n\r\n",
     "  \x1b[32mVITE\x1b[0m v7.2.2  ready in 184 ms\r\n\r\n",
@@ -49,6 +55,7 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -74,15 +81,19 @@ impl Foundation {
             Step::DockTerminal
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
-            | Step::DockTerminalSelection => {
+            | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer => {
                 if self.terminal_scene != Some(step) {
                     let mut emulator = Emulator::new(10, 108, false);
                     let transcript = match step {
                         Step::DockTerminalTelex => TELEX_TRANSCRIPT,
                         Step::DockTerminalSelection => SELECTION_TRANSCRIPT,
+                        Step::DockTerminalDebuggerOffer => DEBUGGER_OFFER_TRANSCRIPT,
                         _ => TERMINAL_TRANSCRIPT,
                     };
-                    emulator.feed_scene_once(transcript.as_bytes());
+                    if step != Step::DockTerminalDebuggerOffer {
+                        emulator.feed_scene_once(transcript.as_bytes());
+                    }
                     self.terminal_scene = Some(step);
                     self.terminal_panel(cx).update(cx, |panel, cx| {
                         if step == Step::DockTerminalSelection {
@@ -92,7 +103,12 @@ impl Foundation {
                             ];
                             panel.active = 1;
                         } else {
-                            panel.sessions = vec![Session::scene("zsh", emulator)];
+                            let session = if step == Step::DockTerminalDebuggerOffer {
+                                Session::scene_with_output("zsh", emulator, transcript.as_bytes())
+                            } else {
+                                Session::scene("zsh", emulator)
+                            };
+                            panel.sessions = vec![session];
                             panel.active = 0;
                         }
                         if step == Step::DockTerminalTelex {
@@ -142,6 +158,8 @@ impl Foundation {
             }
         }
         self.dock.showing(tool)
+            && (step != Step::DockTerminalDebuggerOffer
+                || !self.terminal_inspector_offers(cx).is_empty())
     }
 
     fn arrange_run_selector_scene(&mut self, cx: &mut Context<Self>) -> bool {
@@ -336,6 +354,78 @@ mod tests {
                     "missing ANSI token {index}",
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_debugger_offer_scene_shows_the_strip_from_its_transcript(cx: &mut TestAppContext) {
+        use crate::state::scenes::find;
+        use std::{cell::Cell, rc::Rc};
+
+        let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
+        let [Step::ShowShell, Step::MainTree, step] = scene.steps else {
+            panic!("terminal debugger offer must open the Project tree before the dock");
+        };
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let fixture = crate::run_tests::Fixture::new(cx, true);
+            let owner = fixture.view(cx);
+            let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+            visual.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+            let arrange = |visual: &mut VisualTestContext| {
+                visual.update(|window, app| {
+                    owner.update(app, |view, cx| {
+                        assert!(view.arrange_workbench_scene(*step, window, cx));
+                        let offers = view.terminal_inspector_offers(cx);
+                        assert_eq!(offers.len(), 1, "one banner produces one offer");
+                        assert_eq!(offers[0].1.endpoint(), ("127.0.0.1", 9229));
+                        let panel = view.terminal.as_ref().unwrap().read(cx);
+                        panel.sessions[panel.active].grid.clone()
+                    })
+                })
+            };
+            let grid = arrange(&mut visual);
+            assert!(Arc::ptr_eq(&grid, &arrange(&mut visual)));
+            visual.run_until_parked();
+            visual.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+            });
+            let snapshot = grid.emulator.lock().snapshot();
+            let transcript: String = snapshot
+                .rows
+                .iter()
+                .flatten()
+                .map(|cell| cell.text)
+                .collect();
+            assert!(transcript.contains("node --inspect server.js"));
+            assert!(transcript.contains("Debugger listening on ws://127.0.0.1:9229/"));
+            assert!(transcript.contains("Listening on :3000"));
+
+            let strip = visual
+                .debug_bounds("terminal-debugger-offer")
+                .expect("offer strip");
+            let grid_bounds = visual.debug_bounds("terminal-grid").expect("terminal grid");
+            assert!(strip.bottom() <= grid_bounds.top());
+            assert!(visual.debug_bounds("terminal-attach-debugger").is_some());
+            assert!(
+                visual
+                    .debug_bounds("terminal-debugger-offer-dismiss")
+                    .is_some()
+            );
+            assert!(visual.debug_bounds("terminal-untrusted").is_none());
+
+            visual.update(|window, app| window.simulate_next_frame(app));
+            visual.run_until_parked();
+            let redraws = Rc::new(Cell::new(0));
+            let count = redraws.clone();
+            visual.update(|_, app| {
+                app.observe(&owner, move |_, _| count.set(count.get() + 1))
+                    .detach()
+            });
+            visual.executor().advance_clock(Duration::from_secs(2));
+            visual.run_until_parked();
+            let frames = visual.update(|window, app| window.simulate_next_frame(app));
+            assert_eq!((redraws.get(), frames), (0, 0), "redraws after ready");
         }
     }
 

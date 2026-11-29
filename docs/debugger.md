@@ -92,6 +92,11 @@ returned no matches even while the fixture ran because js-debug passed a relativ
 path. A `pgrep` check for `./loop.js` found the PID before shutdown and returned
 no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
 
+`SessionShutdown::disconnect` can detach while the session worker is waiting
+for a DAP reply. The wait budget covers writing the disconnect request and
+receiving its reply. Shutdown then closes the sockets and requests termination
+of the adapter's process group. Attach callers pass `terminateDebuggee: false`.
+
 ## Launch and attach
 
 `Session::launch` takes a `LaunchConfig` with the project root, launch target,
@@ -102,6 +107,8 @@ and working directory must resolve inside the project. Both targets enable
 js-debug child auto-attach.
 `Session::attach` takes an `AttachConfig` with the project root, inspector host
 and port, PATH and initial breakpoints. `DEFAULT_ATTACH_PORT` is `9229`.
+`Session::attach_cancellable` polls a cancellation signal during adapter startup
+and the DAP handshake until it sends the attach request.
 
 Both calls take an already resolved adapter. They reload persisted project trust
 before looking up any project paths or Node, again before spawning the adapter,
@@ -112,6 +119,18 @@ invalid launch paths or adapter startup failures, readiness timeouts, process
 errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
 reports the end reason, including a rejected launch or attach and revoked trust.
 [Session errors and events](../crates/tempest-dap/src/session.rs)
+
+Inspector discovery reads a local process snapshot. It lists the current user's
+`node` processes and excludes js-debug adapters. The scan reads `NODE_OPTIONS`
+before command-line options and stops parsing at the script or `--`. The
+`--inspect`, `--inspect-brk`, and `--inspect-wait` flags enable discovery.
+`--inspect-port` and `--debug-port` change the address. A port-only flag keeps
+the configured host. A port of `0` requests a random port, so enter the actual
+port when attaching. Wildcard addresses resolve to their loopback equivalents.
+If two processes claim the same inspector port, the scan can list both because
+it reads process options without probing sockets.
+On macOS, `NODE_OPTIONS` is hidden for platform binaries. Node installed through nvm or Homebrew runs as a user executable.
+[Inspector discovery implementation](../crates/tempest-dap/src/inspect.rs)
 
 ## Breakpoints, stepping and inspection
 
@@ -142,6 +161,11 @@ Call `Pending::wait(timeout)` for the result.
 `EvaluateContext::Watch` for a watch expression or `EvaluateContext::Hover`
 for a hover preview. These contexts let the adapter apply its evaluation
 rules for each surface.
+
+Use `completions` when the session advertises `supportsCompletionsRequest`.
+It sends the full input and a one-based line and UTF-16 column. Use
+`completion_range` to convert js-debug's absolute UTF-16 replacement offsets
+to byte offsets in the input.
 [Session requests](../crates/tempest-dap/src/session.rs)
 
 ## State model
@@ -157,6 +181,8 @@ stored only for stopped sessions. Capture `SessionState::stop_generation`
 when issuing an inspection request and pass it to the corresponding setter
 with the response. Output and evaluation history are each capped at 10,000 entries per session,
 discarding the oldest entries as new ones arrive.
+Each output entry retains its DAP `variablesReference`, which can identify an
+object even when the output has no text.
 [State implementation](../crates/tempest-dap/src/state.rs)
 
 ## Tests
@@ -176,8 +202,7 @@ cargo test -p tempest-dap --test dap real
 
 ## Out of scope
 
-Browser debugging, inline values, terminal auto-attach
-and Windows support are outside this core.
+Browser debugging, inline values and Windows support are outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
 Click in the line-number gutter to add or remove a line breakpoint, or press
@@ -195,8 +220,9 @@ keeps its existing breakpoint row numbers within the new file length.
 Starting a debug session opens the Debug tool window in the bottom dock.
 Use the Debug stripe button or ⌘5 to toggle it. The Debugger tab shows the
 stopped thread's frames and has controls for Resume, Pause, Step Over, Step
-Into, Step Out, Restart and Stop. Restart relaunches the same configuration.
-The Console tab displays session output and accepts no program input.
+Into, Step Out and Restart, followed by Stop for launch sessions or Detach
+for attach sessions. Restart relaunches the same launch configuration.
+The Console tab displays session output and evaluates JavaScript expressions.
 
 With a live session, use F8 to step over, F7 to step into, ⇧F8 to step out and
 F9 to resume. These keys still reach a focused terminal. When the session
@@ -311,3 +337,70 @@ descriptions. Tempest keeps that list and the selected filter IDs in memory
 between sessions. Changes apply to the running debugger, including child
 sessions. Each adapter connection receives only the selected filters it
 advertises, when it starts and when the selection changes.
+
+### Console
+
+Open **Console** in the Debug tool window to read program output. Click a
+chevron to expand an object logged by the program. The console follows new
+output when you are at the bottom and preserves the scroll position when you
+scroll up. Long lines scroll horizontally, and lines over 10,000 characters
+show how many characters were omitted. The console keeps up to 10,000 rows,
+trimming the oldest output lines and removing old input, result or object
+entries whole as needed. It clears when a new debug session starts.
+
+Click the input below the output and press Enter to evaluate a JavaScript
+expression. While paused, the expression uses the selected stack frame.
+While running, it uses global scope. You can edit a draft while the paused
+stack loads, and evaluation becomes available when the frame is ready.
+Use Shift+Enter to add a line and submit the entire expression with Enter.
+Output produced during evaluation is shown as it arrives, and the reply
+appears as a value or an error.
+Click a chevron to inspect an object result while its scope is available.
+
+When the adapter supports completions, press Tab or Ctrl+Space to request
+suggestions at the caret. Keep typing to narrow the list. Use ↑ and ↓ to
+select a suggestion, Enter or Tab to insert it, and Escape to close the list.
+
+During Vietnamese text composition, Enter, Shift+Enter and Tab commit the
+marked text. Escape cancels the mark and keeps the field focused. Escape
+returns focus to the editor when the input has no mark or open suggestions.
+
+### Attach and detach
+
+In a trusted project, choose **Attach to Node.js/Chrome…** from the command
+palette to connect to a Node.js inspector. The picker takes a snapshot of your
+local Node.js processes with inspector flags such as `--inspect` and
+`--inspect-brk`. Each row shows the command and PID, plus the configured port
+or a random-port hint. Scripts inside the project appear with project-relative
+paths and sort first. Type part of a command, a PID or a port to filter. An
+exact PID or port selects a matching attachable process. Select a row and
+press Enter to attach.
+
+Enter a port for IPv4 loopback or type a full address, such as
+`192.168.1.10:9229` or `[::1]:9229`. With an empty query, Enter connects to
+`127.0.0.1:9229`. For a random port (`--inspect=0`), use the address Node prints
+in its terminal. The snapshot comes from process arguments and visible
+`NODE_OPTIONS`. Reopen the picker to refresh it.
+
+Tempest never terminates a process it did not start. Stop detaches from an
+attached process and leaves it running. Restart detaches and reconnects to
+the same inspector address. Quitting Tempest or switching or closing the
+project also detaches and reaps the debug adapter. Stopping before the
+adapter is ready cancels startup.
+
+### Terminal auto-attach
+
+When Node prints its inspector banner in Tempest's integrated terminal,
+choose **Attach Debugger** above the terminal grid to connect. The
+**Attach to Node.js/Chrome…** picker also lists terminal offers immediately
+after the typed-address row.
+
+Terminal offers accept local loopback and wildcard addresses. Wildcard
+addresses connect over loopback. For other addresses, enter the address
+in the attach picker.
+
+Dismiss an offer with ×. A fresh banner in that terminal brings it back.
+An offer disappears when its terminal session exits or an attach to its
+address fails. A foreground job's offer also clears when new output
+arrives after the job gives up the foreground. Background inspector
+offers stay visible while other commands run.

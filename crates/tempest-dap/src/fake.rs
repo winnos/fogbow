@@ -2,7 +2,7 @@ use crate::framing::{FrameReader, write_frame};
 use crate::protocol::{Event, Message, Request, Response};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -87,14 +87,26 @@ impl FakeAdapter {
             .gates
             .lock()
             .unwrap()
-            .insert((index, command.to_owned()), Gate { arrival, resumed });
+            .insert((index, command.to_owned()), Gate::Held { arrival, resumed });
         HeldRequest { arrived, resume }
+    }
+
+    /// Leave a request pending while the reader continues to serve other commands.
+    pub(crate) fn suppress_reply(&self, index: usize, command: &str) {
+        self.0
+            .gates
+            .lock()
+            .unwrap()
+            .insert((index, command.to_owned()), Gate::Suppressed);
     }
 }
 
-struct Gate {
-    arrival: mpsc::Sender<()>,
-    resumed: mpsc::Receiver<()>,
+enum Gate {
+    Held {
+        arrival: mpsc::Sender<()>,
+        resumed: mpsc::Receiver<()>,
+    },
+    Suppressed,
 }
 
 pub(crate) struct HeldRequest {
@@ -113,6 +125,35 @@ impl HeldRequest {
         self.resume
             .send(())
             .expect("adapter stopped holding the request");
+    }
+
+    pub(crate) fn fill_socket_while_reader_is_held(&self, mut client: &UnixStream) {
+        self.wait_for_request();
+        // Changing the socket's blocking mode would also affect its live reader.
+        let original_timeout = client.write_timeout().unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_millis(1)))
+            .unwrap();
+        let bytes = [0; 4096];
+        let mut size = bytes.len();
+        loop {
+            match client.write(&bytes[..size]) {
+                Ok(count) => assert!(count > 0),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if size == 1 {
+                        break;
+                    }
+                    size = 1;
+                }
+                Err(error) => panic!("could not fill client socket: {error}"),
+            }
+        }
+        client.set_write_timeout(original_timeout).unwrap();
     }
 }
 
@@ -211,9 +252,13 @@ impl FakeConnection {
                         .lock()
                         .unwrap()
                         .remove(&(index, request.command.clone()));
-                    if let Some(Gate { arrival, resumed }) = gate {
-                        let _ = arrival.send(());
-                        let _ = resumed.recv();
+                    match gate {
+                        Some(Gate::Held { arrival, resumed }) => {
+                            let _ = arrival.send(());
+                            let _ = resumed.recv();
+                        }
+                        Some(Gate::Suppressed) => continue,
+                        None => {}
                     }
                     if self.answer(adapter, index, request).is_err() {
                         break;
@@ -280,6 +325,10 @@ impl FakeConnection {
                 json!({"error": {"format": "Uncaught ReferenceError"}})
             }
             "evaluate" => json!({"result": "1", "type": "number", "variablesReference": 0}),
+            "completions" => json!({"targets": [
+                {"label": "name", "text": "name", "type": "property", "start": 2, "length": 2},
+                {"label": "namespace", "sortText": "z"},
+            ]}),
             command => panic!("unexpected client command: {command}"),
         };
         let initialized = request.command == "initialize";

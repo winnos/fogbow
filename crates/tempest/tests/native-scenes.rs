@@ -575,3 +575,46 @@ fn json_scene_roots_outlive_the_ready_line() {
     assert!(scene.wait_for_exit().success());
     assert!(!root.exists(), "JSON fixture survived quit");
 }
+
+#[test]
+fn debug_console_and_attach_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    // These scenes generate their own project roots and need no TypeScript fixture.
+    let sample = tempfile::tempdir().unwrap();
+    for name in [
+        "debug-console-repl",
+        "debug-console-multiline",
+        "debug-console-telex",
+        "debug-console-completion",
+        "debug-console-running",
+        "debug-attach-picker",
+        "debug-attach-picker-telex",
+        "debug-attach-picker-empty",
+        "debug-attached",
+    ] {
+        tempest_ui::state::scenes::find(name).expect(name);
+        let mut scene = Scene::start_fixture(name, sample.path());
+        scene.wait_ready();
+        let root = fs::read_dir(&scene.runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("debugger-sample"))
+            .find(|path| path.is_dir())
+            .unwrap_or_else(|| panic!("{name}: debug fixture missing at ready\n{}", scene.log()));
+        assert!(
+            fs::read_to_string(root.join("server.js"))
+                .unwrap()
+                .contains("function start()"),
+            "{name}"
+        );
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+        assert!(!root.exists(), "{name}: debug fixture survived quit");
+    }
+}

@@ -1982,6 +1982,126 @@ class DebugBreakpointsTests(unittest.TestCase):
                     perf.debug_breakpoints_readings(record)
 
 
+class DebugConsoleTests(unittest.TestCase):
+    def record(self):
+        return {'debug_console': {
+            'complete': True, 'row_count': 10_000, 'object_entries': 50,
+            'index_rebuilds_streaming': 50,
+            'stream_ms': list(range(1, 301)), 'scroll_ms': list(range(1, 301)),
+        }}
+
+    def test_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-debug-console', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-console']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-console'])
+
+    def test_both_p95_rows(self):
+        self.assertEqual(perf.debug_console_readings(self.record()), {
+            'debug_console_stream_frame_p95': 285, 'debug_console_scroll_frame_p95': 285,
+        })
+
+    def test_incomplete_workload_is_invalid(self):
+        for field, value in [('complete', False), ('row_count', 9999), ('object_entries', 49),
+                             ('stream_ms', [2] * 199), ('scroll_ms', [2] * 299)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_console'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_console_readings(record)
+
+    def test_more_rebuilds_than_objects_is_invalid(self):
+        record = self.record()
+        record['debug_console']['index_rebuilds_streaming'] = 51
+        with self.assertRaises(RuntimeError):
+            perf.debug_console_readings(record)
+
+    def test_non_finite_samples_are_invalid(self):
+        for field in ['stream_ms', 'scroll_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                record['debug_console'][field][-1] = float('inf')
+                with self.assertRaises(RuntimeError):
+                    perf.debug_console_readings(record)
+
+    def test_threshold_is_informational(self):
+        rows, missed = perf.compare({}, perf.debug_console_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_console_')], [
+            'debug_console_stream_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'debug_console_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+        ])
+
+    def test_missing_reads_are_not_measured(self):
+        rows, missed = perf.compare({}, perf.debug_console_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_console_')], [
+            'debug_console_stream_frame_p95 | informational | n/a | NOT MEASURED',
+            'debug_console_scroll_frame_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+
+class DebugAttachPickerTests(unittest.TestCase):
+    def record(self):
+        return {'debug_attach_picker': {
+            'complete': True, 'row_count': 5_000, 'open_ms': 120,
+            'filter_ms': list(range(1, 21)),
+        }}
+
+    def test_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-debug-attach-picker', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-debug-attach-picker']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-debug-attach-picker'])
+
+    def test_open_and_filter_rows(self):
+        self.assertEqual(perf.debug_attach_picker_readings(self.record()), {
+            'debug_attach_picker_open_ms': 120, 'debug_attach_picker_filter_p95': 19,
+        })
+
+    def test_incomplete_or_small_workload_is_invalid(self):
+        for field, value in [('complete', False), ('row_count', 4_999)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['debug_attach_picker'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_attach_picker_readings(record)
+
+    def test_too_few_filter_samples_are_invalid(self):
+        record = self.record()
+        record['debug_attach_picker']['filter_ms'].pop()
+        with self.assertRaises(RuntimeError):
+            perf.debug_attach_picker_readings(record)
+
+    def test_non_finite_timings_are_invalid(self):
+        for field, value in [('open_ms', float('inf')), ('filter_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['debug_attach_picker'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.debug_attach_picker_readings(record)
+
+    def test_threshold_is_informational(self):
+        rows, missed = perf.compare({}, perf.debug_attach_picker_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_attach_picker_')], [
+            'debug_attach_picker_open_ms | informational | 120.000 ms | informational; above report threshold 100 ms',
+            'debug_attach_picker_filter_p95 | informational | 19.000 ms | informational; above report threshold 16 ms',
+        ])
+
+    def test_missing_reads_are_not_measured(self):
+        rows, missed = perf.compare({}, perf.debug_attach_picker_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('debug_attach_picker_')], [
+            'debug_attach_picker_open_ms | informational | n/a | NOT MEASURED',
+            'debug_attach_picker_filter_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+
 class StructureNavTests(unittest.TestCase):
     def record(self):
         return {'structure_nav': {

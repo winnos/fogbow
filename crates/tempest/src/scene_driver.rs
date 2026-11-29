@@ -735,6 +735,7 @@ fn arrange(
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -911,6 +912,7 @@ fn workbench_step(
                 | Step::DockTerminalUntrusted
                 | Step::DockTerminalTelex
                 | Step::DockTerminalSelection
+                | Step::DockTerminalDebuggerOffer
                 | Step::RunRunning
                 | Step::RunFailed
                 | Step::NpmScripts
@@ -936,6 +938,7 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::DockTerminal
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -2133,6 +2136,70 @@ mod tests {
             let (_temp, root) = crate::json_fixture::build(kind).unwrap();
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
         }
+    }
+
+    #[test]
+    fn console_scenes_build_their_fixture_and_steps() {
+        use tempest_ui::state::scenes::find;
+
+        for name in [
+            "debug-console-repl",
+            "debug-console-multiline",
+            "debug-console-telex",
+            "debug-console-completion",
+            "debug-console-running",
+        ] {
+            let scene = find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("const config = { host: 'localhost', retries: 3 }"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
+
+    #[test]
+    fn attach_scenes_build_their_fixture_and_steps() {
+        for name in [
+            "debug-attach-picker",
+            "debug-attach-picker-telex",
+            "debug-attach-picker-empty",
+            "debug-attached",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("function start()"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
+
+    #[test]
+    fn terminal_debugger_offer_drives_a_trusted_workbench_step() {
+        let scene = tempest_ui::state::scenes::find("terminal-debugger-offer")
+            .expect("terminal debugger offer scene");
+        let [Step::ShowShell, Step::MainTree, step] = scene.steps else {
+            panic!("terminal debugger offer must open the Project tree before the dock");
+        };
+        assert_eq!(workbench_step(scene), Some(*step));
+        assert!(workbench_trusted(*step));
     }
 
     #[test]
