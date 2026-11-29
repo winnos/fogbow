@@ -455,6 +455,10 @@ expanded when recent projects are available.
 | `ToggleInlayHints` | Toggle Inlay Hints | Unbound | Built |
 | `TypeInfo` | Type Info | `ctrl-shift-p` | Built |
 | `QuickDefinition` | Quick Definition | `alt-space` | Built |
+| `PreviousMember` | Previous Member | `ctrl-shift-up` | Built |
+| `NextMember` | Next Member | `ctrl-shift-down` | Built |
+| `SelectToPreviousMember` | Select to Previous Member | Unbound | Built |
+| `SelectToNextMember` | Select to Next Member | Unbound | Built |
 
 <!-- /actions -->
 

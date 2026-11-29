@@ -344,3 +344,14 @@ and the total. Use **Tab** or **Shift+Tab**, or click the next or previous
 chevron, to cycle through them. Press **Enter** or click **Open** to jump
 to the shown definition in the editor. Use **Back** (⌘[) to return to the
 original caret.
+
+## Member navigation
+
+In JavaScript and TypeScript, press **Ctrl+Shift+Up** or **Ctrl+Shift+Down** to
+move each caret to the previous or next member name. Stops include nested
+declarations, methods, class fields, interface properties, and `const` or
+`let` declarations initialized with functions. Movement stops at the first
+and last members. Member navigation works without a language server.
+
+Choose **Select to Previous Member** or **Select to Next Member** from the
+Command Palette to extend each selection from its original anchor.
