@@ -452,6 +452,12 @@ expanded when recent projects are available.
 | `SplitDown` | Split Down | Unbound | Built |
 | `FocusNextSplit` | Focus Next Split | `alt-tab` | Built |
 | `FocusPreviousSplit` | Focus Previous Split | `alt-shift-tab` | Built |
+| `SplitAndMoveRight` | Split and Move Right | Unbound | Built |
+| `SplitAndMoveDown` | Split and Move Down | Unbound | Built |
+| `MoveTabToOtherSplit` | Move Tab to Other Split | Unbound | Built |
+| `Unsplit` | Unsplit | Unbound | Built |
+| `UnsplitAll` | Unsplit All | Unbound | Built |
+| `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
 
 <!-- /actions -->
 
@@ -619,6 +625,17 @@ open, and ⌃⌘G selects all matches from the open Find bar. The editor reserve
 ⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
 ↓ to see the selected change, and press Enter to apply it or review its
 changes in Refactor Preview.
+
+In the Project tree or Search Everywhere, press ⇧Enter on a file result to
+open it in the next editor split. Tempest creates a split to the right if
+the editor has one group. ⇧Enter inserts a line break when the editor has
+focus.
+
+Right-click an editor tab to split, move the tab to another group, or merge
+groups with **Unsplit** or **Unsplit All**. **Split and Move** requires another
+tab in the source group. **Close Others** and **Close All** close tabs in the
+target group. A shared file stays open in its other groups, and Tempest asks
+about unsaved changes when closing its last tab.
 
 ## Project check
 
