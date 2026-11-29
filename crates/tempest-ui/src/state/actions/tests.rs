@@ -826,6 +826,7 @@ fn enabled_rule_table() {
                 .copied()
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach])
+                .chain([TogglePowerSave])
                 .collect(),
         ),
         (
@@ -1112,6 +1113,16 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([ShowCallHierarchy]).collect(),
         ),
+        (
+            ActionContext {
+                highlight_covered: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([HighlightAllProblems, HighlightSyntaxOnly, HighlightNone])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1229,6 +1240,10 @@ fn enabled_rule_table() {
             SelectToBlockStart,
             SelectToBlockEnd,
             CompleteStatement,
+            TogglePowerSave,
+            HighlightAllProblems,
+            HighlightSyntaxOnly,
+            HighlightNone,
         ]))
         .copied()
         .collect()
@@ -1556,6 +1571,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SelectToBlockStart,
         SelectToBlockEnd,
         CompleteStatement,
+        TogglePowerSave,
+        HighlightAllProblems,
+        HighlightSyntaxOnly,
+        HighlightNone,
     ]
     .into_iter()
     .collect();

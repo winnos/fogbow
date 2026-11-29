@@ -330,6 +330,10 @@ mod inlay_hints;
 mod inlay_hints_tests;
 
 pub mod insight_scenes;
+
+pub mod analysis;
+#[cfg(test)]
+mod analysis_tests;
 mod quick_definition;
 #[cfg(test)]
 mod quick_definition_tests;

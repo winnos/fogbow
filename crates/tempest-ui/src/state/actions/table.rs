@@ -245,6 +245,10 @@ macro_rules! action_table {
             SelectToBlockStart, "SelectToBlockStart", "Select to Block Start", None, key("{", CTRL | ALT), 3, Some(caret_command), true;
             SelectToBlockEnd, "SelectToBlockEnd", "Select to Block End", None, key("}", CTRL | ALT), 3, Some(caret_command), true;
             CompleteStatement, "CompleteStatement", "Complete Current Statement", None, key("enter", SHIFT | CMD), 3, Some(text_command), true;
+            TogglePowerSave, "TogglePowerSave", "Power Save Mode", None, None, 3, Some(power_save), true;
+            HighlightAllProblems, "HighlightAllProblems", "Highlighting: All Problems", None, None, 3, Some(highlight_level), true;
+            HighlightSyntaxOnly, "HighlightSyntaxOnly", "Highlighting: Syntax Only", None, None, 3, Some(highlight_level), true;
+            HighlightNone, "HighlightNone", "Highlighting: None", None, None, 3, Some(highlight_level), true;
         }
     };
 }

@@ -81,6 +81,7 @@ pub struct Document {
     pub breakpoints: super::breakpoints::Lines,
     pub(crate) composition_generation: u64,
     pub inlay_hints: super::inlay_hints::Hints,
+    pub analysis: super::analysis::Cached,
 }
 pub struct Indentation {
     pub size: usize,
@@ -530,6 +531,7 @@ impl Documents {
             breakpoints: Default::default(),
             composition_generation: 0,
             inlay_hints: Default::default(),
+            analysis: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

@@ -244,6 +244,7 @@ pub struct Foundation {
     pub(crate) type_info_request: Option<crate::type_info::Pending>,
     pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
+    pub(crate) analysis: crate::analysis::Host,
 }
 
 impl Foundation {
@@ -266,6 +267,7 @@ impl Foundation {
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
             this.flush_dock_layout();
+            this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
             if let Some(session) = this.take_language_server_for_shutdown() {
@@ -449,6 +451,7 @@ impl Foundation {
             type_info_request: None,
             quick_definition: None,
             complete_after_accept: None,
+            analysis: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -785,6 +788,7 @@ impl Foundation {
         self.cancel_symbol_rename(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_dock_layout(cx);
+        self.load_analysis(cx);
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
@@ -1671,6 +1675,7 @@ impl Foundation {
             can_reveal: self.can_reveal,
             dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
+            highlight_covered: self.highlighting_document().is_some(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -1822,6 +1827,7 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_analysis(cx);
         self.show_pending_git_trust(cx);
         self.sync_git_markers(cx);
         self.sync_hunk_popup(cx);
@@ -2014,6 +2020,7 @@ impl Render for Foundation {
             .map(|el| crate::inlay_hints::register(el, &context, cx))
             .map(|el| crate::type_info::register(el, &context, cx))
             .map(|el| crate::quick_definition::register(el, &context, cx))
+            .map(|el| crate::analysis::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

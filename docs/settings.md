@@ -462,6 +462,10 @@ expanded when recent projects are available.
 | `SelectToBlockStart` | Select to Block Start | `ctrl-alt-{` | Built |
 | `SelectToBlockEnd` | Select to Block End | `ctrl-alt-}` | Built |
 | `CompleteStatement` | Complete Current Statement | `shift-cmd-enter` | Built |
+| `TogglePowerSave` | Power Save Mode | Unbound | Built |
+| `HighlightAllProblems` | Highlighting: All Problems | Unbound | Built |
+| `HighlightSyntaxOnly` | Highlighting: Syntax Only | Unbound | Built |
+| `HighlightNone` | Highlighting: None | Unbound | Built |
 
 <!-- /actions -->
 

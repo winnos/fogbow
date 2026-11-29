@@ -337,3 +337,12 @@ mod tests {
         }
     }
 }
+
+#[derive(Default)]
+pub struct Cached {
+    pub effective: Level,
+    pub power_save: bool,
+    pub published: bool,
+    pub revision: u64,
+    pub(crate) path: Option<std::path::PathBuf>,
+}
