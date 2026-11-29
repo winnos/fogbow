@@ -440,7 +440,7 @@ impl Foundation {
                 .collect();
             log_result(
                 history
-                    .record_watcher_changes(&changes, expected, |path| open.contains_key(path))
+                    .record_watcher_changes(&changes, expected)
                     .map(|_| ()),
             );
         });

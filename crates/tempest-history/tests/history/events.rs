@@ -219,18 +219,16 @@ fn tags_point_to_the_newest_revision_in_the_per_file_store() {
 }
 
 #[test]
-fn deletion_points_to_the_newest_revision_and_skips_an_unknown_file() {
+fn deletion_points_to_the_newest_revision_or_keeps_only_the_unknown_path() {
     let sandbox = Sandbox::new();
     let history = open(&sandbox);
     let deletion = Capture::Deleted {
         path: Path::new("a.ts"),
     };
-    assert_eq!(
-        history
-            .record(EventKind::Delete, None, &[deletion])
-            .unwrap(),
-        None
-    );
+    history
+        .record(EventKind::Delete, None, &[deletion])
+        .unwrap()
+        .unwrap();
     save(&history, "a.ts", b"first");
     save(&history, "a.ts", b"last");
     history
@@ -238,10 +236,13 @@ fn deletion_points_to_the_newest_revision_and_skips_an_unknown_file() {
         .unwrap()
         .unwrap();
     let events = history.events().unwrap();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[2].kind, EventKind::Delete);
-    assert_eq!(events[2].id, events[1].id);
-    assert_eq!(events[2].object, events[1].object);
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].kind, EventKind::Delete);
+    assert_eq!(events[0].path.as_deref(), Some(Path::new("a.ts")));
+    assert!(events[0].object.is_none());
+    assert_eq!(events[3].kind, EventKind::Delete);
+    assert_eq!(events[3].id, events[2].id);
+    assert_eq!(events[3].object, events[2].object);
 }
 
 #[test]

@@ -649,13 +649,44 @@ fn external_edit_never_uses_the_dirty_buffer_as_baseline(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn an_unopened_path_without_history_gets_a_path_only_event(cx: &mut TestAppContext) {
+fn watcher_for_a_never_recorded_closed_file_keeps_successive_edits(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
-    work.write(FILE, "external");
+    let path = work.write(FILE, "v1");
+    external_write(&path, b"v2");
     send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    external_write(&path, b"v3");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let recorder = history(&work);
+    assert_eq!(
+        snapshots(&recorder),
+        [
+            (EventKind::External, b"v2".to_vec()),
+            (EventKind::External, b"v3".to_vec()),
+        ],
+        "both external revisions must be recoverable",
+    );
+    let events = events(&recorder);
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.path.as_deref() == Some(Path::new(FILE)))
+    );
+}
+
+#[gpui::test]
+fn watcher_for_a_never_recorded_closed_file_keeps_its_deletion(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "untouched");
+    fs::remove_file(path).unwrap();
+    send_changes(&mut work, [(FILE, ChangeKind::Removed)]);
     let events = events(&history(&work));
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, EventKind::External);
+    assert_eq!(
+        events.len(),
+        1,
+        "the watcher must record an untracked deletion"
+    );
+    assert_eq!(events[0].kind, EventKind::Delete);
     assert_eq!(events[0].path.as_deref(), Some(Path::new(FILE)));
     assert!(events[0].object.is_none());
 }

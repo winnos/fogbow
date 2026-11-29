@@ -212,28 +212,26 @@ impl ProjectHistory {
         changes: &[ExternalChange],
         expected: &mut Expected,
     ) -> Result<Option<u64>, HistoryError> {
-        self.observe_external(changes, expected, None, read_bounded)
+        self.observe_external(changes, expected, false, read_bounded)
     }
 
-    /// Capture watcher content only for open files or paths with a prior revision.
-    /// Large batches retain paths without creating new content revisions.
+    /// Capture content for ordinary watcher batches, and only paths for bulk batches.
     pub fn record_watcher_changes(
         &self,
         changes: &[ExternalChange],
         expected: &mut Expected,
-        is_open: impl Fn(&Path) -> bool,
     ) -> Result<Option<u64>, HistoryError> {
-        self.observe_external(changes, expected, Some(&is_open), read_bounded)
+        self.observe_external(changes, expected, true, read_bounded)
     }
 
     fn observe_external(
         &self,
         changes: &[ExternalChange],
         expected: &mut Expected,
-        is_open: Option<&dyn Fn(&Path) -> bool>,
+        watcher: bool,
         read: impl Fn(&Path, u64) -> io::Result<Vec<u8>>,
     ) -> Result<Option<u64>, HistoryError> {
-        let bulk = is_open.is_some() && changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
+        let bulk = watcher && changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
         let renames = expected.renames_in(changes);
         let removals = expected.removals_in(changes);
         let mut historical_renames = None;
@@ -256,15 +254,13 @@ impl ProjectHistory {
             let Some(absolute) = external_file(self.root(), path) else {
                 continue;
             };
-            let previous = if is_open.is_some() && !bulk {
+            let previous = if watcher && !bulk {
                 self.watcher_revision(path, &mut historical_renames)?
             } else {
                 None
             };
-            let path_only =
-                is_open.is_some_and(|is_open| bulk || (previous.is_none() && !is_open(path)));
             let has_expected_write = expected.writes.iter().any(|(pending, _)| pending == path);
-            if path_only && !has_expected_write {
+            if bulk && !has_expected_write {
                 observed.push(Observation::PathOnly(path));
                 continue;
             }
@@ -277,7 +273,7 @@ impl ProjectHistory {
                     if previous.as_deref() == Some(object.as_str()) {
                         continue;
                     }
-                    observed.push(if path_only {
+                    observed.push(if bulk {
                         Observation::PathOnly(path)
                     } else {
                         Observation::Changed {
@@ -336,7 +332,7 @@ mod tests {
             before: None,
         });
         history
-            .observe_external(&changes, &mut Expected::default(), None, read)
+            .observe_external(&changes, &mut Expected::default(), false, read)
             .unwrap();
         assert_eq!(reads.get(), 1);
         let events = history.events().unwrap();
@@ -351,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bulk_batch_with_open_paths_never_reads_file_contents() {
+    fn a_bulk_batch_never_reads_file_contents() {
         let directory = tempfile::tempdir().unwrap();
         let support = tempfile::tempdir().unwrap();
         let history = ProjectHistory::open(
@@ -373,15 +369,10 @@ mod tests {
             .collect();
         let reads = Cell::new(0);
         history
-            .observe_external(
-                &changes,
-                &mut Expected::default(),
-                Some(&|_| true),
-                |path, limit| {
-                    reads.set(reads.get() + 1);
-                    read_bounded(path, limit)
-                },
-            )
+            .observe_external(&changes, &mut Expected::default(), true, |path, limit| {
+                reads.set(reads.get() + 1);
+                read_bounded(path, limit)
+            })
             .unwrap();
         assert_eq!(reads.get(), 0);
         assert_eq!(history.events().unwrap().len(), 5000);

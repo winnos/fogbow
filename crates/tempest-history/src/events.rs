@@ -203,6 +203,10 @@ impl ProjectHistory {
                 let mut event = Event::new(group, at_ms, kind, label);
                 event.attach(path, &index, entry);
                 events.push(event);
+            } else if kind == EventKind::Delete {
+                let mut event = Event::new(group, at_ms, kind, label);
+                event.path = Some(path);
+                events.push(event);
             }
         }
 
@@ -622,7 +626,9 @@ impl Event {
             && match self.kind {
                 EventKind::Label => self.path.is_none() && self.from.is_none(),
                 EventKind::Rename => self.path.is_some() && self.from.is_some(),
-                EventKind::External => self.path.is_some() && self.from.is_none(),
+                EventKind::External | EventKind::Delete => {
+                    self.path.is_some() && self.from.is_none()
+                }
                 _ => false,
             }
     }
