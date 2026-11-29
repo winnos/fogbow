@@ -950,3 +950,42 @@ fn quit_after_restart_shuts_down_the_new_session(cx: &mut TestAppContext) {
     });
     wait(&mut v, || unsafe { libc::kill(new_pid as i32, 0) } != 0);
 }
+
+#[gpui::test]
+fn a_second_pane_sends_no_second_open(cx: &mut TestAppContext) {
+    use crate::actions::{CloseTab, SplitRight};
+    let fixture = Fixture::new(false);
+    let path = fixture.root.join("a.ts");
+    std::fs::write(&path, "const n = 1;\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    let count = |method: &str| {
+        fixture
+            .messages()
+            .iter()
+            .filter(|m| m["method"] == method)
+            .count()
+    };
+    wait(&mut v, || count("textDocument/didOpen") == 1);
+    v.dispatch_action(SplitRight);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.groups.order().len(), 2);
+        assert_eq!(view.lsp_attached.len(), 1);
+    });
+    v.dispatch_action(CloseTab);
+    owner.read_with(&v, |view, _| {
+        assert!(!view.documents.groups.is_split());
+        assert_eq!(view.lsp_attached.len(), 1);
+        assert!(view.documents.active.is_some());
+    });
+    assert_eq!(count("textDocument/didClose"), 0);
+    v.dispatch_action(CloseTab);
+    wait(&mut v, || count("textDocument/didClose") == 1);
+    shutdown(&owner, &mut v);
+    assert_eq!(count("textDocument/didOpen"), 1);
+    assert_eq!(count("textDocument/didClose"), 1);
+    owner.read_with(&v, |view, _| assert!(view.documents.tabs.is_empty()));
+}

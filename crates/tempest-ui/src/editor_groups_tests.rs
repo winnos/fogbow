@@ -584,3 +584,206 @@ fn alt_tab_while_composing_leaves_the_composition_alone(cx: &mut TestAppContext)
         });
     }
 }
+
+#[gpui::test]
+fn closing_a_tab_shown_elsewhere_keeps_the_document_and_asks_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.simulate_keystrokes("x");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    let id = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    owner.update(&mut visual, |view, cx| {
+        view.close_group_document(left, id, cx)
+    });
+    owner.read_with(&visual, |view, _| {
+        assert!(view.dialog.is_none());
+        assert!(view.documents.get(id).unwrap().dirty);
+        assert_eq!(view.documents.groups.showing(id), [right]);
+        assert_eq!(view.documents.groups.focused(), right);
+    });
+}
+
+#[gpui::test]
+fn close_all_with_a_dirty_tab_shown_elsewhere_asks_for_none(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.simulate_keystrokes("x");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, _] = groups(&owner, &visual);
+    visual.dispatch_action(actions::CloseAll);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.dialog.is_none());
+        let doc = view.documents.active().unwrap();
+        assert!(doc.dirty);
+        assert_eq!(view.documents.groups.showing(doc.id), [left]);
+    });
+}
+
+fn open_test_tab(
+    temp: &tempfile::TempDir,
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    name: &str,
+) -> crate::state::documents::DocumentId {
+    let path = temp.path().join(name);
+    std::fs::write(&path, "const line = 1;\n").unwrap();
+    owner.update(visual, |view, cx| view.open_document(path, cx));
+    visual.run_until_parked();
+    owner.read_with(visual, |view, _| view.documents.active.unwrap())
+}
+
+#[gpui::test]
+fn split_and_move_right_moves_the_tab_instead_of_copying(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let original = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    let moving = open_test_tab(&temp, &owner, &mut visual, "moving.ts");
+    visual.simulate_keystrokes("right right");
+    let viewport = owner.read_with(&visual, |view, _| {
+        view.documents.active().unwrap().viewport.clone()
+    });
+    visual.dispatch_action(actions::SplitAndMoveRight);
+    let [left, right] = groups(&owner, &visual);
+    owner.read_with(&visual, |view, _| {
+        let docs = &view.documents;
+        assert_eq!(docs.groups.group(left).unwrap().tabs, [original]);
+        assert_eq!(docs.groups.group(right).unwrap().tabs, [moving]);
+        assert_eq!(docs.groups.focused(), right);
+        assert_eq!(docs.active, Some(moving));
+        assert_eq!(docs.tabs.len(), 2);
+        let doc = docs.active().unwrap();
+        assert_eq!(doc.selections.selections[0], Selection::caret(2));
+        assert!(std::rc::Rc::ptr_eq(&doc.viewport, &viewport));
+        for id in [ActionId::SplitAndMoveRight, ActionId::SplitAndMoveDown] {
+            assert!(!id.spec().enabled(&view.action_context(), true));
+        }
+    });
+}
+
+#[gpui::test]
+fn move_tab_to_other_split_targets_the_next_group(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    visual.dispatch_action(actions::SplitDown);
+    let third = focused(&owner, &visual);
+    visual.dispatch_action(actions::FocusPreviousSplit);
+    assert_eq!(focused(&owner, &visual), right);
+    let moving = open_test_tab(&temp, &owner, &mut visual, "moving.ts");
+    visual.dispatch_action(actions::MoveTabToOtherSplit);
+    owner.read_with(&visual, |view, _| {
+        let docs = &view.documents;
+        assert_eq!(docs.groups.order(), [left, right, third]);
+        assert_eq!(docs.groups.showing(moving), [third]);
+        assert_eq!(docs.groups.focused(), third);
+        assert_eq!(docs.active, Some(moving));
+    });
+}
+
+#[gpui::test]
+fn closing_the_last_membership_of_a_dirty_document_asks(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let moving = open_test_tab(&temp, &owner, &mut visual, "dirty.ts");
+    visual.simulate_keystrokes("x");
+    visual.dispatch_action(actions::CloseTab);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.dialog.as_ref().unwrap().document, Some(moving));
+        assert!(view.documents.get(moving).unwrap().dirty);
+    });
+}
+
+#[gpui::test]
+fn closing_a_groups_last_tab_removes_the_group(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    visual.simulate_keystrokes("right");
+    let id = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    owner.update(&mut visual, |view, cx| {
+        view.close_group_document(right, id, cx)
+    });
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.documents.groups.order(), [left]);
+        assert_eq!(view.documents.active, Some(id));
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0],
+            Selection::caret(0)
+        );
+    });
+}
+
+#[gpui::test]
+fn close_others_and_close_all_are_group_scoped(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let shared = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    let private = open_test_tab(&temp, &owner, &mut visual, "private.ts");
+    visual.dispatch_action(actions::CloseOthers);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.documents.groups.group(right).unwrap().tabs, [private]);
+        assert_eq!(view.documents.groups.group(left).unwrap().tabs, [shared]);
+    });
+    visual.dispatch_action(actions::CloseAll);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.documents.groups.order(), [left]);
+        assert_eq!(view.documents.active, Some(shared));
+        assert_eq!(view.open_document_ids(), [shared]);
+    });
+}
+
+#[gpui::test]
+fn unsplit_and_unsplit_all_merge_groups(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"alpha\n");
+    let first = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    let second = open_test_tab(&temp, &owner, &mut visual, "second.ts");
+    visual.dispatch_action(actions::SplitDown);
+    let third = open_test_tab(&temp, &owner, &mut visual, "third.ts");
+    visual.simulate_keystrokes("right right");
+    visual.dispatch_action(actions::Unsplit);
+    owner.read_with(&visual, |view, _| {
+        let docs = &view.documents;
+        assert_eq!(docs.groups.order(), [left, right]);
+        assert_eq!(docs.groups.focused(), left);
+        assert_eq!(
+            docs.groups.group(left).unwrap().tabs,
+            [first, second, third]
+        );
+        assert_eq!(docs.groups.group(right).unwrap().tabs, [first, second]);
+    });
+    visual.dispatch_action(actions::UnsplitAll);
+    owner.read_with(&visual, |view, _| {
+        let docs = &view.documents;
+        assert_eq!(docs.groups.order(), [left]);
+        assert_eq!(
+            docs.groups.group(left).unwrap().tabs,
+            [first, second, third]
+        );
+        assert_eq!(
+            docs.get(third).unwrap().view_of(left).selections.selections[0],
+            Selection::caret(2)
+        );
+    });
+}
+
+#[gpui::test]
+fn split_move_actions_are_disabled_for_a_diff_tab_in_a_split(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    open_diff(&owner, &mut visual);
+    let [_, right] = groups(&owner, &visual);
+    owner.read_with(&visual, |view, _| {
+        let context = view.action_context();
+        assert_eq!(context.editor_group_tab_count, Some(2));
+        for id in [
+            ActionId::SplitAndMoveRight,
+            ActionId::SplitAndMoveDown,
+            ActionId::MoveTabToOtherSplit,
+        ] {
+            assert!(!id.spec().enabled(&context, true));
+        }
+    });
+    visual.dispatch_action(actions::MoveTabToOtherSplit);
+    assert_eq!(focused(&owner, &visual), right);
+}

@@ -123,16 +123,16 @@ impl Foundation {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.request_group_tab_menu(group, id, event.position, window, cx);
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.request_group_tab_menu(group, id, event.position, cx);
                             cx.stop_propagation();
                         }),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             if event.modifiers.control {
-                                this.request_group_tab_menu(group, id, event.position, window, cx);
+                                this.request_group_tab_menu(group, id, event.position, cx);
                                 cx.stop_propagation();
                             }
                         }),

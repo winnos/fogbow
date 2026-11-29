@@ -177,6 +177,7 @@ pub struct ActionContext {
     pub can_call_hierarchy: bool,
     pub editor_group_count: usize,
     pub can_split: bool,
+    pub editor_group_tab_count: Option<usize>,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -374,7 +375,7 @@ fn dirty(c: &ActionContext) -> bool {
     c.dirty_count > 0
 }
 fn others(c: &ActionContext) -> bool {
-    active(c) && c.tab_count > 1
+    active(c) && c.editor_group_tab_count.unwrap_or(c.tab_count) > 1
 }
 fn tabs(c: &ActionContext) -> bool {
     c.tab_count > 0
@@ -688,4 +689,12 @@ fn can_split(c: &ActionContext) -> bool {
 
 fn multiple_groups(c: &ActionContext) -> bool {
     c.editor_group_count > 1 && !c.composing
+}
+
+fn can_split_move(c: &ActionContext) -> bool {
+    can_split(c) && c.editor_group_tab_count.unwrap_or(c.tab_count) > 1
+}
+
+fn can_move_tab(c: &ActionContext) -> bool {
+    multiple_groups(c) && can_split(c)
 }

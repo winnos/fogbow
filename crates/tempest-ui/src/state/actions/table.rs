@@ -239,6 +239,11 @@ macro_rules! action_table {
             SplitDown, "SplitDown", "Split Down", None, None, 3, Some(can_split), true;
             FocusNextSplit, "FocusNextSplit", "Focus Next Split", None, key("tab", ALT), 3, Some(multiple_groups), true;
             FocusPreviousSplit, "FocusPreviousSplit", "Focus Previous Split", None, key("tab", ALT | SHIFT), 3, Some(multiple_groups), true;
+            SplitAndMoveRight, "SplitAndMoveRight", "Split and Move Right", None, None, 3, Some(can_split_move), true;
+            SplitAndMoveDown, "SplitAndMoveDown", "Split and Move Down", None, None, 3, Some(can_split_move), true;
+            MoveTabToOtherSplit, "MoveTabToOtherSplit", "Move Tab to Other Split", None, None, 3, Some(can_move_tab), true;
+            Unsplit, "Unsplit", "Unsplit", None, None, 3, Some(multiple_groups), true;
+            UnsplitAll, "UnsplitAll", "Unsplit All", None, None, 3, Some(multiple_groups), true;
         }
     };
 }

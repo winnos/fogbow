@@ -445,12 +445,23 @@ fn enabled_rule_table() {
             ActionContext {
                 can_split: true,
                 editor_group_count: 2,
+                editor_group_tab_count: Some(2),
                 ..Default::default()
             },
             always
                 .iter()
                 .copied()
-                .chain([SplitRight, SplitDown, FocusNextSplit, FocusPreviousSplit])
+                .chain([
+                    SplitRight,
+                    SplitDown,
+                    FocusNextSplit,
+                    FocusPreviousSplit,
+                    SplitAndMoveRight,
+                    SplitAndMoveDown,
+                    MoveTabToOtherSplit,
+                    Unsplit,
+                    UnsplitAll,
+                ])
                 .collect(),
         ),
         (
@@ -1223,6 +1234,11 @@ fn enabled_rule_table() {
             SplitDown,
             FocusNextSplit,
             FocusPreviousSplit,
+            SplitAndMoveRight,
+            SplitAndMoveDown,
+            MoveTabToOtherSplit,
+            Unsplit,
+            UnsplitAll,
         ]))
         .copied()
         .collect()
@@ -1544,6 +1560,11 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SplitDown,
         FocusNextSplit,
         FocusPreviousSplit,
+        SplitAndMoveRight,
+        SplitAndMoveDown,
+        MoveTabToOtherSplit,
+        Unsplit,
+        UnsplitAll,
     ]
     .into_iter()
     .collect();

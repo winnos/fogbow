@@ -402,15 +402,36 @@ impl Document {
     }
 
     fn clone_live_view(&self) -> EditorView {
-        let mut viewport = self.viewport.borrow().clone();
+        self.clone_group_view(self.views.live)
+    }
+
+    pub(crate) fn park_clone_from(&mut self, source: GroupId, target: GroupId) {
+        let view = self.clone_group_view(source);
+        self.views.parked.push((target, view));
+    }
+
+    fn clone_group_view(&self, group: GroupId) -> EditorView {
+        let view = self.view_of(group);
+        let mut viewport = view.viewport.borrow().clone();
         viewport.hovered = false;
         viewport.scrolling = false;
         EditorView {
-            selections: self.selections.clone(),
+            selections: view.selections.clone(),
             viewport: Rc::new(RefCell::new(viewport)),
-            folds: self.folds.clone(),
+            folds: view.folds.clone(),
             fold_cache: FoldCache::default(),
-            extras: self.views.extras.clone(),
+            extras: view.extras.clone(),
+        }
+    }
+
+    /// Keep the destination's view when both groups already show the tab.
+    pub(crate) fn move_view(&mut self, source: GroupId, target: GroupId) {
+        if self.views.live == target || self.views.parked_index(target).is_some() {
+            self.drop_view(source, &[target]);
+        } else if self.views.live == source {
+            self.views.live = target;
+        } else if let Some(index) = self.views.parked_index(source) {
+            self.views.parked[index].0 = target;
         }
     }
 

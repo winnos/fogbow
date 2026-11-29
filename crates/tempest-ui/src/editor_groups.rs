@@ -23,6 +23,7 @@ use std::{
 pub(crate) struct Panes {
     tab_scroll: RefCell<HashMap<GroupId, ScrollHandle>>,
     windows: HashMap<GroupId, PaneWindows>,
+    pub(crate) menu_group: Option<GroupId>,
 }
 
 struct PaneWindows {
@@ -76,15 +77,84 @@ pub(crate) fn register(
             )
         },
     )
+    .when(
+        ActionId::SplitAndMoveRight.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::SplitAndMoveRight, window, cx| {
+                    this.split_tab(Axis::Horizontal, true, window, cx)
+                }),
+            )
+        },
+    )
+    .when(
+        ActionId::SplitAndMoveDown.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::SplitAndMoveDown, window, cx| {
+                    this.split_tab(Axis::Vertical, true, window, cx)
+                }),
+            )
+        },
+    )
+    .when(
+        ActionId::MoveTabToOtherSplit.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::MoveTabToOtherSplit, window, cx| {
+                    this.move_tab_to_other_split(window, cx)
+                }),
+            )
+        },
+    )
+    .when(ActionId::Unsplit.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::Unsplit, window, cx| {
+            this.unsplit_editor_group(false, window, cx)
+        }))
+    })
+    .when(ActionId::UnsplitAll.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::UnsplitAll, window, cx| {
+            this.unsplit_editor_group(true, window, cx)
+        }))
+    })
 }
 
 impl Foundation {
     pub(crate) fn editor_view_action_context(&self, context: &mut ActionContext) {
         context.editor_group_count = self.documents.groups.order().len();
-        context.can_split = self
+        let (group, target) = self.editor_tab_target();
+        context.editor_group_tab_count = self
             .documents
-            .active()
+            .groups
+            .group(group)
+            .map(|group| group.tabs.len());
+        context.can_split = target
+            .and_then(|id| self.documents.get(id))
             .is_some_and(|doc| doc.view.is_none() && doc.merge().is_none());
+    }
+
+    fn editor_tab_target(&self) -> (GroupId, Option<DocumentId>) {
+        let focused = self.documents.groups.focused();
+        match self.tab_menu_target {
+            Some(id) => (self.editor_panes.menu_group.unwrap_or(focused), Some(id)),
+            None => (focused, self.documents.active),
+        }
+    }
+
+    fn take_editor_tab_target(&mut self, cx: &mut Context<Self>) -> Option<(GroupId, DocumentId)> {
+        if self.menu.is_some() && self.tab_menu_target.is_none() {
+            return None;
+        }
+        let (group, document) = self.editor_tab_target();
+        if self.tab_menu_target.is_some() {
+            self.clear_menu(cx);
+        }
+        let document = document?;
+        self.documents
+            .groups
+            .group(group)
+            .is_some_and(|group| group.tabs.binary_search(&document).is_ok())
+            .then_some((group, document))
     }
 
     pub(crate) fn split_editor_group(
@@ -93,17 +163,114 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.split_tab(axis, false, window, cx);
+    }
+
+    fn split_tab(
+        &mut self,
+        axis: Axis,
+        move_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let context = self.action_context();
-        if !ActionId::SplitRight.spec().enabled(&context, true) || self.menu.is_some() {
+        let action = if move_tab {
+            ActionId::SplitAndMoveRight
+        } else {
+            ActionId::SplitRight
+        };
+        if !action.spec().enabled(&context, true) {
             return;
         }
-        let document = self.documents.active.unwrap();
+        let Some((source, document)) = self.take_editor_tab_target(cx) else {
+            return;
+        };
         self.break_edit_run();
-        let source = self.documents.groups.focused();
         let group = self.documents.groups.split(source, axis);
-        self.documents.groups.add_tab(group, document);
-        self.documents.get_mut(document).unwrap().park_clone(group);
-        self.focus_editor_group(group, window, cx);
+        if move_tab {
+            self.move_editor_tab(source, group, document, window, cx);
+        } else {
+            self.documents.groups.add_tab(group, document);
+            self.documents
+                .get_mut(document)
+                .unwrap()
+                .park_clone_from(source, group);
+            self.switch_group_document(group, document, window, cx);
+        }
+    }
+
+    fn move_tab_to_other_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::MoveTabToOtherSplit
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        if let Some((source, id)) = self.take_editor_tab_target(cx)
+            && let Some(target) = self.documents.groups.other(source)
+        {
+            self.break_edit_run();
+            self.move_editor_tab(source, target, id, window, cx);
+        }
+    }
+
+    fn move_editor_tab(
+        &mut self,
+        source: GroupId,
+        target: GroupId,
+        id: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.documents.groups.add_tab(target, id);
+        self.documents.groups.remove_tab(source, id);
+        self.documents
+            .get_mut(id)
+            .unwrap()
+            .move_view(source, target);
+        self.clear_pane_input();
+        self.documents.groups.focus(target);
+        self.switch_document(id, window, cx);
+    }
+
+    fn unsplit_editor_group(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::Unsplit
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        let Some((source, _)) = self.take_editor_tab_target(cx) else {
+            return;
+        };
+        self.break_edit_run();
+        self.flush_pending_command(cx);
+        let groups = &mut self.documents.groups;
+        let removed = if all {
+            groups.order().into_iter().skip(1).collect()
+        } else {
+            vec![source]
+        };
+        let tabs: Vec<_> = removed
+            .into_iter()
+            .map(|group| (group, groups.group(group).unwrap().tabs.clone()))
+            .collect();
+        let target = if all {
+            groups.unsplit_all()
+        } else {
+            groups.unsplit(source)
+        };
+        for (group, tabs) in tabs {
+            for id in tabs {
+                self.documents.get_mut(id).unwrap().move_view(group, target);
+            }
+        }
+        self.clear_pane_input();
+        self.documents.groups.focus(target);
+        if let Some(id) = self.documents.groups.group(target).unwrap().active {
+            self.switch_document(id, window, cx);
+        }
     }
 
     fn step_editor_group(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,9 +318,7 @@ impl Foundation {
             if self.menu.is_some() || self.action_context().dialog_open {
                 return;
             }
-            self.input.bounds = None;
-            self.diagnostic_targets.clear();
-            self.diagnostic_hover.hide();
+            self.clear_pane_input();
             self.documents.groups.focus(group);
         }
         self.switch_document(id, window, cx);
@@ -164,12 +329,16 @@ impl Foundation {
         group: GroupId,
         id: DocumentId,
         pointer: Point<Pixels>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.focus_editor_group(group, window, cx);
-        if self.documents.groups.focused() == group {
-            self.request_tab_menu(id, pointer, cx);
+        self.request_tab_menu(group, id, pointer, cx);
+    }
+
+    pub(crate) fn close_editor_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.documents.groups.is_split() {
+            self.close_tab_action(cx);
+        } else if let Some((group, id)) = self.take_editor_tab_target(cx) {
+            self.close_group_document(group, id, cx);
         }
     }
 
@@ -179,14 +348,93 @@ impl Foundation {
         id: DocumentId,
         cx: &mut Context<Self>,
     ) {
-        if self
+        if !self
             .documents
             .groups
             .group(group)
             .is_some_and(|group| group.tabs.contains(&id))
+            || self.action_context().dialog_open
         {
-            self.close_document(id, cx);
+            return;
         }
+        if self.documents.groups.showing(id).len() == 1 {
+            self.close_document(id, cx);
+            return;
+        }
+        self.break_edit_run();
+        self.remove_editor_tab_memberships(group, &[id], cx);
+    }
+
+    pub(crate) fn close_editor_group_tabs(&mut self, others: bool, cx: &mut Context<Self>) {
+        if self.action_context().dialog_open {
+            return;
+        }
+        if !self.documents.groups.is_split() {
+            self.close_group_action(others, cx);
+            return;
+        }
+        let Some((group, keep)) = self.take_editor_tab_target(cx) else {
+            return;
+        };
+        let (shared, closing): (Vec<_>, Vec<_>) = self
+            .documents
+            .groups
+            .group(group)
+            .unwrap()
+            .tabs
+            .iter()
+            .copied()
+            .filter(|id| !others || *id != keep)
+            .partition(|id| self.documents.groups.showing(*id).len() > 1);
+        if closing.iter().any(|id| self.refactor_document_busy(*id)) {
+            self.refactor_busy_notice(cx);
+            return;
+        }
+        self.break_edit_run();
+        self.remove_editor_tab_memberships(group, &shared, cx);
+        if !closing.is_empty() {
+            self.request_close_targets(closing, cx);
+        }
+    }
+
+    fn remove_editor_tab_memberships(
+        &mut self,
+        group: GroupId,
+        tabs: &[DocumentId],
+        cx: &mut Context<Self>,
+    ) {
+        if tabs.is_empty() {
+            return;
+        }
+        let focused = self.documents.groups.focused();
+        if group == focused && self.documents.active.is_some_and(|id| tabs.contains(&id)) {
+            self.flush_pending_command(cx);
+        }
+        for &id in tabs {
+            self.documents.groups.remove_tab(group, id);
+            let remaining = self.documents.groups.showing(id);
+            self.documents
+                .get_mut(id)
+                .unwrap()
+                .drop_view(group, &remaining);
+        }
+        let current = self.documents.groups.focused();
+        let active = self.documents.groups.group(current).unwrap().active;
+        if (current != focused || active != self.documents.active)
+            && let Some(id) = active
+        {
+            self.clear_pane_input();
+            self.documents.switch(id);
+            self.ensure_active_tab_visible();
+            self.reset_caret(cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_pane_input(&mut self) {
+        self.input.bounds = None;
+        self.diagnostic_targets.clear();
+        self.diagnostic_hover.hide();
     }
 
     pub(crate) fn pane_windows(

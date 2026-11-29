@@ -2151,19 +2151,19 @@ impl Render for Foundation {
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_tab_action(cx);
+                    this.close_editor_tab(cx);
                 }))
             })
             .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(true, cx)
+                    this.close_editor_group_tabs(true, cx)
                 }))
             })
             .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(false, cx)
+                    this.close_editor_group_tabs(false, cx)
                 }))
             })
             .when(ActionId::Back.spec().enabled(&context, true), |el| {
