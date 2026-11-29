@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -12,9 +12,12 @@ use gpui::{Context, Task};
 use tempest_history::{
     Capture, EventKind, Expected, HistoryError, ProjectHistory, Retention, Worker,
 };
+use tempest_project::read_bounded;
+use tempest_text::Buffer;
 
 use crate::{foundation::Foundation, state::settings::Settings};
 
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 const DRAIN_LIMIT: Duration = Duration::from_secs(1);
 
 pub(crate) fn retention(settings: &Settings) -> Retention {
@@ -114,6 +117,30 @@ impl Recorder {
         self.enqueue(move |worker| worker.run_external(job));
     }
 
+    fn relative_path(&self, path: &Path) -> Option<PathBuf> {
+        file_path(self.0.history.root(), path).map(|(relative, _)| relative)
+    }
+
+    #[allow(dead_code)] // Non-save writers register their own expected writes.
+    pub(crate) fn expect(&self, path: &Path, post: Vec<u8>) {
+        if let Some(path) = self.relative_path(path) {
+            self.run(move |_, expected| expected.expect(&path, &post));
+        }
+    }
+
+    #[allow(dead_code)] // The standalone before-image hook also serves non-save writers.
+    pub(crate) fn read_before(&self, path: &Path) -> Option<Vec<u8>> {
+        let (_, absolute) = file_path(self.0.history.root(), path)?;
+        read_before(&absolute).ok().flatten()
+    }
+
+    #[allow(dead_code)] // A caller with a completed write can publish its pre/post pair directly.
+    pub(crate) fn saved(&self, path: &Path, before: Option<Vec<u8>>, post: Vec<u8>) {
+        if let Some(relative) = self.relative_path(path) {
+            self.run(move |history, _| log_result(record_save(history, &relative, before, &post)));
+        }
+    }
+
     #[allow(dead_code)] // Refactoring, labels and reverts queue groups through this hook.
     pub(crate) fn record(
         &self,
@@ -143,6 +170,43 @@ impl Recorder {
             }
         });
     }
+
+    pub(crate) fn prepare_save(&self, path: &Path, buffer: &Buffer) -> Option<SaveCapture> {
+        if !ProjectHistory::storable_len(buffer.len_bytes() as u64) {
+            return None;
+        }
+        let (relative, absolute) = file_path(self.0.history.root(), path)?;
+        let post = buffer.serialize().into_bytes();
+        if !ProjectHistory::storable(&post) {
+            return None;
+        }
+        let before = read_before(&absolute).ok()?;
+        let (publish, outcome) = mpsc::channel();
+        // Put the expectation ahead of watcher jobs before starting the disk write.
+        // A conflicting write drops the ticket and leaves no stale expectation.
+        self.run(move |history, expected| {
+            if outcome.recv().is_ok() {
+                expected.expect(&relative, &post);
+                log_result(record_save(history, &relative, before, &post));
+            }
+        });
+        Some(SaveCapture(publish))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_for_test(&self) {
+        let (done, finished) = mpsc::channel();
+        self.run_external(move |_, _| done.send(()).unwrap());
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}
+
+pub(crate) struct SaveCapture(mpsc::Sender<()>);
+
+impl SaveCapture {
+    pub(crate) fn saved(self) {
+        let _ = self.0.send(());
+    }
 }
 
 fn file_path(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -154,6 +218,50 @@ fn file_path(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Some((relative, absolute)),
         _ => None,
     }
+}
+
+fn read_before(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match read_bounded(path, FILE_LIMIT) {
+        Ok(bytes) if ProjectHistory::storable(&bytes) => Ok(Some(bytes)),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn record_save(
+    history: &ProjectHistory,
+    path: &Path,
+    before: Option<Vec<u8>>,
+    post: &[u8],
+) -> Result<(), HistoryError> {
+    let mut captures = Vec::new();
+    if let Some(before) = before.as_deref() {
+        let revisions = history.revisions(path)?;
+        match revisions.first() {
+            None => captures.push(Capture::Baseline {
+                path,
+                bytes: before,
+            }),
+            Some(newest)
+                if newest.revision.len != before.len() as u64
+                    || history.content(&newest.object, newest.revision.len)? != before =>
+            {
+                history.record(
+                    EventKind::External,
+                    None,
+                    &[Capture::Content {
+                        path,
+                        bytes: before,
+                    }],
+                )?;
+            }
+            Some(_) => {}
+        }
+    }
+    captures.push(Capture::Content { path, bytes: post });
+    history.record(EventKind::Save, None, &captures)?;
+    Ok(())
 }
 
 fn log_result(result: Result<(), HistoryError>) {
@@ -217,5 +325,12 @@ impl Foundation {
         let host = &mut self.diff.local_history;
         host.stopped = true;
         host.drain()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_local_history_for_test(&mut self, _cx: &mut gpui::TestAppContext) {
+        if let Some(recorder) = self.history_recorder() {
+            recorder.flush_for_test();
+        }
     }
 }

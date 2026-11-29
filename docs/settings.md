@@ -639,3 +639,15 @@ A failed, skipped or stopped action shows a warning in the status bar.
 Click it to see each recorded step, its outcome and how long it took.
 The next clean save clears the warning. An action that does not apply to the
 file or project leaves the status bar clear.
+
+## Local History
+
+Tempest stores saved project file revisions under
+`~/Library/Application Support/Tempest/local-history/v1/`. Each project has an
+event log in `projects/`. File contents are stored once and shared across
+projects. Snapshots can contain sensitive text from the original files.
+
+`localHistory.maxAgeDays` sets the retention age. `localHistory.maxSizeMB` sets
+the size limit for all projects combined. Both settings reject 0. Tempest skips
+snapshots of files larger than 8 MiB and files containing NUL bytes or invalid
+UTF-8.

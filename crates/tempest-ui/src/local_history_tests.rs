@@ -2,6 +2,7 @@ use crate::{
     foundation::Foundation,
     git_test_support::Fixture,
     local_history::Recorder,
+    refactor_test_support::{Workbench, edit_file},
     state::{
         settings::{self, Settings},
         theme::Appearance,
@@ -9,13 +10,15 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 use gpui::{Entity, TestAppContext};
+use serde_json::json;
 use std::{
     fs,
     path::Path,
     sync::{Arc, mpsc},
     time::{Duration, SystemTime},
 };
-use tempest_history::{Capture, EventKind, ProjectHistory, Retention};
+use tempest_history::{Capture, EventKind, ExternalChange, ProjectHistory, Retention};
+use tempest_text::{Change, EditKind, SelectionSet, Transaction};
 
 const FILE: &str = "notes.txt";
 
@@ -39,6 +42,78 @@ fn recorder(owner: &Entity<Foundation>, cx: &TestAppContext) -> Recorder {
     owner.read_with(cx, |view, _| {
         view.history_recorder().expect("project recorder")
     })
+}
+
+fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let mut work = Workbench::new(&root, cx);
+    work.update(|view, _, cx| view.begin_folder_trust(temp.path().join("support"), cx));
+    work.settle();
+    (temp, work)
+}
+
+fn history(work: &Workbench) -> Recorder {
+    work.read(|view, _| view.history_recorder().expect("project recorder"))
+}
+
+fn flush(recorder: &Recorder) {
+    recorder.flush_for_test();
+}
+
+fn snapshots(recorder: &Recorder) -> Vec<(EventKind, Vec<u8>)> {
+    flush(recorder);
+    let history = recorder.history();
+    history
+        .events()
+        .unwrap()
+        .into_iter()
+        .map(|event| {
+            assert_eq!(event.path.as_deref(), Some(Path::new(FILE)));
+            (
+                event.kind,
+                history
+                    .content(event.object.as_deref().unwrap(), event.len)
+                    .unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn edit(work: &mut Workbench, text: &str) {
+    work.update(|view, _, _| {
+        let doc = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(doc).unwrap();
+        let len = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..len, text)],
+                SelectionSet::caret(0),
+                SelectionSet::caret(0),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+}
+
+fn save(work: &mut Workbench, force: bool) {
+    work.update(|view, _, cx| {
+        assert!(view.start_save(view.documents.active.unwrap(), false, force, cx))
+    });
+    work.settle();
+}
+
+fn external_write(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(42))
+        .unwrap();
 }
 
 #[gpui::test]
@@ -190,4 +265,216 @@ fn history_settings_enforce_both_ranges() {
             );
         }
     }
+}
+
+#[gpui::test]
+fn first_save_keeps_the_exact_disk_baseline_and_saved_bytes(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, b"before\r\n");
+    work.open(&path);
+    edit(&mut work, "after\n");
+    save(&mut work, false);
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    assert_eq!(fs::read(path).unwrap(), b"after\r\n");
+    assert_eq!(
+        snapshots(&history(&work)),
+        [
+            (EventKind::Baseline, b"before\r\n".to_vec()),
+            (EventKind::Save, b"after\r\n".to_vec()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn second_save_adds_one_revision_and_unchanged_text_adds_none(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "one");
+    work.open(&path);
+    edit(&mut work, "two");
+    save(&mut work, false);
+    edit(&mut work, "three");
+    save(&mut work, false);
+    save(&mut work, false);
+    assert_eq!(
+        snapshots(&history(&work)),
+        [
+            (EventKind::Baseline, b"one".to_vec()),
+            (EventKind::Save, b"two".to_vec()),
+            (EventKind::Save, b"three".to_vec()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn refactor_save_keeps_the_baseline_and_saved_bytes(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    work.settle();
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+    work.apply(plan, "Rename");
+    assert_eq!(fs::read(path).unwrap(), b"new");
+    assert_eq!(
+        snapshots(&history(&work)),
+        [
+            (EventKind::Baseline, b"old".to_vec()),
+            (EventKind::Save, b"new".to_vec()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn conflicted_save_records_nothing_and_leaves_no_suppression(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "before");
+    work.open(&path);
+    edit(&mut work, "attempt");
+    external_write(&path, b"external");
+    save(&mut work, false);
+    let recorder = history(&work);
+    assert!(snapshots(&recorder).is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"external");
+    external_write(&path, b"attempt");
+    recorder.run(|history, expected| {
+        assert!(
+            history
+                .record_external(&[change()], expected)
+                .unwrap()
+                .is_some()
+        );
+    });
+    assert_eq!(
+        snapshots(&recorder),
+        [(EventKind::External, b"attempt".to_vec())]
+    );
+}
+
+#[gpui::test]
+fn oversized_save_still_writes_without_recording(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "small");
+    work.open(&path);
+    let large = "x".repeat(8 * 1024 * 1024 + 1);
+    edit(&mut work, &large);
+    save(&mut work, false);
+    assert_eq!(fs::read(&path).unwrap(), large.as_bytes());
+    assert!(snapshots(&history(&work)).is_empty());
+}
+
+#[gpui::test]
+fn overwriting_invalid_utf8_on_disk_still_saves_without_recording(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "before");
+    work.open(&path);
+    edit(&mut work, "fixed");
+    external_write(&path, b"\xff");
+    save(&mut work, true);
+    assert_eq!(fs::read(path).unwrap(), b"fixed");
+    assert!(snapshots(&history(&work)).is_empty());
+}
+
+fn change() -> ExternalChange {
+    ExternalChange {
+        path: FILE.into(),
+        removed: false,
+        before: None,
+    }
+}
+
+#[gpui::test]
+fn expected_save_write_suppresses_the_watcher_echo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    edit(&mut work, "new");
+    save(&mut work, false);
+    let recorder = history(&work);
+    flush(&recorder);
+
+    // Move the newest revision away from the saved bytes so the store's
+    // unchanged-content check cannot account for suppression.
+    recorder.record(
+        EventKind::Refactor,
+        None,
+        vec![(path, b"other revision".to_vec())],
+    );
+    recorder.run(|history, expected| {
+        assert!(
+            history
+                .record_external(&[change()], expected)
+                .unwrap()
+                .is_none()
+        );
+    });
+    assert_eq!(snapshots(&recorder).len(), 3);
+}
+
+#[gpui::test]
+fn save_keeps_external_bytes_even_when_a_watcher_job_is_queued(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    edit(&mut work, "first save");
+    save(&mut work, false);
+    let recorder = history(&work);
+    flush(&recorder);
+
+    external_write(&path, b"outside edit");
+    let (release, waiting) = mpsc::channel();
+    recorder.run(move |_, _| waiting.recv_timeout(Duration::from_secs(5)).unwrap());
+    let (observed, observation) = mpsc::channel();
+    recorder.run_external(move |history, expected| {
+        observed
+            .send(history.record_external(&[change()], expected).unwrap())
+            .unwrap();
+    });
+    edit(&mut work, "second save");
+    save(&mut work, true);
+    assert_eq!(fs::read(path).unwrap(), b"second save");
+    release.send(()).unwrap();
+    assert_eq!(
+        observation.recv_timeout(Duration::from_secs(5)).unwrap(),
+        None
+    );
+    assert_eq!(
+        snapshots(&recorder),
+        [
+            (EventKind::Baseline, b"old".to_vec()),
+            (EventKind::Save, b"first save".to_vec()),
+            (EventKind::External, b"outside edit".to_vec()),
+            (EventKind::Save, b"second save".to_vec()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn symlinked_tmp_root_maps_saves_and_excludes_escaping_symlinks(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join(FILE), b"outside").unwrap();
+    std::os::unix::fs::symlink(outside.join(FILE), root.join("leaf.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let mut work = Workbench::new(&root, cx);
+    work.update(|view, _, cx| view.begin_folder_trust(temp.path().join("support"), cx));
+    work.settle();
+    let recorder = history(&work);
+    let path = root.join(FILE);
+    fs::write(&path, b"before").unwrap();
+    assert_eq!(recorder.read_before(&path), Some(b"before".to_vec()));
+    for rejected in [root.join("leaf.txt"), root.join("escape").join(FILE)] {
+        assert!(recorder.read_before(&rejected).is_none());
+        recorder.record(
+            EventKind::Refactor,
+            None,
+            vec![(rejected, b"outside".to_vec())],
+        );
+    }
+    work.open(&path.canonicalize().unwrap());
+    edit(&mut work, "after");
+    save(&mut work, false);
+    assert_eq!(snapshots(&recorder).len(), 2);
 }
