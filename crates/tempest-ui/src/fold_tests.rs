@@ -3674,3 +3674,39 @@ fn a_folded_region_is_removed_when_its_end_marker_is_deleted(cx: &mut TestAppCon
         .tree(doc.version)
         .is_some()));
 }
+
+#[gpui::test]
+fn deleting_a_folded_block_in_one_pane_removes_the_fold_in_the_other(cx: &mut TestAppContext) {
+    use crate::state::editor_groups::Axis;
+
+    let (_temp, owner, mut visual) = open_folded_text(cx, REGION);
+    let marker = "//#endregion";
+    let start = REGION.find(marker).unwrap();
+    let (id, parked) = owner.update(&mut visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let groups = &mut view.documents.groups;
+        let parked = groups.focused();
+        let live = groups.split(parked, Axis::Horizontal);
+        groups.focus(live);
+        view.documents.switch(id);
+        let doc = view.documents.get_mut(id).unwrap();
+        doc.folds.clear();
+        edit_fold_document(doc, start..start + marker.len(), "");
+        assert!(doc.view_of(parked).folds.header(0).is_some());
+        assert!(
+            !doc.view_of(parked)
+                .folds
+                .suspect_windows(doc.buffer.as_ref().unwrap())
+                .is_empty()
+        );
+        let windows = doc.syntax.desired();
+        view.request_syntax(id, windows, cx);
+        (id, parked)
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.get(id).unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+        assert!(doc.view_of(parked).folds.is_empty());
+    });
+}

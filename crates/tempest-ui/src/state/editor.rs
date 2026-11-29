@@ -87,7 +87,7 @@ impl GutterLanes {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Viewport {
     /// Visible rows in display coordinates, including overscan.
     pub visible: Range<usize>,

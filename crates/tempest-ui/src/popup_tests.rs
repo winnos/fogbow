@@ -1586,3 +1586,56 @@ fn superseded_file_work_is_cancelled_and_cannot_apply(cx: &mut TestAppContext) {
         "closed picker left file work running"
     );
 }
+
+#[gpui::test]
+fn the_recent_switcher_adds_the_tab_to_the_focused_group_without_touching_the_other(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::editor_groups::Axis;
+    use tempest_text::SelectionSet;
+
+    let (_temp, owner, mut visual) = switcher_setup(cx);
+    let (a, b, target, original_tabs, original_viewport) = owner.update(&mut visual, |view, _| {
+        let documents = &mut view.documents;
+        let current = documents.active.unwrap();
+        let target = documents
+            .tabs
+            .iter()
+            .find(|doc| doc.name() == "store.ts")
+            .unwrap()
+            .id;
+        let a = documents.groups.focused();
+        let b = documents.groups.split(a, Axis::Horizontal);
+        assert!(documents.groups.focus(b));
+        documents.switch(current);
+        documents.groups.remove_tab(a, current);
+        documents.get_mut(current).unwrap().drop_view(a, &[b]);
+        let original = documents.groups.group(a).unwrap();
+        assert_eq!(original.active, Some(target));
+        let tabs = original.tabs.clone();
+        let doc = documents.get_mut(target).unwrap();
+        doc.selections = SelectionSet::caret(2);
+        (a, b, target, tabs, doc.viewport.clone())
+    });
+
+    hold_control(&mut visual);
+    visual.simulate_keystrokes("ctrl-tab");
+    assert_eq!(selected_tab(&owner, &visual), "store.ts");
+    visual.simulate_modifiers_change(gpui::Modifiers::none());
+
+    owner.read_with(&visual, |view, _| {
+        let documents = &view.documents;
+        assert_eq!(documents.groups.focused(), b);
+        assert_eq!(documents.groups.group(a).unwrap().tabs, original_tabs);
+        assert_eq!(documents.groups.group(a).unwrap().active, Some(target));
+        assert_eq!(documents.groups.group(b).unwrap().active, Some(target));
+        assert_eq!(documents.groups.showing(target), [a, b]);
+        assert_eq!(documents.active, Some(target));
+        let doc = documents.get(target).unwrap();
+        assert_eq!(doc.views.live, b);
+        let original = doc.view_of(a);
+        assert_eq!(*original.selections, SelectionSet::caret(2));
+        assert!(std::rc::Rc::ptr_eq(original.viewport, &original_viewport));
+        assert!(!std::rc::Rc::ptr_eq(original.viewport, &doc.viewport));
+    });
+}

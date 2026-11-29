@@ -74,6 +74,7 @@ pub struct Document {
     pub view: Option<super::git_view::GitView>,
     pub breakpoints: super::breakpoints::Lines,
     pub(crate) composition_generation: u64,
+    pub(crate) views: super::editor_groups::Views,
 }
 pub struct Indentation {
     pub size: usize,
@@ -240,6 +241,7 @@ impl Document {
             self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
+            self.views_edited(&records);
             if self
                 .snippet
                 .as_mut()
@@ -395,6 +397,7 @@ pub struct Documents {
     pub recent: super::recent::Recent,
     pub(crate) breakpoints: super::breakpoints::Breakpoints,
     successful_save_revision: u64,
+    pub groups: super::editor_groups::EditorGroups,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -438,6 +441,7 @@ impl Documents {
             }
             debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         }
+        let active = self.groups_transition(active, remove);
         self.active = active;
     }
 
@@ -513,6 +517,7 @@ impl Documents {
             view,
             breakpoints: Default::default(),
             composition_generation: 0,
+            views: super::editor_groups::Views::new(self.groups.focused()),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -539,6 +544,7 @@ impl Documents {
                     } else {
                         self.active
                     };
+                    self.redirect_group_tabs(id, existing);
                     self.transition(active, Some(id));
                     let doc = self.get_mut(existing).unwrap();
                     doc.last_activation = doc.last_activation.max(activation);
@@ -683,7 +689,7 @@ impl Documents {
             };
             let was_active = self.active == Some(id);
             self.transition(active, Some(id));
-            if was_active && let Some(active) = active {
+            if was_active && let Some(active) = self.active {
                 self.record_activation(active);
             }
         }

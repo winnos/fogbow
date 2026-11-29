@@ -20,10 +20,7 @@ impl Foundation {
         };
         let buffer = doc.syntax_snapshot();
         let language = syntax_language(&doc.path, buffer.as_ref());
-        if doc
-            .syntax
-            .sync_language(&mut doc.folds, language.map(|language| language.id))
-        {
+        if doc.sync_view_language(language.map(|language| language.id)) {
             cx.notify();
         }
         let Some(buffer) = buffer else {
@@ -35,7 +32,7 @@ impl Foundation {
         let Some(job) = doc.syntax.request(language, buffer, doc.version, ranges) else {
             return;
         };
-        let job = job.with_fold_validation(&doc.folds);
+        let job = job.with_fold_validation(doc.view_folds());
         let task = cx.background_executor().spawn(async move {
             let _profile = crate::measurement::WorkSpan::new("syntax.job");
             job.run()
@@ -57,18 +54,16 @@ impl Foundation {
                     return;
                 }
                 let generation = doc.syntax.generation;
-                let fold_generation = doc.folds.generation;
                 if !doc.syntax.finish(result, doc.version) {
                     return;
                 }
                 if let Some(error) = &doc.syntax.error {
                     eprintln!("tempest-syntax-failed: {error}");
                 }
+                let mut changed = generation != doc.syntax.generation;
                 if let Some(validation) = doc.syntax.take_validation() {
-                    doc.folds.validate(&validation);
+                    changed |= doc.validate_view_folds(&validation);
                 }
-                let changed =
-                    generation != doc.syntax.generation || fold_generation != doc.folds.generation;
                 let ranges = doc.syntax.desired();
                 this.finish_pending_syntax(id, cx);
                 this.request_syntax(id, ranges, cx);
