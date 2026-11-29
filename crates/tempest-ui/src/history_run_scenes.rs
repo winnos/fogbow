@@ -16,12 +16,14 @@ use tempest_run::{
 
 use crate::{
     foundation::Foundation,
+    install_notice::Armed,
     owned_popup::Owned,
     run::Console,
     run_hooks::Note,
     state::{
-        dock::ToolWindowId,
+        dock::{Side, ToolWindowId},
         history_run_scenes::HistoryRunScene,
+        install_notice::Shown,
         local_history::{HistoryTab, Scope, Status},
         problems_window::Tab,
         project_problems::{Source, Status as ProjectStatus},
@@ -91,6 +93,9 @@ pub fn prepare_history_run_scene(
                 }
             }
             return Ok(());
+        }
+        HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => {
+            return Ok(prepare_install_notice_scene(root)?);
         }
     };
     let current = fs::read_to_string(root.join(file))?;
@@ -173,6 +178,9 @@ impl Foundation {
                 }
                 HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
                     return self.arrange_tsconfig_chooser_scene(kind, root, window, cx);
+                }
+                HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => {
+                    return self.arrange_install_notice_scene(kind, root, window, cx);
                 }
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
@@ -273,6 +281,9 @@ impl Foundation {
                     state.filtered.len() == CHOOSER_CONFIGS.len()
                 }
             }
+            HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => {
+                self.install_notice_scene_ready(kind)
+            }
         }
     }
 
@@ -320,6 +331,95 @@ impl Foundation {
     }
 }
 
+fn prepare_install_notice_scene(root: &Path) -> io::Result<()> {
+    let manifest = root.join("package.json");
+    let mut package: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    package["scripts"]["check"] = "tsc --noEmit".into();
+    fs::write(&manifest, serde_json::to_vec_pretty(&package)?)?;
+
+    let marker = root.join("node_modules/.package-lock.json");
+    fs::create_dir_all(marker.parent().unwrap())?;
+    let marker = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(marker)?;
+    marker.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))?;
+
+    // The copied lockfile can have the same timestamp as the rewritten manifest.
+    let detected = tempest_run::detect(root, root);
+    let newest_input = tempest_run::install::inputs(root, detected)
+        .into_iter()
+        .filter_map(|path| path.metadata().ok()?.modified().ok())
+        .max()
+        .unwrap_or_else(SystemTime::now);
+    fs::File::options()
+        .write(true)
+        .open(manifest)?
+        .set_modified(newest_input + tempest_run::install::SLACK)
+}
+
+impl Foundation {
+    fn arrange_install_notice_scene(
+        &mut self,
+        kind: HistoryRunScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.project_errors = false;
+        let file = root.join(FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&file))
+        {
+            self.open_document(file, cx);
+            self.focus_editor(window, cx);
+        }
+        if self.dock.visible_on(Side::Bottom) {
+            self.hide_dock_side(Side::Bottom, window, cx);
+        }
+        if kind == HistoryRunScene::InstallNoticeRightDock
+            && !self.dock.showing(ToolWindowId::NpmScripts)
+        {
+            self.show_tool_window(ToolWindowId::NpmScripts, window, cx);
+            self.focus_editor(window, cx);
+        }
+        self.hold_scene_caret(cx);
+        if !cx.has_global::<Armed>() {
+            cx.set_global(Armed);
+        }
+        self.sync_project_errors(cx);
+    }
+
+    fn install_notice_scene_ready(&self, kind: HistoryRunScene) -> bool {
+        self.install_card_can_render()
+            && matches!(
+                self.install_notice(),
+                Shown::Card {
+                    line: "npm install",
+                    ..
+                }
+            )
+            && self.documents.active().is_some_and(|doc| {
+                self.canonical_file_operation_root
+                    .as_ref()
+                    .is_some_and(|root| doc.matches_file_path(&root.join(FILE)))
+            })
+            && self.documents_ready()
+            && self.active_syntax_ready()
+            && !self.dock.visible_on(Side::Bottom)
+            && match kind {
+                HistoryRunScene::InstallNoticeRightDock => {
+                    self.dock.showing(ToolWindowId::NpmScripts)
+                        && !self.npm_scripts.model.rows.is_empty()
+                }
+                _ => !self.dock.visible_on(Side::Right),
+            }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +441,17 @@ mod tests {
             include_str!("../../../fixtures/ts-sample/src/session/store.ts"),
         )
         .unwrap();
+        let requires_trust = matches!(
+            kind,
+            HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock
+        );
+        if requires_trust {
+            fs::write(
+                root.join("package.json"),
+                include_str!("../../../fixtures/ts-sample/package.json"),
+            )
+            .unwrap();
+        }
         prepare_history_run_scene(kind, &root, &support).unwrap();
 
         let mut work = Workbench::new(&root, cx);
@@ -349,7 +460,7 @@ mod tests {
             view.arrange_tree(TreeScene::Main, cx);
         });
         work.settle();
-        work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+        work.update(|view, _, cx| view.answer_folder_trust(requires_trust, cx));
         work.settle();
         work.read(|view, cx| {
             assert!(view.history_recorder().is_some());
@@ -662,6 +773,69 @@ mod tests {
                 assert!(work.bounds("tsconfig-row-1").is_none());
             } else {
                 assert!(work.bounds("tsconfig-row-2").is_some());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn install_notice_scenes_reach_ready_with_the_editor_and_the_expected_dock(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            state::{dock::Side, theme::Appearance},
+            theme_adapter::ThemeAdapter,
+        };
+
+        for (name, kind, right_dock) in [
+            ("install-notice", HistoryRunScene::InstallNotice, false),
+            (
+                "install-notice-right-dock",
+                HistoryRunScene::InstallNoticeRightDock,
+                true,
+            ),
+        ] {
+            let scene = scenes::find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::HistoryRun(kind)]
+            );
+            let (_temp, mut work) = fixture(kind, cx);
+            let root = work.root.clone();
+            assert_eq!(
+                tempest_run::install::freshness(&root, tempest_run::detect(&root, &root)),
+                tempest_run::install::Freshness::Stale(
+                    tempest_run::install::Reason::ManifestChanged
+                ),
+            );
+            work.read(|view, cx| {
+                assert!(view.history_run_scene_ready(kind));
+                assert!(view.tree_scene_ready(cx));
+                assert!(view.active_syntax_ready());
+                assert!(
+                    view.documents
+                        .active()
+                        .unwrap()
+                        .matches_file_path(&root.join(FILE))
+                );
+                assert!(!view.dock.visible_on(Side::Bottom));
+                assert_eq!(
+                    view.dock.active_on(Side::Right) == Some(ToolWindowId::NpmScripts),
+                    right_dock
+                );
+                assert!(view.runs.model.entries().is_empty());
+                assert!(view.runs.header_timer.is_none());
+            });
+            for appearance in [Appearance::Dark, Appearance::Light] {
+                work.visual.update(|window, cx| {
+                    cx.set_global(ThemeAdapter::new(appearance));
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                assert!(work.bounds("install-notice").is_some());
+                assert!(work.bounds("install-notice-run").is_some());
+                assert!(work.bounds("install-notice-dismiss").is_some());
+                assert_eq!(work.bounds("npm-scripts-list").is_some(), right_dock);
             }
         }
     }

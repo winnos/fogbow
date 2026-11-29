@@ -273,6 +273,9 @@ pub fn start(
                         view.answer_folder_trust(true, cx);
                         return false;
                     }
+                    if install_notice_scene(history_run_scene) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
                     }
@@ -1090,6 +1093,16 @@ fn history_run_kind(
         Step::HistoryRun(kind) => Some(*kind),
         _ => None,
     })
+}
+
+fn install_notice_scene(
+    kind: Option<tempest_ui::state::history_run_scenes::HistoryRunScene>,
+) -> bool {
+    use tempest_ui::state::history_run_scenes::HistoryRunScene;
+    matches!(
+        kind,
+        Some(HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock)
+    )
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -2246,5 +2259,23 @@ mod tests {
         ] {
             assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
         }
+    }
+
+    #[test]
+    fn the_driver_dispatches_both_install_notice_scenes_with_trust() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("install-notice", HistoryRunScene::InstallNotice),
+            (
+                "install-notice-right-dock",
+                HistoryRunScene::InstallNoticeRightDock,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+            assert!(install_notice_scene(Some(kind)));
+        }
+        assert!(!install_notice_scene(Some(HistoryRunScene::File)));
+        assert!(!install_notice_scene(None));
     }
 }

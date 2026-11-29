@@ -13,4 +13,6 @@ pub enum HistoryRunScene {
     CompileTsProblems,
     TsconfigChooser,
     TsconfigChooserTelex,
+    InstallNotice,
+    InstallNoticeRightDock,
 }

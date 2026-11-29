@@ -1454,3 +1454,10 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `compile-ts-problems` | pending-manager | pending-manager | Project Errors shows the Compile source, a project-relative file group and two navigable compiler diagnostics. |
 | `tsconfig-chooser` | pending-manager | pending-manager | The chooser shows three project-relative configs above the editor and Project tree. The first row has full-width selection. |
 | `tsconfig-chooser-telex` | pending-manager | pending-manager | The filter shows the underlined composition **áp**. Only `packages/api/tsconfig.json` remains. |
+
+### Install notice
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `install-notice` | pending-manager | pending-manager | The notice sits above the status bar and inside the right stripe, over an open editor with the bottom dock closed. The reason, **Run npm install**, **Dismiss**, and corner close control are visible. |
+| `install-notice-right-dock` | pending-manager | pending-manager | The notice sits over NPM Scripts with a clear gap to the right stripe and status bar. The Project tree and editor are visible, and the bottom dock is closed. |
