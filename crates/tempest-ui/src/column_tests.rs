@@ -203,3 +203,212 @@ fn a_block_larger_than_the_limit_shows_the_cap_notice(cx: &mut TestAppContext) {
         assert!(view.input.selection_cap.is_none());
     });
 }
+
+fn vertical_block(owner: &Entity<Foundation>, v: &mut VisualTestContext, start: usize, end: usize) {
+    let start = at(owner, v, start);
+    let end = at(owner, v, end);
+    drag(v, start, end, Modifiers::alt());
+}
+
+#[gpui::test]
+fn typing_in_a_block_pads_and_is_one_undo_step(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 9);
+    v.simulate_input("Z");
+    assert_eq!(state(&owner, &v).0, "abZcd\nx Z\nabZcd");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+    v.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, "abZcd\nx Z\nabZcd");
+}
+
+#[gpui::test]
+fn dragging_across_a_fold_skips_hidden_lines_and_pads_its_header(cx: &mut TestAppContext) {
+    let original = "//#region z\nbody();\n//#endregion\n01234567890123456";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.simulate_keystrokes("alt-cmd-[");
+    v.run_until_parked();
+    let start = at(&owner, &mut v, original.find("0123").unwrap() + 14);
+    let header = at(&owner, &mut v, 0);
+    drag(&mut v, start, point(start.x, header.y), Modifiers::alt());
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.map().is_hidden(1));
+        let block = doc.views.extras.column.block_for(&doc.selections).unwrap();
+        assert_eq!(block.virtual_cells, [3, 0]);
+    });
+    v.simulate_input("X");
+    assert_eq!(
+        state(&owner, &v).0,
+        "//#region z   X\nbody();\n//#endregion\n01234567890123X456"
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.map().is_hidden(1));
+        assert!(doc.folds.map().is_hidden(2));
+    });
+}
+
+#[gpui::test]
+fn backspace_and_delete_act_on_every_line(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 3, 10);
+    v.simulate_keystrokes("delete");
+    assert_eq!(state(&owner, &v).0, "abc\nx\nabc");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.views
+                .extras
+                .column
+                .block_for(&doc.selections)
+                .unwrap()
+                .virtual_cells,
+            [0, 0, 2]
+        );
+    });
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&owner, &v).0, "ab\nx\nab");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.views
+                .extras
+                .column
+                .block_for(&doc.selections)
+                .unwrap()
+                .virtual_cells,
+            [0, 0, 1]
+        );
+    });
+    v.simulate_input("z");
+    assert_eq!(state(&owner, &v).0, "abz\nx z\nabz");
+}
+
+#[gpui::test]
+fn backspace_and_retyping_coalesce_for_real_block_carets(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"ab\nab");
+    vertical_block(&owner, &mut v, 2, 5);
+    v.simulate_keystrokes("backspace");
+    v.simulate_input("X");
+    assert_eq!(state(&owner, &v).0, "aX\naX");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "ab\nab");
+}
+
+#[gpui::test]
+fn paste_into_a_block_spreads_matching_lines(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 9);
+    v.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("ONE\nTWO\nTHREE".into()))
+    });
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&owner, &v).0, "abONEcd\nx TWO\nabTHREEcd");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+}
+
+#[gpui::test]
+fn select_next_occurrence_after_a_block_uses_ordinary_carets(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nx\nabcd");
+    vertical_block(&owner, &mut v, 2, 9);
+    v.simulate_keystrokes("cmd-d");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.views.extras.column.block_for(&doc.selections).is_none());
+        assert!(doc.selections.selections.iter().any(|s| !s.is_empty()));
+    });
+    v.simulate_input("Z");
+    assert!(!state(&owner, &v).0.contains("x Z"));
+}
+
+#[gpui::test]
+fn typing_a_paren_in_a_block_without_virtual_space_pairs_on_every_line(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"ab\nab\nab");
+    vertical_block(&owner, &mut v, 2, 8);
+    v.simulate_input("(");
+    assert_eq!(state(&owner, &v).0, "ab()\nab()\nab()");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let block = doc.views.extras.column.block_for(&doc.selections).unwrap();
+        assert_eq!(
+            block.set.selections,
+            [
+                Selection::caret(13),
+                Selection::caret(3),
+                Selection::caret(8)
+            ]
+        );
+        assert!(!block.has_virtual_carets());
+    });
+}
+
+#[gpui::test]
+fn typing_a_paren_on_a_padded_block_inserts_it_once_per_line(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"ab\nx\nab");
+    vertical_block(&owner, &mut v, 2, 7);
+    v.simulate_input("(");
+    assert_eq!(state(&owner, &v).0, "ab(\nx (\nab(");
+}
+
+#[gpui::test]
+fn a_mirrored_replacement_range_rewrites_every_block_line(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "tie\nti\ntie";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 3, original.len());
+    v.update(|w, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(Some(original.len() - 3..original.len()), "tiếng", w, cx);
+        });
+    });
+    assert_eq!(state(&owner, &v).0, "tiếng\ntiếng\ntiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+}
+
+#[gpui::test]
+fn an_invalid_mirrored_range_leaves_a_virtual_line_unchanged(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "tieng\n\t\ntieng";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 5, original.len());
+    v.update(|w, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(Some(original.len() - 5..original.len()), "tiếng", w, cx);
+        });
+    });
+    assert_eq!(state(&owner, &v).0, "tiếng\n\t\ntiếng");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let block = doc.views.extras.column.block_for(&doc.selections).unwrap();
+        assert_eq!(block.virtual_cells, [0, 0, 1]);
+    });
+}
+
+#[gpui::test]
+fn explicit_replacement_preserves_the_primary_range_at_a_virtual_caret(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (_t, owner, mut v) = setup(cx, b"tie\nti");
+    let start = at(&owner, &mut v, 3);
+    let end = at(&owner, &mut v, 6);
+    drag(&mut v, start, point(start.x, end.y), Modifiers::alt());
+    v.update(|w, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(Some(4..6), "tiếng", w, cx);
+        });
+    });
+    assert_eq!(state(&owner, &v).0, "tiếng\ntiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "tie\nti");
+}

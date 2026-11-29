@@ -452,6 +452,7 @@ impl Foundation {
                 }
                 self.reset_caret(cx);
             }
+            Command::Edit(command) if self.column_edit(command, cx) => {}
             Command::Edit(command) => {
                 let command = if self.settings.camel_humps && command == EditCommand::DeleteWordLeft
                 {

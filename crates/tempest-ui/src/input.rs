@@ -240,6 +240,7 @@ impl Foundation {
                 crate::state::line_input::pasted_text(&text)
             };
             self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+        } else if self.column_paste(&text, item.metadata().map(String::as_str), cx) {
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
             crate::state::clipboard::paste(
                 doc.buffer.as_ref()?,
