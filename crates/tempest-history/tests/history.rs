@@ -8,3 +8,6 @@ mod support;
 
 #[path = "history/events.rs"]
 mod events;
+
+#[path = "history/worker.rs"]
+mod worker;
