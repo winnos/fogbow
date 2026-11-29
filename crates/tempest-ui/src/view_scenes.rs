@@ -23,6 +23,8 @@ pub fn fixture(kind: ViewScene) -> &'static str {
             "src/editor-view/sticky.ts"
         }
         ViewScene::ColumnBlock | ViewScene::ColumnBlockTelex => "src/editor-view/columns.txt",
+        ViewScene::SoftWrap => "src/editor-view/wrap.ts",
+        ViewScene::SoftWrapMarkdown => "src/editor-view/notes.md",
     }
 }
 
@@ -81,6 +83,8 @@ impl Foundation {
             ViewScene::SplitDown => self.arrange_split_scene(Axis::Vertical, window, cx),
             ViewScene::ColumnBlock => self.arrange_column_scene(false, window, cx),
             ViewScene::ColumnBlockTelex => self.arrange_column_scene(true, window, cx),
+            ViewScene::SoftWrap => self.arrange_soft_wrap_scene(true, window, cx),
+            ViewScene::SoftWrapMarkdown => self.arrange_soft_wrap_scene(false, window, cx),
         }
     }
 
@@ -105,6 +109,8 @@ impl Foundation {
             ViewScene::SplitDown => self.split_scene_ready(doc, Axis::Vertical),
             ViewScene::ColumnBlock => self.column_scene_ready(doc, false),
             ViewScene::ColumnBlockTelex => self.column_scene_ready(doc, true),
+            ViewScene::SoftWrap => self.soft_wrap_scene_ready(doc, true),
+            ViewScene::SoftWrapMarkdown => self.soft_wrap_scene_ready(doc, false),
         }
     }
 
@@ -298,6 +304,61 @@ impl Foundation {
                             && block.set.selections.iter().any(|range| !range.is_empty())
                             && self.composition().is_none()
                     }
+            })
+    }
+}
+
+impl Foundation {
+    fn arrange_soft_wrap_scene(&mut self, fold: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        if !self.input.bounds.is_some_and(|(id, _)| id == doc.id)
+            || !self.active_syntax_ready()
+            || (fold && doc.syntax.tree(doc.version).is_none())
+        {
+            return;
+        }
+        if fold && doc.views.extras.wrap.override_on != Some(true) {
+            let id = doc.id;
+            self.documents
+                .get_mut(id)
+                .unwrap()
+                .views
+                .extras
+                .wrap
+                .override_on = Some(true);
+            cx.notify();
+            return;
+        }
+        if doc.viewport.borrow().wrap.is_none() {
+            return;
+        }
+        if !self.document_scene_ready {
+            self.focus_editor(window, cx);
+            self.select_at(0, false, false, cx);
+            if fold {
+                self.editor_command(ActionId::Fold, window, cx);
+            }
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn soft_wrap_scene_ready(&self, doc: &Document, fold: bool) -> bool {
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        self.document_scene_ready
+            && self.active_syntax_ready()
+            && doc.views.extras.wrap.override_on == fold.then_some(true)
+            && (!fold || doc.folds.header(0).is_some())
+            && doc.viewport.borrow().wrap.as_ref().is_some_and(|wrap| {
+                let key = wrap.key();
+                key.version == doc.version
+                    && wrap.matches(&key)
+                    && (!fold || wrap.first_display(1) == wrap.first_display(0))
+                    && wrap.display_rows() > doc.folds.map().display_rows(buffer.line_count())
             })
     }
 }

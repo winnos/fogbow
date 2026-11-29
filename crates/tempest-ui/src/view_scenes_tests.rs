@@ -180,3 +180,60 @@ fn column_scenes_reach_readiness(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn soft_wrap_scenes_reach_readiness(cx: &mut TestAppContext) {
+    for kind in [ViewScene::SoftWrap, ViewScene::SoftWrapMarkdown] {
+        let (_temp, owner, visual) = arrange_region_scene(cx, kind);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.view_scene_ready(kind), "{kind:?}");
+            let doc = view.documents.active().unwrap();
+            let typescript = kind == ViewScene::SoftWrap;
+            assert_eq!(doc.folds.len(), usize::from(typescript));
+            assert_eq!(
+                doc.views.extras.wrap.override_on,
+                typescript.then_some(true)
+            );
+            assert!(!view.settings.soft_wrap);
+            let wrap = doc.viewport.borrow();
+            let wrap = wrap.wrap.as_ref().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            if typescript {
+                assert_eq!(wrap.row_at(buffer, 1).line, 0);
+                assert!(!wrap.row_at(buffer, 1).first);
+            } else {
+                let row = wrap.first_display(2);
+                assert!(!wrap.row_at(buffer, row + 1).first);
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn markdown_wraps_by_default_and_typescript_does_not(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = arrange_region_scene(cx, ViewScene::SoftWrapMarkdown);
+    let root = temp.path().canonicalize().unwrap();
+    let relative = fixture(ViewScene::SoftWrap);
+    let path = root.join(relative);
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .join(relative),
+        &path,
+    )
+    .unwrap();
+    owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+    });
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.path, path);
+        let viewport = doc.viewport.borrow();
+        assert!(viewport.content_width > viewport.width);
+        assert!(viewport.wrap.is_none());
+        assert!(doc.views.extras.wrap.override_on.is_none());
+    });
+}
