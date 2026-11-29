@@ -203,6 +203,7 @@ commands! {
     SelectToNextMember => Command::Syntax(SyntaxCommand::SelectToNextMember),
     SelectToBlockStart => Command::Syntax(SyntaxCommand::SelectToBlockStart),
     SelectToBlockEnd => Command::Syntax(SyntaxCommand::SelectToBlockEnd),
+    CompleteStatement => Command::Syntax(SyntaxCommand::CompleteStatement),
 }
 impl Foundation {
     pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {

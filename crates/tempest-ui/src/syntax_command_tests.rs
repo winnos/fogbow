@@ -2626,3 +2626,194 @@ fn outward_block_navigation_also_binds_matching_bracket_to_shift_cmd_m(cx: &mut 
         ],
     );
 }
+
+#[gpui::test]
+fn complete_statement_closes_a_call_in_one_undo_step(cx: &mut TestAppContext) {
+    let source = "foo(a, b";
+    let (_temp, owner, mut v) = setup(cx, source.as_bytes());
+    select(&owner, &mut v, &[(source.len(), source.len())]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v),
+        ("foo(a, b);\n".into(), Selection::caret(11))
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        state(&owner, &v),
+        (source.into(), Selection::caret(source.len()))
+    );
+}
+
+#[gpui::test]
+fn complete_statement_opens_an_indented_block(cx: &mut TestAppContext) {
+    let source = "if (x > 1";
+    let (_temp, owner, mut v) = setup(cx, source.as_bytes());
+    owner.update(&mut v, |view, cx| {
+        view.apply_settings(
+            Ok(crate::state::settings::Settings {
+                tab_size: 2,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    select(&owner, &mut v, &[(source.len(), source.len())]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v),
+        ("if (x > 1) {\n  \n}".into(), Selection::caret(15))
+    );
+}
+
+#[gpui::test]
+fn complete_statement_at_two_carets_is_one_undo_step(cx: &mut TestAppContext) {
+    let source = "foo(a);\nbar(b);";
+    let (_temp, owner, mut v) = setup(cx, source.as_bytes());
+    select(&owner, &mut v, &[(6, 6), (14, 14)]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "foo(a);\n\nbar(b);\n");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections,
+            [Selection::caret(8), Selection::caret(17)]
+        );
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, source);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections,
+            [Selection::caret(6), Selection::caret(14)]
+        );
+    });
+}
+
+#[gpui::test]
+fn complete_statement_waits_for_a_fresh_tree_after_typing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foo(a, ");
+    select(&owner, &mut v, &[(7, 7)]);
+    let held = hold_job(&owner, &mut v);
+    v.simulate_keystrokes("b shift-cmd-enter");
+    assert_eq!(state(&owner, &v), ("foo(a, b".into(), Selection::caret(8)));
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let pending = doc.syntax.pending_command.unwrap();
+        assert_eq!(
+            ActionId::from(pending.id).spec().identifier,
+            "CompleteStatement"
+        );
+        assert_eq!(pending.version, doc.version);
+        assert!(doc.syntax.tree(doc.version).is_none());
+    });
+    finish_job(&owner, &mut v, held);
+    assert_eq!(
+        state(&owner, &v),
+        ("foo(a, b);\n".into(), Selection::caret(11))
+    );
+}
+
+#[gpui::test]
+fn complete_statement_opens_a_line_below_in_plain_text(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx, b"alpha\nbeta");
+    file_type(&temp, &owner, &mut v, "a.txt");
+    select(&owner, &mut v, &[(1, 1)]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    assert_eq!(
+        state(&owner, &v),
+        ("alpha\n\nbeta".into(), Selection::caret(6))
+    );
+}
+
+#[gpui::test]
+fn complete_statement_does_not_edit_javascript_at_the_parse_deadline(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx, b"foo(a, ");
+    file_type(&temp, &owner, &mut v, "a.js");
+    select(&owner, &mut v, &[(7, 7)]);
+    let held = hold_job(&owner, &mut v);
+    v.simulate_keystrokes("b shift-cmd-enter");
+    owner.read_with(&v, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        );
+    });
+    v.executor().advance_clock(Duration::from_millis(100));
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v), ("foo(a, b".into(), Selection::caret(8)));
+    owner.read_with(&v, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    finish_job(&owner, &mut v, held);
+    assert_eq!(state(&owner, &v).0, "foo(a, b");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "foo(a, ");
+}
+
+#[gpui::test]
+fn complete_statement_keeps_a_read_only_document_unchanged(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foo(a");
+    select(&owner, &mut v, &[(5, 5)]);
+    owner.update(&mut v, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.read_only_reason = Some("locked".into());
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("shift-cmd-enter");
+    assert_eq!(state(&owner, &v), ("foo(a".into(), Selection::caret(5)));
+    owner.read_with(&v, |view, _| {
+        assert!(!view.documents.active().unwrap().history.can_undo());
+    });
+}
+
+#[gpui::test]
+fn complete_statement_keeps_the_new_line_on_a_folded_header_visible(cx: &mut TestAppContext) {
+    let source = "if (x) {\n  work();\n}\n";
+    let (_temp, owner, mut v) = setup(cx, source.as_bytes());
+    select(&owner, &mut v, &[(5, 5)]);
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.editor_command(ActionId::Fold, window, cx)
+        })
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().folds.len(), 1)
+    });
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v),
+        (
+            "if (x) {\n    \n  work();\n}\n".into(),
+            Selection::caret(13)
+        )
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let map = view.visible_display_map(None).unwrap();
+        let row = doc
+            .buffer
+            .as_ref()
+            .unwrap()
+            .byte_to_line(doc.selections.selections[0].head);
+        assert!(!map.is_hidden(row));
+    });
+}

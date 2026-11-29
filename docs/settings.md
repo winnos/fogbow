@@ -461,6 +461,7 @@ expanded when recent projects are available.
 | `SelectToNextMember` | Select to Next Member | Unbound | Built |
 | `SelectToBlockStart` | Select to Block Start | `ctrl-alt-{` | Built |
 | `SelectToBlockEnd` | Select to Block End | `ctrl-alt-}` | Built |
+| `CompleteStatement` | Complete Current Statement | `shift-cmd-enter` | Built |
 
 <!-- /actions -->
 

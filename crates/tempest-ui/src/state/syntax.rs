@@ -52,6 +52,7 @@ syntax_commands! {
     SelectToNextMember,
     SelectToBlockStart,
     SelectToBlockEnd,
+    CompleteStatement,
 }
 impl SyntaxCommand {
     pub(crate) fn waits_for_tree(self) -> bool {
@@ -811,6 +812,36 @@ impl super::documents::Document {
                     }
                     doc.selections.normalize();
                     doc.history.break_group();
+                }
+            }
+            SyntaxCommand::CompleteStatement => {
+                if let Some(tx) = self.buffer.as_ref().and_then(|buffer| {
+                    match syntax_language(&self.path, Some(buffer)) {
+                        Some(language) => {
+                            let tree = self.syntax.tree(self.version)?;
+                            let indentation = self.indentation(settings);
+                            tempest_syntax::statement::complete_statements(
+                                tree,
+                                buffer,
+                                &self.selections,
+                                language.id,
+                                tempest_syntax::statement::Indent {
+                                    size: indentation.size,
+                                    insert_spaces: indentation.insert_spaces,
+                                },
+                            )
+                        }
+                        None => tempest_text::lines::line_transaction(
+                            buffer,
+                            &self.selections,
+                            tempest_text::lines::LineCommand::NewBelow,
+                        )
+                        .ok(),
+                    }
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 }
             }
         }
