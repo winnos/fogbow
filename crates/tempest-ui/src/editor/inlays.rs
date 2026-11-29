@@ -974,9 +974,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_hint_after_the_composition_moves_with_its_anchor(cx: &mut TestAppContext) {
+    fn a_type_hint_at_the_composition_stays_until_commit(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
         set_hints(&owner, &mut visual, [hint(3, Kind::Type, ": T")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        draw(&mut visual);
+        let before = pill(&mut visual).bounds;
+        mark_telex(&owner, &mut visual);
+        let preview = pill(&mut visual).bounds;
+        assert_eq!(preview, before);
+        assert!(preview.origin.x < caret(&mut visual).bounds.origin.x);
+        let center = preview.center();
+        let index = point_index(&owner, &mut visual, center);
+        assert_eq!(index, 3, "pill stays attached to the preview anchor");
+        assert_eq!(state(&owner, &visual).0, "fn(x)");
+        unmark(&owner, &mut visual);
+        assert!(pill(&mut visual).bounds.origin.x > preview.origin.x);
+        assert_eq!(state(&owner, &visual).0, "fn(tiếx)");
+    }
+
+    #[gpui::test]
+    fn a_hint_after_the_composition_moves_with_its_anchor(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(x)");
+        set_hints(&owner, &mut visual, [hint(4, Kind::Type, ": T")]);
         select(&owner, &mut visual, Selection::caret(3));
         draw(&mut visual);
         let before = pill(&mut visual).bounds;
@@ -986,11 +1006,31 @@ mod tests {
         assert!(preview.origin.x > caret(&mut visual).bounds.origin.x);
         let center = preview.center();
         let index = point_index(&owner, &mut visual, center);
-        assert_eq!(index, 6, "pill stays attached to the preview anchor");
+        assert_eq!(index, 7, "pill stays attached to the preview anchor");
         assert_eq!(state(&owner, &visual).0, "fn(x)");
         unmark(&owner, &mut visual);
         assert_eq!(pill(&mut visual).bounds, preview);
         assert_eq!(state(&owner, &visual).0, "fn(tiếx)");
+    }
+
+    #[gpui::test]
+    fn a_hint_inside_the_marked_replacement_paints_at_its_start(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(500)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "timeout:")]);
+        select(&owner, &mut visual, Selection { anchor: 2, head: 6 });
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, TELEX, None, window, cx);
+                assert_eq!(view.marked_text_range(window, cx), Some(2..5));
+            });
+        });
+        draw(&mut visual);
+        let center = pill(&mut visual).bounds.center();
+        let index = point_index(&owner, &mut visual, center);
+        assert_eq!(index, 2);
+        assert_eq!(state(&owner, &visual).0, "fn(500)");
+        unmark(&owner, &mut visual);
+        assert_eq!(state(&owner, &visual).0, "fntiế)");
     }
 
     #[gpui::test]

@@ -62,7 +62,7 @@ impl Foundation {
     ) -> Snapshot {
         let snapshot = doc.inlay_hints.snapshot();
         match preview {
-            Some(record) => snapshot.shifted(record),
+            Some(record) => snapshot.composed(record),
             None => snapshot,
         }
     }

@@ -79,6 +79,35 @@ impl Snapshot {
         hints.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
         Snapshot(Arc::new(hints))
     }
+
+    /// Paint over uncommitted marked text: hints inside the replaced range or at
+    /// the composition point stay at its start, and later hints move with the text.
+    pub fn composed(&self, record: &AppliedTransaction) -> Snapshot {
+        let mut hints: Vec<_> = self
+            .0
+            .iter()
+            .map(|hint| {
+                let mut byte = hint.byte;
+                for edit in &record.edits {
+                    let old = &edit.old_range;
+                    if old.start > byte {
+                        break;
+                    }
+                    byte = if byte < old.end || byte == old.start {
+                        edit.new_range.start
+                    } else {
+                        edit.new_range.end + (byte - old.end)
+                    };
+                }
+                Hint {
+                    byte,
+                    ..hint.clone()
+                }
+            })
+            .collect();
+        hints.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
+        Snapshot(Arc::new(hints))
+    }
 }
 
 fn shift_byte(byte: usize, bias: Bias, edit: &AppliedEdit) -> Option<usize> {
