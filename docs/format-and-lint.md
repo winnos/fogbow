@@ -44,6 +44,10 @@ A completed save schedules a check after one second. Saves during a check
 queue one follow-up. When a check exceeds two minutes, automatic checks pause
 until you reopen the project or turn `problems.projectErrors` off and back on.
 
+Power Save Mode pauses automatic project checks and keeps the last report
+visible. When a save completes while paused, Tempest queues one check for
+when Power Save ends.
+
 The check covers the root config and its project references. TypeScript reads
 referenced source directly, so this check needs no build outputs and writes no
 JavaScript, declarations, or incremental metadata.
@@ -81,6 +85,13 @@ declares and has installed ESLint and supplies a flat or legacy config. ESLint
 checks the open file on load, 400 ms after typing stops, and after a save.
 Hover a diagnostic or open **Problems** to see the rule beside the message.
 Invalid config appears as an error at line 1, column 1.
+
+**Syntax Only** and **None** pause automatic linting for the selected file.
+**Power Save Mode** pauses it for all files. Tempest removes the affected
+ESLint diagnostics and lints each eligible open file once as it resumes.
+During Power Save, Tempest defers automatic reloads from ESLint configuration
+and package manifest saves, then applies the pending reload once Power Save
+ends. Explicit fixes and configured ESLint fixes on save remain available.
 
 Choose **Edit → Fix All ESLint Problems** to apply the project's automatic fixes
 as one undo step. If you edit the file or start composing text before the

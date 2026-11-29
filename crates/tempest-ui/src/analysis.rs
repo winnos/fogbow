@@ -150,6 +150,7 @@ impl Foundation {
             doc.analysis.revision = revision;
             doc.analysis.path = Some(path);
             doc.analysis.published = published;
+            self.code_quality.eslint.gate_document(doc);
             doc.redistribute_diagnostics();
         }
         if self.analysis.problems_policy_revision != revision {
@@ -168,7 +169,6 @@ impl Foundation {
         document_allows(passive, doc)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn analysis_allows_project(&self, passive: Passive) -> bool {
         analysis::allows(passive, Level::All, self.power_save())
     }
@@ -181,6 +181,7 @@ impl Foundation {
         if self.analysis.policy.set_power_save(on) {
             self.mark_analysis_dirty(cx);
             set_menu_power_save(on, cx);
+            self.sync_analysis(cx);
             cx.notify();
         }
     }
@@ -208,6 +209,7 @@ impl Foundation {
         .into_owned();
         if self.analysis.policy.set_level(&key, level) {
             self.mark_analysis_dirty(cx);
+            self.sync_analysis(cx);
             cx.notify();
         }
     }

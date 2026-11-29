@@ -16,6 +16,7 @@ use crate::{
     document_view::ConfiguredOpen,
     foundation::Foundation,
     state::{
+        analysis::Passive,
         dialog::Dialog,
         documents::DocumentId,
         project_problems::{ProjectProblems, Status},
@@ -66,10 +67,18 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn project_errors_available(&self) -> bool {
+        self.canonical_file_operation_root.is_some()
+            && self.settings.project_errors
+            && self.server_trust() == Some(true)
+            && !self.code_quality.is_shutting_down()
+    }
+
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
         if self.code_quality.is_shutting_down() {
             return;
         }
+        let automatic = self.analysis_allows_project(Passive::ProjectErrors);
         let scope = self.project_check_scope();
         let save = self.documents.successful_save_revision();
         let check = &mut self.code_quality.project;
@@ -92,7 +101,11 @@ impl Foundation {
                 Status::Failed(TscError::TimedOut.to_string())
             } else {
                 check.pending = true;
-                Status::Checking
+                if automatic {
+                    Status::Checking
+                } else {
+                    Status::Done
+                }
             };
             check.scope = Some(scope);
             check.raw_problems.clear();
@@ -109,9 +122,16 @@ impl Foundation {
         if check.timed_out {
             return;
         }
-        if check.observed_save != save {
+        let saved = check.observed_save != save;
+        if saved {
             check.observed_save = save;
             check.pending = true;
+        }
+        if !automatic {
+            check.debounce = None;
+            return;
+        }
+        if saved {
             let delay = cx.background_executor().timer(DEBOUNCE);
             check.debounce = Some(cx.spawn(async move |this, cx| {
                 delay.await;

@@ -3,6 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        analysis::Passive,
         diagnostics::Severity,
         dock::ToolWindowId,
         documents::DocumentId,
@@ -199,6 +200,9 @@ impl Foundation {
         let s = &a.scales;
         let status = &self.code_quality.project.problems.status;
         let project_message = status.message();
+        let paused = model.tab == Tab::Project
+            && !self.analysis_allows_project(Passive::ProjectErrors)
+            && self.project_errors_available();
         let header_message = (model.tab == Tab::Project
             && (matches!(status, Status::Checking) || rows > 0))
             .then_some(project_message)
@@ -249,14 +253,26 @@ impl Foundation {
                             }))
                     }))
                     .child(div().flex_1())
-                    .children(header_message.map(|message| {
-                        div()
-                            .debug_selector(|| "problems-project-status".into())
-                            .min_w(length(s.space.step_0))
-                            .truncate()
-                            .text_color(color(c.text_muted))
-                            .child(crate::state::label::single_line(message))
-                    }))
+                    .children(
+                        paused
+                            .then_some("Paused in Power Save Mode")
+                            .or(header_message)
+                            .map(|message| {
+                                div()
+                                    .debug_selector(move || {
+                                        if paused {
+                                            "problems-project-paused"
+                                        } else {
+                                            "problems-project-status"
+                                        }
+                                        .into()
+                                    })
+                                    .min_w(length(s.space.step_0))
+                                    .truncate()
+                                    .text_color(color(c.text_muted))
+                                    .child(crate::state::label::single_line(message))
+                            }),
+                    )
                     .children(Filter::ALL.map(|filter| {
                         let id = match filter {
                             Filter::Errors => "problems-errors",

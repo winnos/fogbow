@@ -19,10 +19,13 @@ use tempest_project::DocumentKey;
 use tempest_text::Buffer;
 
 use crate::{
-    actions, eslint_actions,
+    actions,
+    analysis::document_allows,
+    eslint_actions,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        analysis::Passive,
         documents::{Document, DocumentId},
         eslint::Scheduler,
         quality_edit::{ComputedEdit, StepFailure, changed_lines},
@@ -58,9 +61,22 @@ pub(crate) struct Eslint {
     fixing: bool,
     #[cfg(test)]
     pub(crate) command: Option<Box<dyn Fn() -> tempest_process::Spec>>,
+    deferred_config: bool,
 }
 
 impl Eslint {
+    pub(crate) fn gate_document(&mut self, doc: &mut Document) {
+        if document_allows(Passive::EslintLint, doc) {
+            return;
+        }
+        self.scheduler.gate(doc.id);
+        for store in [&mut doc.diagnostics, &mut doc.held] {
+            if store.entries.iter().any(|row| row.server == ESLINT_SERVER) {
+                store.remove_server(ESLINT_SERVER);
+            }
+        }
+    }
+
     pub(crate) fn stop(&mut self) -> Option<Exit> {
         self.wake = None;
         self.generation = self.generation.wrapping_add(1);
@@ -149,6 +165,7 @@ impl Foundation {
             let exit = eslint.stop();
             eslint.scope = scope.clone();
             eslint.scheduler = Scheduler::default();
+            eslint.deferred_config = false;
             eslint.stopped = None;
             eslint.fixing = false;
             eslint.retiring = exit.clone();
@@ -159,6 +176,11 @@ impl Foundation {
         let Some(scope) = scope else {
             return;
         };
+        if self.analysis_allows_project(Passive::EslintConfigReload)
+            && std::mem::take(&mut self.code_quality.eslint.deferred_config)
+        {
+            self.reload_eslint_config(cx);
+        }
         let eslint = &mut self.code_quality.eslint;
         if eslint.retiring.is_some() || eslint.stopped.is_some() {
             return;
@@ -171,7 +193,9 @@ impl Foundation {
                 == Some(key)
         });
         for doc in &self.documents.tabs {
-            if let Some(key) = candidate(doc, &scope.root) {
+            if let Some(key) = candidate(doc, &scope.root)
+                && document_allows(Passive::EslintLint, doc)
+            {
                 eslint.scheduler.observe(doc.id, key, doc.version, now);
             }
         }
@@ -273,7 +297,18 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let eslint = &mut self.code_quality.eslint;
+        let doc = self
+            .documents
+            .get(snapshot.id)
+            .filter(|doc| doc.key() == Some(&snapshot.key));
         let (configured, report) = match result {
+            _ if doc.is_some_and(|doc| !document_allows(Passive::EslintLint, doc)) => {
+                eslint.scheduler.gate(snapshot.id);
+                (
+                    eslint.scheduler.configured(snapshot.id, &snapshot.key),
+                    None,
+                )
+            }
             Ok(report) => (report.is_some(), Some(report)),
             Err(EslintWorkerError::Unavailable(_) | EslintWorkerError::NotConfigured) => {
                 (false, Some(None))
@@ -286,10 +321,6 @@ impl Foundation {
                 )
             }
         };
-        let doc = self
-            .documents
-            .get(snapshot.id)
-            .filter(|doc| doc.key() == Some(&snapshot.key));
         let linted = doc
             .filter(|doc| doc.version == snapshot.version)
             .and_then(|_| report.as_ref().map(|_| snapshot.version));
@@ -372,7 +403,10 @@ impl Foundation {
         let Some(scope) = self.eslint_scope() else {
             return;
         };
-        let Some(key) = self.documents.get(id).and_then(Document::key) else {
+        let Some(doc) = self.documents.get(id) else {
+            return;
+        };
+        let Some(key) = doc.key() else {
             return;
         };
         let filename = key
@@ -383,26 +417,38 @@ impl Foundation {
         if !key.path().starts_with(&scope.root) {
             return;
         }
-        let now = cx.background_executor().now();
-        let eslint = &mut self.code_quality.eslint;
         if filename == "package.json"
             || filename == ".eslintrc"
             || filename.starts_with("eslint.config.")
             || filename.starts_with(".eslintrc.")
         {
-            if let Some(Ok(worker)) = eslint
-                .session
-                .as_ref()
-                .and_then(|session| session.ready.peek())
-            {
-                worker.client.invalidate_config();
+            if self.analysis_allows_project(Passive::EslintConfigReload) {
+                self.reload_eslint_config(cx);
+            } else {
+                self.code_quality.eslint.deferred_config = true;
             }
-            eslint.scheduler.config_saved(now);
-            self.clear_intentions_eslint(cx);
-        } else {
-            eslint.scheduler.saved(id, now);
+        } else if self.analysis_allows(Passive::EslintLint, doc) {
+            self.code_quality
+                .eslint
+                .scheduler
+                .saved(id, cx.background_executor().now());
         }
         self.sync_eslint(cx);
+    }
+
+    fn reload_eslint_config(&mut self, cx: &mut Context<Self>) {
+        let eslint = &mut self.code_quality.eslint;
+        if let Some(Ok(worker)) = eslint
+            .session
+            .as_ref()
+            .and_then(|session| session.ready.peek())
+        {
+            worker.client.invalidate_config();
+        }
+        eslint
+            .scheduler
+            .config_saved(cx.background_executor().now());
+        self.clear_intentions_eslint(cx);
     }
 
     fn eslint_worker(
@@ -508,6 +554,11 @@ impl Foundation {
             && self.documents.active().is_some_and(|doc| {
                 doc.key()
                     .is_some_and(|key| eslint.scheduler.configured(doc.id, key))
+                    || (!self.analysis_allows(Passive::EslintLint, doc)
+                        && self
+                            .canonical_file_operation_root
+                            .as_ref()
+                            .is_some_and(|root| candidate(doc, root).is_some()))
             });
     }
 

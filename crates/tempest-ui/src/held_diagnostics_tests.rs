@@ -353,13 +353,13 @@ fn a_held_publish_still_suppresses_compiler_rows_for_that_file(cx: &mut TestAppC
     fixture(cx, |work, server| {
         fs::write(server.log.with_extension("jsonl.skip-open"), "").unwrap();
         let path = work.write("source.ts", SOURCE);
-        power_save(work, true);
         let id = work.open(&path);
         run_compiler(
             work,
             server,
             "source.ts(2,7): error TS2322: Incompatible type",
         );
+        power_save(work, true);
         show_problems(work, Tab::Project);
         assert_problems(work, 1, 2);
 

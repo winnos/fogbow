@@ -350,3 +350,6 @@ mod syntax_errors_tests;
 
 #[cfg(test)]
 mod analysis_request_tests;
+
+#[cfg(test)]
+mod analysis_tools_tests;

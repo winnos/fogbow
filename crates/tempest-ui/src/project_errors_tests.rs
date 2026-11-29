@@ -31,7 +31,7 @@ printf 'error TS18003: No inputs were found\n'
 exit 2
 "#;
 
-struct Project {
+pub(super) struct Project {
     _temp: tempfile::TempDir,
     root: PathBuf,
     next: PathBuf,
@@ -39,7 +39,7 @@ struct Project {
 }
 
 impl Project {
-    fn new(source: &str, trusted: bool) -> Self {
+    pub(super) fn new(source: &str, trusted: bool) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().canonicalize().unwrap();
         let root = parent.join("old");
@@ -66,7 +66,7 @@ impl Project {
         }
     }
 
-    fn launches(&self) -> Vec<libc::pid_t> {
+    pub(super) fn launches(&self) -> Vec<libc::pid_t> {
         fs::read_to_string(self.root.join("launches"))
             .unwrap_or_default()
             .lines()
@@ -103,7 +103,7 @@ fn foundation(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Entity<Fou
     })
 }
 
-fn workbench(
+pub(super) fn workbench(
     cx: &mut TestAppContext,
     project: &Project,
     timeout: Option<Duration>,
@@ -138,7 +138,7 @@ fn workbench(
     (window, owner)
 }
 
-fn wait(cx: &mut TestAppContext, mut check: impl FnMut(&mut TestAppContext) -> bool) {
+pub(super) fn wait(cx: &mut TestAppContext, mut check: impl FnMut(&mut TestAppContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         cx.run_until_parked();
@@ -157,7 +157,11 @@ fn started(project: &Project, cx: &mut TestAppContext) -> libc::pid_t {
     pid
 }
 
-fn save(owner: &Entity<Foundation>, window: WindowHandle<Root>, cx: &mut TestAppContext) {
+pub(super) fn save(
+    owner: &Entity<Foundation>,
+    window: WindowHandle<Root>,
+    cx: &mut TestAppContext,
+) {
     let revision = owner.read_with(cx, |view, _| view.documents.successful_save_revision());
     owner.update(cx, |view, cx| {
         view.edit(EditCommand::Insert("saved "), EditKind::Isolated, cx);
@@ -253,7 +257,7 @@ fn a_timed_out_check_disables_automatic_reruns(cx: &mut TestAppContext) {
     wait(cx, |_| project.launches().len() == 2);
 }
 
-fn show_project_tab(
+pub(super) fn show_project_tab(
     owner: &Entity<Foundation>,
     window: WindowHandle<Root>,
     cx: &mut TestAppContext,
