@@ -265,6 +265,23 @@ impl Harness {
         });
     }
 
+    fn retarget(&mut self, name: &str) {
+        let (id, version, old) = self.read(|view| {
+            let doc = view.documents.active().unwrap();
+            (doc.id, doc.version, doc.path.clone())
+        });
+        let path = self.fixture.root.join(name);
+        fs::rename(old, &path).unwrap();
+        let disk = tempest_project::open_file(path).unwrap().disk;
+        self.owner.update(&mut self.visual, |view, cx| {
+            view.documents.retarget(id, disk).unwrap();
+            assert_eq!(view.documents.active, Some(id));
+            assert_eq!(view.documents.get(id).unwrap().version, version);
+            cx.notify();
+        });
+        self.draw();
+    }
+
     fn shutdown(&mut self) {
         if let Some(session) = self.owner.update(&mut self.visual, |view, _| {
             view.take_language_server_for_shutdown()
@@ -590,6 +607,52 @@ fn a_pending_timer_sends_nothing_while_composing(cx: &mut TestAppContext) {
     h.draw();
     h.advance(250);
     h.settled(2);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn retargeting_clears_inlay_coverage_and_requests_the_new_uri(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "old:");
+    h.settled(1);
+    assert_eq!(h.hints(), [(5, "old:".into())]);
+    h.mode("timeout");
+    h.hint(0, 5, "new:");
+    h.retarget("b.ts");
+    assert!(h.hints().is_empty(), "old URI hints survived retargeting");
+    assert!(h.read(|view| {
+        view.documents
+            .active()
+            .unwrap()
+            .inlay_hints
+            .covered()
+            .is_none()
+    }));
+    h.wait_for_requests(2);
+    let uri = h.read(|view| {
+        tempest_lsp::sync::key_to_uri(view.documents.active().unwrap().key().unwrap()).unwrap()
+    });
+    assert_eq!(h.messages(HINT)[1]["params"]["textDocument"]["uri"], uri);
+    h.release();
+    h.settled(2);
+    assert_eq!(h.hints(), [(5, "new:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn retargeting_to_plain_text_clears_the_painted_hints(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "old:");
+    h.settled(1);
+    assert_eq!(h.hints(), [(5, "old:".into())]);
+    h.retarget("a.txt");
+    assert!(h.read(|view| {
+        let doc = view.documents.active().unwrap();
+        doc.viewport.borrow().inlays.is_empty() && doc.inlay_hints.covered().is_none()
+    }));
+    assert!(h.hints().is_empty());
+    h.advance(1_000);
+    assert_eq!(h.messages(HINT).len(), 1);
     h.shutdown();
 }
 

@@ -20,6 +20,7 @@ use tempest_lsp::{
     inlay_hints::{Kind, Preferences},
     lifecycle::State,
 };
+use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
 
 #[derive(Default)]
@@ -27,6 +28,8 @@ pub(crate) struct Host {
     connection: Option<(u64, u64)>,
     configured: Preferences,
     documents: HashMap<DocumentId, Pending>,
+    // The file and language each tab's published hints were answered for.
+    hinted: HashMap<DocumentId, (DocumentKey, &'static str)>,
     session_disabled: bool,
     perf_document: Option<DocumentId>,
 }
@@ -127,6 +130,18 @@ impl Foundation {
         self.inlay
             .documents
             .retain(|id, _| self.lsp_attached.contains_key(id));
+        // Retargeting keeps the tab's document, so drop what the old file answered.
+        for (id, (key, language)) in std::mem::take(&mut self.inlay.hinted) {
+            let Some(doc) = self.documents.get_mut(id) else {
+                continue;
+            };
+            if doc.key() == Some(&key) && server_language(doc) == Some(language) {
+                self.inlay.hinted.insert(id, (key, language));
+            } else {
+                doc.inlay_hints.clear();
+                self.inlay.documents.remove(&id);
+            }
+        }
     }
 
     pub(crate) fn inlay_viewport(
@@ -364,6 +379,9 @@ impl Foundation {
                     return;
                 };
                 let Some(buffer) = &doc.buffer else { return };
+                if let Some(language) = server_language(doc) {
+                    this.inlay.hinted.insert(document, (key.clone(), language));
+                }
                 let before = doc.inlay_hints.snapshot();
                 doc.inlay_hints.replace_visible(
                     buffer,
