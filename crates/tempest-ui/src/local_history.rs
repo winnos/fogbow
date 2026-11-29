@@ -100,7 +100,6 @@ impl Recorder {
         }))
     }
 
-    #[allow(dead_code)] // History and Git views query the project handle.
     pub(crate) fn history(&self) -> Arc<ProjectHistory> {
         self.0.history.clone()
     }
@@ -124,10 +123,6 @@ impl Recorder {
         job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static,
     ) {
         self.enqueue(move |worker| worker.run_external(job));
-    }
-
-    fn relative_path(&self, path: &Path) -> Option<PathBuf> {
-        file_path(self.0.history.root(), path).map(|(relative, _)| relative)
     }
 
     pub(crate) fn expect_rename(
@@ -200,22 +195,11 @@ impl Recorder {
         SaveCapture(publish)
     }
 
-    #[allow(dead_code)] // Keep the bounded before-image hook available for other writers.
     pub(crate) fn read_before(&self, path: &Path) -> Option<Vec<u8>> {
         let (_, absolute) = file_path(self.0.history.root(), path)?;
         read_before(&absolute).ok().flatten()
     }
 
-    #[allow(dead_code)] // A caller with a completed write can publish its pre/post pair directly.
-    pub(crate) fn saved(&self, path: &Path, before: Option<Vec<u8>>, post: Vec<u8>) {
-        if let Some(relative) = self.relative_path(path) {
-            self.run(move |history, _| {
-                log_result(history.record_save(&relative, before.as_deref(), &post))
-            });
-        }
-    }
-
-    #[allow(dead_code)] // Refactoring, labels and reverts queue groups through this hook.
     pub(crate) fn record(
         &self,
         kind: EventKind,

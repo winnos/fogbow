@@ -162,7 +162,7 @@ fn changed_content_is_recorded_as_external() {
     fs::write(sandbox.project.join("a.ts"), b"external").unwrap();
 
     let group = history
-        .record_external(&[change("a.ts")], &mut Expected::default())
+        .record_watcher_changes(&[change("a.ts")], &mut Expected::default())
         .unwrap()
         .unwrap();
 
@@ -186,7 +186,7 @@ fn content_equal_to_the_newest_revision_does_not_create_an_event() {
 
     assert_eq!(
         history
-            .record_external(&[change("a.ts")], &mut Expected::default())
+            .record_watcher_changes(&[change("a.ts")], &mut Expected::default())
             .unwrap(),
         None
     );
@@ -204,14 +204,14 @@ fn expected_write_is_suppressed_and_the_next_identical_change_is_recorded() {
 
     assert_eq!(
         history
-            .record_external(&[change("a.ts")], &mut expected)
+            .record_watcher_changes(&[change("a.ts")], &mut expected)
             .unwrap(),
         None
     );
     assert_eq!(history.events().unwrap().len(), 1);
     assert!(
         history
-            .record_external(&[change("a.ts")], &mut expected)
+            .record_watcher_changes(&[change("a.ts")], &mut expected)
             .unwrap()
             .is_some()
     );
@@ -232,7 +232,7 @@ fn expected_write_is_consumed_even_when_the_content_was_already_saved() {
     fs::write(&file, b"expected").unwrap();
     assert_eq!(
         history
-            .record_external(&[change("a.ts")], &mut expected)
+            .record_watcher_changes(&[change("a.ts")], &mut expected)
             .unwrap(),
         None
     );
@@ -240,7 +240,7 @@ fn expected_write_is_consumed_even_when_the_content_was_already_saved() {
 
     assert!(
         history
-            .record_external(&[change("a.ts")], &mut expected)
+            .record_watcher_changes(&[change("a.ts")], &mut expected)
             .unwrap()
             .is_some()
     );
@@ -255,7 +255,7 @@ fn first_change_with_a_before_image_records_baseline_then_external() {
     change.before = Some(b"before".to_vec());
 
     let group = history
-        .record_external(&[change], &mut Expected::default())
+        .record_watcher_changes(&[change], &mut Expected::default())
         .unwrap()
         .unwrap();
 
@@ -282,7 +282,7 @@ fn removed_file_gets_a_delete_line_pointing_to_its_revision() {
     let id = history.events().unwrap()[0].id;
 
     history
-        .record_external(&[removed("a.ts")], &mut Expected::default())
+        .record_watcher_changes(&[removed("a.ts")], &mut Expected::default())
         .unwrap()
         .unwrap();
 
@@ -303,7 +303,7 @@ fn one_removed_directory_records_each_known_descendant_in_one_group() {
     fs::remove_dir_all(folder).unwrap();
 
     let group = history
-        .record_external(&[removed("src")], &mut Expected::default())
+        .record_watcher_changes(&[removed("src")], &mut Expected::default())
         .unwrap()
         .unwrap();
 
@@ -337,7 +337,7 @@ fn oversized_sparse_file_is_skipped() {
 
     assert_eq!(
         history
-            .record_external(&[change("large.ts")], &mut Expected::default())
+            .record_watcher_changes(&[change("large.ts")], &mut Expected::default())
             .unwrap(),
         None
     );
@@ -354,7 +354,7 @@ fn a_whole_batch_shares_one_group() {
     fs::write(sandbox.project.join("b.ts"), b"second").unwrap();
 
     let group = history
-        .record_external(
+        .record_watcher_changes(
             &[change("a.ts"), removed("removed.ts"), change("b.ts")],
             &mut Expected::default(),
         )
@@ -380,7 +380,7 @@ fn expectations_evict_the_oldest_after_256_distinct_paths() {
     }
 
     history
-        .record_external(&changes, &mut expected)
+        .record_watcher_changes(&changes, &mut expected)
         .unwrap()
         .unwrap();
 
@@ -404,7 +404,7 @@ fn external_capture_skips_symlinks_and_escaping_parents_under_a_symlinked_root()
     let history = ProjectHistory::open(&sandbox.app_support, &alias, Retention::default()).unwrap();
 
     history
-        .record_external(
+        .record_watcher_changes(
             &[
                 change("leaf.ts"),
                 change("parent/secret.ts"),

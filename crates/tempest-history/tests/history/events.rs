@@ -190,14 +190,14 @@ fn a_label_event_has_no_revision_or_path() {
 }
 
 #[test]
-fn tags_point_to_the_newest_revision_in_the_per_file_store() {
+fn tags_resolve_the_requested_revision_in_the_per_file_store() {
     let sandbox = Sandbox::new();
     let history = open(&sandbox);
     let core = sandbox.open(Retention::default());
     let path = Path::new("a.ts");
     assert!(
         !history
-            .tag_newest(EventKind::Vcs, "Rollback", path)
+            .tag_revision(EventKind::Vcs, "Rollback", path, 1)
             .unwrap()
     );
     save(&history, "a.ts", b"older");
@@ -207,7 +207,7 @@ fn tags_point_to_the_newest_revision_in_the_per_file_store() {
         .unwrap();
     assert!(
         history
-            .tag_newest(EventKind::Vcs, "Rollback", path)
+            .tag_revision(EventKind::Vcs, "Rollback", path, newest.id)
             .unwrap()
     );
     let events = history.events().unwrap();

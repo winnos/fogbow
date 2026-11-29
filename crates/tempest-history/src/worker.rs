@@ -207,31 +207,22 @@ pub(crate) enum Observation<'a> {
 impl ProjectHistory {
     pub const MAX_WATCHER_CONTENT_PATHS: usize = 500;
 
-    pub fn record_external(
-        &self,
-        changes: &[ExternalChange],
-        expected: &mut Expected,
-    ) -> Result<Option<u64>, HistoryError> {
-        self.observe_external(changes, expected, false, read_bounded)
-    }
-
     /// Capture content for ordinary watcher batches, and only paths for bulk batches.
     pub fn record_watcher_changes(
         &self,
         changes: &[ExternalChange],
         expected: &mut Expected,
     ) -> Result<Option<u64>, HistoryError> {
-        self.observe_external(changes, expected, true, read_bounded)
+        self.observe_external(changes, expected, read_bounded)
     }
 
     fn observe_external(
         &self,
         changes: &[ExternalChange],
         expected: &mut Expected,
-        watcher: bool,
         read: impl Fn(&Path, u64) -> io::Result<Vec<u8>>,
     ) -> Result<Option<u64>, HistoryError> {
-        let bulk = watcher && changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
+        let bulk = changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
         let renames = expected.renames_in(changes);
         let removals = expected.removals_in(changes);
         let mut historical_renames = None;
@@ -254,7 +245,7 @@ impl ProjectHistory {
             let Some(absolute) = external_file(self.root(), path) else {
                 continue;
             };
-            let previous = if watcher && !bulk {
+            let previous = if !bulk {
                 self.watcher_revision(path, &mut historical_renames)?
             } else {
                 None
@@ -332,7 +323,7 @@ mod tests {
             before: None,
         });
         history
-            .observe_external(&changes, &mut Expected::default(), false, read)
+            .observe_external(&changes, &mut Expected::default(), read)
             .unwrap();
         assert_eq!(reads.get(), 1);
         let events = history.events().unwrap();
@@ -369,7 +360,7 @@ mod tests {
             .collect();
         let reads = Cell::new(0);
         history
-            .observe_external(&changes, &mut Expected::default(), true, |path, limit| {
+            .observe_external(&changes, &mut Expected::default(), |path, limit| {
                 reads.set(reads.get() + 1);
                 read_bounded(path, limit)
             })

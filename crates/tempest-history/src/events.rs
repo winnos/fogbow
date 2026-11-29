@@ -391,15 +391,6 @@ impl ProjectHistory {
         self.record_locked(EventKind::External, None, &captures)
     }
 
-    pub fn tag_newest(
-        &self,
-        kind: EventKind,
-        label: &str,
-        path: &Path,
-    ) -> Result<bool, HistoryError> {
-        self.tag(kind, label, path, None)
-    }
-
     /// Label the revision captured by an operation, even if a later one exists.
     pub fn tag_revision(
         &self,
@@ -408,26 +399,12 @@ impl ProjectHistory {
         path: &Path,
         id: u64,
     ) -> Result<bool, HistoryError> {
-        self.tag(kind, label, path, Some(id))
-    }
-
-    fn tag(
-        &self,
-        kind: EventKind,
-        label: &str,
-        path: &Path,
-        id: Option<u64>,
-    ) -> Result<bool, HistoryError> {
         let path = checked_path(path)?;
         let lock = self.store.lock_file()?;
         lock.lock()?;
         let index = self.file_index(&path)?;
         let entries = read_index(&index)?.unwrap_or_default();
-        let entry = match id {
-            None => entries.first(),
-            Some(id) => entries.iter().find(|entry| entry.revision.id == id),
-        };
-        let Some(entry) = entry else {
+        let Some(entry) = entries.iter().find(|entry| entry.revision.id == id) else {
             return Ok(false);
         };
         let group = self.store.next_id(self.store.last_id()?)?;
@@ -561,7 +538,8 @@ impl ProjectHistory {
         self.store.read_blob(object, len)
     }
 
-    pub fn prune(&self) -> Result<(), HistoryError> {
+    #[cfg(test)]
+    pub(crate) fn prune(&self) -> Result<(), HistoryError> {
         self.store.prune()
     }
 

@@ -343,7 +343,7 @@ fn conflicted_save_records_nothing_and_leaves_no_suppression(cx: &mut TestAppCon
     recorder.run(|history, expected| {
         assert!(
             history
-                .record_external(&[change()], expected)
+                .record_watcher_changes(&[change()], expected)
                 .unwrap()
                 .is_some()
         );
@@ -406,7 +406,7 @@ fn expected_save_write_suppresses_the_watcher_echo(cx: &mut TestAppContext) {
     recorder.run(|history, expected| {
         assert!(
             history
-                .record_external(&[change()], expected)
+                .record_watcher_changes(&[change()], expected)
                 .unwrap()
                 .is_none()
         );
@@ -430,7 +430,11 @@ fn save_keeps_external_bytes_even_when_a_watcher_job_is_queued(cx: &mut TestAppC
     let (observed, observation) = mpsc::channel();
     recorder.run_external(move |history, expected| {
         observed
-            .send(history.record_external(&[change()], expected).unwrap())
+            .send(
+                history
+                    .record_watcher_changes(&[change()], expected)
+                    .unwrap(),
+            )
             .unwrap();
     });
     edit(&mut work, "second save");

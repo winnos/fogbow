@@ -182,8 +182,6 @@ fn age_prune_drops_old_labels() {
     let history = project_history(&sandbox, Retention::default(), day::<10>);
     history.record(EventKind::Label, Some("new"), &[]).unwrap();
 
-    history.prune().unwrap();
-
     let events = history.events().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].label.as_deref(), Some("new"));
@@ -289,7 +287,7 @@ fn prune_does_not_replace_an_unchanged_log() {
     let log = project_log(&sandbox);
     let inode = fs::metadata(&log).unwrap().ino();
 
-    history.prune().unwrap();
+    let _reopened = project_history(&sandbox, Retention::default(), day::<1>);
 
     assert_eq!(fs::metadata(log).unwrap().ino(), inode);
 }

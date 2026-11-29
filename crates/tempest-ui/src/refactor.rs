@@ -120,7 +120,6 @@ pub(crate) struct Origin {
 
 pub(crate) enum HistoryMark {
     Refactor,
-    #[allow(dead_code)] // Local History's revert actions set this origin.
     Revert,
 }
 
