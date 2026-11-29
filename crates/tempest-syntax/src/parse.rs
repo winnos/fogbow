@@ -21,6 +21,29 @@ pub struct SyntaxState {
 #[derive(Clone)]
 pub struct TreeSnapshot(pub(crate) Tree, pub(crate) RegionCache);
 
+impl TreeSnapshot {
+    /// Parse a command's post-edit buffer using the tree for its pre-edit version.
+    pub fn reparse_after_edits(
+        self,
+        language: &LanguageConfig,
+        buffer: &Buffer,
+        records: &[AppliedTransaction],
+    ) -> Result<Self, tree_sitter::LanguageError> {
+        let mut parser = Parser::new();
+        parser.set_language(&language.grammar)?;
+        let mut state = SyntaxState {
+            parser,
+            tree: self.0,
+            implicit_comment_invalidation: language.id == "javascript",
+            regions: Arc::default(),
+        };
+        for record in records {
+            state.apply(record);
+        }
+        Ok(Self(state.parse_incrementally(buffer), Arc::default()))
+    }
+}
+
 impl SyntaxState {
     pub fn new(
         language: &LanguageConfig,
@@ -70,12 +93,25 @@ impl SyntaxState {
     }
 
     pub fn reparse(&mut self, buffer: &Buffer) {
+        self.regions = Arc::default();
         // Error recovery can choose a different structure when reusing subtrees.
         // Keep the canonical fresh-parse result while code is syntactically broken.
-        let old_tree = (!self.tree.root_node().has_error()).then_some(&self.tree);
-        let reusable = old_tree.is_some();
-        let mut tree = parse_buffer(&mut self.parser, buffer, old_tree);
-        if self.implicit_comment_invalidation && reusable && !tree.root_node().has_error() {
+        if !self.tree.root_node().has_error() {
+            let tree = self.parse_incrementally(buffer);
+            if !tree.root_node().has_error() {
+                self.tree = tree;
+                return;
+            }
+        }
+        self.tree = parse_buffer(&mut self.parser, buffer, None);
+    }
+
+    fn parse_incrementally(&mut self, buffer: &Buffer) -> Tree {
+        let mut tree = parse_buffer(&mut self.parser, buffer, Some(&self.tree));
+        if self.implicit_comment_invalidation
+            && !self.tree.root_node().has_error()
+            && !tree.root_node().has_error()
+        {
             let invalidations = implicit_comment_invalidations(&self.tree, &tree);
             if !invalidations.is_empty() {
                 for edit in invalidations {
@@ -84,12 +120,7 @@ impl SyntaxState {
                 tree = parse_buffer(&mut self.parser, buffer, Some(&self.tree));
             }
         }
-        self.tree = if reusable && tree.root_node().has_error() {
-            parse_buffer(&mut self.parser, buffer, None)
-        } else {
-            tree
-        };
-        self.regions = Arc::default();
+        tree
     }
 }
 

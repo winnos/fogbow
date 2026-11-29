@@ -89,6 +89,7 @@ impl Theme {
             ("editor.line-number-active", "editor.current-line"),
             ("status.ready", "surface.chrome"),
             ("diag.error", "surface.chrome"),
+            ("editor.inlay-hint", "editor.inlay-hint-background"),
         ] {
             add(
                 foreground,

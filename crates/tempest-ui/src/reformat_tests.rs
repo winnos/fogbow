@@ -549,13 +549,29 @@ pub(crate) fn with_pinned_server(
 }
 
 pub(crate) fn formatting_methods(trace: &Path) -> Vec<String> {
-    fs::read_to_string(trace)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    crate::lsp_trace::complete_records(&fs::read(trace).unwrap())
         .filter(|frame| frame["direction"] == "Sent" && is_formatting(&frame["message"]))
         .map(|frame| frame["message"]["method"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[test]
+fn formatting_trace_ignores_only_an_unterminated_last_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.jsonl");
+    let contents = b"{\"direction\":\"Sent\",\"message\":{\"method\":\"textDocument/formatting\"}}\n\
+                     {\"direction\":\"Sent\",\"message\":{\"method\":\"textDocument/rangeFormatting\"}}";
+    fs::write(&trace, contents).unwrap();
+    assert_eq!(formatting_methods(&trace), [WHOLE]);
+
+    let mut contents = contents.to_vec();
+    contents.extend_from_slice(b"\n{\"message\":\"\xc3");
+    fs::write(&trace, &contents).unwrap();
+    assert_eq!(formatting_methods(&trace), [WHOLE, RANGE]);
+
+    contents.push(b'\n');
+    fs::write(&trace, contents).unwrap();
+    assert!(std::panic::catch_unwind(|| formatting_methods(&trace)).is_err());
 }
 
 #[gpui::test]

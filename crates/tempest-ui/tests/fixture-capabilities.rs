@@ -81,5 +81,6 @@ fn the_pinned_server_advertises_every_capability_the_features_need() {
             );
             assert_eq!(filters[1].pattern.glob, "**");
             assert!(capabilities.call_hierarchy);
+            assert!(capabilities.inlay_hint);
         });
 }

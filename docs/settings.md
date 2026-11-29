@@ -63,6 +63,11 @@ use their defaults. For example:
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
+| `editor.inlayHints.enabled` | `true` | Show inline hints in TypeScript and JavaScript |
+| `editor.inlayHints.parameterNames` | `true` | Show parameter names beside literal arguments |
+| `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
+| `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
+| `editor.inlayHints.enumValues` | `true` | Show inferred enum member values |
 | `editor.indentGuides` | `true` | Show indentation guides and highlight the enclosing block |
 | `editor.softWrap` | `false` | Wrap editor lines at the available width |
 | `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
@@ -275,7 +280,7 @@ expanded when recent projects are available.
 | `DuplicateLine` | Duplicate Line | `alt-shift-down` | Built |
 | `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
 | `NewLineBelow` | New Line Below | `cmd-enter` | Built |
-| `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
+| `NewLineAbove` | New Line Above | `alt-cmd-enter` | Built |
 | `MoveToMatchingBracket` | Go to Matching Bracket | `cmd-\|` | Built |
 | `MoveToBlockStart` | Go to Block Start | `ctrl-alt-[` | Built |
 | `MoveToBlockEnd` | Go to Block End | `ctrl-alt-]` | Built |
@@ -292,7 +297,7 @@ expanded when recent projects are available.
 | `SelectAllMatches` | Select All Matches | `ctrl-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
-| `ReplaceAll` | Replace All | `alt-cmd-enter` | Built |
+| `ReplaceAll` | Replace All | Unbound | Built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
 | `ToggleComment` | Toggle Comment | `cmd-/` | Built |
@@ -452,6 +457,16 @@ expanded when recent projects are available.
 | `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
 | `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
 | `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
+| `ToggleInlayHints` | Toggle Inlay Hints | Unbound | Built |
+| `TypeInfo` | Type Info | `ctrl-shift-p` | Built |
+| `QuickDefinition` | Quick Definition | `alt-space` | Built |
+| `PreviousMember` | Previous Member | `ctrl-shift-up` | Built |
+| `NextMember` | Next Member | `ctrl-shift-down` | Built |
+| `SelectToPreviousMember` | Select to Previous Member | Unbound | Built |
+| `SelectToNextMember` | Select to Next Member | Unbound | Built |
+| `SelectToBlockStart` | Select to Block Start | `ctrl-alt-{` | Built |
+| `SelectToBlockEnd` | Select to Block End | `ctrl-alt-}` | Built |
+| `CompleteStatement` | Complete Current Statement | `shift-cmd-enter` | Built |
 | `SplitRight` | Split Right | `cmd-\` | Built |
 | `SplitDown` | Split Down | Unbound | Built |
 | `FocusNextSplit` | Focus Next Split | `alt-tab` | Built |
@@ -484,6 +499,8 @@ With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘�
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
+Go to Matching Bracket also uses ⇧⌘M (`shift-cmd-m`).
+Select to Block Start and End use ⌃⌥⇧[ and ⌃⌥⇧], written as `ctrl-alt-{` and `ctrl-alt-}`.
 
 Column Selection Mode uses ⇧⌘8, registered as `cmd-*`. The Edit menu also toggles it for the focused editor tab. When the status bar shows **Column**, drag, Shift-click, or use Shift with the arrow keys to select a rectangle.
 
@@ -503,6 +520,8 @@ text fallback.
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
 
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
+
+⌘Y also opens Quick Definition when the editor has focus.
 
 ## Terminal and dock bindings
 
@@ -633,6 +652,8 @@ open, and ⌃⌘G selects all matches from the open Find bar. The editor reserve
 ⌥⌘C for Extract Constant. In Show Context Actions, type to filter, use ↑ or
 ↓ to see the selected change, and press Enter to apply it or review its
 changes in Refactor Preview.
+⌥⌘Enter runs Replace All in the Find or Replace field and New Line Above when
+the editor has focus.
 
 In the Project tree or Search Everywhere, press ⇧Enter on a file result to
 open it in the next editor split. Tempest creates a split to the right if

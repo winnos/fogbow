@@ -943,6 +943,17 @@ impl Foundation {
         if self.find_focused() {
             match event.keystroke.key.as_str() {
                 "escape" => self.escape_find(window, cx),
+                "enter"
+                    if event.keystroke.modifiers
+                        == gpui::Modifiers {
+                            alt: true,
+                            platform: true,
+                            ..Default::default()
+                        } =>
+                {
+                    // A keymap override can leave the Replace All chord unbound.
+                    return false;
+                }
                 "enter" => {
                     if self
                         .text_target()
@@ -1197,11 +1208,7 @@ impl Foundation {
             .child(id.spec().title);
         self.tooltips.anchor(
             name,
-            Content::Text(
-                id.spec()
-                    .effective_tooltip_lines(&actions::effective_keymap(cx))
-                    .join("\n"),
-            ),
+            Content::Text(find_action_tooltip(id, &actions::effective_keymap(cx))),
             button,
             a,
         )
@@ -1268,7 +1275,7 @@ impl Foundation {
             ));
             toggles = toggles.child(self.tooltips.anchor(
                 &format!("find-{icon}"),
-                Content::Text(find_toggle_tooltip(id, &actions::effective_keymap(cx))),
+                Content::Text(find_action_tooltip(id, &actions::effective_keymap(cx))),
                 button,
                 a,
             ));
@@ -1287,7 +1294,7 @@ impl Foundation {
         });
         toggles = toggles.child(self.tooltips.anchor(
             "find-scope",
-            Content::Text(find_toggle_tooltip(
+            Content::Text(find_action_tooltip(
                 ActionId::ToggleFindInSelection,
                 &actions::effective_keymap(cx),
             )),
@@ -1411,11 +1418,11 @@ impl Foundation {
     }
 }
 
-pub(crate) fn find_toggle_tooltip(id: ActionId, keymap: &crate::state::keymap::Keymap) -> String {
+fn find_action_tooltip(id: ActionId, keymap: &crate::state::keymap::Keymap) -> String {
     let mut text = id.spec().effective_tooltip_lines(keymap).join("\n");
     if keymap.effective_shortcut(id).is_none()
-        && let Some((_, shortcut, _)) = crate::state::keymap::CONTEXT_DEFAULTS
-            .iter()
+        && let Some((_, shortcut, _)) = keymap
+            .context_defaults()
             .find(|(action, _, context)| *action == id && *context == "Find")
     {
         text = format!("{} ({})", id.spec().title, shortcut.text());

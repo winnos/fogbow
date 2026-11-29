@@ -42,6 +42,7 @@ impl Foundation {
                 },
                 preview: None,
             },
+            inlays: self.inlay_snapshot(doc, None),
             guides: None,
             pane: group,
             primary: false,

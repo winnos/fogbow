@@ -49,6 +49,7 @@ impl Binding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Keymap {
     pub bindings: Vec<Binding>,
+    find_replace_all_default: bool,
 }
 
 pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
@@ -108,7 +109,24 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
             modifiers: SHIFT,
         },
     ),
+    (
+        ActionId::QuickDefinition,
+        Shortcut {
+            key: "y",
+            modifiers: CMD,
+        },
+    ),
+    (
+        ActionId::MoveToMatchingBracket,
+        Shortcut {
+            key: "m",
+            modifiers: SHIFT | CMD,
+        },
+    ),
 ];
+
+const FIND_REPLACE_ALL: (ActionId, Shortcut<&str>, &str) =
+    contextual_with(ActionId::ReplaceAll, "enter", ALT | CMD, "Find");
 
 pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual(ActionId::NextDockTab, "}", "Dock"),
@@ -194,6 +212,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::CopyFile, "f5", 0, "ProjectTree"),
     contextual_with(ActionId::Rename, "f6", SHIFT, "ProjectTree"),
     contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
+    FIND_REPLACE_ALL,
     contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
 ];
 
@@ -265,11 +284,21 @@ impl Default for Keymap {
                     }
                 }))
                 .collect(),
+            find_replace_all_default: true,
         }
     }
 }
 
 impl Keymap {
+    pub(crate) fn context_defaults(
+        &self,
+    ) -> impl Iterator<Item = (ActionId, Shortcut<&'static str>, &'static str)> + '_ {
+        CONTEXT_DEFAULTS
+            .iter()
+            .copied()
+            .filter(|entry| *entry != FIND_REPLACE_ALL || self.find_replace_all_default)
+    }
+
     pub fn terminal_passthrough(&self) -> Vec<Shortcut> {
         let mut strokes = Vec::new();
         for stroke in self
@@ -484,6 +513,13 @@ pub fn load(_previous: &Keymap, source: Option<&str>) -> Result<Keymap, ConfigEr
                 ));
             }
         };
+        let shortcut = FIND_REPLACE_ALL.1;
+        if action == Some(ActionId::ReplaceAll)
+            || matches!(keystrokes.as_slice(), [stroke]
+                if stroke.key == shortcut.key && stroke.modifiers == shortcut.modifiers)
+        {
+            keymap.find_replace_all_default = false;
+        }
         keymap
             .bindings
             .retain(|binding| binding.keystrokes != keystrokes);
@@ -987,6 +1023,7 @@ fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
             (ActionId::SelectAllMatches, "alt-enter".into()),
             (ActionId::ToggleFindCaseSensitive, "alt-cmd-c".into()),
             (ActionId::ToggleFindInSelection, "alt-cmd-l".into()),
+            (ActionId::ReplaceAll, "alt-cmd-enter".into()),
         ]
     );
     let defaults = Keymap::default();

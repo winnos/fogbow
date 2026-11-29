@@ -1257,6 +1257,14 @@ impl Foundation {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.accept_completion_with_statement(false, cx)
+    }
+
+    fn accept_completion_with_statement(
+        &mut self,
+        complete_statement: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         use crate::state::completion_accept::AcceptItem;
         if self.active_refactor_document_busy() {
             return false;
@@ -1345,6 +1353,9 @@ impl Foundation {
         else {
             return false;
         };
+        if complete_statement {
+            self.complete_after_accept = Some(CompleteAfterAccept { document, id });
+        }
         self.close_completion();
         if waiting {
             self.completion_ui.accept_timer = Some(cx.spawn(async move |this, cx| {
@@ -1371,6 +1382,7 @@ impl Foundation {
 
     #[track_caller]
     pub(crate) fn drain_pending_accept(&mut self, cx: &mut Context<Self>) -> bool {
+        let complete = self.complete_after_accept.take();
         let now = self.input_now();
         let Some(doc) = self
             .documents
@@ -1382,6 +1394,19 @@ impl Foundation {
         if doc.completion.pending.is_none() {
             return false;
         }
+        let complete_statement = complete.is_some_and(|complete| {
+            complete.document == doc.id
+                && doc
+                    .completion
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.id == complete.id)
+        });
+        let tree = if complete_statement {
+            doc.syntax.tree(doc.version).cloned()
+        } else {
+            None
+        };
         let accepted = doc.drain_pending_accept(now);
         self.completion_ui.accept_timer = None;
         self.cancel_completion_resolve();
@@ -1408,6 +1433,9 @@ impl Foundation {
                 );
             }
         });
+        if complete_statement {
+            self.complete_statement_after_accept(tree, &accepted.records, accepted.undo_group, cx);
+        }
         let doc = self
             .documents
             .active
@@ -1426,6 +1454,12 @@ impl Foundation {
         true
     }
 }
+
+pub(crate) struct CompleteAfterAccept {
+    document: crate::state::documents::DocumentId,
+    id: u64,
+}
+
 #[cfg(test)]
 thread_local! { pub(crate) static DRAIN_CARRIERS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
@@ -1497,6 +1531,10 @@ impl Foundation {
                     self.flush_pending_command(cx);
                     self.close_completion();
                     cx.notify();
+                    true
+                }
+                ActionId::CompleteStatement => {
+                    self.accept_completion_with_statement(true, cx);
                     true
                 }
                 _ => false,

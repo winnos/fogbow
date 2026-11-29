@@ -28,12 +28,16 @@ to change them. Tooltips show the effective bindings.
 | `ToggleFindInSelection` | `alt-cmd-l` (⌥⌘L) | Find in Selection |
 | `SelectAllMatches` | `alt-enter` (⌥⏎) | Turn matches into selections, close the bar and focus the editor |
 | `ReplaceOne` | Unbound | Replace the current match and select the next one |
-| `ReplaceAll` | `alt-cmd-enter` (⌥⌘⏎) | Replace every match in one transaction |
+| `ReplaceAll` | `alt-cmd-enter` (⌥⌘⏎) in the Find and Replace fields | Replace every match in one transaction |
 | `SelectAllOccurrences` | `shift-cmd-l` (⇧⌘L) | With the editor focused, select occurrences of the word under the caret |
 
 ⇧⌘L keeps its occurrence-selection meaning while the bar is open.
 Select All Matches keeps the current match primary and stops at 1,000
 selections with `Stopped at 1000 selections`.
+
+In `keymap.json`, assign `ReplaceAll` a new key to move its shortcut, or bind
+`alt-cmd-enter` to `null` to remove the default. The Replace All button shows
+the effective shortcut.
 
 While a bar field has focus, these editing keys are fixed:
 

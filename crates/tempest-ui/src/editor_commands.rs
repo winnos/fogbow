@@ -197,6 +197,13 @@ commands! {
     InsertNewline => Command::Edit(EditCommand::Newline),
     Indent => Command::Indent(false),
     Outdent => Command::Indent(true),
+    PreviousMember => Command::Syntax(SyntaxCommand::PreviousMember),
+    NextMember => Command::Syntax(SyntaxCommand::NextMember),
+    SelectToPreviousMember => Command::Syntax(SyntaxCommand::SelectToPreviousMember),
+    SelectToNextMember => Command::Syntax(SyntaxCommand::SelectToNextMember),
+    SelectToBlockStart => Command::Syntax(SyntaxCommand::SelectToBlockStart),
+    SelectToBlockEnd => Command::Syntax(SyntaxCommand::SelectToBlockEnd),
+    CompleteStatement => Command::Syntax(SyntaxCommand::CompleteStatement),
 }
 impl Foundation {
     pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {
@@ -263,6 +270,9 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         if !id.spec().enabled(&self.action_context(), true) {
+            return;
+        }
+        if self.quick_definition_action(id, window, cx) {
             return;
         }
         if self.completion_action(id, window, cx) {

@@ -4452,3 +4452,204 @@ fn a_json_file_without_a_schema_offers_nothing(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_eq!(json_items(&owner, &visual), ["mode"]);
 }
+
+#[gpui::test]
+fn complete_statement_accepts_the_selected_item(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.v.simulate_keystrokes("down shift-cmd-enter");
+    h.v.run_until_parked();
+    assert_eq!(h.accepts(), 1);
+    let expected = "start();\nalpine;\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_applies_the_deferred_resolve_edit_before_finishing(cx: &mut TestAppContext) {
+    let source = "// imports\na";
+    let mut h = Harness::new(cx, source, true);
+    h.caret(source.len());
+    h.resolve_mode("hold");
+    h.resolve_answer(additional_at(0, "import { alpha } from './lib';\n"));
+    h.open();
+    h.v.simulate_keystrokes("shift-cmd-enter");
+    assert!(h.accepting());
+    assert_eq!(h.text(), source);
+    h.release();
+    h.until(|v| {
+        let doc = v.documents.active().unwrap();
+        doc.completion.pending.is_none() && doc.syntax.pending_command.is_none()
+    });
+    assert_eq!(
+        h.text(),
+        "import { alpha } from './lib';\n// imports\nalpha;\n"
+    );
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_after_accept_has_one_undo_step(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.v.simulate_keystrokes("shift-cmd-enter");
+    h.v.run_until_parked();
+    assert_eq!(h.text(), "start();\nalpha;\n");
+    h.undo();
+    assert_eq!(h.text(), source);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(source.len())
+    );
+    h.redo();
+    let expected = "start();\nalpha;\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_ends_the_snippet_started_by_accept(cx: &mut TestAppContext) {
+    let source = "start();\nf";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.items(
+        serde_json::json!([{"label":"f","insertText":"f(${1:a}, ${2:b})$0","insertTextFormat":2}]),
+    );
+    h.open();
+    h.v.simulate_keystrokes("shift-cmd-enter");
+    h.v.run_until_parked();
+    let expected = "start();\nf(a, b);\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
+    );
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(v.documents.active().unwrap().snippet.is_none());
+    });
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_does_not_carry_a_refused_accept_into_plain_enter(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.open();
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            use crate::state::actions::ActionId;
+
+            let document = view.documents.active.unwrap();
+            let selected = &mut view
+                .documents
+                .get_mut(document)
+                .unwrap()
+                .completion
+                .showing
+                .as_mut()
+                .unwrap()
+                .selected;
+            let previous = std::mem::replace(selected, usize::MAX);
+            view.editor_command(ActionId::CompleteStatement, window, cx);
+            view.documents
+                .get_mut(document)
+                .unwrap()
+                .completion
+                .showing
+                .as_mut()
+                .unwrap()
+                .selected = previous;
+        });
+    });
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.accepts(), 0);
+    h.v.simulate_keystrokes("enter");
+    h.v.run_until_parked();
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_runs_when_typing_drains_a_held_accept(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::new(cx, source, true);
+    h.caret(source.len());
+    h.resolve_mode("hold");
+    h.open();
+    h.v.simulate_keystrokes("shift-cmd-enter");
+    assert!(h.accepting());
+    h.v.simulate_keystrokes("x");
+    h.release();
+    h.advance(1000);
+    assert!(!h.accepting());
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(h.text(), "start();\nalpha;\nx");
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_runs_before_input_flushes_an_immediate_accept(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.owner.update_in(&mut h.v, |view, window, cx| {
+        view.editor_command(
+            crate::state::actions::ActionId::CompleteStatement,
+            window,
+            cx,
+        );
+        view.replace_text_in_range(None, "x", window, cx);
+    });
+    h.v.run_until_parked();
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(h.text(), "start();\nalpha;\nx");
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_waits_for_the_tree_when_typing_is_ahead_of_it(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.owner.update_in(&mut h.v, |view, window, cx| {
+        view.replace_text_in_range(None, "l", window, cx);
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_none());
+        assert!(doc.completion.showing.is_some());
+        view.editor_command(
+            crate::state::actions::ActionId::CompleteStatement,
+            window,
+            cx,
+        );
+    });
+    h.until(|v| {
+        let doc = v.documents.active().unwrap();
+        doc.completion.pending.is_none() && doc.syntax.pending_command.is_none()
+    });
+    assert_eq!(h.accepts(), 1);
+    let expected = "start();\nalpha;\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
+    );
+    h.undo();
+    assert_eq!(h.text(), "start();\nal");
+    h.shutdown();
+}

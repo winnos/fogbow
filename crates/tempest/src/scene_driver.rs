@@ -25,6 +25,10 @@ pub fn start(
     trust_directory: std::path::PathBuf,
     cx: &mut App,
 ) {
+    let insight_scene = insight_kind(scene);
+    if insight_scene.is_none() {
+        view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
+    }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(view_kind(scene).is_some(), cx);
     });
@@ -207,6 +211,7 @@ pub fn start(
                 .expect("existing navigation scene fixture root")
         });
         let mut nav_ready_frame = None;
+        let mut insight_ready_frame = None;
         let view_scene = view_kind(scene);
         let view_root = view_scene.map(|_| {
             PathBuf::from(std::env::args_os().nth(1).expect("editor view scene fixture root"))
@@ -271,6 +276,10 @@ pub fn start(
                         view.answer_folder_trust(true, cx);
                     }
                     if prettier_live && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                        return false;
+                    }
+                    if insight_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
                         return false;
                     }
@@ -631,6 +640,31 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && nav_ready;
+            let insight_ready = insight_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.insight_scene_ready(kind) {
+                        view.arrange_insight_scene(kind, window, cx);
+                    }
+                    view.insight_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    insight_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *insight_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && insight_ready;
             let view_ready = view_scene.zip(view_root.as_ref()).is_none_or(|(kind, root)| {
                 let ready = foreground && steps_arranged && cx.update(|window, cx| view.update(cx, |view, cx| {
                     if !view.tree_scene_ready(cx) {
@@ -815,6 +849,7 @@ fn arrange(
             Step::Breakpoints(_) => {}
             Step::Json(_) => {}
             Step::Nav(_) => {}
+            Step::Insight(_) => {}
             Step::View(_) => {}
         }
     }
@@ -1112,6 +1147,13 @@ fn json_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::JsonScene> {
 fn nav_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Nav(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn insight_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::InsightScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Insight(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2271,6 +2313,42 @@ mod tests {
             assert!(navigation.contains(&kind), "{kind:?}");
         }
         assert!(root.join(nav_scenes::CALLERS_FILE).is_file());
+    }
+
+    #[gpui::test]
+    fn insight_scenes_use_the_project_tree_and_the_driver_hook(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::{
+            state::{scenes::InsightScene, theme::Appearance},
+            theme_adapter,
+        };
+
+        let scene = Scene {
+            name: "insight-readiness",
+            tree_required: true,
+            tooltip_required: false,
+            steps: &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::Insight(InsightScene::TypeInfo),
+            ],
+        };
+        assert_eq!(insight_kind(&scene), Some(InsightScene::TypeInfo));
+        assert!(scene.steps.contains(&Step::MainTree));
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(Foundation::new);
+        window
+            .update(cx, |view, window, cx| {
+                let kind = insight_kind(&scene).unwrap();
+                view.arrange_insight_scene(kind, window, cx);
+                assert!(!view.insight_scene_ready(kind));
+            })
+            .unwrap();
     }
 
     #[test]

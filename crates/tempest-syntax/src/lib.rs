@@ -18,6 +18,12 @@ pub use highlight::{Highlighter, Span, Token, shift_spans};
 pub use structure::{FoldCandidate, fold_candidates, fold_candidates_all};
 mod usage;
 pub use usage::{UsageKind, usage_kind, usage_kinds};
+pub mod declaration;
+pub mod probe;
+
+pub mod members;
+
+pub mod statement;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {

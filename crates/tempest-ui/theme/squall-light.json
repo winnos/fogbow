@@ -116,6 +116,8 @@
     "checkbox.glyph-checked": "#FAFBFD",
     "debug.console-input": "#215A94",
     "debug.console-stderr": "#82510B",
+    "editor.inlay-hint": "#5D6578",
+    "editor.inlay-hint-background": "#FCFDFE",
     "debug.console-error": "#A52638",
     "editor.indent-guide": "#E1E5EC",
     "editor.indent-guide-active": "#AEB7C6",

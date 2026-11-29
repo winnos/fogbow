@@ -16,7 +16,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tempest_text::{AppliedTransaction, Buffer, Movement, Selection, move_selection};
+use tempest_text::{
+    AppliedTransaction, Buffer, Movement, Selection, UndoGroupToken, move_selection,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn identifier_grapheme(text: &str) -> bool {
@@ -271,6 +273,7 @@ pub struct Accepted {
     pub records: Vec<AppliedTransaction>,
     pub warnings: Vec<completion_accept::Warning>,
     pub unresolved: bool,
+    pub(crate) undo_group: Option<UndoGroupToken>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -703,8 +706,9 @@ impl super::documents::Document {
                 return None;
             }
         };
+        let mut undo_group = None;
         let records = match self.apply(
-            DocumentEdit::Accept(&plan.transaction, &plan.edit_participants),
+            DocumentEdit::JoinedAccept(&plan.transaction, &plan.edit_participants, &mut undo_group),
             tempest_text::EditKind::Isolated,
             now,
         ) {
@@ -729,6 +733,7 @@ impl super::documents::Document {
             records,
             warnings: plan.warnings,
             unresolved,
+            undo_group,
         })
     }
 }
