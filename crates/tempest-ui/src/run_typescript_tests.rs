@@ -344,6 +344,38 @@ fn a_reloaded_saved_config_cannot_claim_a_different_file_with_the_same_name(
 }
 
 #[gpui::test]
+fn a_reloaded_saved_override_with_an_unparsed_command_is_reused(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    fake_node(&f, "v24.1.0");
+    let file = source(&f, "src/main.ts");
+    tempest_run::save_configurations(
+        &f.project,
+        &[tempest_run::RunConfiguration {
+            name: "main.ts".into(),
+            target: Target::Command {
+                line: "node --no-warnings src/main.ts".into(),
+                cwd: f.project.clone(),
+            },
+        }],
+    )
+    .unwrap();
+    update(&f, cx, |view, _, cx| {
+        view.load_run_configurations(f.project.clone(), cx)
+    });
+    open(&f, file, cx);
+    key(&f, cx);
+    let (_, console) = done(&f, cx);
+    assert!(
+        console.starts_with("args:--no-warnings src/main.ts"),
+        "{console}"
+    );
+    assert!(!f.project.join("probe.log").exists());
+    f.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.run_configs.selected, Some(Selection::Saved(0)))
+    });
+}
+
+#[gpui::test]
 fn the_probe_cache_is_reused_and_executable_replacement_invalidates_it(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     fake_node(&f, "v24.1.0");

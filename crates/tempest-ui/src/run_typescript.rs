@@ -66,6 +66,16 @@ impl State {
             };
             command_entry_point(line).is_some_and(|target| cwd.join(target) == file.path)
         });
+        // A command the parser cannot read still belongs to the file it was created for, unless
+        // another remembered file claims that name and directory.
+        let found = found
+            || !self.files.iter().any(|(path, entry)| {
+                *path != file.path && entry.name == file.name && entry.cwd == file.cwd
+            }) && configs.select_matching(|config| {
+                config.name == file.name
+                    && matches!(&config.target, Target::Command { line, cwd }
+                        if *cwd == file.cwd && command_entry_point(line).is_none())
+            });
         if found {
             self.remember(configs, file.path.clone(), None);
         }
