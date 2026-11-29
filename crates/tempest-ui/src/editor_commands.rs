@@ -199,6 +199,8 @@ commands! {
     Outdent => Command::Indent(true),
     PreviousMember => Command::Syntax(SyntaxCommand::PreviousMember),
     NextMember => Command::Syntax(SyntaxCommand::NextMember),
+    SelectToPreviousMember => Command::Syntax(SyntaxCommand::SelectToPreviousMember),
+    SelectToNextMember => Command::Syntax(SyntaxCommand::SelectToNextMember),
 }
 impl Foundation {
     pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {

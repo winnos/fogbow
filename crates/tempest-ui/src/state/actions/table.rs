@@ -240,6 +240,8 @@ macro_rules! action_table {
             QuickDefinition, "QuickDefinition", "Quick Definition", None, key("space", ALT), 3, Some(quick_definition), true;
             PreviousMember, "PreviousMember", "Previous Member", None, key("up", CTRL | SHIFT), 3, Some(caret_command), true;
             NextMember, "NextMember", "Next Member", None, key("down", CTRL | SHIFT), 3, Some(caret_command), true;
+            SelectToPreviousMember, "SelectToPreviousMember", "Select to Previous Member", None, None, 3, Some(caret_command), true;
+            SelectToNextMember, "SelectToNextMember", "Select to Next Member", None, None, 3, Some(caret_command), true;
         }
     };
 }

@@ -396,6 +396,8 @@ fn enabled_rule_table() {
         QuickDefinition,
         PreviousMember,
         NextMember,
+        SelectToPreviousMember,
+        SelectToNextMember,
     ]
     .into_iter()
     .collect();
@@ -592,6 +594,8 @@ fn enabled_rule_table() {
                     QuickDefinition,
                     PreviousMember,
                     NextMember,
+                    SelectToPreviousMember,
+                    SelectToNextMember,
                 ]
                 .into_iter()
                 .collect(),
@@ -1213,6 +1217,8 @@ fn enabled_rule_table() {
             QuickDefinition,
             PreviousMember,
             NextMember,
+            SelectToPreviousMember,
+            SelectToNextMember,
         ]))
         .copied()
         .collect()
@@ -1535,6 +1541,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         QuickDefinition,
         PreviousMember,
         NextMember,
+        SelectToPreviousMember,
+        SelectToNextMember,
     ]
     .into_iter()
     .collect();

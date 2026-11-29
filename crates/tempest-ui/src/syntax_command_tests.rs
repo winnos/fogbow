@@ -2400,6 +2400,26 @@ fn member_navigation_carets_move_independently_and_merge(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn member_navigation_selecting_actions_keep_the_anchor(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
+    let first = MEMBER_SOURCE.find("first").unwrap();
+    let second = MEMBER_SOURCE.find("second").unwrap();
+    let anchor = first + 1;
+    select(&o, &mut v, &[(anchor, first)]);
+    for (title, head) in [
+        ("Select to Next Member", second),
+        ("Select to Previous Member", first),
+    ] {
+        v.simulate_keystrokes("cmd-shift-p");
+        v.simulate_input(title);
+        v.simulate_keystrokes("enter");
+        v.update(|window, app| window.simulate_next_frame(app));
+        v.run_until_parked();
+        assert_eq!(state(&o, &v).1, Selection { anchor, head });
+    }
+}
+
+#[gpui::test]
 fn member_navigation_works_without_a_language_server(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, MEMBER_SOURCE.as_bytes());
     o.read_with(&v, |s, _| assert!(!s.action_context().server_ready));
