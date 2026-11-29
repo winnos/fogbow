@@ -324,3 +324,17 @@ access. Type Info needs a running language server.
 The card shows the first code block in the server's hover response with syntax
 colouring. When there is no type to show, it says **No type information**.
 Press **Escape**, move the caret, make an edit, or switch tabs to dismiss it.
+
+## Quick Definition
+
+Press **⌥Space** or **⌘Y** in the editor, or choose **Quick Definition** from
+the Command Palette, to read the definition at the caret. The source preview
+shows the path and line number, with syntax colouring and the target name
+highlighted. Open files use the current editor contents, including unsaved
+edits. When the language server has no definition, the popup says **No
+definition found**.
+
+Scroll with the wheel, ↑ and ↓, Page Up and Page Down, or Home and End. Press
+**Escape** or click outside the popup to close it. Typing or moving the editor
+caret also dismisses it. Use **⌘Y** if macOS or your input method reserves
+**⌥Space**.

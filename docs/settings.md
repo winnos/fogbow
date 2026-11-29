@@ -454,6 +454,7 @@ expanded when recent projects are available.
 | `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
 | `ToggleInlayHints` | Toggle Inlay Hints | Unbound | Built |
 | `TypeInfo` | Type Info | `ctrl-shift-p` | Built |
+| `QuickDefinition` | Quick Definition | `alt-space` | Built |
 
 <!-- /actions -->
 
@@ -491,6 +492,8 @@ text fallback.
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
 
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
+
+⌘Y also opens Quick Definition when the editor has focus.
 
 ## Terminal and dock bindings
 
