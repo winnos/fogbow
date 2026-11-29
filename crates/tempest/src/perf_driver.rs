@@ -3498,6 +3498,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-debug-console" => Some(run_debug_console),
         "perf-debug-attach-picker" => Some(run_debug_attach_picker),
         "perf-structure-nav" => Some(run_structure_nav),
+        "perf-editor-view" => Some(editor_view::run_editor_view),
         _ => None,
     }
 }
@@ -4537,3 +4538,5 @@ fn scroll_call_hierarchy(window: &mut Window, view: Entity<Foundation>, step: us
         window.refresh();
     });
 }
+
+mod editor_view;

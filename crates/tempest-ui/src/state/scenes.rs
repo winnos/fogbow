@@ -2656,6 +2656,12 @@ pub const SCENES: &[Scene] = &[
             Step::View(ViewScene::StickyLines),
         ],
     },
+    Scene {
+        name: "perf-editor-view",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3218,5 +3224,12 @@ mod tests {
                 scene.name
             );
         }
+    }
+
+    #[test]
+    fn perf_editor_view_is_registered() {
+        let scene = find("perf-editor-view").expect("editor view perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
     }
 }

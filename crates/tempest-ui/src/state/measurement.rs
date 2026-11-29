@@ -1902,6 +1902,8 @@ pub struct Measurement {
     pub debug_attach_picker: Option<DebugAttachPickerReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structure_nav: Option<StructureNavReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_view: Option<EditorViewReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2429,6 +2431,9 @@ impl Measurement {
         }
         if let Some(refactor) = &mut self.refactor {
             refactor.submitted(draw_start, submitted);
+        }
+        if let Some(editor_view) = &mut self.editor_view {
+            editor_view.submitted(draw_start, submitted);
         }
     }
     pub fn memory(&mut self, name: String, resident_mb: f64) {
@@ -4184,3 +4189,6 @@ fn submitted_paint<T>(paint: &mut Option<(T, f64)>, start: f64, end: f64) -> Opt
         .filter(|(_, at)| *at >= start)
         .map(|(data, _)| data)
 }
+
+mod editor_view;
+pub use editor_view::{EditorViewFrame, EditorViewPaint, EditorViewReadings};

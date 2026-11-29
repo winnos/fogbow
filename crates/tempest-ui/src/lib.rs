@@ -342,3 +342,5 @@ mod soft_wrap;
 
 #[cfg(test)]
 mod sticky_lines_tests;
+
+pub mod view_perf;

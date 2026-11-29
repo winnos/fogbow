@@ -2752,6 +2752,22 @@ impl Element for EditorElement {
                 ),
                 at,
             );
+            if self.primary
+                && let Some(run) = &mut m.editor_view
+            {
+                let viewport = self.viewport.borrow();
+                run.painted(
+                    crate::state::measurement::EditorViewPaint {
+                        document,
+                        version: self.version.0,
+                        scroll: viewport.y,
+                        wrap_width: viewport.wrap.as_ref().map(|wrap| wrap.key().width),
+                        guides: self.guides.is_some(),
+                        sticky: !layout.sticky.is_empty(),
+                    },
+                    at,
+                );
+            }
         });
         let owner = self.owner.clone();
         let hitbox = layout.hitbox.clone();
