@@ -60,7 +60,12 @@ impl Foundation {
         cx.notify();
 
         let Some(byte) = probe else {
-            return false;
+            self.type_info.card = Some(Card {
+                key,
+                anchor,
+                content: Content::Empty,
+            });
+            return true;
         };
         let (Some(current), Some(session), Some(document_key)) = (
             self.hover_current(&key),
@@ -118,9 +123,7 @@ impl Foundation {
             return false;
         }
         self.type_info_request = None;
-        if matches!(&card.content, Content::Type(_)) {
-            self.type_info.card = Some(card);
-        }
+        self.type_info.card = Some(card);
         cx.notify();
         true
     }
@@ -165,7 +168,11 @@ impl Foundation {
             Content::Type(block) => {
                 self.signature_markdown_block(block, a, cx, &mut 0, c.text_primary, "type-info")
             }
-            Content::Empty => return None,
+            Content::Empty => div()
+                .debug_selector(|| "type-info-empty".into())
+                .text_color(color(c.text_secondary))
+                .child("No type information")
+                .into_any_element(),
         };
         let panel = div()
             .id("type-info")

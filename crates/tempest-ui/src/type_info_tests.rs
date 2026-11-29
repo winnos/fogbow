@@ -230,6 +230,30 @@ fn only_the_first_hover_code_block_is_painted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_null_hover_shows_no_type_information(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.answer(Value::Null);
+    h.show();
+    h.read(|view| {
+        assert!(matches!(
+            view.type_info.card.as_ref().unwrap().content,
+            Content::Empty
+        ))
+    });
+    assert!(h.visual.debug_bounds("type-info-empty").is_some());
+}
+
+#[gpui::test]
+fn an_operator_without_a_probe_sends_no_request(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let operator = SOURCE.find('+').unwrap();
+    h.select(operator..operator);
+    h.show();
+    assert!(h.visual.debug_bounds("type-info-empty").is_some());
+    assert!(h.requests().is_empty());
+}
+
+#[gpui::test]
 fn the_card_is_hidden_until_the_hover_answer_arrives(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx);
     h.request_held();
