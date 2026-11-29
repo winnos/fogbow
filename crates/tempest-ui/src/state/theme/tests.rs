@@ -982,3 +982,8 @@ fn json_and_breakpoint_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn squall_scales_include_the_history_list_width() {
+    assert_eq!(Scales::load().unwrap().metric.history_list_width, 300.);
+}

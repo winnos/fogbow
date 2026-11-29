@@ -1,0 +1,654 @@
+//! File history in the editor area, backed by the shared diff pane.
+use std::{
+    collections::BTreeSet,
+    io,
+    ops::Range,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
+
+use gpui::{
+    Context, Div, InteractiveElement as _, MouseButton, ParentElement as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, div,
+    prelude::FluentBuilder as _, svg, uniform_list,
+};
+use tempest_history::{FileRevision, ProjectHistory};
+use tempest_text::Buffer;
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        documents::DocumentId,
+        git_view::{DiffRows, GitView},
+        local_history::{HistoryTab, Row, Scope, Select, Status, file_rows, time_label},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Address {
+    row: usize,
+    child: Option<usize>,
+}
+
+impl Address {
+    fn parent(row: usize) -> Self {
+        Self { row, child: None }
+    }
+
+    fn revision(self, rows: &[Row]) -> Option<&FileRevision> {
+        match rows.get(self.row)? {
+            Row::Revision { revision } => Some(revision),
+            Row::Saves { revisions, .. } => revisions.get(self.child.unwrap_or(0)),
+            Row::Label { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DiffRequest {
+    revision: u64,
+    source: Option<(DocumentId, u64)>,
+    saved: u64,
+    worktree: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct HistoryUi {
+    store: Option<Arc<ProjectHistory>>,
+    activation: u64,
+    preferred: Option<Select>,
+    task: Option<Task<()>>,
+    request: Option<DiffRequest>,
+    pub(crate) stamp: u64,
+    child: Option<usize>,
+    expanded: BTreeSet<usize>,
+    visible: Vec<Address>,
+    pub(crate) scroll: UniformListScrollHandle,
+    #[cfg(test)]
+    pub(crate) shaped: std::rc::Rc<std::cell::RefCell<BTreeSet<usize>>>,
+}
+
+impl HistoryUi {
+    fn selection(&self, tab: &HistoryTab) -> Option<Address> {
+        Some(Address {
+            row: tab.selected?,
+            child: self.child,
+        })
+    }
+
+    fn rebuild_visible_rows(&mut self, rows: &[Row]) {
+        self.visible.clear();
+        if self.expanded.is_empty() {
+            return;
+        }
+        for (row, item) in rows.iter().enumerate() {
+            self.visible.push(Address::parent(row));
+            if let Row::Saves { count, .. } = item
+                && self.expanded.contains(&row)
+            {
+                self.visible.extend((0..*count).map(|child| Address {
+                    row,
+                    child: Some(child),
+                }));
+            }
+        }
+    }
+}
+
+impl Foundation {
+    pub(crate) fn open_local_history_tab(
+        &mut self,
+        scope: Scope,
+        select: Option<Select>,
+        cx: &mut Context<Self>,
+    ) -> Option<DocumentId> {
+        let root = self.canonical_file_operation_root.as_ref()?;
+        let recorder = self.history_recorder()?;
+        if recorder.history().root() != root {
+            return None;
+        }
+        let Scope::File(relative) = &scope else {
+            return None;
+        };
+        if !file_relative(relative) {
+            return None;
+        }
+        let path = root.join(relative);
+        self.commit_composition();
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        let id = self
+            .documents
+            .open_view(path.clone(), GitView::History(HistoryTab::new(scope, path)));
+        if let Some(select) = select {
+            self.diff.tabs.entry(id).or_default().history.preferred = Some(select);
+        }
+        self.ensure_active_tab_visible();
+        self.sync_local_history_tab(cx);
+        cx.notify();
+        Some(id)
+    }
+
+    pub(crate) fn sync_local_history_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(tab) = doc.local_history() else {
+            return;
+        };
+        let (Scope::File(path), Some(recorder)) = (&tab.scope, self.history_recorder()) else {
+            return;
+        };
+        let store = recorder.history();
+        if self.canonical_file_operation_root.as_deref() != Some(store.root()) {
+            return;
+        }
+        let id = doc.id;
+        let activation = doc.last_activation;
+        let ui = &mut self.diff.tabs.entry(id).or_default().history;
+        if ui.activation != activation
+            || ui
+                .store
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &store))
+        {
+            let preferred = ui.preferred.take().or_else(|| {
+                let revision = ui.selection(tab)?.revision(&tab.rows)?;
+                Some(Select::Revision(revision.revision.id))
+            });
+            self.load_local_history_rows(id, activation, path.clone(), store, preferred, cx);
+        } else {
+            self.sync_local_history_diff(id, cx);
+        }
+    }
+
+    fn load_local_history_rows(
+        &mut self,
+        id: DocumentId,
+        activation: u64,
+        path: PathBuf,
+        store: Arc<ProjectHistory>,
+        preferred: Option<Select>,
+        cx: &mut Context<Self>,
+    ) {
+        let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
+        ui.activation = activation;
+        ui.store = Some(store.clone());
+        ui.request = None;
+        ui.stamp += 1;
+        let stamp = ui.stamp;
+        let tab = self
+            .documents
+            .get_mut(id)
+            .unwrap()
+            .local_history_mut()
+            .unwrap();
+        tab.status = Status::Loading;
+        tab.diff.content = None;
+        let work = cx.background_executor().spawn(async move {
+            let revisions = store.revisions(&path)?;
+            if revisions.is_empty() {
+                return Ok(Vec::new());
+            }
+            Ok::<_, tempest_history::HistoryError>(file_rows(&revisions, &store.events()?))
+        });
+        ui.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(ui) = this.diff.tabs.get_mut(&id) else {
+                    return;
+                };
+                let ui = &mut ui.history;
+                if ui.stamp != stamp {
+                    return;
+                }
+                ui.task = None;
+                let Some(tab) = this
+                    .documents
+                    .get_mut(id)
+                    .and_then(|doc| doc.local_history_mut())
+                else {
+                    return;
+                };
+                ui.expanded.clear();
+                tab.selected = None;
+                ui.child = None;
+                tab.status = match result {
+                    Ok(rows) => {
+                        tab.rows = rows;
+                        if let Some(address) = initial_selection(&tab.rows, preferred) {
+                            tab.selected = Some(address.row);
+                            ui.child = address.child;
+                            if address.child.is_some() {
+                                ui.expanded.insert(address.row);
+                            }
+                            Status::Ready
+                        } else {
+                            Status::Empty
+                        }
+                    }
+                    Err(error) => Status::Failed(format!("Could not read history: {error}")),
+                };
+                ui.rebuild_visible_rows(&tab.rows);
+                if let Some(selected) = ui.selection(tab) {
+                    let visible = ui
+                        .visible
+                        .iter()
+                        .position(|row| *row == selected)
+                        .unwrap_or(selected.row);
+                    ui.scroll
+                        .scroll_to_item(visible, gpui::ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn sync_local_history_diff(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        let Some(tab) = self.documents.get(id).and_then(|doc| doc.local_history()) else {
+            return;
+        };
+        if tab.status != Status::Ready {
+            return;
+        }
+        let ui = &self.diff.tabs[&id].history;
+        let Some(revision) = ui.selection(tab).and_then(|row| row.revision(&tab.rows)) else {
+            return;
+        };
+        let source = self.diff_source(&tab.diff);
+        let request = DiffRequest {
+            revision: revision.revision.id,
+            source: source.map(|doc| (doc.id, doc.version)),
+            saved: self.documents.successful_save_revision(),
+            worktree: self.git.marker_epoch,
+        };
+        if ui.request == Some(request) {
+            return;
+        }
+        let store = ui.store.as_ref().unwrap().clone();
+        let path = tab.diff.path.clone();
+        let revision = revision.clone();
+        let buffer = source
+            .and_then(|doc| doc.buffer.as_ref())
+            .map(Buffer::snapshot);
+        let ui = self.diff.tabs.get_mut(&id).unwrap();
+        ui.change = None;
+        let ui = &mut ui.history;
+        ui.request = Some(request);
+        ui.stamp += 1;
+        let stamp = ui.stamp;
+        self.documents
+            .get_mut(id)
+            .unwrap()
+            .diff_mut()
+            .unwrap()
+            .content = None;
+        let work = cx
+            .background_executor()
+            .spawn(async move { compare(&store, &path, &revision, buffer) });
+        ui.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_local_history_diff(id, stamp, result, cx)
+            });
+        }));
+    }
+
+    pub(crate) fn finish_local_history_diff(
+        &mut self,
+        id: DocumentId,
+        stamp: u64,
+        result: Result<Arc<DiffRows>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ui) = self.diff.tabs.get_mut(&id).map(|ui| &mut ui.history) else {
+            return;
+        };
+        if ui.stamp != stamp {
+            return;
+        }
+        ui.task = None;
+        let Some(tab) = self
+            .documents
+            .get_mut(id)
+            .and_then(|doc| doc.local_history_mut())
+        else {
+            return;
+        };
+        tab.diff.content = Some(result);
+        cx.notify();
+    }
+
+    fn pick_local_history_row(&mut self, id: DocumentId, address: Address, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .documents
+            .get_mut(id)
+            .and_then(|doc| doc.local_history_mut())
+        else {
+            return;
+        };
+        if tab.status != Status::Ready || address.revision(&tab.rows).is_none() {
+            return;
+        }
+        tab.selected = Some(address.row);
+        self.diff.tabs.get_mut(&id).unwrap().history.child = address.child;
+        self.sync_local_history_diff(id, cx);
+        cx.notify();
+    }
+
+    fn toggle_history_saves(&mut self, id: DocumentId, row: usize, cx: &mut Context<Self>) {
+        let tab = self.documents.get(id).unwrap().local_history().unwrap();
+        let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
+        if !ui.expanded.remove(&row) {
+            ui.expanded.insert(row);
+        }
+        ui.rebuild_visible_rows(&tab.rows);
+        cx.notify();
+    }
+
+    pub(crate) fn local_history_view(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let doc = self.documents.active()?;
+        let tab = doc.local_history()?;
+        let ui = self.diff_ui(doc.id)?;
+        let Scope::File(path) = &tab.scope else {
+            return None;
+        };
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let message = match &tab.status {
+            Status::Loading => Some("Loading history…"),
+            Status::Empty => Some("No history for this file yet"),
+            Status::Failed(error) => Some(error.as_str()),
+            Status::Ready => None,
+        };
+        let count = if ui.history.visible.is_empty() {
+            tab.rows.len()
+        } else {
+            ui.history.visible.len()
+        };
+        let id = doc.id;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let list = div()
+            .id("local-history-revisions")
+            .w(length(s.metric.history_list_width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r(length(s.border.hairline))
+            .border_color(color(c.border_subtle))
+            .bg(color(c.surface_chrome))
+            .text_size(length(s.typography.ui_sm.size))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(length(s.metric.diff_header_height))
+                    .px(length(s.space.step_2))
+                    .flex_shrink_0()
+                    .border_b(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .child("Revisions"),
+            )
+            .when_some(message, |el, message| {
+                let message = message.to_owned();
+                el.child(
+                    div()
+                        .debug_selector({
+                            let message = message.clone();
+                            move || message.clone()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .px(length(s.space.step_2))
+                        .text_color(color(c.text_muted))
+                        .child(message),
+                )
+            })
+            .when(message.is_none(), |el| {
+                el.child(
+                    uniform_list(
+                        "history-list",
+                        count,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            let Some(tab) =
+                                this.documents.get(id).and_then(|doc| doc.local_history())
+                            else {
+                                return Vec::new();
+                            };
+                            let Some(ui) = this.diff_ui(id).map(|ui| &ui.history) else {
+                                return Vec::new();
+                            };
+                            range
+                                .filter_map(|index| {
+                                    let address = if ui.visible.is_empty() {
+                                        Address::parent(index)
+                                    } else {
+                                        *ui.visible.get(index)?
+                                    };
+                                    #[cfg(test)]
+                                    ui.shaped.borrow_mut().insert(index);
+                                    Some(history_row(id, index, address, tab, ui, now, cx))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .debug_selector(|| "history-list".into())
+                    .flex_1()
+                    .min_h(length(s.space.step_0))
+                    .w_full()
+                    .track_scroll(&ui.history.scroll),
+                )
+            });
+        Some(
+            div()
+                .id("local-history")
+                .debug_selector(|| "local-history".into())
+                .size_full()
+                .flex()
+                .overflow_hidden()
+                .child(list)
+                .child(div().flex_1().min_w(length(s.space.step_0)).h_full().child(
+                    self.diff_pane(
+                        &tab.diff,
+                        ui,
+                        path,
+                        if message.is_some() {
+                            ""
+                        } else {
+                            "Loading diff…"
+                        },
+                        a,
+                        cx,
+                    ),
+                )),
+        )
+    }
+}
+
+fn file_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn initial_selection(rows: &[Row], preferred: Option<Select>) -> Option<Address> {
+    let matches = |revision: &FileRevision| match preferred {
+        Some(Select::Revision(id)) => revision.revision.id == id,
+        Some(Select::Group(group)) => revision.group == Some(group),
+        None => false,
+    };
+    if preferred.is_some() {
+        for (row, item) in rows.iter().enumerate() {
+            match item {
+                Row::Revision { revision } if matches(revision) => {
+                    return Some(Address::parent(row));
+                }
+                Row::Saves { revisions, .. } => {
+                    if let Some(index) = revisions.iter().position(matches) {
+                        return Some(Address {
+                            row,
+                            child: (index != 0).then_some(index),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (0..rows.len())
+        .map(Address::parent)
+        .find(|address| address.revision(rows).is_some())
+}
+
+fn compare(
+    store: &ProjectHistory,
+    path: &Path,
+    revision: &FileRevision,
+    buffer: Option<Buffer>,
+) -> Result<Arc<DiffRows>, String> {
+    let before = store
+        .content(&revision.object, revision.revision.len)
+        .map_err(|error| format!("Could not read revision: {error}"))?;
+    let after = match buffer {
+        Some(buffer) => buffer.serialize().into_bytes(),
+        None => current_file(store.root(), path)
+            .map_err(|error| format!("Could not read current file: {error}"))?,
+    };
+    DiffRows::build(&before, &after)
+}
+
+fn current_file(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let resolved = tempest_project::resolve_path(path)?;
+    if resolved != path || !resolved.starts_with(root) {
+        return Err(io::Error::other("This path is not a project file."));
+    }
+    match tempest_project::read_bounded(&resolved, 8 * 1024 * 1024) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        result => result,
+    }
+}
+
+fn history_row(
+    id: DocumentId,
+    index: usize,
+    address: Address,
+    tab: &HistoryTab,
+    ui: &HistoryUi,
+    now: u64,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    let a = cx.global::<ThemeAdapter>();
+    let s = &a.scales;
+    let c = &a.theme.color;
+    let row = &tab.rows[address.row];
+    let revision = address.revision(&tab.rows);
+    let (at_ms, kind, label) = match row {
+        Row::Label { at_ms, text, .. } => (*at_ms, row.kind_label().into(), Some(text.as_str())),
+        _ => {
+            let revision = revision.unwrap();
+            let kind = match (row, address.child) {
+                (Row::Saves { count, .. }, None) => format!("{count} saves"),
+                (Row::Saves { .. }, Some(_)) => "Save".into(),
+                _ => row.kind_label().into(),
+            };
+            (
+                revision.revision.saved_at_ms,
+                kind,
+                revision.label.as_deref(),
+            )
+        }
+    };
+    let expanded = ui.expanded.contains(&address.row);
+    let selected = tab.selected == Some(address.row)
+        && (address.child == ui.child || (!expanded && address.child.is_none()));
+    let disclosure = matches!(row, Row::Saves { .. }) && address.child.is_none();
+    let chevron = length(s.metric.tree_chevron_box);
+    div()
+        .id(("history-row", index))
+        .debug_selector(move || format!("history-row-{index}"))
+        .flex()
+        .items_center()
+        .h(length(s.metric.tree_row_height))
+        .w_full()
+        .pr(length(s.metric.dock_tab_padding_x))
+        .pl(length(
+            s.metric.dock_tab_padding_x
+                + if address.child.is_some() {
+                    s.metric.tree_indent
+                } else {
+                    0.
+                },
+        ))
+        .gap(length(s.space.step_1))
+        .when(selected, |el| el.bg(color(c.fill_selected)))
+        .when(!selected && revision.is_some(), |el| {
+            el.hover(|el| el.bg(color(c.fill_hover)))
+        })
+        .child(
+            div()
+                .id(("history-disclosure", index))
+                .w(chevron)
+                .flex_shrink_0()
+                .when(disclosure, |el| {
+                    el.debug_selector(move || format!("history-disclosure-{index}"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h_full()
+                        .cursor_pointer()
+                        .child(
+                            svg()
+                                .path(if expanded {
+                                    "icons/chevron-down.svg"
+                                } else {
+                                    "icons/chevron-right.svg"
+                                })
+                                .size(length(s.metric.icon_sm))
+                                .text_color(color(c.text_secondary)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.focus_editor(window, cx);
+                            this.toggle_history_saves(id, address.row, cx);
+                            cx.stop_propagation();
+                        }))
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(color(c.text_secondary))
+                .child(time_label(at_ms, now)),
+        )
+        .child(div().flex_shrink_0().child(kind))
+        .when_some(label, |el, label| {
+            el.child(
+                div()
+                    .flex_1()
+                    .min_w(length(s.space.step_0))
+                    .truncate()
+                    .text_color(color(c.text_secondary))
+                    .child(label.to_owned()),
+            )
+        })
+        .when(revision.is_some(), |el| {
+            el.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus_editor(window, cx);
+                    this.pick_local_history_row(id, address, cx);
+                }))
+        })
+}

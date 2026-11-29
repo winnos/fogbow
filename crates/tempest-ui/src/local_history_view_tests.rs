@@ -175,3 +175,260 @@ fn a_closed_target_must_be_a_writable_file() {
     fs::remove_file(&path).unwrap();
     assert!(!documents.history_target_is_writable(history));
 }
+
+use crate::{
+    refactor_test_support::Workbench,
+    state::local_history::{Row, Select, Status},
+    theme_adapter::length,
+};
+use gpui::ScrollStrategy;
+use std::time::Duration;
+use tempest_history::{Capture, EventKind};
+use tempest_text::{Change, SelectionSet, Transaction};
+
+const FILE: &str = "src/a.ts";
+
+fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
+    cx.executor().allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join(FILE), "current\n").unwrap();
+    let link = temp.path().join("linked");
+    std::os::unix::fs::symlink(temp.path(), &link).unwrap();
+    let mut work = Workbench::new(&link.join("project"), cx);
+    work.update(|view, _, cx| view.begin_folder_trust(temp.path().join("support"), cx));
+    work.settle();
+    work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    work.settle();
+    assert!(work.read(|view, _| view.history_recorder().is_some()));
+    (temp, work)
+}
+
+fn seed(work: &Workbench, kind: EventKind, text: &str, label: Option<&str>) -> u64 {
+    let history = work.read(|view, _| view.history_recorder().unwrap().history());
+    history
+        .record(
+            kind,
+            label,
+            &[Capture::Content {
+                path: Path::new(FILE),
+                bytes: text.as_bytes(),
+            }],
+        )
+        .unwrap();
+    history.revisions(Path::new(FILE)).unwrap()[0].revision.id
+}
+
+fn show(work: &mut Workbench, select: Option<Select>) -> DocumentId {
+    let id = work.update(|view, window, cx| {
+        let id = view
+            .open_local_history_tab(Scope::File(FILE.into()), select, cx)
+            .unwrap();
+        view.focus_editor(window, cx);
+        id
+    });
+    work.settle();
+    id
+}
+
+fn comparison(work: &Workbench) -> (String, String) {
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+        (diff.left.line(0).into(), diff.right.line(0).into())
+    })
+}
+
+fn paint(work: &mut Workbench) {
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui::test]
+fn recorded_revisions_select_the_newest_and_compare_with_disk(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "first", None);
+    let newest = seed(&work, EventKind::Refactor, "second", Some("Rename"));
+    show(&mut work, None);
+    assert_eq!(comparison(&work), ("second".into(), "current".into()));
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_eq!(tab.rows.len(), 2);
+        assert_eq!(tab.selected, Some(0));
+        assert!(matches!(&tab.rows[0], Row::Revision { revision }
+            if revision.revision.id == newest && revision.label.as_deref() == Some("Rename")));
+    });
+}
+
+#[gpui::test]
+fn history_uses_the_dirty_buffer_and_refreshes_after_an_edit(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "revision", None);
+    let path = work.root.join(FILE);
+    let source = work.open(&path);
+    let edit = |view: &mut Foundation, text| {
+        let doc = view.documents.get_mut(source).unwrap();
+        let len = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..len, text)],
+                SelectionSet::caret(0),
+                SelectionSet::caret(0),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    };
+    work.update(|view, _, _| edit(view, "first edit"));
+    show(&mut work, None);
+    assert_eq!(comparison(&work), ("revision".into(), "first edit".into()));
+    work.update(|view, _, cx| {
+        edit(view, "next edit");
+        cx.notify();
+    });
+    work.settle();
+    assert_eq!(comparison(&work), ("revision".into(), "next edit".into()));
+    assert_eq!(fs::read_to_string(path).unwrap(), "current\n");
+}
+
+#[gpui::test]
+fn selecting_another_row_rebuilds_the_diff_and_rejects_a_late_result(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "older", None);
+    seed(&work, EventKind::Save, "newer", None);
+    let id = show(&mut work, None);
+    let stamp = work.read(|view, _| view.diff_ui(id).unwrap().history.stamp);
+    paint(&mut work);
+    work.click("history-row-1");
+    assert_eq!(comparison(&work), ("older".into(), "current".into()));
+    work.update(|view, _, cx| {
+        view.finish_local_history_diff(id, stamp, DiffRows::build(b"newer", b"current"), cx);
+    });
+    assert_eq!(comparison(&work), ("older".into(), "current".into()));
+}
+
+#[gpui::test]
+fn a_file_without_revisions_shows_the_empty_state(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let history = work.read(|view, _| view.history_recorder().unwrap().history());
+    history
+        .record(EventKind::Label, Some("Milestone"), &[])
+        .unwrap();
+    show(&mut work, None);
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_eq!(tab.status, Status::Empty);
+        assert!(tab.selected.is_none());
+    });
+    paint(&mut work);
+    assert!(work.bounds("No history for this file yet").is_some());
+}
+
+#[gpui::test]
+fn the_header_path_is_project_relative_through_a_symlink(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.open(&work.root.join(FILE));
+    show(&mut work, None);
+    paint(&mut work);
+    assert!(work.bounds("diff-path:src/a.ts").is_some());
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_ne!(view.project_root.as_deref(), Some(work.root.as_path()));
+        assert_eq!(tab.scope, Scope::File(FILE.into()));
+        assert_eq!(tab.diff.path, work.root.join(FILE));
+    });
+}
+
+#[gpui::test]
+fn the_diff_shortcuts_and_layout_button_work_in_history(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let before: String = (0..160).map(|line| format!("line {line}\n")).collect();
+    let after = before
+        .replace("line 15\n", "first\n")
+        .replace("line 60\n", "second\n");
+    seed(&work, EventKind::Baseline, &before, None);
+    fs::write(work.root.join(FILE), after).unwrap();
+    let id = show(&mut work, None);
+    paint(&mut work);
+    for (key, line) in [("f7", 15), ("f7", 60), ("shift-f7", 15)] {
+        work.keys(key);
+        paint(&mut work);
+        work.read(|view, _| {
+            let scroll = &view.diff_ui(id).unwrap().scroll;
+            let top = scroll.0.borrow().base_handle.offset().y;
+            assert_eq!(-top, length(line as f32 * 20.));
+        });
+    }
+    work.click("diff-layout");
+    work.read(|view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().diff().unwrap().mode,
+            DiffMode::Unified
+        );
+    });
+}
+
+#[gpui::test]
+fn five_thousand_history_rows_shape_only_the_viewport(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let id = show(&mut work, None);
+    let (scroll, shaped) = work.update(|view, _, cx| {
+        let tab = view
+            .documents
+            .get_mut(id)
+            .unwrap()
+            .local_history_mut()
+            .unwrap();
+        tab.status = Status::Ready;
+        tab.rows = (0..5_000)
+            .map(|group| Row::Label {
+                at_ms: group,
+                group,
+                text: format!("Label {group}"),
+            })
+            .collect();
+        let ui = &view.diff_ui(id).unwrap().history;
+        cx.notify();
+        (ui.scroll.clone(), ui.shaped.clone())
+    });
+    for (first, selector) in [(0, "history-row-0"), (1_500, "history-row-1500")] {
+        shaped.borrow_mut().clear();
+        scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
+        paint(&mut work);
+        let height = work.bounds("history-list").unwrap().size.height;
+        let row_height = work.visual.debug_bounds(selector).unwrap().size.height;
+        let visible = (f32::from(height) / f32::from(row_height)).ceil() as usize;
+        assert!(shaped.borrow().contains(&first));
+        // UniformList may also measure the first item to resolve its row height.
+        assert!(
+            shaped
+                .borrow()
+                .iter()
+                .all(|&i| i == 0 || (first..first + visible).contains(&i))
+        );
+    }
+}
+
+#[gpui::test]
+fn grouped_saves_can_be_expanded_and_an_older_save_selected(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let older = seed(&work, EventKind::Save, "first save", None);
+    seed(&work, EventKind::Save, "second save", None);
+    show(&mut work, None);
+    assert_eq!(comparison(&work).0, "second save");
+    paint(&mut work);
+    work.click("history-disclosure-0");
+    paint(&mut work);
+    work.click("history-row-2");
+    assert_eq!(comparison(&work).0, "first save");
+    work.click("history-disclosure-0");
+    assert_eq!(comparison(&work).0, "first save");
+    work.click("history-row-0");
+    assert_eq!(comparison(&work).0, "second save");
+    show(&mut work, Some(Select::Revision(older)));
+    assert_eq!(comparison(&work).0, "first save");
+}

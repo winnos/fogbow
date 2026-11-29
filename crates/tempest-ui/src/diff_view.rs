@@ -55,6 +55,7 @@ pub(crate) struct TabUi {
     pub(crate) perf: bool,
     #[cfg(test)]
     pub(crate) shaped: Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
+    pub(crate) history: local_history_view::HistoryUi,
 }
 
 impl TabUi {
@@ -251,6 +252,10 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return;
         };
+        if doc.local_history().is_some() {
+            self.sync_local_history_tab(cx);
+            return;
+        }
         let Some(GitView::Diff(tab)) = &doc.view else {
             return;
         };
@@ -411,16 +416,32 @@ impl Foundation {
 
     pub(crate) fn git_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let doc = self.documents.active()?;
+        if doc.local_history().is_some() {
+            return self.local_history_view(a, cx);
+        }
         let tab = doc.diff()?;
         let ui = self.diff.tabs.get(&doc.id)?;
-        let s = &a.scales;
-        let c = &a.theme.color;
         let relative = self
             .git
             .session
             .as_ref()
             .and_then(|session| tab.path.strip_prefix(session.repo.worktree()).ok())
             .unwrap_or(&tab.path);
+        Some(self.diff_pane(tab, ui, relative, "Loading diff…", a, cx))
+    }
+
+    fn diff_pane(
+        &self,
+        tab: &DiffTab,
+        ui: &TabUi,
+        relative: &Path,
+        placeholder: &str,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let path = relative.to_string_lossy().into_owned();
         let height = s.typography.code_md.line;
         let data = tab.content.as_ref().and_then(|result| result.as_ref().ok());
         let rows = data.map(|data| data.layout(tab.mode));
@@ -450,7 +471,11 @@ impl Foundation {
                     .flex_1()
                     .min_w(length(s.space.step_0))
                     .text_ellipsis()
-                    .child(relative.to_string_lossy().into_owned()),
+                    .debug_selector({
+                        let path = path.clone();
+                        move || format!("diff-path:{path}")
+                    })
+                    .child(path),
             )
             .child(
                 div()
@@ -510,23 +535,21 @@ impl Foundation {
                 .py(length(s.space.step_2))
                 .text_color(color(c.text_secondary))
                 .child(match other {
-                    None => "Loading diff…".to_owned(),
+                    None => placeholder.to_owned(),
                     Some(Err(error)) => error.clone(),
                     Some(Ok(_)) => "No changes".to_owned(),
                 })
                 .into_any_element(),
         };
-        Some(
-            div()
-                .id("git-diff")
-                .debug_selector(|| "git-diff".into())
-                .size_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(header)
-                .child(body),
-        )
+        div()
+            .id("git-diff")
+            .debug_selector(|| "git-diff".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(body)
     }
 }
 
@@ -605,7 +628,7 @@ pub(crate) fn diff_button(
         .child(label)
 }
 
-fn render_rows(
+pub(crate) fn render_rows(
     data: Arc<DiffRows>,
     mode: DiffMode,
     ui: &TabUi,
@@ -1016,3 +1039,6 @@ pub(crate) fn register(
         )
     })
 }
+
+#[path = "local_history_view.rs"]
+pub(crate) mod local_history_view;

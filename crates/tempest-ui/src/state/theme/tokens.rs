@@ -386,6 +386,7 @@ tokens!(Metric {
     intentions_width: f32 => "intentions.width",
     intentions_preview_width: f32 => "intentions.preview.width",
     breakpoint_popover_width: f32 => "breakpoint-popover.width",
+    history_list_width: f32 => "history.list.width",
 
 });
 
