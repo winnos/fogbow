@@ -34,6 +34,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
+    tempest_ui::analysis::observe_menu_checkmarks(cx, refresh);
     refresh(cx);
 }
 
@@ -41,10 +42,11 @@ pub fn refresh(cx: &mut App) {
     with_native_menu_bindings(cx, |cx| {
         let keymap = actions::effective_keymap(cx);
         let recent = recent_projects(cx);
+        let checked = tempest_ui::analysis::checked_actions(cx);
         cx.set_menus(
-            MENUS
-                .iter()
-                .map(|menu| Menu::new(menu.title).items(rows(menu.rows, &keymap, recent))),
+            MENUS.iter().map(|menu| {
+                Menu::new(menu.title).items(rows(menu.rows, &keymap, recent, &checked))
+            }),
         );
     });
 }
@@ -59,7 +61,7 @@ fn with_native_menu_bindings(cx: &App, set_menus: impl FnOnce(&App)) {
     keys.replace(dispatch_keys);
 }
 
-fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
+fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf], checked: &[ActionId]) -> Vec<MenuItem> {
     // AppKit appends its automatic groups with their own leading separator.
     // Keep the specification's system rows, but do not hand AppKit a trailing
     // separator after those rows have been omitted from the native model.
@@ -80,7 +82,7 @@ fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
         .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
         .map(|row| match row {
             Row::Separator => MenuItem::separator(),
-            Row::Action(id) => action_row(id.spec(), keymap),
+            Row::Action(id) => action_row(id.spec(), keymap, checked),
             Row::Submenu {
                 title: Heading::Action(ActionId::OpenRecent),
                 ..
@@ -96,7 +98,7 @@ fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
                 rows: children,
             } => MenuItem::submenu(
                 Menu::new(title.title())
-                    .items(rows(children, keymap, recent))
+                    .items(rows(children, keymap, recent, checked))
                     .disabled(!title.enabled(&ActionContext::default())),
             ),
             Row::System(item) => match item {
@@ -117,7 +119,7 @@ fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
         .collect()
 }
 
-fn action_row(spec: &ActionSpec, keymap: &Keymap) -> MenuItem {
+fn action_row(spec: &ActionSpec, keymap: &Keymap, checked: &[ActionId]) -> MenuItem {
     // AppKit can register only one stroke. Keep the complete chord in the title
     // while its multi-stroke binding supplies an empty native key equivalent.
     let name = keymap
@@ -139,7 +141,7 @@ fn action_row(spec: &ActionSpec, keymap: &Keymap) -> MenuItem {
             ActionId::SelectAll => Some(OsAction::SelectAll),
             _ => None,
         },
-        checked: false,
+        checked: checked.contains(&spec.id),
         // Unavailable current actions are validated by gpui, never frozen at startup.
         disabled: !spec.is_built(),
     }
@@ -151,14 +153,14 @@ mod tests {
     #[test]
     fn view_keeps_separator_before_automatic_full_screen() {
         assert!(matches!(
-            rows(MENUS[3].rows, &Keymap::default(), &[]).last(),
+            rows(MENUS[3].rows, &Keymap::default(), &[], &[]).last(),
             Some(MenuItem::Separator)
         ));
     }
     #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
-            let native = rows(menu.rows, &Keymap::default(), &[]);
+            let native = rows(menu.rows, &Keymap::default(), &[], &[]);
             assert!(
                 menu.title == "View" || !matches!(native.last(), Some(MenuItem::Separator)),
                 "{} must not leave a separator before AppKit's automatic items",
@@ -180,7 +182,7 @@ mod tests {
             };
             let MenuItem::Action {
                 disabled, action, ..
-            } = action_row(&spec, &Keymap::default())
+            } = action_row(&spec, &Keymap::default(), &[])
             else {
                 panic!("expected a native action row");
             };
@@ -191,7 +193,7 @@ mod tests {
                 ..spec
             };
             assert!(matches!(
-                action_row(&unbuilt, &Keymap::default()),
+                action_row(&unbuilt, &Keymap::default(), &[]),
                 MenuItem::Action { disabled: true, .. }
             ));
         }
@@ -248,7 +250,7 @@ mod tests {
         }
         let keymap = Keymap::default();
         for menu in MENUS {
-            check(menu.rows, &rows(menu.rows, &keymap, &[]), &keymap);
+            check(menu.rows, &rows(menu.rows, &keymap, &[], &[]), &keymap);
         }
     }
 
@@ -258,7 +260,7 @@ mod tests {
             PathBuf::from("/opt/code/new"),
             PathBuf::from("/opt/code/old"),
         ];
-        let file = rows(MENUS[1].rows, &Keymap::default(), &recent);
+        let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
         let MenuItem::Submenu(menu) = &file[2] else {
             panic!("expected Open Recent submenu");
         };
@@ -299,7 +301,7 @@ mod tests {
             .rev()
             .map(|i| PathBuf::from(format!("/opt/code/project-{i}")))
             .collect();
-        let file = rows(MENUS[1].rows, &Keymap::default(), &recent);
+        let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
         let MenuItem::Submenu(menu) = &file[2] else {
             panic!("expected Open Recent submenu");
         };
@@ -319,7 +321,7 @@ mod tests {
 
     #[test]
     fn open_recent_is_disabled_when_the_list_is_empty() {
-        let file = rows(MENUS[1].rows, &Keymap::default(), &[]);
+        let file = rows(MENUS[1].rows, &Keymap::default(), &[], &[]);
         let MenuItem::Submenu(menu) = &file[2] else {
             panic!("expected Open Recent submenu");
         };
@@ -333,6 +335,79 @@ mod tests {
 mod keymap_tests {
     use super::*;
     use gpui::{Action, AsKeystroke, TestAppContext};
+
+    #[gpui::test]
+    fn power_save_is_checked_in_the_file_menu_while_it_is_on(cx: &mut TestAppContext) {
+        use gpui::OwnedMenuItem;
+        use tempest_ui::{foundation::Foundation, theme_adapter::ThemeAdapter};
+
+        let project = tempfile::tempdir().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(
+                tempest_ui::state::theme::Appearance::Dark,
+            ));
+            install(app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(project.path().to_owned(), cx);
+            view
+        });
+        let view = window.root(cx).unwrap();
+        let checked = |cx: &TestAppContext| {
+            cx.read(|app| {
+                let menus = app.get_menus().unwrap();
+                let file = menus
+                    .iter()
+                    .find(|menu| menu.name.as_ref() == "File")
+                    .unwrap();
+                let Some(OwnedMenuItem::Action {
+                    checked, action, ..
+                }) = file.items.last()
+                else {
+                    panic!("expected Power Save Mode at the end of the File menu");
+                };
+                assert!(action.partial_eq(&actions::TogglePowerSave));
+                *checked
+            })
+        };
+        assert!(!checked(cx));
+        view.update(cx, |view, cx| view.set_power_save(true, cx));
+        assert!(checked(cx));
+
+        let root = project.path().canonicalize().unwrap();
+        tempest_ui::state::analysis_store::Writer::load(support.path(), &root)
+            .0
+            .write(
+                1,
+                &tempest_ui::state::analysis_store::Stored {
+                    power_save: true,
+                    levels: vec![],
+                },
+            )
+            .unwrap();
+        view.update(cx, |view, cx| view.set_power_save(false, cx));
+        assert!(!checked(cx));
+        let reopened = cx.add_window(|window, cx| {
+            let mut view = Foundation::with_settings(
+                window,
+                cx,
+                support.path().to_owned(),
+                Ok(Default::default()),
+            );
+            view.open_project(project.path().to_owned(), cx);
+            view
+        });
+        assert!(
+            reopened
+                .root(cx)
+                .unwrap()
+                .read_with(cx, |view, _| view.power_save())
+        );
+        assert!(checked(cx));
+    }
 
     fn binding_list(cx: &App) -> Vec<(String, Vec<String>, Option<String>)> {
         cx.key_bindings()
@@ -369,6 +444,7 @@ mod keymap_tests {
             let native = rows(
                 &[Row::Action(ActionId::Save)],
                 &actions::effective_keymap(cx),
+                &[],
                 &[],
             );
             let MenuItem::Action {
@@ -408,6 +484,7 @@ mod keymap_tests {
             let native = rows(
                 &[Row::Action(ActionId::Save)],
                 &actions::effective_keymap(cx),
+                &[],
                 &[],
             );
             assert!(matches!(&native[0], MenuItem::Action { name, .. } if name.as_ref() == "Save"));

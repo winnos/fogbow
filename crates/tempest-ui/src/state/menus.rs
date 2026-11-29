@@ -109,6 +109,8 @@ pub const MENUS: &[Menu] = &[
             A(CloseTab),
             A(CloseWindow),
             A(CloseProject),
+            S,
+            A(TogglePowerSave),
         ],
     },
     Menu {
@@ -313,6 +315,7 @@ mod tests {
                 CloseTab,
                 CloseWindow,
                 CloseProject,
+                TogglePowerSave,
                 Undo,
                 Redo,
                 Cut,
@@ -457,5 +460,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [RefactorThis, RenameSymbol, ExtractFunction, ConvertExport],
         );
+    }
+
+    #[test]
+    fn file_menu_ends_with_power_save_mode() {
+        assert!(matches!(
+            MENUS[1].rows,
+            [.., A(CloseProject), S, A(ActionId::TogglePowerSave)]
+        ));
     }
 }
