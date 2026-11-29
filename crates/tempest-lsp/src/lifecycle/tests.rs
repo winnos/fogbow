@@ -184,7 +184,29 @@ fn assert_function_call_setting(message: &Value) {
     assert_eq!(message["method"], "workspace/didChangeConfiguration");
     assert_eq!(
         message["params"],
-        json!({"settings":{"completions":{"completeFunctionCalls":true}}})
+        json!({"settings":{
+            "completions":{"completeFunctionCalls":true},
+            "typescript":{"inlayHints":{
+                "includeInlayParameterNameHints":"none",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName":false,
+                "includeInlayVariableTypeHints":false,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName":false,
+                "includeInlayFunctionParameterTypeHints":false,
+                "includeInlayPropertyDeclarationTypeHints":false,
+                "includeInlayFunctionLikeReturnTypeHints":false,
+                "includeInlayEnumMemberValueHints":false
+            }},
+            "javascript":{"inlayHints":{
+                "includeInlayParameterNameHints":"none",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName":false,
+                "includeInlayVariableTypeHints":false,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName":false,
+                "includeInlayFunctionParameterTypeHints":false,
+                "includeInlayPropertyDeclarationTypeHints":false,
+                "includeInlayFunctionLikeReturnTypeHints":false,
+                "includeInlayEnumMemberValueHints":false
+            }}
+        }})
     );
 }
 #[test]

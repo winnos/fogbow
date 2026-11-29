@@ -26,3 +26,5 @@ pub mod test_support;
 pub mod references;
 
 pub mod formatting;
+
+pub mod inlay_hints;

@@ -210,7 +210,7 @@ async fn handshake(
     router
         .notify(
             "workspace/didChangeConfiguration",
-            json!({"settings":{"completions":{"completeFunctionCalls":true}}}),
+            crate::inlay_hints::configuration(&Default::default()),
         )
         .await?;
     Ok((encoding, ServerCapabilities::parse(&result["capabilities"])))
