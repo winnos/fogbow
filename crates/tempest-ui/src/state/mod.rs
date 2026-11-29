@@ -161,3 +161,5 @@ pub mod column;
 pub mod wrap;
 
 pub mod sticky;
+
+pub mod smart_paste;

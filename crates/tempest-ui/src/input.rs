@@ -237,6 +237,14 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        self.paste_item_with(item, true, cx);
+    }
+    pub(crate) fn paste_item_with(
+        &mut self,
+        item: ClipboardItem,
+        smart: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(text) = item.text() else {
             return;
         };
@@ -249,11 +257,16 @@ impl Foundation {
             self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
         } else if self.column_paste(&text, item.metadata().map(String::as_str), cx) {
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
-            crate::state::clipboard::paste(
-                doc.buffer.as_ref()?,
+            let buffer = doc.buffer.as_ref()?;
+            let style = doc.indentation(&self.settings);
+            let adjust: &crate::state::clipboard::PasteAdjuster<'_> =
+                &|landing, text| crate::state::smart_paste::adjust(buffer, landing, text, &style);
+            crate::state::clipboard::paste_with(
+                buffer,
                 &doc.selections,
                 &text,
                 item.metadata().map(String::as_str),
+                smart.then_some(adjust),
             )
             .ok()
         }) {

@@ -1,5 +1,7 @@
 //! Clipboard text rules, independent of the platform clipboard.
+use super::smart_paste::Landing;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use tempest_text::{
     Buffer, Change, Replacement, Selection, SelectionSet, TextError, Transaction, replace_each,
@@ -88,7 +90,24 @@ pub fn paste(
     text: &str,
     metadata: Option<&str>,
 ) -> Result<Transaction, TextError> {
+    paste_with(buffer, selections, text, metadata, None)
+}
+
+pub(crate) type PasteAdjuster<'a> = dyn for<'text> Fn(Landing, &'text str) -> Cow<'text, str> + 'a;
+
+pub(crate) fn paste_with(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    text: &str,
+    metadata: Option<&str>,
+    adjust: Option<&PasteAdjuster<'_>>,
+) -> Result<Transaction, TextError> {
     let text = Buffer::new(text).to_string();
+    let adjusted = |at, linewise, text| {
+        adjust.map_or(Cow::Borrowed(text), |adjust| {
+            adjust(Landing { at, linewise }, text)
+        })
+    };
     let linewise = metadata
         .and_then(|m| serde_json::from_str::<LineMetadata>(m).ok())
         .filter(|m| {
@@ -104,7 +123,8 @@ pub fn paste(
             .enumerate()
             .map(|(order, (_, s))| {
                 let start = buffer.line_to_byte(buffer.byte_to_line(s.head));
-                Change::new(start..start, if distribute { lines[order] } else { &text })
+                let text = if distribute { lines[order] } else { &text };
+                Change::new(start..start, adjusted(start, true, text))
             })
             .collect();
         mapped_transaction(buffer, selections, changes)
@@ -122,10 +142,12 @@ pub fn paste(
         ];
         for (order, (index, selection)) in selections.in_document_order().enumerate() {
             let text = if distribute { lines[order] } else { &text };
+            let range = selection.range();
+            let text = adjusted(range.start, false, text);
             replacements[index] = Replacement {
-                range: selection.range(),
-                text: text.into(),
+                range,
                 selection_in_text: Selection::caret(text.len()),
+                text: text.into_owned(),
             };
         }
         replace_each(buffer, selections, &replacements)
@@ -158,4 +180,76 @@ fn mapped_transaction(
     }
     after.normalize();
     Ok(Transaction::new(changes, selections.clone(), after))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{documents::Indentation, smart_paste};
+
+    fn pasted(text: &str, metadata: Option<&str>, smart: bool) -> String {
+        let mut buffer = Buffer::new("  first\n    second\n");
+        let mut selections = SelectionSet {
+            selections: vec![Selection::caret(12), Selection::caret(2)],
+        };
+        let style = Indentation {
+            size: 4,
+            tab_width: 4,
+            insert_spaces: true,
+        };
+        let adjust: &PasteAdjuster<'_> =
+            &|landing, text| smart_paste::adjust(&buffer, landing, text, &style);
+        let tx = paste_with(
+            &buffer,
+            &selections,
+            text,
+            metadata,
+            smart.then_some(adjust),
+        )
+        .unwrap();
+        tx.apply(&mut buffer, &mut selections).unwrap();
+        buffer.to_string()
+    }
+
+    fn assert_text(actual: String, expected: &str) {
+        assert!(
+            actual == expected,
+            "unexpected text after clipboard transaction"
+        );
+    }
+
+    #[test]
+    fn paste_with_adjusts_each_caret_against_its_own_line() {
+        assert_text(
+            pasted("one\r\n  two\r\n    three", None, true),
+            "  one\n  two\n    threefirst\n    one\n    two\n      threesecond\n",
+        );
+    }
+
+    #[test]
+    fn distributed_lines_stay_verbatim_and_linewise_distribution_is_adjusted() {
+        assert_text(
+            pasted(" one\n\ttwo", None, true),
+            "   onefirst\n    \ttwosecond\n",
+        );
+        let (text, metadata, _) = copy(
+            &Buffer::new(" one\n\t two\n"),
+            &SelectionSet {
+                selections: vec![Selection::caret(0), Selection::caret(5)],
+            },
+        )
+        .unwrap();
+        assert_text(
+            pasted(&text, metadata.as_deref(), true),
+            "  one\n  first\n    two\n    second\n",
+        );
+    }
+
+    #[test]
+    fn paste_without_an_adjuster_is_verbatim() {
+        assert_text(
+            pasted("one\n  two\n    three", None, false),
+            "  one\n  two\n    threefirst\n    one\n  two\n    threesecond\n",
+        );
+    }
 }
