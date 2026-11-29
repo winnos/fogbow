@@ -542,7 +542,6 @@ impl Foundation {
                 )
             })
         }) {
-            self.allow_statement_after_accept();
             if self.drain_pending_accept(cx) {
                 let doc = self.documents.active().unwrap();
                 current.version = doc.version;
@@ -1355,11 +1354,7 @@ impl Foundation {
             return false;
         };
         if complete_statement {
-            self.complete_after_accept = Some(CompleteAfterAccept {
-                document,
-                id,
-                apply_statement: false,
-            });
+            self.complete_after_accept = Some(CompleteAfterAccept { document, id });
         }
         self.close_completion();
         if waiting {
@@ -1374,13 +1369,11 @@ impl Foundation {
                                 .as_ref()
                                 .is_some_and(|pending| pending.id == id)
                     }) {
-                        this.allow_statement_after_accept();
                         this.drain_pending_accept(cx);
                     }
                 });
             }));
         } else {
-            self.allow_statement_after_accept();
             self.drain_pending_accept(cx);
         }
         cx.notify();
@@ -1402,14 +1395,18 @@ impl Foundation {
             return false;
         }
         let complete_statement = complete.is_some_and(|complete| {
-            complete.apply_statement
-                && complete.document == doc.id
+            complete.document == doc.id
                 && doc
                     .completion
                     .pending
                     .as_ref()
                     .is_some_and(|pending| pending.id == complete.id)
         });
+        let tree = if complete_statement {
+            doc.syntax.tree(doc.version).cloned()
+        } else {
+            None
+        };
         let accepted = doc.drain_pending_accept(now);
         self.completion_ui.accept_timer = None;
         self.cancel_completion_resolve();
@@ -1436,6 +1433,9 @@ impl Foundation {
                 );
             }
         });
+        if complete_statement {
+            self.complete_statement_after_accept(tree, &accepted.records);
+        }
         let doc = self
             .documents
             .active
@@ -1450,25 +1450,14 @@ impl Foundation {
         self.reset_caret(cx);
         self.record_edit(self.input_started());
         self.notify_selection_changed(cx);
-        if complete_statement {
-            self.complete_statement_after_accept(cx);
-        }
         cx.notify();
         true
-    }
-
-    // Input and lifecycle flushes leave this false, so they only apply the accept.
-    fn allow_statement_after_accept(&mut self) {
-        if let Some(complete) = &mut self.complete_after_accept {
-            complete.apply_statement = true;
-        }
     }
 }
 
 pub(crate) struct CompleteAfterAccept {
     document: crate::state::documents::DocumentId,
     id: u64,
-    apply_statement: bool,
 }
 
 #[cfg(test)]

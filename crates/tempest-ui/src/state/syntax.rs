@@ -816,30 +816,7 @@ impl super::documents::Document {
             }
             SyntaxCommand::CompleteStatement => {
                 if let Some(tx) =
-                    self.buffer
-                        .as_ref()
-                        .and_then(|buffer| match statement_language(&self.path) {
-                            Some(language) => {
-                                let tree = self.syntax.tree(self.version)?;
-                                let indentation = self.indentation(settings);
-                                tempest_syntax::statement::complete_statements(
-                                    tree,
-                                    buffer,
-                                    &self.selections,
-                                    language.id,
-                                    tempest_syntax::statement::Indent {
-                                        size: indentation.size,
-                                        insert_spaces: indentation.insert_spaces,
-                                    },
-                                )
-                            }
-                            None => tempest_text::lines::line_transaction(
-                                buffer,
-                                &self.selections,
-                                tempest_text::lines::LineCommand::NewBelow,
-                            )
-                            .ok(),
-                        })
+                    self.statement_transaction(self.syntax.tree(self.version), settings)
                 {
                     changed = self
                         .apply(&tx, tempest_text::EditKind::Isolated, now)
@@ -857,6 +834,33 @@ impl super::documents::Document {
             self.syntax.expansion.clear();
         }
         changed
+    }
+
+    pub(crate) fn statement_transaction(
+        &self,
+        tree: Option<&TreeSnapshot>,
+        settings: &super::settings::Settings,
+    ) -> Option<tempest_text::Transaction> {
+        let buffer = self.buffer.as_ref()?;
+        let Some(language) = statement_language(&self.path) else {
+            return tempest_text::lines::line_transaction(
+                buffer,
+                &self.selections,
+                tempest_text::lines::LineCommand::NewBelow,
+            )
+            .ok();
+        };
+        let indentation = self.indentation(settings);
+        tempest_syntax::statement::complete_statements(
+            tree?,
+            buffer,
+            &self.selections,
+            language.id,
+            tempest_syntax::statement::Indent {
+                size: indentation.size,
+                insert_spaces: indentation.insert_spaces,
+            },
+        )
     }
 }
 

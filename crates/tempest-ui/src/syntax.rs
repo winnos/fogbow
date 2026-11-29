@@ -207,10 +207,30 @@ impl Foundation {
         })
     }
 
-    pub(crate) fn complete_statement_after_accept(&mut self, cx: &mut Context<Self>) {
-        self.end_snippet(cx);
-        if !self.defer_syntax_command(SyntaxCommand::CompleteStatement.into(), cx) {
-            self.run_pending_syntax(SyntaxCommand::CompleteStatement, cx);
+    pub(crate) fn complete_statement_after_accept(
+        &mut self,
+        previous_tree: Option<tempest_syntax::TreeSnapshot>,
+        edits: &[tempest_text::AppliedTransaction],
+    ) {
+        let now = self.input_now();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return;
+        };
+        doc.snippet = None;
+        // Input can drain the accept and then mutate the buffer in the same
+        // event. Finish the statement before returning to that input.
+        let tree = previous_tree.and_then(|tree| {
+            tree.reparse_after_edits(statement_language(&doc.path)?, doc.buffer.as_ref()?, edits)
+                .ok()
+        });
+        if let Some(tx) = doc.statement_transaction(tree.as_ref(), &self.settings)
+            && doc.apply(&tx, tempest_text::EditKind::Isolated, now).is_ok()
+        {
+            doc.syntax.expansion.clear();
         }
     }
 }

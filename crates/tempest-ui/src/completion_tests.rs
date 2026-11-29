@@ -4583,9 +4583,10 @@ fn complete_statement_does_not_carry_a_refused_accept_into_plain_enter(cx: &mut 
 }
 
 #[gpui::test]
-fn complete_statement_is_skipped_when_typing_drains_the_accept(cx: &mut TestAppContext) {
-    let mut h = Harness::new(cx, "a", true);
-    h.caret(1);
+fn complete_statement_runs_when_typing_drains_a_held_accept(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::new(cx, source, true);
+    h.caret(source.len());
     h.resolve_mode("hold");
     h.open();
     h.v.simulate_keystrokes("shift-cmd-enter");
@@ -4595,6 +4596,26 @@ fn complete_statement_is_skipped_when_typing_drains_the_accept(cx: &mut TestAppC
     h.advance(1000);
     assert!(!h.accepting());
     assert_eq!(h.accepts(), 1);
-    assert_eq!(h.text(), "alphax");
+    assert_eq!(h.text(), "start();\nalpha;\nx");
+    h.shutdown();
+}
+
+#[gpui::test]
+fn complete_statement_runs_before_input_flushes_an_immediate_accept(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.owner.update_in(&mut h.v, |view, window, cx| {
+        view.editor_command(
+            crate::state::actions::ActionId::CompleteStatement,
+            window,
+            cx,
+        );
+        view.replace_text_in_range(None, "x", window, cx);
+    });
+    h.v.run_until_parked();
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(h.text(), "start();\nalpha;\nx");
     h.shutdown();
 }
