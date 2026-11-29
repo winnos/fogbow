@@ -499,12 +499,7 @@ fn an_edit_after_loading_callers_blocks_preview_and_navigation(cx: &mut TestAppC
         let current = doc.selections.selections[0].head;
         assert_eq!((has_highlights, shows_stale, current), (false, true, caret));
         assert_eq!(
-            view.call_hierarchy
-                .session
-                .as_ref()
-                .unwrap()
-                .error
-                .as_deref(),
+            view.call_hierarchy.session.as_ref().unwrap().error(),
             Some("Call hierarchy is out of date; press ⌃⌥H again")
         );
     });
@@ -1096,7 +1091,7 @@ fn failed_child_collapses_and_shows_a_header_error(cx: &mut TestAppContext) {
     h.owner.read_with(&h.visual, |v, _| {
         let session = v.call_hierarchy.session.as_ref().unwrap();
         assert_eq!(
-            session.error.as_deref(),
+            session.error(),
             Some("Call hierarchy failed: child failed remotely")
         );
         assert!(!session.tree().rows()[1].expanded);

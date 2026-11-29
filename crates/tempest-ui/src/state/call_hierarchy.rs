@@ -59,7 +59,6 @@ pub struct Session {
     pub mode: Mode,
     pub encoding: Encoding,
     pub generation: u64,
-    pub error: Option<String>,
     pub root_versions: Versions,
     callers: ModeTree,
     callees: ModeTree,
@@ -68,6 +67,7 @@ pub struct Session {
 struct ModeTree {
     tree: VirtualTree<Row>,
     viewed: bool,
+    error: Option<String>,
 }
 
 impl ModeTree {
@@ -83,6 +83,7 @@ impl ModeTree {
         Self {
             tree,
             viewed: false,
+            error: None,
         }
     }
 }
@@ -93,7 +94,6 @@ impl Session {
             mode: Mode::Callers,
             encoding,
             generation,
-            error: None,
             root_versions: Versions::new(),
             callers: ModeTree::new(items.clone()),
             callees: ModeTree::new(items),
@@ -101,9 +101,13 @@ impl Session {
     }
 
     pub fn tree(&self) -> &VirtualTree<Row> {
+        &self.current_mode().tree
+    }
+
+    fn current_mode(&self) -> &ModeTree {
         match self.mode {
-            Mode::Callers => &self.callers.tree,
-            Mode::Callees => &self.callees.tree,
+            Mode::Callers => &self.callers,
+            Mode::Callees => &self.callees,
         }
     }
 
@@ -187,8 +191,17 @@ impl Session {
     }
 
     pub fn failed(&mut self, mode: Mode, key: &Key, error: String) {
-        self.mode_mut(mode).tree.load_failed(key);
-        self.error = Some(error);
+        let state = self.mode_mut(mode);
+        state.tree.load_failed(key);
+        state.error = Some(error);
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.current_mode().error.as_deref()
+    }
+
+    pub fn set_error(&mut self, error: Option<String>) {
+        self.mode_mut(self.mode).error = error;
     }
 
     pub fn preview(&self, key: &Key) -> Option<Preview> {
@@ -403,11 +416,22 @@ mod tests {
         let child = key(&session, 1);
         assert!(session.toggle(&child).is_some());
         session.failed(Mode::Callers, &child, "server stopped".into());
-        assert_eq!(session.error.as_deref(), Some("server stopped"));
+        assert_eq!(session.error(), Some("server stopped"));
         assert!(session.tree().rows()[0].expanded);
         assert!(!session.tree().rows()[1].expanded);
         assert!(!session.tree().rows()[1].loading);
         assert_eq!(session.toggle(&child), Some((child, neighbor.raw)));
+    }
+
+    #[test]
+    fn a_load_error_is_visible_only_in_its_own_mode() {
+        let (mut session, _, _, _files) = sample();
+        let (root, _) = session.set_mode(Mode::Callers).pop().unwrap();
+        session.failed(Mode::Callers, &root, "server stopped".into());
+        session.set_mode(Mode::Callees);
+        assert_eq!(session.error(), None);
+        session.set_mode(Mode::Callers);
+        assert_eq!(session.error(), Some("server stopped"));
     }
 
     #[test]

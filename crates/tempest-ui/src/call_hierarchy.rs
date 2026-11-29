@@ -390,7 +390,7 @@ impl Foundation {
         if let Some(session) = self.call_hierarchy.session.as_mut() {
             let mode = session.mode;
             if let Some((node, item)) = session.toggle(key) {
-                session.error = None;
+                session.set_error(None);
                 self.request_calls(mode, node, item, cx);
             }
         }
@@ -597,13 +597,13 @@ impl Foundation {
             .px(length(s.metric.dock_tab_padding_x))
             .child(button(Mode::Callers, "call-hierarchy-callers", "Callers"))
             .child(button(Mode::Callees, "call-hierarchy-callees", "Callees"))
-            .children(session.error.as_ref().map(|error| {
+            .children(session.error().map(|error| {
                 div()
                     .debug_selector(|| "call-hierarchy-error".into())
                     .min_w(length(s.space.step_0))
                     .truncate()
                     .text_color(color(c.diag_error))
-                    .child(error.clone())
+                    .child(error.to_owned())
             }))
     }
 
@@ -769,7 +769,11 @@ impl Foundation {
             .map_or(0, |(_, version)| version)
             != version
         {
-            self.call_hierarchy.session.as_mut().unwrap().error = Some(STALE.into());
+            self.call_hierarchy
+                .session
+                .as_mut()
+                .unwrap()
+                .set_error(Some(STALE.into()));
             cx.notify();
             return;
         }
