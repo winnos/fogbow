@@ -529,6 +529,7 @@ impl Foundation {
         }
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
+        self.recent_locations = None;
     }
     pub(crate) fn show_branch_popup(
         &mut self,
@@ -567,6 +568,7 @@ impl Foundation {
     }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_generation += 1;
+        self.recent_locations = None;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
@@ -709,6 +711,13 @@ impl Foundation {
             self.sync_usages_popup(cx);
             return;
         }
+        if self.attach_picker_live() {
+            return self.sync_attach_picker();
+        }
+        if self.recent_locations().is_some() {
+            self.sync_recent_locations(cx);
+            return;
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -834,6 +843,14 @@ impl Foundation {
         {
             return self.usages_popup_key(event, window, cx);
         }
+        if self.attach_picker_live()
+            && let Some(handled) = self.attach_picker_key(event, window, cx)
+        {
+            return handled;
+        }
+        if self.recent_locations().is_some() {
+            return self.recent_locations_key(event, window, cx);
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -884,10 +901,17 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if self.attach_picker_live() {
+                    return self.accept_attach_picker_row(index, window, cx);
+                }
                 let popup = self.popup.as_ref().unwrap();
                 if popup.branches.is_some() {
                     self.accept_branch_row(index, window, cx);
                 } else if let Some(symbols) = &popup.symbols {
+                    if symbols.kind == crate::state::symbols::SymbolList::Siblings {
+                        self.accept_sibling(index, window, cx);
+                        return;
+                    }
                     if symbols.kind != crate::state::symbols::SymbolList::Targets {
                         self.accept_symbol(index, window, cx);
                         return;
@@ -1059,6 +1083,10 @@ impl Foundation {
                     }))
                     .child(text)
             }))
+            .when(self.attach_picker_live(), |el| {
+                el.children(self.attach_picker_detail(matched.index, a))
+            })
+            .children(self.attach_picker_perf_paint(matched.index))
             .when(item.enabled, |el| {
                 el.on_hover(cx.listener(move |this, hovered, _, cx| {
                     if *hovered {
@@ -1092,11 +1120,15 @@ impl Foundation {
         if popup.usages.is_some() {
             return self.render_usages_popup(popup, a, window, cx);
         }
+        if self.recent_locations().is_some() {
+            return self.render_recent_locations(popup, a, window, cx);
+        }
         let s = &a.scales;
         let c = &a.theme.color;
         let input_only = popup.state.mode == Mode::InputOnly;
         let list_only = popup.state.mode == Mode::ListOnly;
         let everywhere = popup.everywhere.as_ref();
+        let sibling_anchor = self.sibling_anchor();
         let size = window.viewport_size();
         let width = if everywhere.is_some() {
             s.metric.search_everywhere_width.min(size.width.into())
@@ -1104,7 +1136,7 @@ impl Foundation {
             s.metric.vcs_popup_width.min(size.width.into())
         } else if input_only {
             s.metric.go_to_line_width
-        } else if !popup.test_subject_paths.is_empty() {
+        } else if !popup.test_subject_paths.is_empty() || sibling_anchor.is_some() {
             s.metric.picker_width.min(size.width.into())
         } else if list_only && popup.typescript.is_none() {
             s.metric.switcher_width
@@ -1126,7 +1158,15 @@ impl Foundation {
             },
         );
         let anchor = self.vcs.bounds.get();
-        let (left, top) = if popup.branches.is_some() && anchor.width > 0. {
+        let (left, top) = if let Some(anchor) = sibling_anchor {
+            (
+                anchor
+                    .left()
+                    .min(size.width - length(width))
+                    .max(Pixels::ZERO),
+                anchor.bottom(),
+            )
+        } else if popup.branches.is_some() && anchor.width > 0. {
             (
                 length(anchor.x.min(f32::from(size.width) - width)),
                 length(anchor.y + anchor.height),
@@ -1152,6 +1192,26 @@ impl Foundation {
             s.metric.picker_max_rows as usize
         };
         let rows = count.max(1).min(max_rows.max(1));
+        let (top, rows) = if let Some(anchor) = sibling_anchor {
+            let inset = length(s.metric.menu_inset) * 2.;
+            let row = length(s.metric.picker_row_height);
+            let height = row * rows as f32 + inset;
+            let below = size.height - anchor.bottom();
+            let above = anchor.top();
+            let flip = height > below && above > below;
+            let available = if flip { above } else { below };
+            let fit = ((available - inset) / row) as usize;
+            let rows = rows.min(fit.max(1));
+            let height = row * rows as f32 + inset;
+            let top = if flip {
+                anchor.top() - height
+            } else {
+                anchor.bottom()
+            };
+            (top.min(size.height - height).max(Pixels::ZERO), rows)
+        } else {
+            (top, rows)
+        };
         let panel = div()
             .id("picker-panel")
             .debug_selector(|| "picker-panel".into())
@@ -1703,6 +1763,13 @@ pub(crate) fn paint_query_with_ellipsis(
         shaped
             .paint(origin, line, TextAlign::Left, None, window, cx)
             .expect("picker text paint");
+        #[cfg(test)]
+        if matches!(
+            query.target,
+            crate::state::measurement::Target::LineInput { .. }
+        ) {
+            crate::attach_picker_tests::record_painted_query(cx, &text);
+        }
         if let Some(mark) = input.composition() {
             let left = shaped.x_for_index(mark.range.start);
             let right = shaped.x_for_index(mark.range.start + mark.text.len());

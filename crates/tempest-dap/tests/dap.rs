@@ -12,3 +12,6 @@ mod state;
 #[cfg(unix)]
 #[path = "dap/trust.rs"]
 mod trust;
+
+#[path = "dap/inspect.rs"]
+mod inspect;

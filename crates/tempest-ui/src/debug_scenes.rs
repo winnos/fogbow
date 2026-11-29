@@ -2,22 +2,33 @@ use std::{path::Path, sync::Arc};
 
 use gpui::{Context, EntityInputHandler, Window};
 use tempest_dap::{
-    OutputCategory, SessionEvent, SessionId,
-    protocol::{Breakpoint, EvaluateResult, Scope, Source, StackFrame, Thread, Variable},
+    Inspector, InspectorPort, InspectorProcess, OutputCategory, SessionEvent, SessionId,
+    protocol::{
+        Breakpoint, Capabilities, CompletionItem, EvaluateResult, Scope, Source, StackFrame,
+        Thread, Variable,
+    },
 };
+use tempest_text::SelectionSet;
 
 use crate::{
+    attach_picker::process_rows,
     debug::{Payload, Update},
     debug_panel::DebugTab,
     foundation::Foundation,
     state::{
         actions::ActionId,
-        debug::{DebugCommand, DebugReply, LaunchKind, LaunchRequest, Phase, Ticket},
+        debug::{
+            ConsoleInputState, DebugCommand, DebugReply, LaunchKind, LaunchRequest, Phase, Ticket,
+        },
+        debug_console::RowView,
         diagnostics::{Diagnostic, Severity},
         dock::ToolWindowId,
         git_markers::{ChangeKind, Marker},
+        line_input::LineInput,
         scenes::DebugScene,
+        terminal::Emulator,
     },
+    terminal::Session,
 };
 
 impl Foundation {
@@ -41,7 +52,16 @@ impl Foundation {
             | DebugScene::EvaluateTelex
             | DebugScene::QuickEvaluate
             | DebugScene::HoverValue
-            | DebugScene::TestPaused => {
+            | DebugScene::TestPaused
+            | DebugScene::ConsoleRepl
+            | DebugScene::ConsoleMultiline
+            | DebugScene::ConsoleTelex
+            | DebugScene::ConsoleCompletion
+            | DebugScene::ConsoleRunning
+            | DebugScene::AttachPicker
+            | DebugScene::AttachPickerTelex
+            | DebugScene::AttachPickerEmpty
+            | DebugScene::Attached => {
                 self.arrange_debug_window(kind, root, window, cx);
             }
         }
@@ -128,6 +148,15 @@ impl Foundation {
         if doc.buffer.is_none() || !self.active_syntax_ready() {
             return;
         }
+        if matches!(
+            kind,
+            DebugScene::AttachPicker
+                | DebugScene::AttachPickerTelex
+                | DebugScene::AttachPickerEmpty
+        ) {
+            self.arrange_attach_picker_scene(kind, root, window, cx);
+            return;
+        }
         let paused_line = kind == DebugScene::PausedLine;
         if test_paused && doc.breakpoints.at(2).is_none() {
             self.toggle_breakpoint_at(2, cx);
@@ -149,21 +178,38 @@ impl Foundation {
         } else if !self.dock.showing(ToolWindowId::Debug) {
             self.toggle_tool_window(ToolWindowId::Debug, window, cx);
         }
-        self.debug.tab = if kind == DebugScene::Console {
+        let console = matches!(
+            kind,
+            DebugScene::Console
+                | DebugScene::ConsoleRepl
+                | DebugScene::ConsoleMultiline
+                | DebugScene::ConsoleTelex
+                | DebugScene::ConsoleCompletion
+                | DebugScene::ConsoleRunning
+        );
+        self.debug.tab = if console {
             DebugTab::Console
         } else {
             DebugTab::Debugger
         };
         if kind != DebugScene::WindowEmpty && !self.debug.controller.live() {
-            self.debug.controller.launch(LaunchRequest {
-                name: if test_paused {
-                    "rounds fractional tax"
-                } else {
-                    "Development server"
+            let (name, target) = match kind {
+                DebugScene::Attached => (
+                    "Attach 127.0.0.1:9229",
+                    LaunchKind::Attach {
+                        host: "127.0.0.1".into(),
+                        port: 9229,
+                    },
+                ),
+                DebugScene::TestPaused => {
+                    ("rounds fractional tax", LaunchKind::Program(path.clone()))
                 }
-                .into(),
+                _ => ("Development server", LaunchKind::Program(path.clone())),
+            };
+            self.debug.controller.launch(LaunchRequest {
+                name: name.into(),
                 root: root.to_owned(),
-                target: LaunchKind::Program(path.clone()),
+                target,
                 args: Vec::new(),
                 cwd: root.to_owned(),
                 breakpoints: self.breakpoint_requests(),
@@ -187,6 +233,23 @@ impl Foundation {
             } else {
                 SessionId::ROOT
             };
+            let running_console = kind == DebugScene::ConsoleRunning;
+            let thread_state = if running_console {
+                SessionEvent::Thread {
+                    session: SessionId::ROOT,
+                    thread_id: 1,
+                    started: true,
+                }
+            } else {
+                SessionEvent::Stopped {
+                    session: paused_session,
+                    thread_id: Some(1),
+                    reason: "breakpoint".into(),
+                    description: None,
+                    hit_breakpoint_ids: Vec::new(),
+                    all_threads_stopped: true,
+                }
+            };
             for payload in [
                 Payload::Reply(DebugReply::Started),
                 Payload::Event(SessionEvent::Output {
@@ -200,17 +263,15 @@ impl Foundation {
                     .into(),
                     source: None,
                     line: None,
+                    variables_reference: 0,
                 }),
-                Payload::Event(SessionEvent::Stopped {
-                    session: paused_session,
-                    thread_id: Some(1),
-                    reason: "breakpoint".into(),
-                    description: None,
-                    hit_breakpoint_ids: Vec::new(),
-                    all_threads_stopped: true,
-                }),
+                Payload::Event(thread_state),
             ] {
                 self.update_debug(Update { launch, payload }, cx);
+            }
+            if running_console {
+                self.arrange_console_content(kind, window, cx);
+                return;
             }
             if paused_line || test_paused {
                 let locations: &[(u32, bool)] = if test_paused {
@@ -242,22 +303,23 @@ impl Foundation {
             }
             let controller = &self.debug.controller;
             let ticket = controller.ticket(controller.selected_session().expect("scene stop"));
-            if kind == DebugScene::Variables {
+            if console || matches!(kind, DebugScene::Variables | DebugScene::Attached) {
+                let mut threads = vec![Thread {
+                    id: 1,
+                    name: "Main".into(),
+                }];
+                if kind == DebugScene::Variables {
+                    threads.push(Thread {
+                        id: 2,
+                        name: "Worker".into(),
+                    });
+                }
                 self.update_debug(
                     Update {
                         launch,
                         payload: Payload::Reply(DebugReply::Threads {
                             ticket,
-                            result: Ok(vec![
-                                Thread {
-                                    id: 1,
-                                    name: "Main".into(),
-                                },
-                                Thread {
-                                    id: 2,
-                                    name: "Worker".into(),
-                                },
-                            ]),
+                            result: Ok(threads),
                         }),
                     },
                     cx,
@@ -269,6 +331,8 @@ impl Foundation {
             };
             let frames = if test_paused {
                 [("rounds fractional tax", 3), ("<module>", 1)]
+            } else if (console && kind != DebugScene::Console) || kind == DebugScene::Attached {
+                [("start", 4), ("<module>", 8)]
             } else {
                 [("start", 3), ("<module>", 7)]
             };
@@ -299,6 +363,24 @@ impl Foundation {
                 DebugScene::Variables | DebugScene::Watches | DebugScene::WatchTelex
             ) {
                 self.arrange_debug_variables(ticket, cx);
+            }
+            if console || kind == DebugScene::Attached {
+                let frame = self
+                    .debug
+                    .controller
+                    .selected_frame()
+                    .expect("debug scene frame");
+                self.reply_console_scene(
+                    DebugReply::Scopes {
+                        ticket,
+                        frame,
+                        result: Ok(Vec::new()),
+                    },
+                    cx,
+                );
+                if console {
+                    self.arrange_console_content(kind, window, cx);
+                }
             }
             if matches!(kind, DebugScene::Watches | DebugScene::WatchTelex) {
                 for (expression, result) in [
@@ -525,6 +607,261 @@ impl Foundation {
         self.debug.controller.variables.select(Some(config));
     }
 
+    fn arrange_attach_picker_scene(
+        &mut self,
+        kind: DebugScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attach_picker_live() {
+            return;
+        }
+        let processes = if kind == DebugScene::AttachPickerEmpty {
+            Vec::new()
+        } else {
+            [
+                (4242, "--inspect", "server.js", InspectorPort::Fixed(9229)),
+                (
+                    4241,
+                    "--inspect-brk=9230",
+                    "worker.js",
+                    InspectorPort::Fixed(9230),
+                ),
+                (4240, "--inspect=9231", "api.js", InspectorPort::Fixed(9231)),
+                (
+                    4239,
+                    "--inspect=9232",
+                    "jobs.js",
+                    InspectorPort::Fixed(9232),
+                ),
+                (4238, "--inspect=0", "task.js", InspectorPort::Random),
+            ]
+            .into_iter()
+            .map(|(pid, flag, script, port)| InspectorProcess {
+                pid,
+                argv: vec![
+                    "node".into(),
+                    flag.into(),
+                    root.join(script).display().to_string(),
+                ],
+                cwd: Some(root.to_owned()),
+                inspector: Inspector {
+                    host: "127.0.0.1".into(),
+                    port,
+                },
+            })
+            .collect()
+        };
+        if kind == DebugScene::AttachPicker {
+            self.terminal_panel(cx).update(cx, |panel, cx| {
+                panel.sessions = vec![Session::scene_with_output(
+                    "zsh",
+                    Emulator::new(10, 108, false),
+                    b"Debugger listening on ws://127.0.0.1:9333/inspector\r\n",
+                )];
+                cx.notify();
+            });
+        }
+        self.open_attach_picker_with(Some(process_rows(processes, root)), window, cx);
+        if kind == DebugScene::AttachPickerTelex {
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        }
+        self.hold_scene_caret(cx);
+        cx.notify();
+    }
+
+    fn arrange_console_content(
+        &mut self,
+        kind: DebugScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            DebugScene::Console => {}
+            DebugScene::ConsoleRepl => self.arrange_console_repl(cx),
+            DebugScene::ConsoleMultiline => {
+                self.focus_console_input(window, cx);
+                let expression = "({ ...config,\n  retries: config.retries + 1\n})";
+                let mut input = LineInput::multiline(expression);
+                input.selections = SelectionSet::caret(expression.find(" + 1").unwrap());
+                self.debug.console_input.input = input;
+            }
+            DebugScene::ConsoleTelex => {
+                self.focus_console_input(window, cx);
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            }
+            DebugScene::ConsoleCompletion => {
+                self.focus_console_input(window, cx);
+                self.arrange_console_completion(cx);
+            }
+            DebugScene::ConsoleRunning => self.arrange_console_evaluation(
+                "process.release.name",
+                Ok(("'node'", "string", 0)),
+                cx,
+            ),
+            _ => unreachable!("console scene content"),
+        }
+        self.hold_scene_caret(cx);
+        cx.notify();
+    }
+
+    fn arrange_console_repl(&mut self, cx: &mut Context<Self>) {
+        let variable = |name: &str, value: &str, type_name: &str, variables_reference| Variable {
+            name: name.into(),
+            value: value.into(),
+            type_name: Some(type_name.into()),
+            variables_reference,
+        };
+        self.arrange_console_evaluation("config.retries + 1", Ok(("4", "number", 0)), cx);
+        self.arrange_console_evaluation(
+            "({ host: config.host })",
+            Ok(("{host: 'localhost'}", "Object", 10)),
+            cx,
+        );
+        self.expand_console_scene_value(variable("host", "'localhost'", "string", 0), cx);
+        self.arrange_console_evaluation(
+            "request.url",
+            Err("ReferenceError: request is not defined"),
+            cx,
+        );
+
+        let commands = self.debug.controller.event(&SessionEvent::Output {
+            session: SessionId::ROOT,
+            category: OutputCategory::Console,
+            text: String::new(),
+            source: None,
+            line: None,
+            variables_reference: 20,
+        });
+        let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+            unreachable!("console scene output object request");
+        };
+        self.reply_console_scene(
+            DebugReply::ConsoleVariables {
+                entry: *entry,
+                result: Ok(vec![variable("request", "{status: 200}", "Object", 21)]),
+            },
+            cx,
+        );
+        self.expand_console_scene_value(variable("status", "200", "number", 0), cx);
+    }
+
+    fn arrange_console_evaluation(
+        &mut self,
+        expression: &str,
+        result: Result<(&str, &str, i64), &str>,
+        cx: &mut Context<Self>,
+    ) {
+        let commands = self.debug.controller.console_submit(expression);
+        let [
+            DebugCommand::ConsoleEvaluate {
+                ticket,
+                entry,
+                frame,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            unreachable!("console scene evaluation request");
+        };
+        self.reply_console_scene(
+            DebugReply::ConsoleEvaluate {
+                ticket: *ticket,
+                entry: *entry,
+                frame: *frame,
+                result: result
+                    .map(|(value, type_name, variables_reference)| EvaluateResult {
+                        result: value.into(),
+                        type_name: Some(type_name.into()),
+                        variables_reference,
+                    })
+                    .map_err(str::to_owned),
+            },
+            cx,
+        );
+    }
+
+    fn expand_console_scene_value(&mut self, child: Variable, cx: &mut Context<Self>) {
+        let controller = &mut self.debug.controller;
+        let index = controller.console().len() - 1;
+        let Some(RowView::Value { seq, key, .. }) = controller.console_row(index) else {
+            unreachable!("console scene object row");
+        };
+        let key = key.clone();
+        let commands = controller.console_toggle(seq, &key);
+        let [
+            DebugCommand::EvaluateChildren {
+                ticket,
+                frame,
+                purpose,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            unreachable!("console scene children request");
+        };
+        self.reply_console_scene(
+            DebugReply::EvaluateChildren {
+                ticket: *ticket,
+                frame: *frame,
+                purpose: *purpose,
+                key,
+                result: Ok(vec![child]),
+            },
+            cx,
+        );
+    }
+
+    fn arrange_console_completion(&mut self, cx: &mut Context<Self>) {
+        self.debug.controller.event(&SessionEvent::Capabilities {
+            session: SessionId::ROOT,
+            capabilities: Capabilities {
+                completions: true,
+                ..Default::default()
+            },
+        });
+        self.debug.console_input.input = LineInput::multiline("config.");
+        self.debug.request_console_completion();
+        let request = self.debug.console_completion.as_ref().unwrap().request;
+        self.reply_console_scene(
+            DebugReply::Completions {
+                request,
+                result: Ok([
+                    ("host", "property"),
+                    ("retries", "property"),
+                    ("toString", "method"),
+                ]
+                .map(|(label, kind)| CompletionItem {
+                    label: label.into(),
+                    text: None,
+                    sort_text: None,
+                    kind: Some(kind.into()),
+                    start: None,
+                    length: None,
+                })
+                .into()),
+            },
+            cx,
+        );
+        self.debug
+            .console_completion
+            .as_mut()
+            .and_then(|completion| completion.list.as_mut())
+            .expect("console scene completion list")
+            .key("down");
+    }
+
+    fn reply_console_scene(&mut self, reply: DebugReply, cx: &mut Context<Self>) {
+        self.update_debug(
+            Update {
+                launch: self.debug.controller.launch_id(),
+                payload: Payload::Reply(reply),
+            },
+            cx,
+        );
+    }
+
     pub fn debug_scene_ready(&self, kind: DebugScene) -> bool {
         match kind {
             DebugScene::GutterBreakpoints => self.documents.active().is_some_and(|doc| {
@@ -545,7 +882,7 @@ impl Foundation {
             }
             DebugScene::Console => {
                 self.debug_dock_ready(DebugTab::Console)
-                    && self.debug.controller.console().next().is_some()
+                    && !self.debug.controller.console().is_empty()
             }
             DebugScene::WindowEmpty => {
                 self.debug_dock_ready(DebugTab::Debugger)
@@ -601,6 +938,72 @@ impl Foundation {
                             && self.paused_row(doc) == Some(2)
                             && self.debug.controller.verified(&doc.path, 0) == Some(true)
                     })
+            }
+            DebugScene::ConsoleRepl => {
+                self.debug_dock_ready(DebugTab::Console)
+                    && matches!(
+                        self.debug.controller.console_row(10),
+                        Some(RowView::Value {
+                            name: Some("status"),
+                            ..
+                        })
+                    )
+            }
+            DebugScene::ConsoleMultiline => {
+                self.debug_console_focused()
+                    && self.debug.console_input.input.buffer.line_count() == 3
+            }
+            DebugScene::ConsoleTelex => {
+                self.debug_console_focused()
+                    && self
+                        .debug
+                        .console_input
+                        .input
+                        .composition()
+                        .is_some_and(|mark| mark.text == "tiếng")
+            }
+            DebugScene::ConsoleCompletion => {
+                self.debug_console_focused()
+                    && self
+                        .debug
+                        .console_completion
+                        .as_ref()
+                        .and_then(|completion| completion.list.as_ref())
+                        .is_some_and(|list| list.selected == Some(1))
+            }
+            DebugScene::ConsoleRunning => {
+                let controller = &self.debug.controller;
+                self.debug_dock_ready(DebugTab::Console)
+                    && matches!(controller.console_input_state(), ConsoleInputState::Running)
+                    && matches!(
+                        controller.console_row(3),
+                        Some(RowView::Value {
+                            value: "'node'",
+                            ..
+                        })
+                    )
+            }
+            DebugScene::AttachPicker | DebugScene::AttachPickerEmpty => {
+                self.attach_picker_live()
+                    && self
+                        .popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.state.selected == Some(0))
+            }
+            DebugScene::AttachPickerTelex => {
+                self.attach_picker_live()
+                    && self
+                        .line_input
+                        .as_ref()
+                        .and_then(LineInput::composition)
+                        .is_some_and(|mark| mark.text == "tiếng")
+            }
+            DebugScene::Attached => {
+                self.debug_dock_ready(DebugTab::Debugger)
+                    && self.debug.controller.attached()
+                    && self.debug.controller.phase == Phase::Stopped
+                    && !self.debug_frames().is_empty()
+                    && !self.debug.controller.scopes_pending
             }
         }
     }

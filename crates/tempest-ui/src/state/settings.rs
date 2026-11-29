@@ -11,6 +11,13 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BreadcrumbsPlacement {
+    Bottom,
+    Top,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingType {
     Theme,
@@ -19,6 +26,7 @@ pub enum SettingType {
     Number,
     Boolean,
     Object,
+    BreadcrumbsPlacement,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -141,6 +149,8 @@ settings_schema! {
     actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
     actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
+    breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
+    breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
     local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
     local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
 }
@@ -369,6 +379,8 @@ mod tests {
             "actionsOnSave.eslintFix",
             "actionsOnSave.reformat",
             "json.schemas",
+            "editor.breadcrumbs.enabled",
+            "editor.breadcrumbs.placement",
             "localHistory.maxAgeDays",
             "localHistory.maxSizeMB",
         ];
@@ -497,5 +509,23 @@ mod tests {
             load(&previous(), Some(&default)).unwrap(),
             Settings::default()
         );
+    }
+
+    #[test]
+    fn breadcrumbs_default_to_enabled_at_the_bottom() {
+        let file = default_file();
+        assert!(file.contains(r#"// "editor.breadcrumbs.enabled": true,"#));
+        assert!(file.contains(r#"// "editor.breadcrumbs.placement": "bottom","#));
+    }
+
+    #[test]
+    fn breadcrumbs_reject_an_invalid_placement() {
+        let error = load(
+            &Settings::default(),
+            Some(r#"{"editor.breadcrumbs.placement":"middle"}"#),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("editor.breadcrumbs.placement"));
+        assert!(error.message.contains("unknown variant"));
     }
 }

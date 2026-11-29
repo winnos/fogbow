@@ -3492,6 +3492,9 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-problems-tree" => Some(run_problems_tree),
         "perf-json-validate" => Some(run_json_validate),
         "perf-debug-breakpoints" => Some(run_debug_breakpoints),
+        "perf-debug-console" => Some(run_debug_console),
+        "perf-debug-attach-picker" => Some(run_debug_attach_picker),
+        "perf-structure-nav" => Some(run_structure_nav),
         "perf-history" => Some(run_history),
         _ => None,
     }
@@ -4064,6 +4067,141 @@ fn run_debug_breakpoints<'a>(
     })
 }
 
+fn run_debug_console<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::DebugConsoleReadings as Readings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_debug_console(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Console fixture"));
+        })
+        .expect("Console perf window");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for batch in 0..Readings::STREAM_BATCHES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.stream_perf_debug_console(batch, cx),
+                || {
+                    measurement::record(|m| {
+                        m.debug_console.as_ref().unwrap().stream_ms.len() > batch
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted Console output batch",
+            )
+            .await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for step in 0..Readings::SCROLL_SAMPLES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.scroll_perf_debug_console(step % 2 == 1, cx),
+                || {
+                    measurement::record(|m| {
+                        m.debug_console.as_ref().unwrap().scroll_ms.len() > step
+                    })
+                    .unwrap_or(false)
+                },
+                "a submitted Console scroll frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_debug_console()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Console perf shutdown");
+    })
+}
+
+fn run_debug_attach_picker<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::DebugAttachPickerReadings as Readings;
+
+    Box::pin(async move {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        debug_perf_frame(
+            view,
+            cx,
+            deadline,
+            |view, window, cx| {
+                view.begin_perf_debug_attach_picker(window, cx)
+                    .unwrap_or_else(|| fail("the in-memory attach picker fixture"));
+            },
+            || debug_attach_picker_measured(|m| m.open_ms.is_some()),
+            "the first submitted attach picker frame",
+        )
+        .await;
+        for pass in 0..Readings::FILTER_PASSES {
+            for typed in 1..=Readings::FILTER.len() {
+                let samples = pass * Readings::FILTER.len() + typed;
+                debug_perf_frame(
+                    view,
+                    cx,
+                    deadline,
+                    move |view, window, cx| view.type_perf_debug_attach_picker(typed, window, cx),
+                    || debug_attach_picker_measured(|m| m.filter_ms.len() == samples),
+                    "a submitted attach picker filter frame",
+                )
+                .await;
+            }
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                Foundation::clear_perf_debug_attach_picker,
+                || debug_attach_picker_measured(Readings::filter_cleared),
+                "a submitted unfiltered attach picker frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_debug_attach_picker()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("attach picker perf shutdown");
+    })
+}
+
+fn debug_attach_picker_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::DebugAttachPickerReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.debug_attach_picker.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+async fn debug_perf_frame(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+    update: impl FnOnce(&mut Foundation, &mut Window, &mut gpui::Context<Foundation>) + 'static,
+    submitted: impl Fn() -> bool,
+    waiting: &str,
+) {
+    let owner = view.clone();
+    cx.update(|window, _| {
+        window.on_next_frame(move |window, cx| {
+            require_foreground(window);
+            owner.update(cx, |view, cx| update(view, window, cx));
+        });
+    })
+    .expect("debug performance frame");
+    language_wait(view, cx, deadline, |_| submitted(), waiting).await;
+}
+
 fn debug_breakpoints_measured(
     check: impl FnOnce(&tempest_ui::state::measurement::DebugBreakpointsReadings) -> bool,
 ) -> bool {
@@ -4094,6 +4232,308 @@ fn the_in_memory_driver_routes_perf_debug_breakpoints_to_its_workload() {
         run,
         run_debug_breakpoints as InMemoryWorkload
     ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_debug_console_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-debug-console").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory Console driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_debug_console as InMemoryWorkload
+    ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_debug_attach_picker_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-debug-attach-picker").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory attach picker driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_debug_attach_picker as InMemoryWorkload
+    ));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_structure_nav_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-structure-nav").unwrap();
+    assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
+    assert!(!scene.tree_required);
+    let run = in_memory_workload(scene.name).expect("in-memory Structure navigation driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_structure_nav as InMemoryWorkload
+    ));
+}
+
+#[test]
+fn structure_nav_lsp_guard_detects_sent_symbol_requests_for_its_workload_uri() {
+    use measurement::structure_nav_requested_symbols;
+    let uri = "file:///fixture%20root/workload.ts";
+    let received = r#"{"direction":"Received","message":{"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///fixture%20root/workload.ts"}}}}"#;
+    let other = received
+        .replace("Received", "Sent")
+        .replace("workload.ts", "other.ts");
+    let did_open = received
+        .replace("Received", "Sent")
+        .replace("documentSymbol", "didOpen");
+    let safe = format!("{received}\n{other}\n{did_open}\n");
+    assert!(!structure_nav_requested_symbols(safe.as_bytes(), uri).unwrap());
+    let sent = received.replace("Received", "Sent");
+    assert!(structure_nav_requested_symbols(format!("{safe}{sent}\n").as_bytes(), uri).unwrap());
+}
+
+fn run_structure_nav<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::StructureNavReadings as Readings;
+    Box::pin(async move {
+        let root = std::env::args_os().nth(1).expect("perf fixture root");
+        let file = tempfile::Builder::new()
+            .prefix(".tempest-structure-nav-")
+            .suffix(".ts")
+            .tempfile_in(root)
+            .unwrap_or_else(|error| fail(&format!("the Structure fixture file: {error}")));
+        let uri = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                view.update(cx, |view, cx| {
+                    view.begin_perf_structure_nav(file.path(), window, cx)
+                })
+                .unwrap_or_else(|error| fail(error))
+            })
+            .expect("Structure navigation perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |_| structure_nav_measured(|run| run.editor_rendered),
+            "the submitted Structure fixture editor",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Typing(false)).await;
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.prepare_perf_structure_typing(true, window, cx)
+            });
+        })
+        .expect("the editor with Structure and breadcrumbs enabled");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(Readings::fixture_rendered),
+            "50,000 submitted Structure symbols",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Typing(true)).await;
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.prepare_perf_breadcrumbs(cx)))
+            .expect("the breadcrumb caret starting position");
+        structure_nav_keys(view, cx, StructureNavKeys::Caret).await;
+
+        cx.update(|window, _| scroll_structure_nav(window, view.clone(), 1))
+            .expect("the Structure scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| structure_nav_measured(|run| run.scroll_ms.len() >= Readings::SCROLL_SAMPLES),
+            "300 submitted Structure scroll frames",
+        )
+        .await;
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.focus_perf_structure_filter(window, cx))
+        })
+        .expect("the Structure filter focus");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| structure_nav_measured(|run| run.filter_rendered),
+            "the submitted focused Structure filter",
+        )
+        .await;
+        structure_nav_keys(view, cx, StructureNavKeys::Filter).await;
+
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.prepare_perf_structure_typing(false, window, cx);
+                view.begin_perf_call_hierarchy(window, cx)
+                    .unwrap_or_else(|error| fail(error));
+            });
+        })
+        .expect("the call hierarchy perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(|run| run.call_hierarchy_adopt_ms.is_some()),
+            "5,000 submitted caller rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_call_hierarchy(window, view.clone(), 1))
+            .expect("the call hierarchy scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| call_hierarchy_scroll_complete(),
+            "300 submitted call hierarchy scroll frames",
+        )
+        .await;
+
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.open_perf_recent_locations(window, cx)
+                    .unwrap_or_else(|error| fail(error));
+            });
+        })
+        .expect("the Recent Locations perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| structure_nav_measured(|run| run.recent_locations_open_ms.is_some()),
+            "50 submitted recent locations with 25 snippets from disk",
+        )
+        .await;
+
+        if let Some(path) = std::env::var_os("TEMPEST_LSP_LOG") {
+            match std::fs::File::open(path) {
+                Ok(log) => match measurement::structure_nav_requested_symbols(
+                    std::io::BufReader::new(log),
+                    &uri,
+                ) {
+                    Ok(false) => {}
+                    Ok(true) => fail(
+                        "Structure navigation sampling without a documentSymbol request for the fixture URI",
+                    ),
+                    Err(error) => {
+                        fail(&format!("a readable Structure navigation LSP log: {error}"))
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => fail(&format!("the Structure navigation LSP log: {error}")),
+            }
+        }
+
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_structure_nav()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Structure navigation perf shutdown");
+    })
+}
+
+fn structure_nav_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::StructureNavReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.structure_nav.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+#[derive(Clone, Copy)]
+enum StructureNavKeys {
+    Typing(bool),
+    Caret,
+    Filter,
+}
+
+async fn structure_nav_keys(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    phase: StructureNavKeys,
+) {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    for index in 0..StructureNavReadings::KEY_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let view = owner.read(cx);
+                let (request, key) = match phase {
+                    StructureNavKeys::Typing(enabled) => {
+                        (view.type_perf_structure_nav(enabled), "x")
+                    }
+                    StructureNavKeys::Caret => (view.move_perf_breadcrumbs(), "down"),
+                    StructureNavKeys::Filter if index % 2 == 0 => {
+                        (view.filter_perf_structure("9"), "9")
+                    }
+                    StructureNavKeys::Filter => (view.filter_perf_structure(""), "backspace"),
+                };
+                request.unwrap_or_else(|| fail("Structure navigation input preparation"));
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+        })
+        .expect("Structure navigation input window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                structure_nav_measured(|run| {
+                    let samples = match phase {
+                        StructureNavKeys::Typing(false) => &run.baseline_ms,
+                        StructureNavKeys::Typing(true) => &run.typing_ms,
+                        StructureNavKeys::Caret => &run.caret_ms,
+                        StructureNavKeys::Filter => &run.filter_ms,
+                    };
+                    samples.len() > index
+                })
+            },
+            match phase {
+                StructureNavKeys::Typing(false) => "a submitted baseline editor keystroke",
+                StructureNavKeys::Typing(true) => {
+                    "a submitted editor keystroke with Structure and breadcrumbs"
+                }
+                StructureNavKeys::Caret => "a submitted breadcrumb caret step",
+                StructureNavKeys::Filter => "a submitted Structure filter result",
+            },
+        )
+        .await;
+    }
+}
+
+fn scroll_structure_nav(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if structure_nav_measured(|run| run.scroll_ms.len() >= StructureNavReadings::SCROLL_SAMPLES)
+        {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_structure(step, cx));
+        scroll_structure_nav(window, view, step + 1);
+        window.refresh();
+    });
+}
+
+fn call_hierarchy_scroll_complete() -> bool {
+    use tempest_ui::state::measurement::StructureNavReadings;
+    structure_nav_measured(|run| {
+        run.call_hierarchy_scroll_ms.len() >= StructureNavReadings::SCROLL_SAMPLES
+    })
+}
+
+fn scroll_call_hierarchy(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if call_hierarchy_scroll_complete() {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_call_hierarchy(step, cx));
+        scroll_call_hierarchy(window, view, step + 1);
+        window.refresh();
+    });
 }
 
 #[test]

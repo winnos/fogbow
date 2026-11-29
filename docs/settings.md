@@ -61,6 +61,8 @@ use their defaults. For example:
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
 | `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
+| `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
+| `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
 | `localHistory.maxAgeDays` | `7` | Integer from 1 through 365, in days |
 | `localHistory.maxSizeMB` | `256` | Integer from 16 through 4096, in MiB total for all projects |
 <!-- /settings -->
@@ -296,7 +298,7 @@ expanded when recent projects are available.
 | `FoldAll` | Fold All | `alt-cmd-{` | Built |
 | `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
-| `Structure` | Structure | `cmd-7` | Not built |
+| `Structure` | Structure | `cmd-7` | Built |
 | `Git` | Git | `cmd-9` | Not built |
 | `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
@@ -442,6 +444,11 @@ expanded when recent projects are available.
 | `CancelActionsOnSave` | Cancel Actions on Save | Unbound | Built |
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
+| `DebugDetach` | Detach Debugger | Unbound | Built |
+| `DebugAttach` | Attach to Node.js/Chrome… | Unbound | Built |
+| `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
+| `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
+| `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
 | `ShowHistory` | Show History | Unbound | Built |
 | `RevertToRevision` | Revert to This Revision | Unbound | Built |
 | `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
@@ -568,6 +575,29 @@ Press ⇧⌘F8 or choose **View Breakpoints** to open the Breakpoints tab in Deb
 and focus its list. Use ↑ and ↓ to move between rows, ← and → to collapse
 or expand a file, Space to toggle a breakpoint, and Delete or Backspace to
 remove it. Press Enter or F4 to open its source.
+
+In the Debug Console input, press Enter to evaluate or Shift+Enter to add a
+line. During text composition, those keys and Tab commit the marked text,
+and Escape cancels it. Escape in the input returns focus to the editor
+when there is no marked text.
+
+Press ↑ on the first line to recall an older expression, or ↓ on the last
+line to recall a newer one or return to your draft. On other lines the arrows
+move the caret. During text composition, ↑ and ↓ leave the input in place.
+The console remembers the last 50 distinct expressions across debug sessions
+until you switch projects or quit. The Evaluate dialog has its own history.
+
+When the adapter supports completions, Tab and Ctrl+Space request suggestions.
+While the list is open, ↑ and ↓ select a suggestion, Enter and Tab insert it,
+and Escape closes the list. Ctrl+Space has no effect during text composition.
+
+Choose **Detach Debugger** from the command palette to end an attach session
+and leave the process running.
+
+Choose **Attach to Node.js/Chrome…** from the command palette to attach to a
+Node.js inspector. Type the address or press Enter for `127.0.0.1:9229`.
+Use **Attach Debugger** above the integrated terminal when Node prints a
+local inspector address, or select the terminal offer from the attach picker.
 
 ## Welcome screen and project layout
 

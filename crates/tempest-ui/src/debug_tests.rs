@@ -247,6 +247,10 @@ fn old_worker_envelopes_cannot_end_or_pause_the_new_launch(cx: &mut TestAppConte
 }
 
 fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
+    start_real_with_source(cx, name, DEBUGGEE)
+}
+
+fn start_real_with_source(cx: &mut TestAppContext, name: &str, source: &str) -> Option<Fixture> {
     let fixture = node_fixture(cx, true);
     let view = fixture.view(cx);
     let adapter_env = std::env::var_os(JS_DEBUG_ENV);
@@ -267,7 +271,12 @@ fn start_real(cx: &mut TestAppContext, name: &str) -> Option<Fixture> {
         eprintln!("skipped: {name}: node is unavailable on PATH");
         return None;
     }
-    let row = DEBUGGEE
+    if source != DEBUGGEE {
+        let file = fixture.project.join("app.js");
+        fs::write(&file, source).unwrap();
+        view.update(cx, |view, cx| view.open_document(file, cx));
+    }
+    let row = source
         .lines()
         .position(|line| line.contains("const sum = a + b;"))
         .unwrap();
@@ -816,6 +825,7 @@ fn each_toolbar_button_sends_its_command(cx: &mut TestAppContext) {
                 DebugAction::StepInto => DebugCommand::StepInto { ticket, thread },
                 DebugAction::StepOut => DebugCommand::StepOut { ticket, thread },
                 DebugAction::Restart | DebugAction::Stop => DebugCommand::Disconnect,
+                DebugAction::Detach => unreachable!("attach-only control"),
             }
         });
         let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
@@ -1143,11 +1153,20 @@ fn the_frames_list_shows_the_stopped_threads_frames(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppContext) {
+fn typing_in_the_console_tab_never_edits_the_document(cx: &mut TestAppContext) {
     let fixture = node_fixture(cx, true);
     launch(&fixture, cx);
     let view = fixture.view(cx);
     view.update(cx, |view, cx| {
+        view.debug_reply(DebugReply::Started, cx);
+        view.debug_inject(
+            SessionEvent::Thread {
+                session: SessionId::ROOT,
+                thread_id: 7,
+                started: true,
+            },
+            cx,
+        );
         view.debug_inject(
             SessionEvent::Output {
                 session: SessionId::ROOT,
@@ -1155,6 +1174,7 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
                 text: "Started server\n".into(),
                 source: None,
                 line: None,
+                variables_reference: 0,
             },
             cx,
         )
@@ -1164,14 +1184,21 @@ fn the_console_tab_shows_session_output_and_takes_no_input(cx: &mut TestAppConte
     click(&mut visual, "debug-tab-console");
     assert!(visual.debug_bounds("debug-console").is_some());
     assert!(visual.debug_bounds("debug-toolbar").is_none());
-    visual.simulate_keystrokes("x enter");
+    click(&mut visual, "debug-console-input");
+    visual.simulate_input("x");
+    visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
-        assert_eq!(
-            view.debug.controller.console().next().unwrap().text,
-            "Started server\n"
-        );
-        assert_eq!(view.debug_commands().len(), 1);
+        assert!(matches!(
+            view.debug.controller.console_row(0),
+            Some(crate::state::debug_console::RowView::Text { text, .. })
+                if text == "Started server"
+        ));
+        assert!(matches!(
+            view.debug_commands().last(),
+            Some(DebugCommand::ConsoleEvaluate { expression, .. }) if expression == "x"
+        ));
+        assert_eq!(view.debug_commands().len(), 2);
         assert_eq!(
             view.documents
                 .active()
@@ -1906,4 +1933,177 @@ fn enabled_exception_filters_reach_the_adapter_in_the_handshake(cx: &mut TestApp
     assert_eq!(read("exceptions-2-1"), uncaught);
     cx.quit();
     adapter.assert_stopped();
+}
+
+fn submit_console(view: &mut Foundation, expression: &str, cx: &mut gpui::Context<Foundation>) {
+    let commands = view.debug.controller.console_submit(expression);
+    assert!(matches!(
+        commands.as_slice(),
+        [DebugCommand::ConsoleEvaluate { .. }]
+    ));
+    view.send_debug_commands(commands, cx);
+}
+
+fn console_has_value(debug: &crate::state::debug::DebugController, expected: &str) -> bool {
+    (0..debug.console().len()).any(|index| {
+        matches!(
+            debug.console_row(index),
+            Some(crate::state::debug_console::RowView::Value { value, .. }) if value == expected
+        )
+    })
+}
+
+#[gpui::test]
+fn console_evaluate_while_running_sends_no_frame_id(cx: &mut TestAppContext) {
+    let script = node_adapter(
+        r#"
+      if (request.command === 'evaluate') {
+        fs.writeFileSync('console-evaluate.json', JSON.stringify(request.arguments));
+        response = {result: '42', variablesReference: 0};
+      }
+"#,
+        r#"
+      if (request.command === 'launch') {
+        const event = JSON.stringify({
+          seq: ++seq, type: 'event', event: 'thread', body: {reason: 'started', threadId: 7}
+        });
+        socket.write('Content-Length: ' + Buffer.byteLength(event) + '\r\n\r\n' + event);
+      }
+"#,
+    );
+    let (fixture, adapter) = start_node_adapter(cx, &script);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.console_input_state() == crate::state::debug::ConsoleInputState::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| submit_console(view, "6 * 7", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "42"),
+        WORKER_TIMEOUT,
+    );
+    let arguments: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixture.project.join("console-evaluate.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        arguments,
+        serde_json::json!({"expression": "6 * 7", "context": "repl"})
+    );
+    cx.quit();
+    adapter.assert_stopped();
+}
+
+#[gpui::test]
+fn real_js_debug_console_evaluates_while_paused_and_while_running(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
+    let name = "real_js_debug_console_evaluates_while_paused_and_while_running";
+    let (function, _) = DEBUGGEE.split_once("let total").unwrap();
+    let source = format!("{function}add(20, 22);\nsetInterval(() => {{}}, 60_000);\n");
+    let Some(fixture) = start_real_with_source(cx, name, &source) else {
+        return;
+    };
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| submit_console(view, "a + b", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "42"),
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, _| view.debug_act(DebugAction::Resume));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.console_input_state() == crate::state::debug::ConsoleInputState::Running,
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, cx| submit_console(view, "process.pid > 0", cx));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| console_has_value(debug, "true"),
+        WORKER_TIMEOUT,
+    );
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        WORKER_TIMEOUT,
+    );
+}
+
+#[gpui::test]
+fn real_js_debug_completes_a_member_in_a_multiline_console_input(cx: &mut TestAppContext) {
+    let _slot = NODE_DEBUGGEE_SLOT.lock().unwrap();
+    let name = "real_js_debug_completes_a_member_in_a_multiline_console_input";
+    let source = DEBUGGEE
+        .replace(
+            "  const sum",
+            "  const o = {alpha: 1, 'alpha-key': 2, atom: 3};\n  const sum",
+        )
+        .replace("return sum;", "return sum + o.alpha - 1;");
+    let Some(fixture) = start_real_with_source(cx, name, &source) else {
+        return;
+    };
+    let view = fixture.view(cx);
+    // Astral characters precede the member on both lines. The suffix after
+    // the caret distinguishes a one-based UTF-16 column from adjacent offsets.
+    let text = "const marker = '😀';\n/*😀*/o.alZ";
+    let dot = text.rfind(".alZ").unwrap();
+    let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let _subscription = cx.update(|app| {
+        let completed = completed.clone();
+        app.observe(&view, move |view, app| {
+            completed.set(
+                view.read(app)
+                    .debug
+                    .console_completion
+                    .as_ref()
+                    .is_none_or(|request| request.list.is_some()),
+            );
+        })
+    });
+    view.update(cx, |view, cx| {
+        let input = &mut view.debug.console_input.input;
+        *input = crate::state::line_input::LineInput::multiline(text);
+        input.selections = tempest_text::SelectionSet::caret(dot + ".al".len());
+        view.debug.request_console_completion();
+        assert!(view.debug.console_completion.is_some());
+        cx.notify();
+    });
+    Foundation::debug_wait_for(&view, cx, |_| completed.get(), WORKER_TIMEOUT);
+    let items = view.read_with(cx, |view, _| {
+        view.debug
+            .console_completion
+            .as_ref()
+            .map(|request| request.items.clone())
+    });
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::Disconnected),
+        WORKER_TIMEOUT,
+    );
+    let items = items.expect("js-debug should return member completions in the paused frame");
+    assert!(items.iter().any(|item| item.label == "alpha"), "{items:?}");
+    assert!(!items.iter().any(|item| item.label == "atom"), "{items:?}");
+    let bracketed = items
+        .iter()
+        .find(|item| item.label == "alpha-key")
+        .expect("bracketed member");
+    assert_eq!(
+        bracketed.start,
+        Some(text[..dot].encode_utf16().count() as u32)
+    );
+    assert_eq!(
+        tempest_dap::completion_range(text, bracketed),
+        Some(dot..dot + 1)
+    );
 }

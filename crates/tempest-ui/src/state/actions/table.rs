@@ -84,7 +84,7 @@ macro_rules! action_table {
             FoldAll, "FoldAll", "Fold All", None, key("{", ALT | CMD), 2, Some(caret_command), true;
             UnfoldAll, "UnfoldAll", "Unfold All", None, key("}", ALT | CMD), 2, Some(caret_command), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
-            Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
+            Structure, "Structure", "Structure", None, key("7", CMD), 4, Some(always), true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;
             Problems, "Problems", "Problems", None, key("6", CMD), 3, Some(always), true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
@@ -230,6 +230,11 @@ macro_rules! action_table {
             CancelActionsOnSave, "CancelActionsOnSave", "Cancel Actions on Save", None, None, 3, Some(save_actions_running), true;
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
+            DebugDetach, "DebugDetach", "Detach Debugger", None, None, 5, Some(debug_attached), true;
+            DebugAttach, "DebugAttach", "Attach to Node.js/Chrome…", None, None, 5, Some(|context| context.has_project && !context.debug_live), true;
+            CallHierarchyWindow, "CallHierarchyWindow", "Call Hierarchy Tool Window", None, None, 4, Some(always), true;
+            ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
+            RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
             ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
             RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
             ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;

@@ -79,7 +79,7 @@ def capture(destination, scene, appearance, identity, inherited):
         if scene.startswith('completion-') or scene == 'snippet-session':
             protocol_path = destination / f'{scene}-{appearance}.lsp.jsonl'
             settings['TEMPEST_LSP_LOG'] = str(protocol_path)
-        if scene == 'status-not-found':
+        if scene in ('status-not-found', 'structure-no-server'):
             settings['PATH'] = '/usr/bin:/bin'
         provenance = {**identity, 'inherited_names': inherited, 'settings': settings}
         log_path.with_suffix('.environment.json').write_text(json.dumps(provenance, indent=2) + '\n')

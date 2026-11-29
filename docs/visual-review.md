@@ -1417,6 +1417,94 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 - `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`
 - `debug-hover-value`, `debug-test-paused`
 
+## M5 Debug console and attach review — 2026-11-28
+
+### Scene inventory
+
+| Scene | Dark | Light | Findings |
+|---|---|---|---|
+| `debug-console` | pending-manager | pending-manager | Re-record the existing stdout with the enabled input beneath it. |
+| `debug-console-repl` | pending-manager | pending-manager | Check the echoed expressions, primitive result, expanded result and program-logged object, and evaluation error. |
+| `debug-console-multiline` | pending-manager | pending-manager | The input shows three lines with the caret on the second. |
+| `debug-console-telex` | pending-manager | pending-manager | The input shows the underlined mark “tiếng”. |
+| `debug-console-completion` | pending-manager | pending-manager | The suggestions open above the input with the second row selected. |
+| `debug-console-running` | pending-manager | pending-manager | The global-scope placeholder remains visible below an earlier global result. |
+| `debug-attach-picker` | pending-manager | pending-manager | Check the typed target, terminal offer, and five process rows, including the disabled random-port row. |
+| `debug-attach-picker-telex` | pending-manager | pending-manager | The picker query shows the underlined mark “tiếng”. |
+| `debug-attach-picker-empty` | pending-manager | pending-manager | The default target stays visible above the empty scan message. |
+| `debug-attached` | pending-manager | pending-manager | The paused stack is visible and Detach occupies the toolbar's final slot. |
+| `terminal-debugger-offer` | pending-manager | pending-manager | The Project tree is visible and the Attach Debugger strip appears above the Node inspector transcript. |
+
+### Bar sheet
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Console rows | Echoes, stdout, and evaluation errors are legible in both themes. The value rows use the Variables tree indent and chevrons. Capture once the scene reports ready. | pending-manager |
+| REPL input | The focus ring, caret, and composition underline stay legible in both themes. The completion list sits above the active input and the selected row spans its width. | pending-manager |
+| Attach picker | Compare with the test-subject chooser. Selection spans the row, and the PID and port align without crowding the command. The random-port and empty scan rows read as disabled. | pending-manager |
+| Terminal debugger offer | Compare the endpoint text with the Run URL label. Attach Debugger and the dismiss control align above the transcript and remain distinguishable in both themes. | pending-manager |
+
+### Live input checklist
+
+| Action or observation | User result |
+|---|---|
+| Compose “tiếng” with Gõ Nhanh / Telex and check that the candidate position follows the Console input. Try Enter, Shift+Enter, Tab, Up, Down, and Escape in separate compositions. Check that each key acts on the composition only. | pending-user |
+| Pause in a Node frame, submit a multiline expression, and expand an object result and a logged object. Use Up and Down to recall an expression and return to the draft. Resume, evaluate in the global scope, and try Tab after typing `process.`. | pending-user |
+| Compose “tiếng” with Gõ Nhanh / Telex in the attach picker and check that the mark and candidate position follow the query. | pending-user |
+| Try Enter, Tab, and Escape in separate attach picker compositions. Enter and Tab commit the mark. Escape clears the mark while the picker stays open. | pending-user |
+
+### Structure scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `structure-window` | pending-manager | pending-manager | The left dock shows the TypeScript hierarchy with kind glyphs and Autoscroll on. The editor caret selects `currentBalance` in the tree. |
+| `structure-empty` | pending-manager | pending-manager | With `README.md` active, Structure displays **No structure for this file**. |
+| `structure-no-server` | pending-manager | pending-manager | With `outline.ts` active and Node.js absent from PATH, Structure displays **Language server is not running**. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Structure tree | Compare with the Project tree. Disclosure chevrons and indentation show the hierarchy, and selection and hover span the full row. Empty messages remain centred and legible in both themes. | pending-manager |
+
+### Structure filter and sort scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `structure-filter` | pending-manager | pending-manager | The filter shows `ret`. Matching letters are highlighted and parent rows remain visible. |
+| `structure-filter-telex` | pending-manager | pending-manager | The focused filter shows an underlined `tiế` composition. The tree reflects the provisional query. |
+| `structure-sorted` | pending-manager | pending-manager | Sort A–Z is on, Fields is off, siblings are alphabetized and properties are hidden. |
+
+### Breadcrumb scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `breadcrumbs-bottom` | pending-manager | pending-manager | The default strip sits below the editor and shows `NavigationLedger › currentBalance` with class and method glyphs. |
+| `breadcrumbs-top` | pending-manager | pending-manager | The same path sits above the editor. The gutter and text keep their horizontal alignment. |
+| `breadcrumbs-siblings` | pending-manager | pending-manager | The sibling picker opens below `currentBalance`. It shows the ledger members in source order and highlights the clicked method. |
+
+### Call hierarchy scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `call-hierarchy-callers` | pending-manager | pending-manager | The first root is expanded. A caller is selected and the preview highlights the call in `src/navigation/callers.ts`. |
+| `call-hierarchy-callees` | pending-manager | pending-manager | The Callees tab is selected. The highlighted call is in the caller file, `src/navigation/callers.ts`. |
+| `call-hierarchy-recursive` | pending-manager | pending-manager | The recursive `ledgerTotal` call has a marker and a highlighted call site in `src/navigation/outline.ts`. |
+| `call-hierarchy-empty` | pending-manager | pending-manager | The centred message says **Press ⌃⌥H on a symbol to see its callers**. |
+| `call-hierarchy-error` | pending-manager | pending-manager | The centred message says **No symbol at the caret**. |
+
+| Surface | Pass bar | State |
+|---|---|---|
+| Call hierarchy | Compare with Find Usages. Disclosure chevrons align and selection and hover span the full tree row. The preview shows the project-relative source path, line numbers and the same current and secondary highlight treatments. Check both themes. | pending-manager |
+
+### Recent locations scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `recent-locations` | pending-manager | pending-manager | The newest place shows its project-relative path and cached breadcrumb. Each row shows four lines with the saved line marked. |
+| `recent-locations-filtered` | pending-manager | pending-manager | `outline` matches the file name `outline.ts` and the import in `callers.ts`. |
+| `recent-locations-telex` | pending-manager | pending-manager | The filter underlines the marked `xoá` text and keeps the matching line in `src/session/store.ts`. |
+| `recent-locations-empty` | pending-manager | pending-manager | The focused filter sits above the static **No recent locations** message. |
+| `recent-locations-changed` | pending-manager | pending-manager | The header reads **Recently Changed Locations** and **Show changed only** is checked. The edited `outline.ts` and `store.ts` snippets are visible. The visit to `callers.ts` is hidden. |
+
 ### File History scenes
 
 | Scene | Squall Dark | Squall Light | Check |

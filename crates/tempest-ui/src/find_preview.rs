@@ -1,11 +1,11 @@
 //! Read-only source context for the selected Find occurrence.
 use crate::{
+    code_preview::{self, Marks, Style as RowStyle},
     find_window::Focus,
     foundation::Foundation,
     state::{
         dock::ToolWindowId,
         documents::DocumentId,
-        editor::{display_byte, expand_tabs},
         find_results::{
             FileNode, FindSession, Occurrence, OccurrenceKey, Row, RowKey, SessionId, UsageValidity,
         },
@@ -427,7 +427,7 @@ impl Foundation {
     }
 }
 
-fn read_source(
+pub(crate) fn read_source(
     root: &Path,
     path: &Path,
     fingerprint: Option<FileFingerprint>,
@@ -487,14 +487,6 @@ fn same_occurrence(buffer: &Buffer, occurrence: &Occurrence, target: &Target) ->
     true
 }
 
-struct RowStyle<'a> {
-    a: &'a ThemeAdapter,
-    line_height: Pixels,
-    tab_width: usize,
-    skip: usize,
-    bytes: usize,
-}
-
 fn preview_row(
     source: &Source,
     line: usize,
@@ -504,56 +496,22 @@ fn preview_row(
     target: &Target,
     style: &RowStyle<'_>,
 ) -> Stateful<Div> {
-    let a = style.a;
-    let s = &a.scales;
-    let c = &a.theme.color;
-    let line_start = source.buffer.line_to_byte(line);
-    let line_end = source.buffer.line_to_byte(line + 1);
-    let mut start = (line_start + style.skip).min(line_end);
-    let mut end = (start + style.bytes).min(line_end);
-    while !source.buffer.is_char_boundary(start) {
-        start += 1;
-    }
-    while !source.buffer.is_char_boundary(end) {
-        end -= 1;
-    }
-    let part = source
-        .buffer
-        .slice(start..end.max(start))
-        .unwrap()
-        .to_string();
-    let part = part.strip_suffix('\n').unwrap_or(&part);
-    let end = start + part.len();
-    let (mut text, tabs) = expand_tabs(part, style.tab_width);
+    let mut slice = code_preview::line(&source.buffer, line, style);
     let first = file
         .occurrences
-        .partition_point(|hit| hit.range.end < start);
+        .partition_point(|hit| hit.range.end < slice.range.start);
     let mut highlights: Vec<_> = file.occurrences[first..]
         .iter()
-        .take_while(|hit| hit.range.start <= end)
+        .take_while(|hit| hit.range.start <= slice.range.end)
         .filter_map(|hit| {
-            let left = hit.range.start.max(start);
-            let right = hit.range.end.min(end);
-            if left > right || (left == right && !hit.range.is_empty()) {
-                return None;
-            }
+            let range = slice.display(&hit.range)?;
             if !source.trusted_revision && !same_occurrence(&source.buffer, hit, target) {
                 return None;
             }
-            let range = display_byte(left - start, &tabs)..display_byte(right - start, &tabs);
             Some((range, hit.range == current.range))
         })
         .collect();
-    let font = a.font(true, &s.typography.code_md, false);
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: color(c.text_primary),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let mut runs = vec![run.clone()];
+    let mut runs = None;
     let change = (included && current.line == line)
         .then(|| current.replacement_label())
         .flatten()
@@ -568,14 +526,15 @@ fn preview_row(
                     range.end += addition.len();
                 }
             }
-            text.insert_str(old.end, &addition);
+            slice.text.insert_str(old.end, &addition);
+            let run = style.text_run(slice.text.len());
             let mut removed = run.clone();
             removed.len = old.len();
             removed.strikethrough = Some(StrikethroughStyle {
-                thickness: length(s.border.hairline),
+                thickness: length(style.a.scales.border.hairline),
                 color: Some(run.color),
             });
-            runs = vec![
+            let mut change_runs = vec![
                 TextRun {
                     len: old.start,
                     ..run.clone()
@@ -586,93 +545,28 @@ fn preview_row(
                     ..run.clone()
                 },
                 TextRun {
-                    len: text.len() - new.end,
+                    len: slice.text.len() - new.end,
                     ..run
                 },
             ];
-            runs.retain(|run| run.len != 0);
+            change_runs.retain(|run| run.len != 0);
+            runs = Some(change_runs);
             Some((old, new))
         });
-    let code_size = length(s.typography.code_md.size);
-    let height = style.line_height;
-    let matched = color(c.editor_find_match);
-    let selected = color(c.editor_find_match_current);
-    let border = color(c.editor_find_match_current_border);
-    let hairline = length(s.border.hairline);
-    let removed = color(c.diff_removed_background);
-    let added = color(c.diff_added_background);
     let replacement_shown = change.is_some();
-    div()
-        .id(("find-preview-line", line))
-        .debug_selector(move || format!("find-preview-line-{line}"))
-        .h(height)
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(length(s.space.step_2))
-        .px(length(s.space.step_2))
-        .when(replacement_shown, |el| {
-            el.debug_selector(|| "find-preview-change".into())
-        })
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_right()
-                .text_color(color(c.editor_line_number))
-                .font_family(a.code_family())
-                .text_size(code_size)
-                .child(format!(
-                    "{:>width$}",
-                    line + 1,
-                    width = source.lines.end.to_string().len()
-                )),
-        )
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    let shaped =
-                        window
-                            .text_system()
-                            .shape_line(text.into(), code_size, &runs, None);
-                    if let Some((old, new)) = change {
-                        for (range, background) in [(old, removed), (new, added)] {
-                            let left = shaped.x_for_index(range.start);
-                            let right = shaped.x_for_index(range.end);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(bounds.origin.x + left, bounds.origin.y),
-                                    size((right - left).max(hairline), height),
-                                ),
-                                background,
-                            ));
-                        }
-                    }
-                    for (range, current) in highlights {
-                        let left = shaped.x_for_index(range.start);
-                        let right = shaped.x_for_index(range.end);
-                        let rect = Bounds::new(
-                            point(bounds.origin.x + left.min(right), bounds.origin.y),
-                            size((right - left).abs().max(hairline), height),
-                        );
-                        window.paint_quad(if current {
-                            quad(
-                                rect,
-                                Pixels::ZERO,
-                                selected,
-                                hairline,
-                                border,
-                                BorderStyle::default(),
-                            )
-                        } else {
-                            fill(rect, matched)
-                        });
-                    }
-                    let _ = shaped.paint(bounds.origin, height, TextAlign::Left, None, window, cx);
-                },
-            )
-            .flex_1()
-            .min_w(length(s.space.step_0))
-            .h_full(),
-        )
+    code_preview::row(
+        ("find-preview-line", line).into(),
+        format!("find-preview-line-{line}"),
+        Some((line + 1, source.lines.end.to_string().len())),
+        slice,
+        Marks {
+            highlights,
+            runs,
+            change,
+        },
+        style,
+    )
+    .when(replacement_shown, |el| {
+        el.debug_selector(|| "find-preview-change".into())
+    })
 }

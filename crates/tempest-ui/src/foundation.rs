@@ -234,6 +234,11 @@ pub struct Foundation {
     >,
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
     pub(crate) json: crate::json::Host,
+    pub(crate) outline: crate::outline::Host,
+    pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
+    pub(crate) structure: crate::structure_window::StructureWindow,
+    pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
+    pub(crate) recent_locations: Option<crate::recent_locations::Session>,
 }
 
 impl Foundation {
@@ -429,6 +434,11 @@ impl Foundation {
             save_actions: Default::default(),
             breakpoint_popover: None,
             json: Default::default(),
+            outline: Default::default(),
+            breadcrumbs: Default::default(),
+            structure: crate::structure_window::StructureWindow::new(cx),
+            call_hierarchy: Default::default(),
+            recent_locations: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -726,10 +736,12 @@ impl Foundation {
     ) {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
+        self.blur_console_input();
         if region != FocusRegion::Editor {
             self.cancel_symbol_rename(cx);
         }
         self.blur_tests_search();
+        self.blur_structure_filter();
         if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -1274,8 +1286,14 @@ impl Foundation {
         if self.watch_editor_focused() {
             return self.debug.watch_editor.as_ref().map(|editor| &editor.input);
         }
+        if self.debug_console_focused() {
+            return Some(&self.debug.console_input.input);
+        }
         if self.tests_search_focused() {
             return Some(&self.tests_panel.search);
+        }
+        if self.structure_filter_focused() {
+            return Some(&self.structure.filter);
         }
         if self.commit_message_focused() {
             return self.commit.model.as_ref().map(|model| &model.message);
@@ -1314,8 +1332,14 @@ impl Foundation {
                 .as_mut()
                 .map(|editor| &mut editor.input);
         }
+        if self.debug_console_focused() {
+            return Some(&mut self.debug.console_input.input);
+        }
         if self.tests_search_focused() {
             return Some(&mut self.tests_panel.search);
+        }
+        if self.structure_filter_focused() {
+            return Some(&mut self.structure.filter);
         }
         if self.commit_message_focused() {
             return self.commit.model.as_mut().map(|model| &mut model.message);
@@ -1369,11 +1393,14 @@ impl Foundation {
                             crate::state::symbols::SymbolList::Structure => "Filter symbols",
                             crate::state::symbols::SymbolList::Workspace => "Type a symbol name",
                             crate::state::symbols::SymbolList::Targets => "Filter targets",
+                            crate::state::symbols::SymbolList::Siblings => "",
                         }
                     } else if popup.files.as_ref().is_some_and(|files| files.recent) {
                         "Filter recent files"
                     } else if popup.files.is_some() {
                         "Type a file name"
+                    } else if view.attach_picker_live() {
+                        crate::attach_picker::QUERY_PLACEHOLDER
                     } else {
                         "Type a command name"
                     };
@@ -1717,6 +1744,7 @@ impl Foundation {
             context.can_toggle_breakpoint = false;
             context.has_active_tab = self.text_target().is_some();
         }
+        self.call_hierarchy_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1852,6 +1880,10 @@ impl Render for Foundation {
         self.sync_eslint(cx);
         self.sync_problems_window();
         self.sync_save_actions();
+        self.sync_outline(cx);
+        self.sync_structure_window(cx);
+        self.sync_breadcrumbs();
+        self.sync_call_hierarchy(window.viewport_size().width, cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -1905,7 +1937,7 @@ impl Render for Foundation {
         };
         let key_context = if self.terminal_focused() {
             "Tempest Dock Terminal"
-        } else if self.tests_search_focused() {
+        } else if self.tests_search_focused() || self.structure_filter_focused() {
             "Tempest Dock DockText"
         } else if self.commit_message_focused() {
             "Tempest Dock CommitMessage"
@@ -1914,6 +1946,8 @@ impl Render for Foundation {
         } else if context.find_results_focus {
             "Tempest Dock FindResults"
         } else if self.watch_editor_focused() {
+            "Tempest Dock DockText"
+        } else if self.debug_console_focused() {
             "Tempest Dock DockText"
         } else if self.evaluate_focused() {
             "Tempest Evaluate"
@@ -1962,6 +1996,9 @@ impl Render for Foundation {
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
             .map(|el| crate::save_actions_status::register(el, &context, cx))
+            .map(|el| crate::structure_window::register(el, &context, cx))
+            .map(|el| crate::call_hierarchy::register(el, &context, cx))
+            .map(|el| crate::recent_locations::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2712,7 +2749,16 @@ impl Render for Foundation {
                     || this.symbol_rename_key(event, window, cx)
                     || this.move_dialog_key(event, window, cx)
                     || this.problems_window_key(event, window, cx)
+                    || this.structure_window_key(event, window, cx)
+                    || this.call_hierarchy_key(event, window, cx)
                     || this.dock_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.recent_locations().is_some()
+                    && this.popup_key(event, window, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -2992,10 +3038,10 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let structure = visual.debug_bounds("stripe-structure").unwrap();
-        visual.simulate_mouse_down(structure.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(structure.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-7");
+        let git = visual.debug_bounds("stripe-git").unwrap();
+        visual.simulate_mouse_down(git.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(git.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-9");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| {
             shell

@@ -76,6 +76,12 @@ impl Foundation {
             return;
         };
         let kind = symbols.kind;
+        if kind == SymbolList::Siblings {
+            if !self.sibling_symbols_current(symbols) {
+                self.close_popup(window, cx);
+            }
+            return;
+        }
         if kind == SymbolList::Workspace {
             self.sync_workspace_query(cx);
             return;
@@ -371,7 +377,7 @@ impl Foundation {
     pub(crate) fn stop_symbols(&mut self, cx: &mut Context<Self>) {
         if let Some(popup) = &mut self.popup
             && let Some(symbols) = &mut popup.symbols
-            && symbols.kind != SymbolList::Targets
+            && !matches!(symbols.kind, SymbolList::Targets | SymbolList::Siblings)
             && symbols.status != Status::Unavailable
         {
             symbols.slot.cancel();

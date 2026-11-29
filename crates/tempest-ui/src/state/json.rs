@@ -501,6 +501,9 @@ mod config_schemas {
                 SettingType::Theme => {
                     json!({"type": "string", "enum": ["system", "light", "dark"]})
                 }
+                SettingType::BreadcrumbsPlacement => {
+                    json!({"type": "string", "enum": ["bottom", "top"]})
+                }
                 SettingType::String => json!({"type": "string"}),
                 SettingType::Integer => json!({"type": "integer"}),
                 SettingType::Number => json!({"type": "number"}),
@@ -954,5 +957,13 @@ mod tests {
         let source = r#"[{"key":"cmd-p","action":null,},]"#;
         super::super::keymap::load(&Default::default(), Some(source)).unwrap();
         assert!(schema_errors(config_schemas::keymap(), source).is_empty());
+    }
+
+    #[test]
+    fn the_settings_schema_offers_both_breadcrumb_placements() {
+        let schema = config_schemas::settings();
+        let placement = &schema["properties"]["editor.breadcrumbs.placement"];
+        assert_eq!(placement["enum"], serde_json::json!(["bottom", "top"]));
+        assert!(!schema_errors(schema, r#"{"editor.breadcrumbs.placement":"middle"}"#,).is_empty());
     }
 }

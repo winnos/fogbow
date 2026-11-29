@@ -173,6 +173,8 @@ pub struct ActionContext {
     pub eslint_active: bool,
     pub can_reformat: bool,
     pub save_actions_running: bool,
+    pub debug_attached: bool,
+    pub can_call_hierarchy: bool,
     pub history_target: bool,
     pub history_revision: bool,
     pub history_list_focused: bool,
@@ -679,6 +681,14 @@ fn optimize_imports(c: &ActionContext) -> bool {
 
 fn save_actions_running(c: &ActionContext) -> bool {
     caret_plain(c) && c.save_actions_running
+}
+
+fn debug_attached(c: &ActionContext) -> bool {
+    c.debug_live && c.debug_attached
+}
+
+fn call_hierarchy(c: &ActionContext) -> bool {
+    c.can_call_hierarchy
 }
 
 fn history_target(c: &ActionContext) -> bool {

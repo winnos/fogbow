@@ -28,6 +28,7 @@ pub struct OutputEntry {
     pub text: String,
     pub source: Option<PathBuf>,
     pub line: Option<u32>,
+    pub variables_reference: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -169,7 +170,7 @@ impl DebugState {
                 }
                 return;
             }
-            AdapterLog { .. } => return,
+            AdapterLog { .. } | ConsoleEvaluation { .. } => return,
             ChildEnded { session }
             | Thread { session, .. }
             | Stopped { session, .. }
@@ -268,6 +269,7 @@ impl DebugState {
                 text,
                 source,
                 line,
+                variables_reference,
                 ..
             } => {
                 state.output.push_back(OutputEntry {
@@ -275,6 +277,7 @@ impl DebugState {
                     text: text.clone(),
                     source: source.clone(),
                     line: *line,
+                    variables_reference: *variables_reference,
                 });
                 if state.output.len() > MAX_OUTPUT_ENTRIES {
                     state.output.pop_front();
@@ -282,7 +285,7 @@ impl DebugState {
             }
             Exited { exit_code, .. } => state.exit_code = Some(*exit_code),
             Capabilities { capabilities, .. } => state.capabilities = capabilities.clone(),
-            ChildStarted { .. } | Ended { .. } | AdapterLog { .. } => {}
+            ChildStarted { .. } | Ended { .. } | AdapterLog { .. } | ConsoleEvaluation { .. } => {}
         }
     }
 

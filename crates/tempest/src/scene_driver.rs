@@ -197,6 +197,13 @@ pub fn start(
             None
         };
         let mut json_ready_frame = None;
+        let nav_scene = nav_kind(scene);
+        let nav_root = nav_scene.map(|_| {
+            PathBuf::from(std::env::args_os().nth(1).expect("navigation scene fixture root"))
+                .canonicalize()
+                .expect("existing navigation scene fixture root")
+        });
+        let mut nav_ready_frame = None;
         let history_run_scene = history_run_kind(scene);
         let mut history_run_ready_frame = None;
         let history_run_root = if let Some(kind) = history_run_scene {
@@ -298,7 +305,7 @@ pub fn start(
                         view.answer_folder_trust(true, cx);
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
+                        view.answer_folder_trust(features_main(scene) || nav_scene.is_some() || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
@@ -637,6 +644,31 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && json_ready;
+            let nav_ready = nav_scene.zip(nav_root.as_ref()).is_none_or(|(kind, root)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.nav_scene_ready(kind) {
+                        view.arrange_nav_scene(kind, root, window, cx);
+                    }
+                    view.nav_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    nav_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *nav_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && nav_ready;
             let history_run_ready = history_run_scene.zip(history_run_root.as_deref()).is_none_or(|(kind, root)| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -794,6 +826,7 @@ fn arrange(
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -840,6 +873,7 @@ fn arrange(
             Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
             Step::Breakpoints(_) => {}
             Step::Json(_) => {}
+            Step::Nav(_) => {}
             Step::HistoryRun(_) => {}
         }
     }
@@ -970,6 +1004,7 @@ fn workbench_step(
                 | Step::DockTerminalUntrusted
                 | Step::DockTerminalTelex
                 | Step::DockTerminalSelection
+                | Step::DockTerminalDebuggerOffer
                 | Step::RunRunning
                 | Step::RunFailed
                 | Step::NpmScripts
@@ -995,6 +1030,7 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::DockTerminal
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::DockTerminalDebuggerOffer
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
@@ -1108,6 +1144,7 @@ fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
         && scene
             .steps
             .contains(&tempest_ui::state::scenes::Step::MainDocuments)
+        && nav_kind(scene).is_none()
 }
 fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
     use tempest_ui::state::scenes::Step;
@@ -1127,6 +1164,13 @@ fn breakpoint_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::Breakpoin
 fn json_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::JsonScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Json(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn nav_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Nav(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2228,6 +2272,101 @@ mod tests {
             let (_temp, root) = crate::json_fixture::build(kind).unwrap();
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
         }
+    }
+
+    #[test]
+    fn console_scenes_build_their_fixture_and_steps() {
+        use tempest_ui::state::scenes::find;
+
+        for name in [
+            "debug-console-repl",
+            "debug-console-multiline",
+            "debug-console-telex",
+            "debug-console-completion",
+            "debug-console-running",
+        ] {
+            let scene = find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("const config = { host: 'localhost', retries: 3 }"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
+
+    #[test]
+    fn attach_scenes_build_their_fixture_and_steps() {
+        for name in [
+            "debug-attach-picker",
+            "debug-attach-picker-telex",
+            "debug-attach-picker-empty",
+            "debug-attached",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).expect(name);
+            let [Step::ShowShell, Step::Debug(kind)] = scene.steps else {
+                panic!("{name} should drive the Debug scene directly");
+            };
+            let (temporary, root) = crate::debug_fixture::build(*kind).unwrap();
+            let source = root.join("server.js");
+            assert!(
+                std::fs::read_to_string(&source)
+                    .unwrap()
+                    .contains("function start()"),
+                "{name}"
+            );
+            drop(temporary);
+            assert!(!source.exists(), "{name} fixture should own its root");
+        }
+    }
+
+    #[test]
+    fn terminal_debugger_offer_drives_a_trusted_workbench_step() {
+        let scene = tempest_ui::state::scenes::find("terminal-debugger-offer")
+            .expect("terminal debugger offer scene");
+        let [Step::ShowShell, Step::MainTree, step] = scene.steps else {
+            panic!("terminal debugger offer must open the Project tree before the dock");
+        };
+        assert_eq!(workbench_step(scene), Some(*step));
+        assert!(workbench_trusted(*step));
+    }
+
+    #[test]
+    fn navigation_scenes_use_the_main_fixture() {
+        use tempest_ui::{
+            nav_scenes,
+            state::scenes::{NavScene, SCENES},
+        };
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+        let mut navigation = Vec::new();
+        for scene in SCENES {
+            if let Some(kind) = nav_kind(scene) {
+                assert!(scene.tree_required, "{}", scene.name);
+                assert!(scene.steps.contains(&Step::MainTree), "{}", scene.name);
+                assert!(
+                    root.join(nav_scenes::fixture(kind)).is_file(),
+                    "{}",
+                    scene.name
+                );
+                navigation.push(kind);
+            }
+        }
+        for kind in [
+            NavScene::Structure,
+            NavScene::StructureEmpty,
+            NavScene::StructureNoServer,
+        ] {
+            assert!(navigation.contains(&kind), "{kind:?}");
+        }
+        assert!(root.join(nav_scenes::CALLERS_FILE).is_file());
     }
 
     #[test]

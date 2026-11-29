@@ -114,6 +114,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 },
                 "rename":{"prepareSupport":true,"honorsChangeAnnotations":true},
                 "formatting":{},
+                "callHierarchy":{},
                 "rangeFormatting":{}
             },
             "workspace":{

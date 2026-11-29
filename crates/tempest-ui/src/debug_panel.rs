@@ -15,6 +15,7 @@ use crate::{
         dock::ToolWindowId,
         line_input::LineInput,
         measurement::Target,
+        tooltip::Content,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -79,6 +80,12 @@ const CONTROLS: &[(ActionId, &str, &str, &str)] = &[
         "Stop",
         "icons/square.svg",
     ),
+    (
+        ActionId::DebugDetach,
+        "debug-detach",
+        "Detach — the process keeps running",
+        "icons/unplug.svg",
+    ),
 ];
 
 impl Foundation {
@@ -87,6 +94,7 @@ impl Foundation {
         context.debug_live = controller.can(DebugAction::Stop);
         context.debug_stopped = controller.can(DebugAction::Resume);
         context.debug_running = controller.can(DebugAction::Pause);
+        context.debug_attached = controller.attached();
     }
 
     pub(crate) fn debug_frames(&self) -> &[StackFrame] {
@@ -158,7 +166,7 @@ impl Foundation {
             )
             .child(match self.debug.tab {
                 DebugTab::Debugger => self.debugger_view(a, cx),
-                DebugTab::Console => self.debug_console_view(a),
+                DebugTab::Console => self.debug_console_view(a, cx),
                 DebugTab::Breakpoints => self.breakpoints_view(a, cx),
             })
             .into_any_element()
@@ -168,14 +176,27 @@ impl Foundation {
         let c = &a.theme.color;
         let s = &a.scales;
         let context = self.action_context();
-        let controls = CONTROLS.iter().map(|&(action, id, title, icon)| {
-            let enabled = action.spec().enabled(&context, true);
-            header_control(id, title, icon, enabled, a).when(enabled, |el| {
-                el.on_click(move |_, window, cx| {
-                    window.dispatch_action(actions::action(action), cx)
-                })
+        let controls = CONTROLS
+            .iter()
+            .filter(|&&(action, ..)| match action {
+                ActionId::DebugStop => !context.debug_attached,
+                ActionId::DebugDetach => context.debug_attached,
+                _ => true,
             })
-        });
+            .map(|&(action, id, title, icon)| {
+                let enabled = action.spec().enabled(&context, true);
+                let detach = action == ActionId::DebugDetach;
+                let label = if detach { "Detach" } else { title };
+                header_control(id, label, icon, enabled, a)
+                    .when(detach, |el| {
+                        self.tooltips.anchor(id, Content::Text(title.into()), el, a)
+                    })
+                    .when(enabled, |el| {
+                        el.on_click(move |_, window, cx| {
+                            window.dispatch_action(actions::action(action), cx)
+                        })
+                    })
+            });
         div()
             .flex()
             .flex_col()
@@ -912,31 +933,6 @@ impl Foundation {
                 }),
             )
     }
-
-    fn debug_console_view(&self, a: &ThemeAdapter) -> AnyElement {
-        let output: String = self
-            .debug
-            .controller
-            .console()
-            .map(|entry| entry.text.as_str())
-            .collect();
-        if output.is_empty() && !self.debug.controller.live() {
-            return empty_panel(ToolWindowId::Debug, a);
-        }
-        div()
-            .id("debug-console")
-            .debug_selector(|| "debug-console".into())
-            .flex_1()
-            .min_h(length(a.scales.space.step_0))
-            .overflow_y_scroll()
-            .bg(color(a.theme.color.surface_editor))
-            .text_color(color(a.theme.color.text_primary))
-            .px(length(a.scales.metric.dock_tab_padding_x))
-            .py(length(a.scales.space.step_2))
-            .font_family(a.code_family())
-            .child(output)
-            .into_any_element()
-    }
 }
 
 pub(crate) fn register(
@@ -977,12 +973,23 @@ pub(crate) fn register(
         Restart,
         ActionId::DebugRestart.spec().enabled(context, true)
     );
-    control!(
+    let el = control!(
         el,
         DebugStop,
         Stop,
         ActionId::DebugStop.spec().enabled(context, true)
-    )
+    );
+    let el = control!(
+        el,
+        DebugDetach,
+        Detach,
+        ActionId::DebugDetach.spec().enabled(context, true)
+    );
+    el.when(ActionId::DebugAttach.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::DebugAttach, window, cx| {
+            this.open_attach_picker(window, cx);
+        }))
+    })
 }
 
 #[cfg(test)]

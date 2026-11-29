@@ -1,8 +1,8 @@
 use crate::connection::{Connection, Incoming};
 use crate::js_logpoint;
 use crate::protocol::{
-    Breakpoint, Capabilities, CapabilitiesUpdate, EvaluateResult, Scope, SourceBreakpoint,
-    StackFrame, Thread, Variable, unsupported_reason,
+    Breakpoint, Capabilities, CapabilitiesUpdate, CompletionItem, EvaluateResult, Scope,
+    SourceBreakpoint, StackFrame, Thread, Variable, unsupported_reason,
 };
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
@@ -285,6 +285,28 @@ pub struct SessionShutdown {
 }
 
 impl SessionShutdown {
+    /// Attempt a DAP disconnect before closing connections and stopping the adapter.
+    /// The wait budget covers both writing the request and receiving the reply.
+    pub fn disconnect(&self, terminate_debuggee: bool, wait: Duration) {
+        self.shared.disconnecting.store(true, Ordering::Release);
+        if let Some(connection) = self.shared.connection(SessionId::ROOT) {
+            let (finished, completion) = mpsc::channel();
+            // Closing the socket in request() wakes a writer stuck behind a full socket.
+            let _ = thread::Builder::new().spawn(move || {
+                let _ = connection
+                    .request(
+                        "disconnect",
+                        json!({"terminateDebuggee": terminate_debuggee}),
+                        |_| Ok(()),
+                    )
+                    .wait(wait);
+                let _ = finished.send(());
+            });
+            let _ = completion.recv_timeout(wait);
+        }
+        self.request();
+    }
+
     /// Close the sockets and request adapter termination without waiting for DAP.
     pub fn request(&self) {
         self.shared.disconnecting.store(true, Ordering::Release);
@@ -577,11 +599,57 @@ impl Session {
             EvaluateContext::Watch => "watch",
             EvaluateContext::Hover => "hover",
         };
-        let mut arguments = json!({"expression": expression, "context": context});
+        let arguments = evaluate_arguments(frame_id, expression, context);
+        self.request(session, "evaluate", arguments, decode_value)
+    }
+
+    /// Deliver the console result as a session event. The pending handle reports
+    /// whether a reply arrived, or a transport error if the request could not complete.
+    pub fn evaluate_console(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        expression: &str,
+        entry: u64,
+    ) -> Pending<()> {
+        match self.shared.connection(session) {
+            Some(connection) => connection.request_console_evaluation(
+                evaluate_arguments(frame_id, expression, "repl"),
+                entry,
+            ),
+            None => Pending::failed(RequestError::UnknownSession, |_| Ok(())),
+        }
+    }
+
+    /// Request completions for a UTF-8 byte offset in the full input text.
+    /// Call this when the selected session advertises completion support.
+    pub fn completions(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        text: &str,
+        caret: usize,
+    ) -> Pending<Vec<CompletionItem>> {
+        let decode = |body| decode_field(body, "targets");
+        let Some(prefix) = text.get(..caret) else {
+            return Pending::failed(
+                RequestError::Decode("completion caret is not a character boundary".into()),
+                decode,
+            );
+        };
+        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count()
+            + 1;
+        let mut arguments = json!({"text": text, "line": line, "column": column});
         if let Some(frame_id) = frame_id {
             arguments["frameId"] = json!(frame_id);
         }
-        self.request(session, "evaluate", arguments, decode_value)
+        self.request(session, "completions", arguments, decode)
     }
 
     pub fn terminate(&self) -> Pending<()> {
@@ -665,6 +733,14 @@ impl Supervisor {
             Incoming::End(reason) => return Some(reason),
             Incoming::StartupBarrier(ready) => {
                 let _ = ready.send(Ok(Value::Null));
+            }
+            Incoming::ConsoleEvaluation { entry, result } => {
+                let result = result
+                    .and_then(|body| decode_value(body).map_err(RequestError::Decode))
+                    .map_err(|error| error.to_string());
+                self.shared
+                    .emitter
+                    .emit(SessionEvent::ConsoleEvaluation { entry, result });
             }
             Incoming::Event {
                 session,
@@ -1065,6 +1141,14 @@ fn decode_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
+fn evaluate_arguments(frame_id: Option<i64>, expression: &str, context: &str) -> Value {
+    let mut arguments = json!({"expression": expression, "context": context});
+    if let Some(frame_id) = frame_id {
+        arguments["frameId"] = json!(frame_id);
+    }
+    arguments
+}
+
 fn session_event(session: SessionId, event: &str, body: &Value) -> Option<SessionEvent> {
     let event = match event {
         "output" => {
@@ -1075,12 +1159,18 @@ fn session_event(session: SessionId, event: &str, body: &Value) -> Option<Sessio
                 Some("stderr") => OutputCategory::Stderr,
                 Some(other) => OutputCategory::Other(other.to_owned()),
             };
+            let variables_reference = body["variablesReference"].as_i64().unwrap_or(0);
+            let text = body["output"].as_str();
+            if text.is_none() && variables_reference == 0 {
+                return None;
+            }
             SessionEvent::Output {
                 session,
                 category,
-                text: body["output"].as_str()?.to_owned(),
+                text: text.unwrap_or_default().to_owned(),
                 source: body["source"]["path"].as_str().map(PathBuf::from),
                 line: body["line"].as_u64().and_then(|line| line.try_into().ok()),
+                variables_reference,
             }
         }
         "thread" => SessionEvent::Thread {
@@ -1238,6 +1328,39 @@ mod tests {
             events.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn initialize_reports_the_completions_capability() {
+        let (_project, _fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsCompletionsRequest": true}));
+        });
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if capabilities.completions
+        ));
+    }
+
+    #[test]
+    fn a_capabilities_event_can_turn_completions_on() {
+        let (_project, fake, _session, events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsLogPoints": true}));
+        });
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if !capabilities.completions
+        ));
+        fake.connection(0).send_event(
+            "capabilities",
+            json!({"capabilities": {"supportsCompletionsRequest": true}}),
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT),
+            Ok(SessionEvent::Capabilities { session: ROOT, capabilities })
+                if capabilities.completions && capabilities.log_points
+        ));
     }
 
     #[test]
@@ -1606,6 +1729,43 @@ mod tests {
     }
 
     #[test]
+    fn an_output_event_keeps_its_variables_reference() {
+        let (_project, fake, _session, events) = launch();
+        fake.connection(0)
+            .send_event("output", json!({"output": "", "variablesReference": 7}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output { text, variables_reference: 7, .. } if text.is_empty()
+        ));
+    }
+
+    #[test]
+    fn an_output_event_without_a_reference_reads_zero() {
+        let (_project, fake, _session, events) = launch();
+        fake.connection(0)
+            .send_event("output", json!({"output": "hello"}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output {
+                variables_reference: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_output_event_with_a_reference_and_no_text_is_kept() {
+        let (_project, fake, _session, events) = launch();
+        let root = fake.connection(0);
+        root.send_event("output", json!({}));
+        root.send_event("output", json!({"variablesReference": 7}));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Output { text, variables_reference: 7, .. } if text.is_empty()
+        ));
+    }
+
+    #[test]
     fn telemetry_output_is_dropped_and_stdout_output_is_kept() {
         let (_project, fake, _session, events) = launch();
         let root = fake.connection(0);
@@ -1625,7 +1785,8 @@ mod tests {
                 category: OutputCategory::Stdout,
                 text: "hello".into(),
                 source: Some(SOURCE.into()),
-                line: Some(4)
+                line: Some(4),
+                variables_reference: 0,
             }
         );
     }
@@ -2484,6 +2645,64 @@ mod tests {
     }
 
     #[test]
+    fn completions_sends_text_line_and_a_utf16_column() {
+        let (_project, fake, session, _events) = launch_with(|fake| {
+            fake.set_capabilities(0, json!({"supportsCompletionsRequest": true}));
+        });
+        let text = "const tiếng = 1;\n😀.na";
+        session
+            .completions(ROOT, Some(4), text, text.len())
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("completions"),
+            [json!({"text": text, "line": 2, "column": 6, "frameId": 4})]
+        );
+    }
+
+    #[test]
+    fn completions_omits_frame_id_when_none() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .completions(ROOT, None, "pro", 2)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("completions"),
+            [json!({"text": "pro", "line": 1, "column": 3})]
+        );
+    }
+
+    #[test]
+    fn completions_decode_label_type_sort_text_and_range() {
+        let (_project, _fake, session, _events) = launch();
+        assert_eq!(
+            session
+                .completions(ROOT, None, "o.na", 4)
+                .wait(WAIT)
+                .unwrap(),
+            [
+                crate::protocol::CompletionItem {
+                    label: "name".into(),
+                    text: Some("name".into()),
+                    sort_text: None,
+                    kind: Some("property".into()),
+                    start: Some(2),
+                    length: Some(2),
+                },
+                crate::protocol::CompletionItem {
+                    label: "namespace".into(),
+                    text: None,
+                    sort_text: Some("z".into()),
+                    kind: None,
+                    start: None,
+                    length: None,
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn step_requests_send_the_thread_id() {
         let (_project, fake, session, _events) = launch();
         for request in [
@@ -2556,5 +2775,127 @@ mod tests {
         assert_events_closed(&events);
         hold.release();
         assert_eq!(disconnect.join().unwrap(), Err(RequestError::Closed));
+    }
+
+    #[test]
+    fn shutdown_disconnect_sends_terminate_debuggee_false_then_ends_disconnected() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let (session, events) = project.start(connect, "attach", Vec::new(), None);
+        session.shutdown_handle().disconnect(false, WAIT);
+        assert_eq!(
+            fake.connection(0).received("disconnect"),
+            [json!({"terminateDebuggee": false})]
+        );
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+    }
+
+    #[test]
+    fn shutdown_disconnect_gives_up_after_the_wait_when_the_reply_is_held() {
+        let (_project, fake, session, events) = launch();
+        let hold = fake.hold(0, "disconnect");
+        let wait = Duration::from_millis(50);
+        let started = std::time::Instant::now();
+        session.shutdown_handle().disconnect(false, wait);
+        let elapsed = started.elapsed();
+        hold.wait_for_request();
+        assert!(
+            elapsed >= wait && elapsed < Duration::from_secs(1),
+            "{elapsed:?}"
+        );
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+    }
+
+    #[test]
+    fn shutdown_disconnect_reaches_the_adapter_while_a_variables_request_is_held() {
+        let (_project, fake, session, events) = launch();
+        fake.suppress_reply(0, "variables");
+        let root = fake.connection(0);
+        let pending = session.variables(ROOT, 1);
+        root.wait_for("variables");
+        let worker = thread::spawn(move || pending.wait(WAIT));
+
+        session.shutdown_handle().disconnect(false, WAIT);
+
+        assert_eq!(
+            root.received("disconnect"),
+            [json!({"terminateDebuggee": false})]
+        );
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_eq!(worker.join().unwrap(), Err(RequestError::Closed));
+    }
+
+    #[test]
+    fn terminated_during_shutdown_disconnect_still_ends_disconnected() {
+        let (_project, fake, session, events) = launch();
+        let hold = fake.hold(0, "disconnect");
+        let shutdown = session.shutdown_handle();
+        let worker = thread::spawn(move || shutdown.disconnect(false, WAIT));
+        hold.wait_for_request();
+        fake.connection(0).send_event("terminated", Value::Null);
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+        hold.release();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_disconnect_after_the_root_closed_only_ends_the_session() {
+        let (_project, fake, session, events) = launch();
+        let root = fake.connection(0);
+        root.close();
+        assert_eq!(end_reason(&events), EndReason::ConnectionClosed);
+        session.shutdown_handle().disconnect(false, WAIT);
+        assert!(root.received("disconnect").is_empty());
+        assert_events_closed(&events);
+    }
+
+    #[test]
+    fn shutdown_disconnect_kills_on_time_when_the_adapter_stops_reading() {
+        let project = Project::trusted();
+        let (fake, mut connect) = FakeAdapter::new();
+        let (capture, captured) = mpsc::sync_channel(1);
+        let connect = Box::new(move || {
+            let client = connect()?;
+            let _ = capture.try_send(client.try_clone()?);
+            Ok(client)
+        });
+        let process = tempest_process::spawn(&tempest_process::Spec {
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            cwd: project.root.path().into(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        })
+        .unwrap();
+        let killer = process.killer();
+        let (session, events) = project.start(connect, "attach", Vec::new(), Some(process));
+        let client = captured.recv_timeout(WAIT).unwrap();
+        let hold = fake.hold(0, "threads");
+        let pending = session.threads(ROOT);
+        hold.fill_socket_while_reader_is_held(&client);
+
+        let shutdown = session.shutdown_handle();
+        let (finished, completion) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            shutdown.disconnect(false, Duration::from_millis(50));
+            let _ = finished.send(());
+        });
+        let result = completion.recv_timeout(Duration::from_secs(1));
+        if result.is_err() {
+            // Unblock a synchronous write before joining the worker on failure.
+            client.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        worker.join().unwrap();
+        assert_eq!(result, Ok(()), "disconnect stayed blocked on the write");
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_eq!(pending.wait(WAIT), Err(RequestError::Closed));
+        assert!(
+            !killer.kill(),
+            "shutdown did not request adapter termination"
+        );
+        session.shutdown_handle().wait_for_adapter(WAIT);
     }
 }

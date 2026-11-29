@@ -6942,6 +6942,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sysinfo",
  "tempest-process",
  "tempest-project",
  "tempfile",

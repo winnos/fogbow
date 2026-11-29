@@ -1,6 +1,7 @@
 //! Native text services use global UTF-16 ranges over a provisional view snapshot.
 use crate::foundation::Foundation;
 use crate::state::input::{Composition, InputIdentity};
+use crate::state::line_input::LineInput;
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Pixels, Point,
     TextInputConfiguration, UTF16Selection, Window,
@@ -43,13 +44,20 @@ impl Foundation {
                 .unwrap_or_else(|| (buffer.snapshot(), doc.selections.clone())),
         )
     }
+    fn native_line_target(&self) -> Option<&LineInput> {
+        // The IME can query the filter before its first replacement moves focus.
+        self.text_target().or_else(|| {
+            self.structure_tree_focused()
+                .then_some(&self.structure.filter)
+        })
+    }
     pub(crate) fn input_snapshot(&self) -> Option<(Buffer, SelectionSet)> {
-        self.text_target()
-            .map(|input| input.visible_snapshot())
+        self.native_line_target()
+            .map(LineInput::visible_snapshot)
             .or_else(|| self.visible_snapshot())
     }
     pub(crate) fn input_composition(&self) -> Option<&Composition> {
-        if let Some(input) = self.text_target() {
+        if let Some(input) = self.native_line_target() {
             input.composition()
         } else {
             self.composition()
@@ -152,7 +160,7 @@ impl Foundation {
 impl EntityInputHandler for Foundation {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         log(format_args!("accepts_text_input"));
-        self.text_target().is_some()
+        self.native_line_target().is_some()
             || (self.editor_focused()
                 && !self.active_refactor_document_busy()
                 && self
@@ -190,8 +198,13 @@ impl EntityInputHandler for Foundation {
     ) {
         self.flush_pending_syntax(cx);
         log(format_args!("set_selected_text_range {range:?}"));
-        self.commit_composition();
-        if let Some(input) = self.text_target_mut() {
+        let input = if self.structure_tree_focused() {
+            Some(&mut self.structure.filter)
+        } else {
+            self.commit_composition();
+            self.text_target_mut()
+        };
+        if let Some(input) = input {
             input.selections = SelectionSet {
                 selections: vec![tempest_text::Selection {
                     anchor: input.buffer.utf16_offset_to_byte(range.start),
@@ -265,7 +278,7 @@ impl EntityInputHandler for Foundation {
         log(format_args!(
             "selected_text_range ignore_disabled={ignore_disabled}"
         ));
-        if self.text_target().is_none() {
+        if self.native_line_target().is_none() {
             let doc = self.documents.active()?;
             if !ignore_disabled && doc.read_only_reason.is_some() {
                 return None;
@@ -289,6 +302,9 @@ impl EntityInputHandler for Foundation {
         )
     }
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.structure_tree_focused() {
+            return;
+        }
         self.drain_pending_accept(cx);
         log(format_args!("unmark_text"));
         self.commit_composition();
@@ -315,6 +331,9 @@ impl EntityInputHandler for Foundation {
         ));
         if !self.accepts_text_input(window, cx) {
             return;
+        }
+        if self.structure_tree_focused() {
+            self.focus_structure_filter(window, cx);
         }
         let now = self.input_now();
         if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
@@ -411,6 +430,9 @@ impl EntityInputHandler for Foundation {
         if !self.accepts_text_input(window, cx) {
             return;
         }
+        if self.structure_tree_focused() {
+            self.focus_structure_filter(window, cx);
+        }
         if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
@@ -451,7 +473,7 @@ impl EntityInputHandler for Foundation {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         log(format_args!("character_index_for_point {point:?}"));
-        if let Some(input) = self.text_target() {
+        if let Some(input) = self.native_line_target() {
             let bounds = self.input.line_bounds?;
             let (buffer, _) = self.input_snapshot()?;
             if input.multiline {
@@ -480,7 +502,7 @@ impl EntityInputHandler for Foundation {
 impl Foundation {
     fn shape_line_input(&self, window: &Window, cx: &gpui::App) -> Option<gpui::ShapedLine> {
         use crate::theme_adapter::{ThemeAdapter, color};
-        let input = self.text_target()?;
+        let input = self.native_line_target()?;
         let a = cx.global::<ThemeAdapter>();
         Some(shape_field_text(
             input.text().into(),
@@ -496,7 +518,7 @@ impl Foundation {
         window: &Window,
         cx: &gpui::App,
     ) -> Option<Bounds<Pixels>> {
-        let Some(input) = self.text_target() else {
+        let Some(input) = self.native_line_target() else {
             return self.input_range_bounds(range, bounds, window, cx);
         };
         use crate::theme_adapter::{ThemeAdapter, length};
