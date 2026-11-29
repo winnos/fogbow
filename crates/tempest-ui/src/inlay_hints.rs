@@ -2,19 +2,25 @@ use crate::{
     actions,
     foundation::Foundation,
     lsp::server_language,
+    measurement,
     state::{
         actions::{ActionContext, ActionId},
         documents::{Document, DocumentId},
-        inlay_hints::{Snapshot, preferences, request_windows},
-        lsp::{Answer, Command, Query},
+        editor::visible_lines,
+        inlay_hints::{Snapshot, preferences, request_window, request_windows},
+        lsp::{Answer, Command, InlayHint, Query},
+        measurement::{InlayReadings, InlayViewport, measure_inlay_labels, take_inlay_labels},
         requests::{Anchor, Current, Slot},
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Context, Div, Stateful, Task, prelude::*};
+use gpui::{Context, Div, Stateful, Task, Window as EditorWindow, prelude::*};
 use std::{collections::HashMap, ops::Range, time::Duration};
-use tempest_lsp::{inlay_hints::Preferences, lifecycle::State};
-use tempest_text::AppliedTransaction;
+use tempest_lsp::{
+    inlay_hints::{Kind, Preferences},
+    lifecycle::State,
+};
+use tempest_text::{AppliedTransaction, Buffer};
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -22,6 +28,7 @@ pub(crate) struct Host {
     configured: Preferences,
     documents: HashMap<DocumentId, Pending>,
     session_disabled: bool,
+    perf_document: Option<DocumentId>,
 }
 
 #[derive(Default)]
@@ -73,6 +80,9 @@ impl Foundation {
     }
 
     pub(crate) fn sync_inlay_hints(&mut self, _: &mut Context<Self>) {
+        if self.inlay.perf_document.is_some() {
+            return;
+        }
         let wanted = self.inlay_preferences();
         let connection = self.inlay_connection();
         if self.inlay.connection != connection {
@@ -112,6 +122,10 @@ impl Foundation {
         rows: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) {
+        if self.inlay.perf_document == Some(document) {
+            self.perf_inlay_layout(document, rows, cx);
+            return;
+        }
         if self.composition().is_some()
             || self.documents.active != Some(document)
             || self.inlay_current(document).is_none()
@@ -384,4 +398,245 @@ pub(crate) fn register(
             }))
         },
     )
+}
+
+const PERF_CALL_START: &str = "consume(";
+const PERF_CALL: &str = "consume(123);";
+const PERF_INLAY_LINES: usize = 20_000;
+
+impl Foundation {
+    pub fn begin_perf_inlay(
+        &mut self,
+        window: &mut EditorWindow,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let mut text = format!("{PERF_CALL}\n").repeat(PERF_INLAY_LINES);
+        text.pop();
+        let request = self
+            .documents
+            .request_open("perf-inlay.ts".into(), None)
+            .ok_or("a new in-memory inlay hint tab")?;
+        self.documents.get_mut(request.id).unwrap().buffer = Some(Buffer::new(&text));
+        measurement::record(|m| m.inlay = Some(InlayReadings::new(request.id)))
+            .ok_or("measurement enabled for inlay hints")?;
+        self.inlay.perf_document = Some(request.id);
+        self.inlay.session_disabled = false;
+        measure_inlay_labels(true);
+        self.focus_editor(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn scroll_perf_inlay(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self
+            .inlay
+            .perf_document
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return;
+        };
+        let buffer = doc.buffer.as_ref().unwrap();
+        let line_height = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        let (y, rows) = {
+            let v = doc.viewport.borrow();
+            let y = (v.y + 8. * line_height).min((v.content_height - v.height).max(0.));
+            (
+                y,
+                visible_lines(y, v.height, line_height, buffer.line_count()),
+            )
+        };
+        if let Some(last) = rows.end.checked_sub(1) {
+            // Ask the seeded source for the destination window before drawing it.
+            seed_perf_inlay(doc, rows.start, last);
+        }
+        measurement::record(|m| {
+            if let Some(run) = &mut m.inlay {
+                run.scrolling = true;
+            }
+        });
+        self.scroll_editor_by_axis(y, false, cx);
+    }
+
+    pub fn prepare_perf_inlay_typing(
+        &mut self,
+        window: &mut EditorWindow,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let id = self.inlay.perf_document?;
+        let doc = self.documents.get(id)?;
+        let row = doc.viewport.borrow().visible.start + 1;
+        let pin = doc.buffer.as_ref()?.line_to_byte(row) + PERF_CALL_START.len();
+        self.place_navigation(id, pin, cx);
+        self.focus_editor(window, cx);
+        Some(())
+    }
+
+    pub fn type_perf_inlay(&self) -> Option<()> {
+        let doc = self.documents.active()?;
+        if self.inlay.perf_document != Some(doc.id) {
+            return None;
+        }
+        let at = measurement::now();
+        measurement::record(|m| {
+            m.inlay.as_mut()?.request_key(doc.version + 1, at);
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub fn finish_perf_inlay(&self) -> Result<(), &'static str> {
+        measure_inlay_labels(false);
+        measurement::record(|m| m.inlay.as_mut().ok_or("inlay workload missing")?.finish())
+            .ok_or("measurement enabled for inlay hints")?
+    }
+
+    fn perf_inlay_layout(
+        &mut self,
+        document: DocumentId,
+        rows: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        let shaped_labels = take_inlay_labels();
+        let Some((first, last)) = rows else { return };
+        let doc = self.documents.get_mut(document).unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let start = buffer.line_to_byte(first);
+        let end = buffer.line_to_byte(last + 1);
+        // Read the snapshot that prepaint used, before seeding a different window.
+        let visible_hints = doc.viewport.borrow().inlays.on_row(start..=end).len();
+        measurement::record(|m| {
+            if let Some(run) = &mut m.inlay {
+                run.layout(InlayViewport {
+                    first_row: first,
+                    rows: last - first + 1,
+                    visible_hints,
+                    shaped_labels,
+                });
+            }
+        });
+        if seed_perf_inlay(doc, first, last) {
+            cx.notify();
+        }
+    }
+}
+
+fn seed_perf_inlay(doc: &mut Document, first: usize, last: usize) -> bool {
+    let buffer = doc.buffer.as_ref().unwrap();
+    let visible = buffer.line_to_byte(first)..buffer.line_to_byte(last + 1);
+    if doc
+        .inlay_hints
+        .covered()
+        .is_some_and(|window| window.start <= visible.start && visible.end <= window.end)
+    {
+        return false;
+    }
+    let window = request_window(buffer, first..=last);
+    let end = if window.end == buffer.len_bytes() {
+        buffer.line_count()
+    } else {
+        buffer.byte_to_line(window.end)
+    };
+    let hints = (buffer.byte_to_line(window.start)..end)
+        .flat_map(|row| {
+            let start = buffer.line_to_byte(row);
+            let line_end =
+                buffer.line_to_byte(row + 1) - usize::from(row + 1 < buffer.line_count());
+            [
+                InlayHint {
+                    byte: start + PERF_CALL_START.len(),
+                    label: "value:".into(),
+                    kind: Kind::Parameter,
+                    padding_left: false,
+                    padding_right: true,
+                },
+                InlayHint {
+                    byte: line_end - 1,
+                    label: ": number".into(),
+                    kind: Kind::Type,
+                    padding_left: true,
+                    padding_right: false,
+                },
+            ]
+        })
+        .collect();
+    doc.inlay_hints.replace(window, hints);
+    true
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::{input::tests::setup, measurement::tests::SessionGuard};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn submit(visual: &mut VisualTestContext, started: f64) {
+        visual.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        measurement::record(|m| m.submitted(started, measurement::now(), None, None));
+    }
+
+    #[gpui::test]
+    fn in_memory_workload_shapes_visible_hints_and_shifts_them_on_keys(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"");
+        let _session = SessionGuard::new();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| view.begin_perf_inlay(window, cx).unwrap());
+        });
+        submit(&mut visual, measurement::now());
+        submit(&mut visual, measurement::now());
+        assert!(measurement::record(|m| m.inlay.as_ref().unwrap().ready()).unwrap());
+        assert_eq!(
+            owner.read_with(&visual, |view, _| {
+                let doc = view.documents.active().unwrap();
+                (
+                    doc.key().is_none(),
+                    doc.buffer.as_ref().unwrap().line_count(),
+                )
+            }),
+            (true, PERF_INLAY_LINES)
+        );
+
+        for _ in 0..10 {
+            owner.update(&mut visual, |view, cx| view.scroll_perf_inlay(cx));
+            submit(&mut visual, measurement::now());
+        }
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.prepare_perf_inlay_typing(window, cx).unwrap()
+            });
+        });
+        let type_anchor = |visual: &VisualTestContext| {
+            owner.read_with(visual, |view, _| {
+                let doc = view.documents.active().unwrap();
+                let buffer = doc.buffer.as_ref().unwrap();
+                let row = buffer.byte_to_line(doc.selections.selections[0].head);
+                let hints = doc.inlay_hints.snapshot();
+                let hints = hints.on_row(buffer.line_to_byte(row)..=buffer.line_to_byte(row + 1));
+                assert_eq!(hints.len(), 2);
+                assert_eq!(hints[0].kind, Kind::Parameter);
+                assert_eq!(hints[1].kind, Kind::Type);
+                hints[1].byte
+            })
+        };
+        let original = type_anchor(&visual);
+        for (key, delta) in [("9", 1), ("backspace", 0)] {
+            owner.read_with(&visual, |view, _| view.type_perf_inlay().unwrap());
+            visual.simulate_keystrokes(key);
+            submit(&mut visual, measurement::now());
+            assert_eq!(type_anchor(&visual), original + delta);
+        }
+
+        measure_inlay_labels(false);
+        measurement::record(|m| {
+            let run = m.inlay.as_ref().unwrap();
+            assert_eq!(run.scroll.len(), 10);
+            assert_eq!(run.keystrokes.len(), 2);
+            for sample in run.scroll.iter().chain(&run.keystrokes) {
+                assert!(sample.visible_hints > 0);
+                assert_eq!(sample.shaped_labels, sample.visible_hints);
+            }
+        });
+    }
 }

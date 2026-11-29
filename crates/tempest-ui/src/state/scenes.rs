@@ -2635,6 +2635,12 @@ pub const SCENES: &[Scene] = &[
             Step::Insight(InsightScene::QuickDefinitionEmpty),
         ],
     },
+    Scene {
+        name: "perf-inlay",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3203,5 +3209,12 @@ mod tests {
             );
             assert!(scene.tree_required && !scene.tooltip_required, "{name}");
         }
+    }
+
+    #[test]
+    fn perf_inlay_is_registered() {
+        let scene = find("perf-inlay").expect("inlay hints perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
     }
 }
