@@ -75,8 +75,7 @@ fn advance(cursor: &mut TreeCursor<'_>, descend: bool) -> bool {
     }
 }
 
-/// Return one insertion transaction for the selection set. The last caret in
-/// each statement supplies the line to complete.
+/// Return one insertion transaction for the selection set.
 pub fn complete_statements(
     tree: &TreeSnapshot,
     buffer: &Buffer,
@@ -108,8 +107,15 @@ pub fn complete_statements(
             return None;
         }
         let line = current_line(root, buffer, head)?;
+        let literal = multiline_literal_at(root, head);
         let first = line.start + leading(&line.text).len();
-        let statement = if first < line.code_end && !line.comment_only {
+        let statement = if let Some(literal) = literal {
+            Some(statement_at(
+                root,
+                literal.start_byte(),
+                literal.start_position().row,
+            )?)
+        } else if first < line.code_end && !line.comment_only {
             let probe = head.clamp(first, line.code_end - 1);
             Some(statement_at(root, probe, line.row)?)
         } else {
@@ -122,7 +128,23 @@ pub fn complete_statements(
             continue;
         }
         let completion = if let Some(node) = statement {
-            complete_line(tree, buffer, node, &line, language, indent, semicolons)?
+            let last_byte = if !is_header(node) && !node.has_error() {
+                node.end_byte()
+            } else {
+                literal.map_or(0, |literal| literal.end_byte())
+            };
+            let last_row = (last_byte > line.end())
+                .then(|| current_line(root, buffer, last_byte - 1))
+                .flatten();
+            complete_line(
+                tree,
+                buffer,
+                node,
+                last_row.as_ref().unwrap_or(&line),
+                language,
+                indent,
+                semicolons,
+            )?
         } else {
             Completion::below(line.end(), leading(&line.text))
         };
@@ -172,6 +194,17 @@ impl Line {
 
 fn leading(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+fn multiline_literal_at(root: Node<'_>, byte: usize) -> Option<Node<'_>> {
+    std::iter::successors(root.descendant_for_byte_range(byte, byte), Node::parent)
+        .filter(|node| {
+            matches!(node.kind(), "string" | "template_string")
+                && !node.has_error()
+                && byte < node.end_byte()
+                && node.start_position().row < node.end_position().row
+        })
+        .last()
 }
 
 fn current_line(root: Node<'_>, buffer: &Buffer, byte: usize) -> Option<Line> {
@@ -749,7 +782,25 @@ mod tests {
             "later closer",
             "example.ts",
             "foo(\n  a,|\n  b\n);",
-            "foo(\n  a,\n|\n  b\n);",
+            "foo(\n  a,\n  b\n);\n|",
+            SPACES,
+        );
+    }
+
+    #[test]
+    fn a_multiline_template_is_completed_after_its_last_row() {
+        check(
+            "multiline template",
+            "example.ts",
+            "start();\nconst msg = `first|\nsecond`;\nnext();",
+            "start();\nconst msg = `first\nsecond`;\n|\nnext();",
+            SPACES,
+        );
+        check(
+            "multiline template with a blank row and trailing comment",
+            "example.ts",
+            "start();\nconst msg = `first\n  |\nsecond` // note",
+            "start();\nconst msg = `first\n  \nsecond`; // note\n|",
             SPACES,
         );
     }
