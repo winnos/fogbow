@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use tempest_history::HistoryStore;
+use tempest_history::{HistoryStore, Revision};
 use tempest_process::ProcessError;
 use tempest_project::atomic;
 
@@ -253,6 +253,19 @@ impl Repository {
         expected: &[u8],
         result: &[u8],
     ) -> Result<(), GitError> {
+        self.resolve_conflict_with_publication(entry, history, expected, result, |_, _| || {})
+            .map(|_| ())
+    }
+
+    /// Prepare a receipt for the result and return the revision of the conflicted bytes.
+    pub fn resolve_conflict_with_publication<F: FnOnce()>(
+        &self,
+        entry: &Entry,
+        history: &HistoryStore,
+        expected: &[u8],
+        result: &[u8],
+        prepare: impl FnOnce(&Path, &[u8]) -> F,
+    ) -> Result<Revision, GitError> {
         let (path, _) = conflict_entry(entry)?;
         let file = self.conflict_file(path)?;
         self.check_conflict(entry, &file, expected)?;
@@ -260,10 +273,12 @@ impl Repository {
         if lock.exists() {
             return Err(GitError::Locked { path: lock });
         }
-        let recorded = history
+        let revision = if let Some(revision) = history
             .record(&file, expected)
-            .map_err(GitError::ConflictHistory)?;
-        if recorded.is_none() {
+            .map_err(GitError::ConflictHistory)?
+        {
+            revision
+        } else {
             let revisions = history
                 .revisions(&file)
                 .map_err(GitError::ConflictHistory)?;
@@ -275,9 +290,12 @@ impl Repository {
             {
                 return Err(GitError::ConflictNotSnapshotted);
             }
-        }
+            *latest
+        };
         self.check_conflict(entry, &file, expected)?;
+        let published = prepare(&file, result);
         atomic::write(&file, result).map_err(io_error)?;
+        published();
         if let Err(error) = self.stage(&[path]) {
             if self
                 .conflict_file(path)
@@ -298,7 +316,7 @@ impl Repository {
             }
             return Err(error);
         }
-        Ok(())
+        Ok(revision)
     }
 
     fn check_conflict(&self, entry: &Entry, file: &Path, expected: &[u8]) -> Result<(), GitError> {

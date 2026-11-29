@@ -1056,7 +1056,15 @@ fn replace_in_files_suppresses_the_echo_of_exact_mixed_line_endings(cx: &mut Tes
 
 mod vcs {
     use super::*;
-    use crate::{git::GitSession, state::vcs::SyncOperation};
+    use crate::{
+        git::GitSession,
+        hunk_popup::Operation,
+        state::{
+            dialog::Choice,
+            merge::{Choice as ChunkChoice, PaneSide},
+            vcs::SyncOperation,
+        },
+    };
 
     const SWITCHED: &str = "switched.txt";
 
@@ -1318,5 +1326,101 @@ mod vcs {
         });
         drain_git(&mut work);
         assert_eq!(git.git(&["branch", "--show-current"]), "topic");
+    }
+
+    fn assert_preimage(recorder: &Recorder, label: &str, path: &str, before: &[u8]) {
+        let store = recorder.history();
+        let entries = events(recorder);
+        assert!(
+            !entries
+                .iter()
+                .any(|event| event.kind == EventKind::External)
+        );
+        let tagged: Vec<_> = entries
+            .iter()
+            .filter(|event| event.kind == EventKind::Vcs)
+            .collect();
+        assert_eq!(tagged.len(), 1);
+        let entry = tagged[0];
+        assert_eq!(entry.label.as_deref(), Some(label));
+        assert_eq!(entry.path.as_deref(), Some(Path::new(path)));
+        assert_eq!(
+            store
+                .content(entry.object.as_deref().unwrap(), entry.len)
+                .unwrap(),
+            before
+        );
+    }
+
+    #[gpui::test]
+    fn rollback_labels_its_preimage_and_suppresses_the_watcher_echo(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file("a.ts", "before\nold\nafter\n");
+        let mut work = workbench(&git, cx, true);
+        let before = b"before\nnew\nafter\n";
+        let path = work.write("a.ts", before);
+        work.open(&path);
+        work.until("hunk marker did not appear", |work| {
+            work.read(|view, _| {
+                view.documents
+                    .active()
+                    .unwrap()
+                    .changes
+                    .hidden_in(1..2)
+                    .next()
+                    .is_some()
+            })
+        });
+        work.update(|view, window, cx| {
+            assert!(view.show_change_at_row(1, Some(Operation::Rollback), window, cx));
+        });
+        work.settle();
+        work.keys("enter");
+        let recorder = history(&work);
+        let (release, waiting) = mpsc::channel();
+        recorder.run(move |_, _| {
+            let _ = waiting.recv_timeout(Duration::from_secs(15));
+        });
+        work.update(|view, _, cx| {
+            assert!(view.respond_hunk_dialog(Choice::Rollback, cx));
+        });
+        drain_git(&mut work);
+        assert_eq!(fs::read(&path).unwrap(), b"before\nold\nafter\n");
+
+        // A newer revision can arrive before the asynchronous label job runs.
+        seed(&recorder, "a.ts", b"later revision");
+        release.send(()).unwrap();
+        send_changes(&mut work, [("a.ts", ChangeKind::Changed)]);
+        assert_preimage(&recorder, "Rollback Change", "a.ts", before);
+    }
+
+    #[gpui::test]
+    fn conflict_resolution_labels_its_preimage_and_suppresses_the_watcher_echo(
+        cx: &mut TestAppContext,
+    ) {
+        let git = Fixture::new();
+        git.commit_file(FILE, "base\n");
+        git.git(&["switch", "-c", "topic"]);
+        git.commit_file(FILE, "theirs\n");
+        git.git(&["switch", "main"]);
+        git.commit_file(FILE, "ours\n");
+        assert!(tempest_git::fixture::git(&git.root, &["merge", "topic"]).is_err());
+        let mut work = workbench(&git, cx, true);
+        let path = git.root.join(FILE);
+        let before = fs::read(&path).unwrap();
+        work.open(&path);
+        work.until("merge view did not open", |work| {
+            work.read(|view, _| view.documents.active().unwrap().merge().is_some())
+        });
+        work.update(|view, _, cx| {
+            view.choose_merge_chunk(0, ChunkChoice::Accept(PaneSide::Right), cx);
+        });
+        work.settle();
+        work.click("merge-resolve");
+        drain_git(&mut work);
+        assert_eq!(fs::read(&path).unwrap(), b"theirs\n");
+        assert!(git.git(&["ls-files", "-u", "--", FILE]).is_empty());
+        send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+        assert_preimage(&history(&work), "Resolve Conflict", FILE, &before);
     }
 }

@@ -1,10 +1,10 @@
 //! Local History hooks for serialized Git worktree operations.
 
-use std::{collections::HashSet, error::Error, fs};
+use std::{collections::HashSet, error::Error, fs, path::Path};
 
 use gpui::Context;
 use tempest_git::{Cancel, Entry, Progress, Repository};
-use tempest_history::{Capture, EventKind, ProjectHistory};
+use tempest_history::{Capture, EventKind, ProjectHistory, Revision};
 
 use crate::{foundation::Foundation, local_history::Recorder};
 
@@ -100,4 +100,38 @@ fn snapshot(repo: &Repository, recorder: &Recorder, label: &str) -> Result<(), B
         history.record(EventKind::Label, Some(&label), &[])?;
     }
     Ok(())
+}
+
+pub(crate) fn expect_git_write(
+    recorder: Option<&Recorder>,
+    path: &Path,
+    bytes: &[u8],
+) -> impl FnOnce() + use<> {
+    let receipt = recorder
+        .filter(|_| ProjectHistory::storable_len(bytes.len() as u64))
+        .and_then(|recorder| recorder.expect(path, bytes.to_vec()));
+    move || {
+        if let Some(receipt) = receipt {
+            receipt.saved();
+        }
+    }
+}
+
+pub(crate) fn tag_git_revision(
+    recorder: Option<&Recorder>,
+    path: &Path,
+    label: &'static str,
+    revision: Revision,
+) {
+    let Some(recorder) = recorder else { return };
+    let history = recorder.history();
+    let Ok(relative) = path.strip_prefix(history.root()) else {
+        return;
+    };
+    let relative = relative.to_owned();
+    recorder.run(move |history, _| {
+        if let Err(error) = history.tag_revision(EventKind::Vcs, label, &relative, revision.id) {
+            log::warn!("Could not record Local History ({label}): {error}");
+        }
+    });
 }
