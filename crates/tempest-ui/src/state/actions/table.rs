@@ -237,6 +237,7 @@ macro_rules! action_table {
             RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
             ToggleInlayHints, "ToggleInlayHints", "Toggle Inlay Hints", None, None, 3, Some(active), true;
             TypeInfo, "TypeInfo", "Type Info", None, key("p", CTRL | SHIFT), 3, Some(type_info), true;
+            QuickDefinition, "QuickDefinition", "Quick Definition", None, key("space", ALT), 3, Some(quick_definition), true;
         }
     };
 }

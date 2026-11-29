@@ -283,6 +283,8 @@
     "recent-locations.width": 680,
     "inlay-hint.pad-x": 4,
     "inlay-hint.gap": 2,
+    "quick-definition.width": 680,
+    "quick-definition.max-rows": 16,
     "recent-locations.snippet.lines": 4
   }
 }

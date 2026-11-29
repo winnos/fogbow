@@ -683,3 +683,7 @@ fn call_hierarchy(c: &ActionContext) -> bool {
 fn type_info(c: &ActionContext) -> bool {
     caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
 }
+
+fn quick_definition(c: &ActionContext) -> bool {
+    caret_plain(c)
+}

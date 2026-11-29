@@ -400,6 +400,8 @@ tokens!(Metric {
     recent_locations_snippet_lines: f32 => "recent-locations.snippet.lines",
     inlay_hint_pad_x: f32 => "inlay-hint.pad-x",
     inlay_hint_gap: f32 => "inlay-hint.gap",
+    quick_definition_width: f32 => "quick-definition.width",
+    quick_definition_max_rows: f32 => "quick-definition.max-rows",
 
 });
 

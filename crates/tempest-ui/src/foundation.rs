@@ -242,6 +242,7 @@ pub struct Foundation {
     pub(crate) inlay: crate::inlay_hints::Host,
     pub(crate) type_info: crate::state::type_info::TypeInfo,
     pub(crate) type_info_request: Option<crate::type_info::Pending>,
+    pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
 }
 
 impl Foundation {
@@ -445,6 +446,7 @@ impl Foundation {
             inlay: Default::default(),
             type_info: Default::default(),
             type_info_request: None,
+            quick_definition: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1891,6 +1893,7 @@ impl Render for Foundation {
         self.sync_call_hierarchy(window.viewport_size().width, cx);
         self.sync_inlay_hints(cx);
         self.sync_type_info(cx);
+        self.sync_quick_definition(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -2008,6 +2011,7 @@ impl Render for Foundation {
             .map(|el| crate::recent_locations::register(el, &context, cx))
             .map(|el| crate::inlay_hints::register(el, &context, cx))
             .map(|el| crate::type_info::register(el, &context, cx))
+            .map(|el| crate::quick_definition::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2936,6 +2940,7 @@ impl Render for Foundation {
             )
             .children(hover_panel)
             .children(self.render_type_info(a, window, cx))
+            .children(self.render_quick_definition(a, window, cx))
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))

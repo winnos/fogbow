@@ -108,6 +108,13 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
             modifiers: SHIFT,
         },
     ),
+    (
+        ActionId::QuickDefinition,
+        Shortcut {
+            key: "y",
+            modifiers: CMD,
+        },
+    ),
 ];
 
 pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[

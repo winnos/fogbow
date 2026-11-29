@@ -393,6 +393,7 @@ fn enabled_rule_table() {
         Structure,
         RecentLocations,
         ToggleInlayHints,
+        QuickDefinition,
     ]
     .into_iter()
     .collect();
@@ -586,6 +587,7 @@ fn enabled_rule_table() {
                     ActualSize,
                     CloseOthers,
                     ToggleInlayHints,
+                    QuickDefinition,
                 ]
                 .into_iter()
                 .collect(),
@@ -1204,6 +1206,7 @@ fn enabled_rule_table() {
             RecentLocations,
             ToggleInlayHints,
             TypeInfo,
+            QuickDefinition,
         ]))
         .copied()
         .collect()
@@ -1523,6 +1526,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RecentLocations,
         ToggleInlayHints,
         TypeInfo,
+        QuickDefinition,
     ]
     .into_iter()
     .collect();
@@ -1642,6 +1646,10 @@ fn editor_rule_families_follow_the_action_during_composition() {
         assert_eq!(
             ActionId::DeleteToLineStart.spec().enabled(&context, true),
             command && text
+        );
+        assert_eq!(
+            ActionId::QuickDefinition.spec().enabled(&context, true),
+            plain
         );
     }
 }
