@@ -25,13 +25,23 @@ pub(super) struct Pill {
 }
 
 impl Pill {
-    fn new(hint: &Hint, anchor: usize, x: f32, a: &ThemeAdapter, window: &Window) -> Self {
+    fn new(
+        hint: &Hint,
+        anchor: usize,
+        x: f32,
+        a: &ThemeAdapter,
+        window: &Window,
+        measure: bool,
+    ) -> Self {
         let style = &a.scales.typography.code_sm;
         let metric = &a.scales.metric;
         let text = hint.label.replace(['\r', '\n', '\t'], " ");
         let len = text.len();
         #[cfg(test)]
         LABELS_SHAPED.with(|count| count.set(count.get() + 1));
+        if measure {
+            crate::state::measurement::count_inlay_label();
+        }
         let label = window.text_system().shape_line(
             text.into(),
             length(style.size * fold_zoom(a)),
@@ -91,6 +101,32 @@ pub(super) fn row(
     a: &ThemeAdapter,
     window: &Window,
 ) -> Option<Built> {
+    build_row(
+        v,
+        buffer,
+        index,
+        start,
+        limit,
+        spans,
+        diagnostics,
+        a,
+        window,
+        true,
+    )
+}
+
+fn build_row(
+    v: &Viewport,
+    buffer: &Buffer,
+    index: usize,
+    start: usize,
+    limit: Option<usize>,
+    spans: &[Span],
+    diagnostics: &[Diagnostic],
+    a: &ThemeAdapter,
+    window: &Window,
+    measure: bool,
+) -> Option<Built> {
     if v.inlays.is_empty() {
         return None;
     }
@@ -148,7 +184,7 @@ pub(super) fn row(
         });
         x += width;
         for hint in group {
-            let pill = Pill::new(hint, anchor, x, a, window);
+            let pill = Pill::new(hint, anchor, x, a, window, measure);
             x = pill.right();
             pills.push(pill);
         }
@@ -197,7 +233,8 @@ fn geometry_row(
     // A fold starts at the visible header's delimiter, just before its first hidden row.
     let limit = (map.outer_header(index + 1) == Some(index))
         .then(|| buffer.line_to_byte(index + 1) - start - 1);
-    row(v, buffer, index, start, limit, &[], &[], a, window)
+    // Caret reveal and hit-testing use the row geometry outside the display pass.
+    build_row(v, buffer, index, start, limit, &[], &[], a, window, false)
 }
 
 pub(super) fn position_x(
