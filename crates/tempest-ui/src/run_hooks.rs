@@ -1,10 +1,11 @@
 //! Optional Run console notes, stdout capture, and completion callbacks.
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
-use gpui::Context;
+use gpui::{Context, Task};
 use tempest_run::{RunConfiguration, Target};
 
 use crate::{
@@ -38,6 +39,11 @@ pub(crate) struct Note {
 pub(crate) struct State {
     pub(crate) notes: HashMap<RunId, Note>,
     pub(crate) captures: HashMap<RunId, Capture>,
+    pub(crate) compiles: HashMap<RunId, PathBuf>,
+    pub(crate) compile_request: Option<Task<()>>,
+    pub(crate) starting_compile: Option<PathBuf>,
+    pub(crate) started_compile: Option<PathBuf>,
+    pub(crate) active_compile: Option<RunId>,
     #[cfg(test)]
     pub(crate) finished: Vec<(RunId, RunState)>,
 }
@@ -50,6 +56,10 @@ impl State {
     pub(crate) fn forget(&mut self, id: RunId) {
         self.notes.remove(&id);
         self.captures.remove(&id);
+        self.compiles.remove(&id);
+        if self.active_compile == Some(id) {
+            self.active_compile = None;
+        }
     }
 
     pub(crate) fn begin_capture(&self, id: RunId, slot: &OnceLock<Capture>) {
@@ -71,6 +81,15 @@ impl State {
 }
 
 pub(crate) fn sync_file_note(panel: &mut RunPanel, configs: &Configs, id: RunId) {
+    if let Some(config) = panel.hooks.starting_compile.take() {
+        panel.hooks.compiles.insert(id, config);
+    }
+    if let Some(config) = panel.hooks.compiles.get(&id) {
+        // An asynchronous parse from an earlier attempt must not publish after a rerun.
+        panel.hooks.captures.insert(id, Capture::default());
+        panel.hooks.started_compile = Some(config.clone());
+        panel.hooks.active_compile = Some(id);
+    }
     if let Some(run) = panel.model.get(id)
         && let (Identity::Saved(name), Target::Command { cwd, .. }) = (&run.identity, &run.target)
         && let Some(note) = panel.typescript.note(name, cwd)
@@ -104,9 +123,10 @@ pub(crate) fn finish_state(run: &Run, state: &RunState) -> RunState {
 }
 
 impl Foundation {
-    pub(crate) fn run_finished(&mut self, _id: RunId, _state: &RunState, _cx: &mut Context<Self>) {
+    pub(crate) fn run_finished(&mut self, id: RunId, state: &RunState, cx: &mut Context<Self>) {
+        self.finish_compile(id, state, cx);
         #[cfg(test)]
-        self.runs.hooks.finished.push((_id, _state.clone()));
+        self.runs.hooks.finished.push((id, state.clone()));
     }
 }
 

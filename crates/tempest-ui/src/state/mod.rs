@@ -145,3 +145,5 @@ pub(crate) mod history_run_menu;
 pub mod history_run_scenes;
 
 pub mod recent_changes;
+
+pub(crate) mod tsconfig;

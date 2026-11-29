@@ -181,6 +181,7 @@ pub struct ActionContext {
     pub history_view: bool,
     pub run_file: bool,
     pub run_file_available: bool,
+    pub compile_typescript: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -704,4 +705,8 @@ fn history_view(c: &ActionContext) -> bool {
 
 fn run_file(c: &ActionContext) -> bool {
     c.run_file && c.run_file_available && !c.composing && !c.dialog_open && !c.popup_open
+}
+
+fn compile_typescript(context: &ActionContext) -> bool {
+    context.compile_typescript
 }

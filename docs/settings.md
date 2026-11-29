@@ -449,6 +449,7 @@ expanded when recent projects are available.
 | `RecentChanges` | Recent Changes | `alt-shift-c` | Built |
 | `FilterHistory` | Filter Revisions | Unbound | Built |
 | `RunFile` | Run File | `ctrl-shift-r` | Built |
+| `CompileTypeScript` | Compile TypeScript | Unbound | Built |
 
 <!-- /actions -->
 
@@ -603,6 +604,16 @@ editor diagnostics. If a check exceeds two minutes, reopening the project or
 toggling the setting re-enables automatic checks.
 
 [Compiler selection and project limits](format-and-lint.md#project-check)
+
+Choose **Compile TypeScript** from the Command Palette in a trusted project,
+or right-click a `tsconfig*.json` file in the Project tree to compile it directly.
+The project's compiler runs in the Run tool window with `--noEmit --pretty false`.
+Its completed diagnostics replace the rows in **Problems → Project Errors**.
+The header shows the selected configuration, for example `Compile: tsconfig.json`,
+even when the automatic check is off.
+The next automatic check after a save uses the chosen configuration for this
+project session. With project references, `tsc -p` can report TS6305 if the
+referenced outputs have yet to be built.
 
 ## Code quality bindings
 

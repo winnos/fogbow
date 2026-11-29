@@ -1177,6 +1177,7 @@ fn enabled_rule_table() {
             RecentChanges,
             FilterHistory,
             RunFile,
+            CompileTypeScript,
         ]))
         .copied()
         .collect()
@@ -1496,6 +1497,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RecentChanges,
         FilterHistory,
         RunFile,
+        CompileTypeScript,
     ]
     .into_iter()
     .collect();
@@ -1807,4 +1809,18 @@ fn run_file_has_a_shortcut_and_yields_to_composition_and_overlays() {
     ] {
         assert!(!spec.enabled(&blocked, true));
     }
+}
+
+#[test]
+fn compile_typescript_uses_the_trusted_project_context() {
+    let spec = ActionId::CompileTypeScript.spec();
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            compile_typescript: true,
+            ..ActionContext::default()
+        },
+        true
+    ));
+    assert!(spec.palette_listable);
 }

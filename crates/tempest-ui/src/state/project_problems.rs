@@ -33,6 +33,7 @@ pub struct ProjectProblems {
     pub(crate) rows: BTreeMap<Option<PathBuf>, Vec<TscDiagnostic>>,
     pub(crate) status: Status,
     pub(crate) revision: u64,
+    pub(crate) source: Source,
 }
 
 impl ProjectProblems {
@@ -57,4 +58,11 @@ impl ProjectProblems {
             self.replace(Vec::new());
         }
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) enum Source {
+    #[default]
+    Check,
+    Compile(PathBuf),
 }

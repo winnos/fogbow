@@ -42,6 +42,9 @@ pub(crate) fn tree_extra(context: &ActionContext, file_name: &str, folder: bool)
             ..*context
         };
         rows.extend(run_file_row(&context, file_name));
+        if super::tsconfig::is_tsconfig(Path::new(file_name)) {
+            rows.push(Row::action(ActionId::CompileTypeScript, &context, true));
+        }
     }
     rows
 }

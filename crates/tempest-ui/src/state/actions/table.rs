@@ -237,6 +237,7 @@ macro_rules! action_table {
             RecentChanges, "RecentChanges", "Recent Changes", None, key("c", ALT | SHIFT), 4, Some(can_open_recent_changes), true;
             FilterHistory, "FilterHistory", "Filter Revisions", None, None, 4, Some(history_view), true;
             RunFile, "RunFile", "Run File", None, key("r", CTRL | SHIFT), 4, Some(run_file), true;
+            CompileTypeScript, "CompileTypeScript", "Compile TypeScript", None, None, 4, Some(compile_typescript), true;
         }
     };
 }

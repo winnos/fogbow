@@ -9,7 +9,7 @@ use crate::{
         problems_window::{
             DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
         },
-        project_problems::Status,
+        project_problems::{Source, Status},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -192,6 +192,24 @@ impl Foundation {
         window.notify_text_input_changed(&self.focus_handle);
     }
 
+    pub(crate) fn project_problems_header(&self) -> Option<String> {
+        let problems = &self.code_quality.project.problems;
+        match &problems.source {
+            Source::Compile(config) => {
+                let title = format!("Compile: {}", config.display());
+                Some(match problems.status.message() {
+                    Some(message) => format!("{title} · {message}"),
+                    None => title,
+                })
+            }
+            Source::Check => problems
+                .status
+                .message()
+                .map(str::to_owned)
+                .or_else(|| (!problems.rows.is_empty()).then(|| "Project check".into())),
+        }
+    }
+
     pub(crate) fn problems_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let model = &self.problems_window.model;
         let rows = model.tree().len();
@@ -200,9 +218,18 @@ impl Foundation {
         let status = &self.code_quality.project.problems.status;
         let project_message = status.message();
         let header_message = (model.tab == Tab::Project
-            && (matches!(status, Status::Checking) || rows > 0))
-            .then_some(project_message)
+            && (matches!(status, Status::Checking)
+                || matches!(
+                    self.code_quality.project.problems.source,
+                    Source::Compile(_)
+                )
+                || rows > 0))
+            .then(|| self.project_problems_header())
             .flatten();
+        let header_selector = match self.code_quality.project.problems.source {
+            Source::Check if project_message.is_some() => "problems-project-status",
+            _ => "problems-project-source",
+        };
         let empty = match model.tab {
             Tab::File if self.problems_waiting_for_server() => "Waiting for the TypeScript server…",
             Tab::File => "No problems in this file",
@@ -251,11 +278,11 @@ impl Foundation {
                     .child(div().flex_1())
                     .children(header_message.map(|message| {
                         div()
-                            .debug_selector(|| "problems-project-status".into())
+                            .debug_selector(move || header_selector.into())
                             .min_w(length(s.space.step_0))
                             .truncate()
                             .text_color(color(c.text_muted))
-                            .child(crate::state::label::single_line(message))
+                            .child(crate::state::label::single_line(&message))
                     }))
                     .children(Filter::ALL.map(|filter| {
                         let id = match filter {

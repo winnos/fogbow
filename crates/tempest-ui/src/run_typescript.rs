@@ -171,6 +171,7 @@ impl Foundation {
     pub(crate) fn run_file_action_context(&self, context: &mut ActionContext) {
         context.run_file_available = self.run_file_available();
         context.run_file = self.run_file_target().is_some();
+        self.compile_action_context(context);
     }
 
     fn run_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,4 +306,5 @@ pub(crate) fn register_run_file_actions(
             this.run_file(window, cx);
         }))
     })
+    .map(|node| crate::compile_typescript::register_compile_action(node, context, cx))
 }
