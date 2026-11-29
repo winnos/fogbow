@@ -394,3 +394,30 @@ fn each_split_pane_has_its_own_stack(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+#[gpui::test]
+fn a_folded_region_above_the_top_line_maps_the_stack_through_the_fold(cx: &mut TestAppContext) {
+    let source = format!(
+        "class Receiver {{\n  first() {{\n    //#region setup\n{}    //#endregion\n  }}\n  second() {{\n{}  }}\n}}\n{}",
+        "    a();\n".repeat(30),
+        "    b();\n".repeat(30),
+        "tick();\n".repeat(80),
+    );
+    let (_temp, owner, mut visual) = opened(cx, &source);
+    scroll(&owner, &mut visual, 10);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1]);
+    scroll(&owner, &mut visual, 0);
+    owner.update(&mut visual, |view, cx| {
+        let start = source.find("//#region").unwrap();
+        view.select_at(start, false, false, cx);
+    });
+    visual.simulate_keystrokes("alt-cmd-[");
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.header(2).is_some());
+        assert!(doc.folds.map().is_hidden(10));
+    });
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 35]);
+}

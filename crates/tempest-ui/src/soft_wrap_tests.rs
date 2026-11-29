@@ -1264,3 +1264,94 @@ fn large_files_never_wrap(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn a_column_block_from_a_continuation_row_types_on_every_logical_line(cx: &mut TestAppContext) {
+    let line = "abcdefghij ".repeat(14);
+    let original = format!("{line}\nx\n{line}");
+    let (_temp, owner, mut visual) = setup_wrap(cx, &original);
+    let painted = paint(&mut visual);
+    let column = painted.panes[0].1[2].bytes.start + 4;
+    assert!(painted.panes[0].1[2].continuation);
+    select(&owner, &mut visual, column);
+    visual.simulate_keystrokes("cmd-* shift-down shift-down");
+    visual.simulate_input("Z");
+    let padded = format!("x{}Z", " ".repeat(column - 1));
+    let typed = format!("{}Z{}", &line[..column], &line[column..]);
+    assert_eq!(
+        crate::input::tests::state(&owner, &visual).0,
+        format!("{typed}\n{padded}\n{typed}")
+    );
+    let painted = paint(&mut visual);
+    let rows = &painted.panes[0].1;
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.viewport.borrow();
+        assert_eq!(rows.len(), v.wrap.as_ref().unwrap().display_rows());
+    });
+    let padded_rows: Vec<_> = rows.iter().filter(|row| row.index == 1).collect();
+    assert!(padded_rows.len() > 1 && !padded_rows[0].continuation);
+    let numbers: Vec<_> = painted.numbers.iter().map(|(_, index, _)| *index).collect();
+    assert_eq!(numbers, [0, 1, 2]);
+    visual.simulate_keystrokes("cmd-z");
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, original);
+}
+
+#[gpui::test]
+fn split_panes_keep_their_own_wrap_and_folds_through_an_edit_in_the_other(cx: &mut TestAppContext) {
+    let long = "abcdefghij ".repeat(30);
+    let text = format!("top\nfunction f() {{\n  {long}\n  body();\n}}\nafter();\n");
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    visual.simulate_resize(size(length(1250.), length(560.)));
+    visual.dispatch_action(crate::actions::SplitRight);
+    visual.dispatch_action(crate::actions::ToggleSoftWrap);
+    visual.dispatch_action(crate::actions::FocusPreviousSplit);
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert!(doc.folds.insert(
+            buffer,
+            Fold {
+                start: buffer.line_to_byte(2) - 1,
+                end: buffer.line_to_byte(4) - 1,
+                closer: None,
+            }
+        ));
+        cx.notify();
+    });
+    draw(&mut visual);
+    let (left, right) = owner.read_with(&visual, |view, _| {
+        let groups = &view.documents.groups;
+        (groups.focused(), groups.other(groups.focused()).unwrap())
+    });
+    visual.dispatch_action(crate::actions::FocusNextSplit);
+    select(&owner, &mut visual, 0);
+    visual.simulate_input(&long);
+    visual.simulate_keystrokes("enter");
+    let painted = paint(&mut visual);
+    let rows = |pane| &painted.panes.iter().find(|(id, _)| *id == pane).unwrap().1;
+    let lines = |pane| {
+        let mut lines: Vec<_> = rows(pane).iter().map(|row| row.index).collect();
+        lines.dedup();
+        lines
+    };
+    assert_eq!(lines(left), [0, 1, 2, 5, 6, 7]);
+    assert!(
+        rows(left)
+            .iter()
+            .any(|row| row.index == 0 && row.continuation)
+    );
+    let header = rows(left).iter().rfind(|row| row.index == 2).unwrap();
+    assert!(header.placeholder);
+    assert_eq!(lines(right), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert!(rows(right).iter().all(|row| !row.continuation));
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.view_of(left).viewport.borrow();
+        assert_eq!(rows(left).len(), v.wrap.as_ref().unwrap().display_rows());
+        assert!(doc.view_of(right).viewport.borrow().wrap.is_none());
+    });
+}

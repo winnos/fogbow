@@ -1023,3 +1023,67 @@ fn cancelling_padding_preserves_the_previous_redo(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-shift-z");
     assert_eq!(state(&owner, &v).0, format!("Z{original}"));
 }
+
+fn type_at_top_of_other_pane(owner: &Entity<Foundation>, v: &mut VisualTestContext, text: &str) {
+    v.dispatch_action(crate::actions::FocusNextSplit);
+    owner.update(v, |view, cx| view.select_at(0, false, false, cx));
+    v.simulate_input(text);
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+}
+
+#[gpui::test]
+fn a_parked_block_survives_an_edit_below_it_from_the_other_pane(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nx\nabcd\ntail");
+    v.dispatch_action(crate::actions::SplitRight);
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    vertical_block(&owner, &mut v, 2, 9);
+    v.dispatch_action(crate::actions::FocusNextSplit);
+    owner.update(&mut v, |view, cx| view.select_at(16, false, false, cx));
+    v.simulate_input("!");
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    assert!(active_block(&owner, &v).has_virtual_carets());
+    v.simulate_input("Z");
+    assert_eq!(state(&owner, &v).0, "abZcd\nx Z\nabZcd\ntail!");
+}
+
+#[gpui::test]
+#[ignore = "defect: an edit above a block parked in the other pane drops its virtual carets"]
+fn a_parked_block_survives_an_edit_above_it_from_the_other_pane(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, b"abcd\nx\nabcd");
+    v.dispatch_action(crate::actions::SplitRight);
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    vertical_block(&owner, &mut v, 2, 9);
+    type_at_top_of_other_pane(&owner, &mut v, "top ");
+    assert_eq!(state(&owner, &v).0, "top abcd\nx\nabcd");
+    v.simulate_input("Z");
+    assert_eq!(state(&owner, &v).0, "top abZcd\nx Z\nabZcd");
+}
+
+#[gpui::test]
+fn undoing_a_block_edit_from_the_other_pane_restores_both_panes(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.dispatch_action(crate::actions::SplitRight);
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    vertical_block(&owner, &mut v, 2, 9);
+    v.simulate_input("Z");
+    assert_eq!(state(&owner, &v).0, "abZcd\nx Z\nabZcd");
+    v.dispatch_action(crate::actions::FocusNextSplit);
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let heads: Vec<_> = doc
+            .selections
+            .in_document_order()
+            .map(|(_, s)| s.head)
+            .collect();
+        assert_eq!(heads, [2, 6, 9]);
+    });
+    v.simulate_input("Q");
+    assert_eq!(state(&owner, &v).0, "abQcd\nxQ\nabQcd");
+    v.dispatch_action(crate::actions::FocusNextSplit);
+    v.simulate_keystrokes("cmd-z cmd-shift-z cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, "abQcd\nxQ\nabQcd");
+}
