@@ -290,6 +290,26 @@ fn escape_closes_the_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_cancels_a_pending_type_info_answer(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.request_held();
+    let (card, ticket) = h.pending_card();
+    assert!(!h.shown());
+    h.press("escape");
+    h.release();
+    h.owner.update(&mut h.visual, |view, cx| {
+        assert_eq!(
+            view.documents.active().unwrap().selections,
+            card.key.selections
+        );
+        assert!(!view.accept_type_info(card, &ticket, cx));
+        assert!(view.type_info_request.is_none());
+    });
+    h.draw();
+    assert!(!h.shown());
+}
+
+#[gpui::test]
 fn moving_the_caret_closes_the_card(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx);
     h.show();

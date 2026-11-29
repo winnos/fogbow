@@ -167,13 +167,15 @@ impl Foundation {
         if event.keystroke.key != "escape"
             || !self.editor_focused()
             || self.composition().is_some()
-            || self.type_info.card.is_none()
+            || (self.type_info.card.is_none() && self.type_info_request.is_none())
         {
             return false;
         }
+        // A pending request has nothing on screen, so Escape still reaches the editor.
+        let shown = self.type_info.card.is_some();
         self.clear_type_info();
         cx.notify();
-        true
+        shown
     }
 
     pub(crate) fn render_type_info(
