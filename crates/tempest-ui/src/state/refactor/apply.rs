@@ -509,8 +509,21 @@ impl Application {
             let selections = doc.selections.clone();
             let moved = map_selections(&selections, &file.changes);
             let tx = Transaction::new(file.changes.clone(), selections, moved);
-            doc.apply(&tx, EditKind::Isolated, now)
-                .map_err(|reason| ApplyError::at(path, reason))?;
+            if let Some(revision) = &file.history_revision {
+                let ending = if revision
+                    .split_once('\n')
+                    .is_some_and(|(first, _)| first.ends_with('\r'))
+                {
+                    tempest_text::LineEnding::Crlf
+                } else {
+                    tempest_text::LineEnding::Lf
+                };
+                doc.apply_joined(&tx, None, Some(ending))
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+            } else {
+                doc.apply(&tx, EditKind::Isolated, now)
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+            }
             self.entry.files.push(FileRecord {
                 path: path.to_owned(),
                 before: Arc::from(file.before.serialize().into_bytes()),
@@ -551,10 +564,14 @@ impl Application {
             if !line_endings_round_trip(&file.before, &before) {
                 return Err(ApplyError::at(path, SaveError::Conflict));
             }
-            let mut buffer = file.before.snapshot();
-            apply_to_buffer(&mut buffer, file.changes.clone())
-                .map_err(|reason| ApplyError::at(path, reason))?;
-            let after: Arc<[u8]> = buffer.serialize().into_bytes().into();
+            let after: Arc<[u8]> = if let Some(revision) = &file.history_revision {
+                Arc::from(revision.as_bytes())
+            } else {
+                let mut buffer = file.before.snapshot();
+                apply_to_buffer(&mut buffer, file.changes.clone())
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+                buffer.serialize().into_bytes().into()
+            };
             let mut stamp = original.clone();
             let receipt = before_write(path, &after);
             let result = write_bytes(path, &mut stamp, &before, &after);

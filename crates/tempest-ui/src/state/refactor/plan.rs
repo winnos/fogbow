@@ -66,6 +66,7 @@ pub struct FilePlan {
     pub annotation: Option<String>,
     pub annotations: Vec<Option<String>>,
     pub(crate) before: Buffer,
+    pub(crate) history_revision: Option<Arc<str>>,
     pub(super) stamp: Option<Stamp>,
     pub(super) open_mtime: Option<SystemTime>,
 }
@@ -1020,6 +1021,7 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         key,
         target,
         before,
+        history_revision: None,
         stamp,
         open_mtime,
         changes: Vec::new(),
@@ -1187,6 +1189,7 @@ impl EditPlan {
                 key: FileKey::Created(root.join(format!("measure-refactor/file-{file:03}.ts"))),
                 target: Target::Created,
                 before: before.snapshot(),
+                history_revision: None,
                 changes: changes.clone(),
                 annotations: vec![None; changes.len()],
                 annotation: None,

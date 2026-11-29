@@ -860,6 +860,29 @@ fn identical_revision_and_current_text_disable_revert(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn history_revert_restores_line_endings_in_open_and_closed_files(cx: &mut TestAppContext) {
+    for open in [false, true] {
+        let (_temp, mut work, file, _) = revert_fixture(cx, "same\n", "same\r\n", open);
+        let path = work.root.join(FILE);
+        assert!(
+            revert_enabled(&work),
+            "whole-file revert must be enabled for different serialized bytes"
+        );
+        work.click("history-revert-revision");
+        if let Some(file) = file {
+            assert_eq!(work.text(file), "same\n");
+            work.open(&path);
+            work.keys("cmd-z");
+            assert_eq!(work.text(file), "same\r\n");
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), b"same\n");
+            undo_folder_operation(&mut work);
+            assert_eq!(fs::read(&path).unwrap(), b"same\r\n");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_read_only_target_disables_revert_even_when_text_differs(cx: &mut TestAppContext) {
     let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
     work.update(|view, _, cx| {

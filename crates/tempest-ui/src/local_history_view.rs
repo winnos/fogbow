@@ -1400,11 +1400,6 @@ impl Foundation {
             return false;
         };
         tab.status == Status::Ready
-            && tab.diff.content.as_ref().is_some_and(|content| {
-                content
-                    .as_ref()
-                    .is_ok_and(|rows| !rows.layout(tab.diff.mode).changes.is_empty())
-            })
             && self.diff_ui(id).is_some_and(|ui| {
                 self.history_write_available(&ui.history)
                     && ui.history.comparison.as_ref().is_some_and(|text| {
@@ -1413,6 +1408,15 @@ impl Foundation {
                                 .after
                                 .as_ref()
                                 .is_none_or(|after| *after == text.current)
+                            && if matches!(tab.scope, Scope::Selection { .. }) {
+                                tab.diff.content.as_ref().is_some_and(|content| {
+                                    content.as_ref().is_ok_and(|rows| {
+                                        !rows.layout(tab.diff.mode).changes.is_empty()
+                                    })
+                                })
+                            } else {
+                                text.revision != text.current
+                            }
                     })
             })
             && self.documents.history_target_is_writable(id)
@@ -1745,12 +1749,23 @@ fn build_revert_plan(
         if let Some(conflict) = edit.conflicts.first() {
             return Err(format!("{}: {}", relative.display(), conflict.reason));
         }
-        let Some(file) = edit.files.pop() else {
+        let Some(mut file) = edit.files.pop() else {
             // The displayed change can become a no-op when the disk already has the revision.
             return Err(disk_changed(relative));
         };
         if file.before.serialize() != target.text.current.as_ref() {
             return Err(disk_changed(relative));
+        }
+        if target.block.is_none() {
+            if source.is_some()
+                && Buffer::new(&target.text.revision).serialize() != *target.text.revision
+            {
+                return Err(format!(
+                    "The editor cannot preserve the stored line endings in {}.",
+                    relative.display()
+                ));
+            }
+            file.history_revision = Some(target.text.revision.clone());
         }
         plan.files.push(file);
     }
