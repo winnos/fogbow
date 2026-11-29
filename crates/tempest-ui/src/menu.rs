@@ -264,6 +264,12 @@ impl Foundation {
             file_name,
             request.folder,
         ));
+        rows.extend(crate::state::history_run_menu::install_tree_row(
+            &context,
+            &request.path,
+            self.project_root.as_deref(),
+            request.folder,
+        ));
         self.menu = Some(Session {
             state: MenuState::new(rows),
             anchor: request.pointer,

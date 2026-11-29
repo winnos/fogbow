@@ -182,6 +182,8 @@ pub struct ActionContext {
     pub run_file: bool,
     pub run_file_available: bool,
     pub compile_typescript: bool,
+    pub install_available: bool,
+    pub install_notice: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -709,4 +711,12 @@ fn run_file(c: &ActionContext) -> bool {
 
 fn compile_typescript(context: &ActionContext) -> bool {
     context.compile_typescript
+}
+
+fn install_available(context: &ActionContext) -> bool {
+    context.install_available
+}
+
+fn install_notice(context: &ActionContext) -> bool {
+    context.install_notice
 }

@@ -321,3 +321,7 @@ mod compile_typescript;
 mod compile_typescript_tests;
 
 mod tsconfig_chooser;
+
+pub mod install_notice;
+#[cfg(test)]
+mod install_notice_tests;

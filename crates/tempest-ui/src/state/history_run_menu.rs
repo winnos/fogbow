@@ -57,3 +57,15 @@ fn run_file_row(context: &ActionContext, file_name: &str) -> Option<Row> {
     row.label = Some(format!("Run '{}'", super::label::single_line(file_name)));
     Some(row)
 }
+
+pub(crate) fn install_tree_row(
+    context: &ActionContext,
+    path: &Path,
+    root: Option<&Path>,
+    folder: bool,
+) -> Option<Row> {
+    if folder || path.file_name()? != "package.json" || path.parent() != root {
+        return None;
+    }
+    Some(Row::action(ActionId::RunInstall, context, true))
+}

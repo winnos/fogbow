@@ -450,6 +450,8 @@ expanded when recent projects are available.
 | `FilterHistory` | Filter Revisions | Unbound | Built |
 | `RunFile` | Run File | `ctrl-shift-r` | Built |
 | `CompileTypeScript` | Compile TypeScript | Unbound | Built |
+| `RunInstall` | Run Install | Unbound | Built |
+| `DismissInstallNotice` | Dismiss Install Notice | Unbound | Built |
 
 <!-- /actions -->
 
@@ -737,3 +739,24 @@ chooser lists project-relative paths closest to the active file first. Type to
 filter, use the arrow keys to select, and press Enter or click a row to compile
 it. Escape closes the chooser. You can also choose **Compile TypeScript** from
 the Project tree context menu on a `tsconfig*.json` file to compile it directly.
+
+## Install notice
+
+In a trusted project, Tempest checks the root package on open, on manifest or
+lockfile changes, and when an install in **Run** exits. npm, pnpm, and Yarn
+Classic look for `node_modules` and their respective install markers
+(`.package-lock.json`, `.modules.yaml`, and `.yarn-integrity`). Yarn Berry
+looks for `.yarn/install-state.gz` and supports projects that use Plug’n’Play
+without `node_modules`. A missing marker or a marker over two seconds older
+than the newest input is stale. pnpm includes `pnpm-workspace.yaml` in its
+inputs. Bun checks for `node_modules`.
+
+Tempest remembers the dependency fingerprint of a fresh or successful
+install. Dismissal also lasts across reopen for that fingerprint. Changing
+dependency fields or lockfile content can bring back the notice. Touches,
+scripts-only edits, and formatting preserve the fingerprint.
+
+Choose **Run Install** in the Command Palette or on the root `package.json`
+in the Project tree to run the detected manager in **Run**, including after
+dismissal. An install completed in a terminal clears the notice at the next
+check or when you choose **Run Install**.

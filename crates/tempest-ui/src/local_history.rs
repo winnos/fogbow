@@ -23,7 +23,7 @@ use crate::{
         refactor::{EditPlan, FsOp},
         settings::Settings,
     },
-    tree::{ProjectFilesChanged, ProjectTree},
+    tree::{PackageManifestChanged, ProjectFilesChanged, ProjectTree},
 };
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
@@ -380,12 +380,21 @@ impl Foundation {
         project: &Entity<ProjectTree>,
         cx: &mut Context<Self>,
     ) {
-        cx.subscribe(project, |this, project, event: &ProjectFilesChanged, _| {
-            if this.project.as_ref() == Some(&project)
-                && let Some(recorder) = this.history_recorder()
+        cx.subscribe(project, |this, project, event: &ProjectFilesChanged, cx| {
+            if this.project.as_ref() != Some(&project) {
+                return;
+            }
+            this.install_inputs_changed(&event.0, cx);
+            if let Some(recorder) = this.history_recorder()
                 && this.canonical_file_operation_root.as_deref() == Some(recorder.0.history.root())
             {
                 this.record_watcher_history(recorder, event.0.clone());
+            }
+        })
+        .detach();
+        cx.subscribe(project, |this, project, _: &PackageManifestChanged, cx| {
+            if this.project.as_ref() == Some(&project) {
+                this.refresh_install_notice(cx);
             }
         })
         .detach();

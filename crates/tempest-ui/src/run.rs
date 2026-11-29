@@ -48,6 +48,7 @@ pub(crate) struct RunPanel {
     pub header_timer: Option<Task<()>>,
     pub(crate) hooks: crate::run_hooks::State,
     pub(crate) typescript: crate::run_typescript::State,
+    pub(crate) install: crate::install_notice::State,
 }
 
 pub(crate) struct Console {

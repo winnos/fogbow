@@ -125,6 +125,7 @@ pub(crate) fn finish_state(run: &Run, state: &RunState) -> RunState {
 impl Foundation {
     pub(crate) fn run_finished(&mut self, id: RunId, state: &RunState, cx: &mut Context<Self>) {
         self.finish_compile(id, state, cx);
+        self.finish_install(id, state, cx);
         #[cfg(test)]
         self.runs.hooks.finished.push((id, state.clone()));
     }

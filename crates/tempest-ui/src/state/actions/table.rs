@@ -238,6 +238,8 @@ macro_rules! action_table {
             FilterHistory, "FilterHistory", "Filter Revisions", None, None, 4, Some(history_view), true;
             RunFile, "RunFile", "Run File", None, key("r", CTRL | SHIFT), 4, Some(run_file), true;
             CompileTypeScript, "CompileTypeScript", "Compile TypeScript", None, None, 4, Some(compile_typescript), true;
+            RunInstall, "RunInstall", "Run Install", None, None, 4, Some(install_available), true;
+            DismissInstallNotice, "DismissInstallNotice", "Dismiss Install Notice", None, None, 4, Some(install_notice), true;
         }
     };
 }

@@ -1178,6 +1178,8 @@ fn enabled_rule_table() {
             FilterHistory,
             RunFile,
             CompileTypeScript,
+            RunInstall,
+            DismissInstallNotice,
         ]))
         .copied()
         .collect()
@@ -1498,6 +1500,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         FilterHistory,
         RunFile,
         CompileTypeScript,
+        RunInstall,
+        DismissInstallNotice,
     ]
     .into_iter()
     .collect();
@@ -1823,4 +1827,34 @@ fn compile_typescript_uses_the_trusted_project_context() {
         true
     ));
     assert!(spec.palette_listable);
+}
+
+#[test]
+fn run_install_uses_install_availability_without_a_shortcut() {
+    let spec = ActionId::RunInstall.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            install_available: true,
+            ..Default::default()
+        },
+        true,
+    ));
+}
+
+#[test]
+fn dismiss_install_notice_requires_an_offer_without_a_shortcut() {
+    let spec = ActionId::DismissInstallNotice.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            install_notice: true,
+            ..Default::default()
+        },
+        true,
+    ));
 }

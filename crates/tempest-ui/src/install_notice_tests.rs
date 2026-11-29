@@ -1,0 +1,462 @@
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+use gpui::{TestAppContext, Window};
+use tempest_process::ExitStatus;
+use tempest_project::{ChangeKind, ProjectChange, ProjectEvent, TrustStore};
+use tempest_run::{
+    Target, detect,
+    install::{NoticeState, fingerprint},
+};
+
+use crate::{
+    actions,
+    foundation::Foundation,
+    install_notice::Armed,
+    run_tests::{Fixture, JOB, wait},
+    state::{
+        actions::ActionId, dialog::Choice, dock::ToolWindowId, install_notice::Shown, menu::Effect,
+        runs::State,
+    },
+    tree::{ContextMenuRequest, PackageManifestChanged},
+};
+
+fn update<R>(
+    f: &Fixture,
+    cx: &mut TestAppContext,
+    work: impl FnOnce(&mut Foundation, &mut Window, &mut gpui::Context<Foundation>) -> R,
+) -> R {
+    let view = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| work(view, window, cx))
+        })
+        .unwrap()
+}
+
+fn arm(f: &Fixture, cx: &mut TestAppContext) {
+    cx.update(|app| app.set_global(Armed));
+    update(f, cx, |view, _, cx| view.sync_project_errors(cx));
+    cx.run_until_parked();
+}
+
+fn fixture(cx: &mut TestAppContext) -> Fixture {
+    let f = Fixture::new(cx, true);
+    arm(&f, cx);
+    f
+}
+
+fn shown(f: &Fixture, cx: &mut TestAppContext) -> Shown {
+    f.view(cx).read_with(cx, |view, _| view.install_notice())
+}
+
+fn offer(f: &Fixture, cx: &mut TestAppContext) -> &'static str {
+    match shown(f, cx) {
+        Shown::Card { line, .. } => line,
+        Shown::Hidden => panic!("expected an install offer"),
+    }
+}
+
+fn checks(f: &Fixture, cx: &mut TestAppContext) -> usize {
+    f.view(cx)
+        .read_with(cx, |view, _| view.runs.install.completed_checks)
+}
+
+fn change(f: &Fixture, path: &str, cx: &mut TestAppContext) {
+    let tree = f
+        .view(cx)
+        .read_with(cx, |view, _| view.project.clone().unwrap());
+    tree.update(cx, |tree, cx| {
+        tree.handle_watch_event(
+            Ok(ProjectEvent::Changes(vec![ProjectChange {
+                path: path.into(),
+                kind: ChangeKind::Changed,
+            }])),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+fn state_on_disk(f: &Fixture) -> NoticeState {
+    NoticeState::load(&f.project.with_file_name("support"), &f.project)
+}
+
+fn hash(root: &Path) -> String {
+    fingerprint(root, detect(root, root)).unwrap()
+}
+
+fn modified(path: &Path, seconds: u64) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
+}
+
+fn mark_fresh(f: &Fixture) {
+    fs::create_dir_all(f.project.join("node_modules")).unwrap();
+    let marker = f.project.join("node_modules/.package-lock.json");
+    fs::write(&marker, "{}").unwrap();
+    modified(&f.project.join("package.json"), 10);
+    modified(&marker, 20);
+}
+
+fn dispatch_install(f: &Fixture, cx: &mut TestAppContext) {
+    update(f, cx, |_, window, cx| {
+        window.dispatch_action(Box::new(actions::RunInstall), cx)
+    });
+}
+
+fn dismiss(f: &Fixture, cx: &mut TestAppContext) {
+    update(f, cx, |_, window, cx| {
+        window.dispatch_action(Box::new(actions::DismissInstallNotice), cx)
+    });
+    cx.run_until_parked();
+}
+
+fn exited(f: &Fixture, code: i32, cx: &mut TestAppContext) {
+    wait(cx, |cx| {
+        f.view(cx).read_with(cx, |view, _| {
+            view.runs
+                .model
+                .current()
+                .is_some_and(|run| run.state == State::Exited(ExitStatus::Code(code)))
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn unarmed_does_not_evaluate_a_trusted_project(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    update(&f, cx, |view, _, cx| view.sync_project_errors(cx));
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    assert_eq!(checks(&f, cx), 0);
+}
+
+#[gpui::test]
+fn opening_a_trusted_project_offers_npm_install(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    assert_eq!(offer(&f, cx), "npm install");
+    assert_eq!(checks(&f, cx), 1);
+}
+
+#[gpui::test]
+fn waiting_for_trust_and_declining_trust_both_block_evaluation(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, false);
+    arm(&f, cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    update(&f, cx, |view, _, cx| {
+        view.respond_dialog(Choice::DontTrust, cx)
+    });
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    assert_eq!(checks(&f, cx), 0);
+    update(&f, cx, |view, _, _| {
+        assert!(!view.action_context().install_available)
+    });
+}
+
+#[gpui::test]
+fn opening_a_pnpm_project_offers_pnpm_install(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    fs::write(f.project.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'").unwrap();
+    arm(&f, cx);
+    assert_eq!(offer(&f, cx), "pnpm install");
+}
+
+#[gpui::test]
+fn evaluation_completes_after_the_ui_update(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    cx.update(|app| app.set_global(Armed));
+    update(&f, cx, |view, _, cx| {
+        view.sync_project_errors(cx);
+        assert_eq!(view.runs.install.completed_checks, 0);
+        assert_eq!(view.install_notice(), Shown::Hidden);
+    });
+    cx.run_until_parked();
+    assert_eq!(offer(&f, cx), "npm install");
+}
+
+#[gpui::test]
+fn a_result_for_the_previous_project_is_ignored(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let support = f.project.with_file_name("support");
+    TrustStore::load(&support).trust(&f.next).unwrap();
+    fs::write(
+        f.next.join("package.json"),
+        r#"{"packageManager":"pnpm@9"}"#,
+    )
+    .unwrap();
+    cx.update(|app| app.set_global(Armed));
+    update(&f, cx, |view, _, cx| {
+        view.sync_project_errors(cx);
+        view.open_project(f.next.clone(), cx);
+        view.begin_folder_trust(support, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(offer(&f, cx), "pnpm install");
+    assert_eq!(checks(&f, cx), 1);
+}
+
+#[gpui::test]
+fn a_package_manifest_change_from_the_tree_rechecks(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"packageManager":"yarn@1"}"#,
+    )
+    .unwrap();
+    change(&f, "package.json", cx);
+    assert_eq!(offer(&f, cx), "yarn install");
+    assert_eq!(checks(&f, cx), 2);
+}
+
+#[gpui::test]
+fn the_package_manifest_event_rechecks_on_its_own(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let tree = f
+        .view(cx)
+        .read_with(cx, |view, _| view.project.clone().unwrap());
+    tree.update(cx, |_, cx| cx.emit(PackageManifestChanged));
+    cx.run_until_parked();
+    assert_eq!(checks(&f, cx), 2);
+}
+
+#[gpui::test]
+fn a_lockfile_change_rechecks_and_rearms_a_dismissal(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    dismiss(&f, cx);
+    fs::write(f.project.join("package-lock.json"), "{}").unwrap();
+    change(&f, "package-lock.json", cx);
+    assert_eq!(offer(&f, cx), "npm install");
+    assert_eq!(checks(&f, cx), 2);
+}
+
+#[gpui::test]
+fn unrelated_source_changes_do_not_recheck(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    change(&f, "src/a.ts", cx);
+    assert_eq!(checks(&f, cx), 1);
+}
+
+#[gpui::test]
+fn project_error_sync_is_inert_during_shutdown(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    update(&f, cx, |view, _, _| drop(view.code_quality.shutdown()));
+    arm(&f, cx);
+    change(&f, "package.json", cx);
+    assert_eq!(checks(&f, cx), 0);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+}
+
+#[gpui::test]
+fn run_install_opens_one_command_run_at_the_root_and_hides_the_offer(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager(
+        r#"printf '%s\n' "$PWD" "$@" > invoked
+"#,
+    );
+    dispatch_install(&f, cx);
+    exited(&f, 0, cx);
+    update(&f, cx, |view, _, _| {
+        assert!(view.dock.showing(ToolWindowId::Run));
+        assert_eq!(view.install_notice(), Shown::Hidden);
+        assert_eq!(view.runs.model.entries().len(), 1);
+        assert_eq!(
+            view.runs.model.current().unwrap().target,
+            Target::Command {
+                line: "npm install".into(),
+                cwd: f.project.clone(),
+            }
+        );
+    });
+    assert_eq!(
+        fs::read_to_string(f.project.join("invoked")).unwrap(),
+        format!("{}\ninstall\n", f.project.display())
+    );
+}
+
+#[gpui::test]
+fn a_running_install_hides_the_offer_and_quit_reaps_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager(JOB);
+    dispatch_install(&f, cx);
+    let job = f.wait_for_job("", 0, cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    change(&f, "package-lock.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    update(&f, cx, |view, _, _| {
+        assert!(!view.action_context().install_available)
+    });
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn successful_install_records_the_post_install_fingerprint(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager("printf '{}' > package-lock.json");
+    let before = hash(&f.project);
+    dispatch_install(&f, cx);
+    exited(&f, 0, cx);
+    let after = hash(&f.project);
+    assert_ne!(before, after);
+    assert_eq!(state_on_disk(&f).installed.as_deref(), Some(after.as_str()));
+    assert_eq!(checks(&f, cx), 3); // Open, click recheck, exit.
+    change(&f, "package-lock.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+}
+
+#[gpui::test]
+fn failed_install_records_nothing_and_stays_hidden_until_a_trigger(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager("exit 7");
+    dispatch_install(&f, cx);
+    exited(&f, 7, cx);
+    update(&f, cx, |view, _, cx| view.sync_project_errors(cx));
+    cx.run_until_parked();
+    assert_eq!(checks(&f, cx), 3);
+    assert_eq!(state_on_disk(&f), NoticeState::default());
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    update(&f, cx, |view, _, cx| {
+        view.refresh_install_notice(cx);
+        assert_eq!(view.install_notice(), Shown::Hidden);
+    });
+    cx.run_until_parked();
+    assert_eq!(offer(&f, cx), "npm install");
+}
+
+#[gpui::test]
+fn run_rechecks_and_clears_an_install_completed_in_the_terminal(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager("exit 7");
+    mark_fresh(&f);
+    assert_eq!(offer(&f, cx), "npm install");
+    dispatch_install(&f, cx);
+    cx.run_until_parked();
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    update(&f, cx, |view, _, _| {
+        assert!(view.runs.model.entries().is_empty())
+    });
+    assert_eq!(state_on_disk(&f).installed, Some(hash(&f.project)));
+}
+
+#[gpui::test]
+fn dismissal_persists_across_reopen_and_dependency_edits_rearm(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    dismiss(&f, cx);
+    assert_eq!(state_on_disk(&f).dismissed, Some(hash(&f.project)));
+    let support = f.project.with_file_name("support");
+    update(&f, cx, |view, _, cx| {
+        view.open_project(f.project.clone(), cx);
+        view.begin_folder_trust(support, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"dependencies":{"tempest-example":"1"}}"#,
+    )
+    .unwrap();
+    change(&f, "package.json", cx);
+    assert_eq!(offer(&f, cx), "npm install");
+}
+
+#[gpui::test]
+fn touching_and_editing_scripts_do_not_rearm_a_dismissal(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    dismiss(&f, cx);
+    let manifest = f.project.join("package.json");
+    modified(&manifest, 30);
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    fs::write(manifest, r#"{"scripts":{"build":"another command"}}"#).unwrap();
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+}
+
+#[gpui::test]
+fn a_fresh_baseline_suppresses_touches_and_scripts_edits_but_not_dependency_edits(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new(cx, true);
+    mark_fresh(&f);
+    arm(&f, cx);
+    let manifest = f.project.join("package.json");
+    assert_eq!(state_on_disk(&f).installed, Some(hash(&f.project)));
+    modified(&manifest, 30);
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    fs::write(&manifest, r#"{"scripts":{"build":"another command"}}"#).unwrap();
+    change(&f, "package.json", cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    fs::write(manifest, r#"{"devDependencies":{"tempest-example":"1"}}"#).unwrap();
+    change(&f, "package.json", cx);
+    assert_eq!(offer(&f, cx), "npm install");
+}
+
+#[gpui::test]
+fn dismiss_action_follows_the_offer_and_run_stays_available_after_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    update(&f, cx, |view, _, _| {
+        assert!(view.action_context().install_notice)
+    });
+    dismiss(&f, cx);
+    update(&f, cx, |view, _, _| {
+        assert!(!view.action_context().install_notice);
+        assert!(view.action_context().install_available);
+    });
+    f.manager("exit 0");
+    dispatch_install(&f, cx);
+    exited(&f, 0, cx);
+}
+
+#[gpui::test]
+fn the_tree_menu_offers_install_only_on_the_root_package_json(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    dismiss(&f, cx);
+    f.manager("exit 0");
+    for path in ["nested/package.json", "package.json"] {
+        update(&f, cx, |view, _, cx| {
+            view.open_tree_menu(
+                ContextMenuRequest {
+                    key: crate::state::tree::NodeKey::new(),
+                    path: f.project.join(path),
+                    folder: false,
+                    expanded: false,
+                    pointer: Default::default(),
+                    label: Default::default(),
+                },
+                cx,
+            );
+            let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+            assert_eq!(
+                rows.last()
+                    .filter(|row| row.enabled)
+                    .and_then(|row| row.action)
+                    == Some(ActionId::RunInstall),
+                path == "package.json"
+            );
+            if path != "package.json" {
+                assert!(
+                    rows.iter()
+                        .all(|row| row.action != Some(ActionId::RunInstall))
+                );
+            }
+        });
+    }
+    cx.run_until_parked();
+    update(&f, cx, |view, window, cx| {
+        view.menu_effect(Effect::Run(ActionId::RunInstall), window, cx)
+    });
+    exited(&f, 0, cx);
+}

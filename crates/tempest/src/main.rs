@@ -212,6 +212,9 @@ fn main() {
                 };
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
+                if scene.is_none() {
+                    cx.set_global(tempest_ui::install_notice::Armed);
+                }
                 let scene = scene.filter(|_| has_project || welcome_scene);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
                     scene_driver::start(window, view.clone(), scene, trust_directory, cx);

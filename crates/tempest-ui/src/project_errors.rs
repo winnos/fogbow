@@ -67,6 +67,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
+        self.sync_install_notice(cx);
         if self.code_quality.is_shutting_down() {
             return;
         }
