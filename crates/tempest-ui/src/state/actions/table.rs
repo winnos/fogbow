@@ -231,6 +231,7 @@ macro_rules! action_table {
             EditBreakpoint, "EditBreakpoint", "Edit Breakpoint…", None, None, 5, Some(breakpoint_enabled), true;
             ShowBreakpoints, "ShowBreakpoints", "View Breakpoints", None, key("f8", SHIFT | CMD), 5, Some(|context| context.has_project), true;
             ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
+            RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
         }
     };
 }

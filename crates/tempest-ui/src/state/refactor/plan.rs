@@ -269,6 +269,13 @@ impl Sources {
 }
 
 impl EditPlan {
+    /// Open history targets stay unsaved while retaining their disk conflict stamp.
+    pub(crate) fn keep_open_edits_unsaved(&mut self) {
+        for file in &mut self.files {
+            file.open_mtime = None;
+        }
+    }
+
     pub(crate) fn push_tree_rename(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
         if to.starts_with(&from) {
             return Err(Conflict::blocking(&to, "Cannot move this item into itself"));

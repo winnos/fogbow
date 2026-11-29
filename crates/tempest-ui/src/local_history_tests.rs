@@ -834,6 +834,36 @@ fn a_revert_origin_records_revert_and_suppresses_its_echo(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_closed_history_revert_does_not_record_its_watcher_echo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, "current");
+    let recorder = history(&work);
+    seed(&recorder, FILE, b"revision");
+    work.update(|view, window, cx| {
+        use crate::state::local_history::Scope;
+        view.open_local_history_tab(Scope::File(FILE.into()), None, cx)
+            .unwrap();
+        view.focus_editor(window, cx);
+    });
+    work.settle();
+    work.visual
+        .dispatch_action(crate::actions::RevertToRevision);
+    work.settle();
+    assert_eq!(fs::read(path).unwrap(), b"revision");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let events = events(&recorder);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::Revert)
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|event| event.kind == EventKind::External));
+}
+
+#[gpui::test]
 fn restoring_a_closed_file_suppresses_the_creation_echo(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     allow_refactoring(&mut work);

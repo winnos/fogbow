@@ -247,6 +247,228 @@ fn paint(work: &mut Workbench) {
     });
 }
 
+fn revert_fixture(
+    cx: &mut TestAppContext,
+    previous: &str,
+    current: &str,
+    open: bool,
+) -> (tempfile::TempDir, Workbench, Option<DocumentId>, DocumentId) {
+    let (temp, mut work) = fixture(cx);
+    let path = work.root.join(FILE);
+    fs::write(&path, current).unwrap();
+    seed(&work, EventKind::Baseline, previous, None);
+    let file = open.then(|| work.open(&path));
+    let history = show(&mut work, None);
+    paint(&mut work);
+    (temp, work, file, history)
+}
+
+fn revert_enabled(work: &Workbench) -> bool {
+    work.read(|view, _| {
+        ActionId::RevertToRevision
+            .spec()
+            .enabled(&view.action_context(), true)
+    })
+}
+
+fn edit_revert_target(view: &mut Foundation, id: DocumentId, text: &str) {
+    let doc = view.documents.get_mut(id).unwrap();
+    let len = doc.buffer.as_ref().unwrap().len_bytes();
+    let tx = Transaction::new(
+        vec![Change::new(0..len, text)],
+        doc.selections.clone(),
+        SelectionSet::default(),
+    );
+    doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+}
+
+#[gpui::test]
+fn the_header_reverts_a_clean_open_buffer_and_one_undo_restores_it(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
+    let file = file.unwrap();
+    assert!(revert_enabled(&work));
+    assert!(work.read(|view, _| view.action_context().read_only));
+    work.click("history-revert-revision");
+    assert_eq!(work.text(file), "before\n");
+    assert!(work.read(|view, _| view.documents.get(file).unwrap().dirty));
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"current\n");
+    work.open(&work.root.join(FILE));
+    work.keys("cmd-z");
+    assert_eq!(work.text(file), "current\n");
+    assert!(!work.read(|view, _| view.documents.get(file).unwrap().dirty));
+}
+
+#[gpui::test]
+fn one_undo_preserves_the_edits_that_were_dirty_before_reverting(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
+    let file = file.unwrap();
+    work.update(|view, _, cx| {
+        edit_revert_target(view, file, "unsaved\n");
+        cx.notify();
+    });
+    work.settle();
+    assert_eq!(comparison(&work).1, "unsaved");
+    work.visual.dispatch_action(actions::RevertToRevision);
+    work.settle();
+    assert_eq!(work.text(file), "before\n");
+    work.open(&work.root.join(FILE));
+    work.keys("cmd-z");
+    assert_eq!(work.text(file), "unsaved\n");
+    assert!(work.read(|view, _| view.documents.get(file).unwrap().dirty));
+    work.keys("cmd-z");
+    assert_eq!(work.text(file), "current\n");
+}
+
+#[gpui::test]
+fn a_closed_file_is_reverted_on_disk_and_restored_by_workspace_undo(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = revert_fixture(cx, "before\n", "current\n", false);
+    assert!(revert_enabled(&work));
+    work.click("history-revert-revision");
+    let path = work.root.join(FILE);
+    assert_eq!(fs::read(&path).unwrap(), b"before\n");
+    work.update(|view, window, cx| {
+        view.focus_region(crate::state::focus::FocusRegion::Tree, window, cx);
+    });
+    work.keys("cmd-z");
+    assert!(work.read(|view, _| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .title
+            .starts_with("Undo Revert to ")
+    }));
+    work.keys("tab enter");
+    assert_eq!(fs::read(&path).unwrap(), b"current\n");
+}
+
+#[gpui::test]
+fn a_revert_group_records_the_unsaved_preimage_and_revision_time(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
+    work.update(|view, _, cx| {
+        edit_revert_target(view, file.unwrap(), "unsaved\n");
+        cx.notify();
+    });
+    work.settle();
+    let history = work.read(|view, _| view.history_recorder().unwrap().history());
+    let revision = history.revisions(Path::new(FILE)).unwrap().remove(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let time = crate::state::local_history::time_label(revision.revision.saved_at_ms, now);
+    work.click("history-revert-revision");
+    work.update(|view, _, _| view.flush_local_history_for_test(cx));
+    work.settle();
+    let events = history.events().unwrap();
+    let reverts: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::Revert)
+        .collect();
+    assert_eq!(reverts.len(), 1);
+    let event = reverts[0];
+    assert_eq!(event.label, Some(format!("Revert to {time}")));
+    assert_eq!(event.path.as_deref(), Some(Path::new(FILE)));
+    assert_eq!(
+        history
+            .content(event.object.as_deref().unwrap(), event.len)
+            .unwrap(),
+        b"unsaved\n"
+    );
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert!(
+            tab.rows
+                .iter()
+                .any(|row| matches!(row, Row::Revision { revision }
+            if revision.kind == Some(EventKind::Revert)))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_buffer_changed_since_the_diff_refuses_revert_and_rebuilds_the_diff(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, history) = revert_fixture(cx, "before\n", "current\n", true);
+    let file = file.unwrap();
+    work.update(|view, _, cx| {
+        let stamp = view.diff_ui(history).unwrap().history.stamp;
+        edit_revert_target(view, file, "newer\n");
+        view.revert_history_revision(history, stamp, cx);
+        assert!(view.dialog.as_ref().unwrap().body.contains("stale"));
+    });
+    work.settle();
+    assert_eq!(comparison(&work).1, "newer");
+    assert_eq!(work.text(file), "newer\n");
+}
+
+#[gpui::test]
+fn disk_bytes_changed_since_the_diff_refuse_revert_of_a_closed_file(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = revert_fixture(cx, "before\n", "current\n", false);
+    let path = work.root.join(FILE);
+    fs::write(&path, "external\n").unwrap();
+    work.click("history-revert-revision");
+    assert_eq!(fs::read(&path).unwrap(), b"external\n");
+    assert!(work.read(|view, _| {
+        view.dialog
+            .as_ref()
+            .unwrap()
+            .body
+            .contains("changed on disk")
+    }));
+    assert_eq!(comparison(&work).1, "external");
+}
+
+#[gpui::test]
+fn an_open_revert_plan_keeps_its_disk_conflict_stamp(cx: &mut TestAppContext) {
+    use crate::local_history_view::{ComparedText, RevertTarget};
+
+    let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
+    let file = file.unwrap();
+    let path = work.root.join(FILE);
+    work.update(|view, _, cx| {
+        let version = view.documents.get(file).unwrap().version;
+        let plan = view
+            .revert_plan(&[RevertTarget {
+                path: path.clone(),
+                source: Some((file, version)),
+                text: ComparedText {
+                    revision: "before\n".into(),
+                    current: "current\n".into(),
+                },
+            }])
+            .unwrap();
+        fs::write(&path, "changed on disk\n").unwrap();
+        view.apply_revert(plan, "Revert to earlier revision".into(), cx);
+        assert!(view.dialog.is_some());
+    });
+    work.settle();
+    assert_eq!(work.text(file), "current\n");
+    assert_eq!(fs::read(&path).unwrap(), b"changed on disk\n");
+}
+
+#[gpui::test]
+fn identical_revision_and_current_text_disable_revert(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = revert_fixture(cx, "same\n", "same\n", false);
+    assert!(!revert_enabled(&work));
+    work.click("history-revert-revision");
+    assert_eq!(fs::read(work.root.join(FILE)).unwrap(), b"same\n");
+}
+
+#[gpui::test]
+fn a_read_only_target_disables_revert_even_when_text_differs(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = revert_fixture(cx, "before\n", "current\n", true);
+    work.update(|view, _, cx| {
+        view.documents
+            .get_mut(file.unwrap())
+            .unwrap()
+            .read_only_reason = Some("Read only".into());
+        cx.notify();
+    });
+    paint(&mut work);
+    assert!(!revert_enabled(&work));
+    work.click("history-revert-revision");
+    assert_eq!(work.text(file.unwrap()), "current\n");
+}
+
 #[gpui::test]
 fn recorded_revisions_select_the_newest_and_compare_with_disk(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
@@ -306,7 +528,16 @@ fn selecting_another_row_rebuilds_the_diff_and_rejects_a_late_result(cx: &mut Te
     work.click("history-row-1");
     assert_eq!(comparison(&work), ("older".into(), "current".into()));
     work.update(|view, _, cx| {
-        view.finish_local_history_diff(id, stamp, DiffRows::build(b"newer", b"current"), cx);
+        let result = DiffRows::build(b"newer", b"current").map(|rows| {
+            (
+                rows,
+                crate::local_history_view::ComparedText {
+                    revision: "newer".into(),
+                    current: "current".into(),
+                },
+            )
+        });
+        view.finish_local_history_diff(id, stamp, result, cx);
     });
     assert_eq!(comparison(&work), ("older".into(), "current".into()));
 }

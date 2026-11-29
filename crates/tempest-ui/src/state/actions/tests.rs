@@ -1171,6 +1171,7 @@ fn enabled_rule_table() {
             EditBreakpoint,
             ShowBreakpoints,
             ShowHistory,
+            RevertToRevision,
         ]))
         .copied()
         .collect()
@@ -1484,6 +1485,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         EditBreakpoint,
         ShowBreakpoints,
         ShowHistory,
+        RevertToRevision,
     ]
     .into_iter()
     .collect();
@@ -1675,6 +1677,19 @@ fn show_history_requires_a_history_target() {
     let mut context = ActionContext::default();
     assert!(!id.spec().enabled(&context, true));
     context.history_target = true;
+    assert!(id.spec().enabled(&context, true));
+    assert!(!id.spec().enabled(&context, false));
+}
+
+#[test]
+fn reverting_a_revision_uses_its_target_instead_of_the_tabs_read_only_flag() {
+    let id = ActionId::from_identifier("RevertToRevision").unwrap();
+    let mut context = ActionContext {
+        read_only: true,
+        ..Default::default()
+    };
+    assert!(!id.spec().enabled(&context, true));
+    context.history_revision = true;
     assert!(id.spec().enabled(&context, true));
     assert!(!id.spec().enabled(&context, false));
 }

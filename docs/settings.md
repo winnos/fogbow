@@ -443,6 +443,7 @@ expanded when recent projects are available.
 | `EditBreakpoint` | Edit Breakpoint… | Unbound | Built |
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `ShowHistory` | Show History | Unbound | Built |
+| `RevertToRevision` | Revert to This Revision | Unbound | Built |
 
 <!-- /actions -->
 
@@ -659,3 +660,7 @@ Command Palette. The History tab shows
 the file's revisions beside a diff against its current text, including unsaved
 edits. Expand a group of saves to compare its individual revisions. Use F7
 and ⇧F7 to move between changes.
+
+Select **Revert to This Revision** to replace the file's text. A revert leaves an open file
+unsaved and writes a closed file to disk. Undo restores the previous text in
+one step. Local History records the text before the revert.

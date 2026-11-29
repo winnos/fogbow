@@ -174,6 +174,7 @@ pub struct ActionContext {
     pub can_reformat: bool,
     pub save_actions_running: bool,
     pub history_target: bool,
+    pub history_revision: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -673,4 +674,8 @@ fn save_actions_running(c: &ActionContext) -> bool {
 
 fn history_target(c: &ActionContext) -> bool {
     c.history_target
+}
+
+fn history_revision(c: &ActionContext) -> bool {
+    c.history_revision
 }
