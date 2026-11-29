@@ -293,6 +293,7 @@ impl Foundation {
                     return;
                 };
                 let Some(buffer) = &doc.buffer else { return };
+                let before = doc.inlay_hints.snapshot();
                 doc.inlay_hints.replace_visible(
                     buffer,
                     &folds,
@@ -300,8 +301,24 @@ impl Foundation {
                     first.start..last.end,
                     hints,
                 );
-                cx.notify();
+                if !same_hints(&before, &doc.inlay_hints.snapshot()) {
+                    cx.notify();
+                }
             });
         }));
     }
+}
+
+fn same_hints(before: &Snapshot, after: &Snapshot) -> bool {
+    let before = before.on_row(0..=usize::MAX);
+    let after = after.on_row(0..=usize::MAX);
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(a, b)| {
+            a.byte == b.byte
+                && a.label == b.label
+                && a.kind == b.kind
+                && a.bias == b.bias
+                && a.pad_left == b.pad_left
+                && a.pad_right == b.pad_right
+        })
 }

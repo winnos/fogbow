@@ -8,9 +8,9 @@ use crate::{
         },
         theme::Appearance,
     },
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color},
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -220,6 +220,15 @@ impl Harness {
     fn insert(&mut self, text: &str) {
         self.owner.update(&mut self.visual, |view, cx| {
             view.edit(EditCommand::Insert(text), EditKind::Isolated, cx)
+        });
+        self.draw();
+    }
+
+    fn compose(&mut self, text: &str) {
+        self.visual.update(|window, app| {
+            self.owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, text, None, window, cx)
+            });
         });
         self.draw();
     }
@@ -461,6 +470,119 @@ fn a_new_request_cancels_the_previous_wire_id(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_old_version_answer_cannot_replace_shifted_hints(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "original");
+    h.settled(1);
+    h.mode("timeout");
+    h.hint(0, 5, "obsolete");
+    h.insert("a");
+    h.advance(250);
+    h.wait_for_requests(2);
+    h.insert("b");
+    assert_eq!(h.hints(), [(7, "original".into())]);
+    h.release();
+    assert_eq!(h.hints(), [(7, "original".into())]);
+    h.mode("normal");
+    h.hint(0, 7, "current");
+    h.advance(250);
+    h.settled(3);
+    assert_eq!(h.hints(), [(7, "current".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn restart_keeps_shifted_hints_until_the_new_generation_answers(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "original");
+    h.settled(1);
+    h.mode("timeout");
+    h.hint(0, 6, "obsolete");
+    h.insert("a");
+    h.advance(250);
+    h.wait_for_requests(2);
+    h.owner.update(&mut h.visual, |view, cx| {
+        assert!(view.restart_language_server(cx))
+    });
+    h.wait_for_requests(3);
+    assert_eq!(h.hints(), [(6, "original".into())]);
+    h.insert("b");
+    h.mode("normal");
+    h.hint(0, 7, "new server");
+    h.advance(250);
+    h.settled(4);
+    assert_eq!(h.hints(), [(7, "new server".into())]);
+    h.shutdown();
+    assert!(h.hints().is_empty());
+}
+
+#[gpui::test]
+fn composition_discards_an_answer_and_commit_requests_once(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "original");
+    h.settled(1);
+    h.mode("timeout");
+    h.hint(0, 6, "obsolete");
+    h.insert("a");
+    h.advance(250);
+    h.wait_for_requests(2);
+    h.compose("tiế");
+    h.release();
+    h.until(|h| h.read(Foundation::inlay_hints_settled));
+    h.advance(1000);
+    assert_eq!(h.messages(HINT).len(), 2);
+    assert_eq!(h.hints(), [(6, "original".into())]);
+    h.mode("normal");
+    h.hint(0, 9, "committed");
+    h.visual.simulate_input("tiế");
+    h.draw();
+    h.advance(250);
+    h.settled(3);
+    assert_eq!(h.hints(), [(6 + "tiế".len(), "committed".into())]);
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 3);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_pending_timer_sends_nothing_while_composing(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.settled(1);
+    h.insert("a");
+    h.compose("tiế");
+    h.advance(250);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    h.visual.simulate_input("tiế");
+    h.draw();
+    h.advance(250);
+    h.settled(2);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn each_tab_keeps_its_answer(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "first");
+    h.settled(1);
+    let first = h.read(|view| view.documents.active.unwrap());
+    h.hint(0, 5, "second");
+    h.open("b.ts", "call(40)");
+    h.settled(2);
+    assert_eq!(h.hints(), [(5, "second".into())]);
+    h.visual.update(|window, app| {
+        h.owner
+            .update(app, |view, cx| view.switch_document(first, window, cx));
+    });
+    h.advance(250);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 2);
+    assert_eq!(h.hints(), [(5, "first".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
 fn an_unanswered_request_does_not_block_an_edit(cx: &mut TestAppContext) {
     let mut h = Harness::capable(cx, "call(20)");
     h.mode("timeout");
@@ -478,5 +600,75 @@ fn an_unanswered_request_does_not_block_an_edit(cx: &mut TestAppContext) {
             .serialize()),
         "acall(20)"
     );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn switching_projects_drops_the_timer_and_request(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.mode("timeout");
+    h.wait_for_requests(1);
+    h.insert("a");
+    h.owner.update(&mut h.visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().dirty = false;
+        cx.notify();
+    });
+    let next = h.fixture.temp.path().join("next");
+    fs::create_dir(&next).unwrap();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.request_project_switch(next, window, cx)
+        });
+    });
+    h.until(|h| h.messages("exit").len() == 1);
+    h.advance(1000);
+    assert!(h.read(Foundation::inlay_hints_settled));
+    assert_eq!(h.messages(HINT).len(), 1);
+}
+
+#[gpui::test]
+fn a_refresh_with_unchanged_hints_reshapes_no_row(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)\nother(30)");
+    h.hint(0, 5, "timeout:");
+    h.settled(1);
+    h.insert(" ");
+    h.hint(0, 6, "timeout:");
+    let geometry = |h: &mut Harness| {
+        h.visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let ink = color(a.theme.color.editor_inlay_hint_background);
+            let height = a.scales.typography.code_sm.line * window.scale_factor();
+            let pills: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    quad.background == ink.into()
+                        && quad.bounds.size.height == height.into()
+                        && quad.corner_radii.top_left == (height / 2.).into()
+                })
+                .map(|q| q.bounds)
+                .collect();
+            assert_eq!(pills.len(), 1);
+            let view = h.owner.read(app);
+            let width = view
+                .documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .content_width;
+            let bounds = view.input.bounds.unwrap().1;
+            let positions = [7, 12].map(|byte| {
+                view.input_range_bounds(byte..byte, bounds, window, app)
+                    .unwrap()
+            });
+            (pills, width, positions)
+        })
+    };
+    let before = geometry(&mut h);
+    h.advance(250);
+    h.settled(2);
+    assert_eq!(geometry(&mut h), before);
     h.shutdown();
 }
