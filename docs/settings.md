@@ -709,6 +709,9 @@ text. Press ↑ or ↓ to compare revisions while typing. Enter returns focus to
 the revision list and keeps the filter. Escape clears the text, and Escape on
 an empty field returns focus to the list.
 
+Local History pruning evicts expired revisions and removes the oldest remaining
+revisions as needed to meet the size limit, even when a file has only one revision.
+
 ## Run and Compile TypeScript
 
 In a trusted project, choose **Run File** in the Command Palette, press

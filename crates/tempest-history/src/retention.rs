@@ -119,11 +119,9 @@ impl HistoryStore {
     ) -> Result<(HashSet<PathBuf>, u64), HistoryError> {
         if cutoff != 0 {
             for index in indexes.iter_mut().filter(|index| !index.quarantined) {
-                if let Some(newest) = index.entries.first().map(|entry| entry.revision.id) {
-                    index.entries.retain(|entry| {
-                        entry.revision.id == newest || entry.revision.saved_at_ms >= cutoff
-                    });
-                }
+                index
+                    .entries
+                    .retain(|entry| entry.revision.saved_at_ms >= cutoff);
             }
         }
 
@@ -144,7 +142,7 @@ impl HistoryStore {
                     ));
                 }
                 *count += 1;
-                if cap != 0 && position != 0 && !index.quarantined {
+                if cap != 0 && !index.quarantined {
                     candidates.push((
                         entry.revision.saved_at_ms,
                         entry.revision.id,
@@ -292,6 +290,60 @@ mod tests {
     }
 
     #[test]
+    fn project_retention_evicts_single_revisions_by_size_and_age() {
+        use crate::{Capture, EventKind, ProjectHistory};
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static DAY: AtomicU64 = AtomicU64::new(1);
+        let clock = || UNIX_EPOCH + Duration::from_millis(DAY.load(Ordering::Relaxed) * DAY_MS);
+        let support = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let history = ProjectHistory::open_with_clock(
+            support.path(),
+            root.path(),
+            Retention {
+                max_age_days: 7,
+                max_total_bytes: 16 * 1024 * 1024,
+            },
+            clock,
+        )
+        .unwrap();
+        let paths = ["oldest.txt", "middle.txt", "latest.txt"].map(Path::new);
+        for (index, path) in paths.iter().enumerate() {
+            DAY.store(index as u64 + 1, Ordering::Relaxed);
+            let bytes = vec![b'a' + index as u8; 7 * 1024 * 1024];
+            history
+                .record(
+                    EventKind::Save,
+                    None,
+                    &[Capture::Content {
+                        path,
+                        bytes: &bytes,
+                    }],
+                )
+                .unwrap();
+        }
+
+        history.prune().unwrap();
+        assert!(
+            history.revisions(paths[0]).unwrap().is_empty(),
+            "size cap must evict the oldest file's only revision"
+        );
+        assert_eq!(history.revisions(paths[1]).unwrap().len(), 1);
+        assert_eq!(history.revisions(paths[2]).unwrap().len(), 1);
+        DAY.store(11, Ordering::Relaxed);
+        history.prune().unwrap();
+        for path in paths {
+            assert!(
+                history.revisions(path).unwrap().is_empty(),
+                "age cap must evict {path:?}"
+            );
+        }
+        assert!(history.events().unwrap().is_empty());
+    }
+
+    #[test]
     fn expires_only_old_revisions_when_size_limit_is_disabled() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("file.txt");
@@ -305,7 +357,10 @@ mod tests {
         )
         .unwrap();
         store.clock = day::<0>;
-        let only = store.record(&other_path, b"permanent").unwrap().unwrap();
+        store
+            .record(&other_path, b"old only revision")
+            .unwrap()
+            .unwrap();
         store.clock = day::<22>;
         let old = store.record(&path, b"eight days back").unwrap().unwrap();
         store.clock = day::<24>;
@@ -316,7 +371,7 @@ mod tests {
         store.prune().unwrap();
 
         assert_eq!(store.revisions(&path).unwrap(), [latest, recent]);
-        assert_eq!(store.revisions(&other_path).unwrap(), [only]);
+        assert!(store.revisions(&other_path).unwrap().is_empty());
         assert!(matches!(
             store.content(&path, old.id),
             Err(HistoryError::NoSuchRevision)

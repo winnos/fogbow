@@ -36,7 +36,7 @@ fn evicts_the_oldest_revisions_across_files_to_meet_the_size_cap() {
 }
 
 #[test]
-fn counts_shared_objects_once_and_preserves_the_newest_when_it_exceeds_the_cap() {
+fn counts_shared_objects_once_and_evicts_even_the_newest_to_meet_the_cap() {
     let sandbox = Sandbox::new();
     let keep = Retention {
         max_age_days: 0,
@@ -56,11 +56,17 @@ fn counts_shared_objects_once_and_preserves_the_newest_when_it_exceeds_the_cap()
         max_total_bytes: 1,
         ..keep
     });
-    assert_eq!(smaller.revisions(&a).unwrap(), [newest_a]);
-    assert_eq!(smaller.revisions(&b).unwrap(), [newest_b]);
-    assert_eq!(smaller.content(&a, newest_a.id).unwrap(), b"next");
-    assert_eq!(smaller.content(&b, newest_b.id).unwrap(), b"same");
-    assert_eq!(sandbox.objects().len(), 2);
+    assert!(smaller.revisions(&a).unwrap().is_empty());
+    assert!(smaller.revisions(&b).unwrap().is_empty());
+    assert!(matches!(
+        smaller.content(&a, newest_a.id),
+        Err(HistoryError::NoSuchRevision)
+    ));
+    assert!(matches!(
+        smaller.content(&b, newest_b.id),
+        Err(HistoryError::NoSuchRevision)
+    ));
+    assert!(sandbox.objects().is_empty());
 }
 
 #[test]
@@ -184,7 +190,7 @@ fn age_prune_drops_old_labels() {
 }
 
 #[test]
-fn age_prune_drops_all_old_groups_even_when_their_revision_survives() {
+fn age_prune_drops_old_groups_and_their_shared_revision() {
     let sandbox = Sandbox::new();
     let path = Path::new("a.ts");
     let history = project_history(&sandbox, Retention::default(), day::<1>);
@@ -206,7 +212,7 @@ fn age_prune_drops_all_old_groups_even_when_their_revision_survives() {
     let history = project_history(&sandbox, Retention::default(), day::<10>);
 
     assert!(fs::read(project_log(&sandbox)).unwrap().is_empty());
-    assert_eq!(history.revisions(path).unwrap().len(), 1);
+    assert!(history.revisions(path).unwrap().is_empty());
 }
 
 #[test]

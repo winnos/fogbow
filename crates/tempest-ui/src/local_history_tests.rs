@@ -203,13 +203,13 @@ fn retention_change_reopens_history_and_git_uses_the_setting(cx: &mut TestAppCon
         max_age_days: 30,
         ..Retention::default()
     };
-    let seeded =
-        ProjectHistory::open_with_clock(&fixture.support, &fixture.root, retention, || {
-            SystemTime::now() - Duration::from_secs(14 * 86400)
-        })
-        .unwrap();
-    for bytes in [b"older".as_slice(), b"newest"] {
-        seeded
+    let older = ProjectHistory::open_with_clock(&fixture.support, &fixture.root, retention, || {
+        SystemTime::now() - Duration::from_secs(14 * 86400)
+    })
+    .unwrap();
+    let recent = ProjectHistory::open(&fixture.support, &fixture.root, retention).unwrap();
+    for (history, bytes) in [(older, b"older".as_slice()), (recent, b"newest")] {
+        history
             .record(
                 EventKind::Save,
                 None,
@@ -244,7 +244,9 @@ fn retention_change_reopens_history_and_git_uses_the_setting(cx: &mut TestAppCon
             .history(retention)
             .expect("Git history after settings change");
         assert!(!Arc::ptr_eq(&git_before, &git));
-        assert_eq!(git.revisions(&path).unwrap().len(), 1);
+        let revisions = git.revisions(&path).unwrap();
+        assert_eq!(revisions.len(), 1);
+        assert_eq!(git.content(&path, revisions[0].id).unwrap(), b"newest");
         view.git.session.as_ref().unwrap().drain();
     });
     cx.run_until_parked();
