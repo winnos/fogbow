@@ -7245,6 +7245,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "shlex",
  "tempest-interpreter",
  "tempest-process",
  "tempest-project",
