@@ -94,9 +94,8 @@ pub fn prepare_history_run_scene(
             }
             return Ok(());
         }
-        HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => {
-            return Ok(prepare_install_notice_scene(root)?);
-        }
+        // These scenes rewrite package metadata, so they use a copy the driver owns.
+        HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => return Ok(()),
     };
     let current = fs::read_to_string(root.join(file))?;
     let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
@@ -331,6 +330,30 @@ impl Foundation {
     }
 }
 
+/// Copy `source` to the new directory `destination`, keeping symlinks, and
+/// make the copy stale. `source` itself is only read.
+pub fn prepare_install_notice_fixture(source: &Path, destination: &Path) -> io::Result<()> {
+    copy_tree(source, destination)?;
+    prepare_install_notice_scene(destination)
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::create_dir(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), destination.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+        } else if kind.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
 fn prepare_install_notice_scene(root: &Path) -> io::Result<()> {
     let manifest = root.join("package.json");
     let mut package: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
@@ -360,6 +383,24 @@ fn prepare_install_notice_scene(root: &Path) -> io::Result<()> {
 }
 
 impl Foundation {
+    /// Open the driver's install fixture with trust pending. Returns whether it
+    /// was already the project.
+    pub fn open_install_notice_scene_root(
+        &mut self,
+        root: &Path,
+        trust_directory: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.project_root.as_deref() == Some(root) {
+            return true;
+        }
+        self.open_project(root.to_owned(), cx);
+        window.set_window_title(&crate::project_switch::window_title(root));
+        self.begin_folder_trust(trust_directory.to_owned(), cx);
+        false
+    }
+
     fn arrange_install_notice_scene(
         &mut self,
         kind: HistoryRunScene,
@@ -453,6 +494,13 @@ mod tests {
             .unwrap();
         }
         prepare_history_run_scene(kind, &root, &support).unwrap();
+        let root = if requires_trust {
+            let copy = temp.path().join("scene");
+            prepare_install_notice_fixture(&root, &copy).unwrap();
+            copy
+        } else {
+            root
+        };
 
         let mut work = Workbench::new(&root, cx);
         work.update(|view, _, cx| {

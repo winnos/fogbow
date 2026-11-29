@@ -213,6 +213,16 @@ pub fn start(
         } else {
             None
         };
+        // Install scenes rewrite package metadata, so they prepare a copy the driver owns.
+        let mut install_fixture = if install_notice_scene(history_run_scene) && let Some(source) = history_run_root.clone() {
+            Some(executor.spawn(async move { install_scene_fixture(&source) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: install fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let history_run_root = install_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -280,6 +290,10 @@ pub fn start(
                         view.answer_folder_trust(features_main(scene) || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
+                        return false;
+                    }
+                    if let Some((_, root)) = &install_fixture
+                        && !view.open_install_notice_scene_root(root, &trust_directory, window, cx) {
                         return false;
                     }
                     arrange(scene, false, view, window, cx);
@@ -648,6 +662,17 @@ pub fn start(
                 }
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
+                }
+                // The open install project still needs its root after the driver returns.
+                if let Some(temporary) = install_fixture.take().map(|(temporary, _)| temporary)
+                    && cx.update(|_, cx| {
+                        let mut temporary = Some(temporary);
+                        cx.on_app_quit(move |_| {
+                            let temporary = temporary.take();
+                            async move { drop(temporary) }
+                        }).detach();
+                    }).is_err() {
+                    break;
                 }
                 let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture, breakpoint_fixture, json_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
@@ -1239,6 +1264,17 @@ fn save_actions_fixture() -> std::io::Result<(tempfile::TempDir, std::path::Path
         .tempdir()?;
     let root = temporary.path().canonicalize()?;
     tempest_ui::quality_scenes::prepare_save_actions_fixture(&root)?;
+    Ok((temporary, root))
+}
+
+fn install_scene_fixture(source: &std::path::Path) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-install-scene-")
+        .tempdir()?;
+    // Keep the supplied project's name for the tree root and window title.
+    let name = source.file_name().unwrap_or("project".as_ref());
+    let root = temporary.path().canonicalize()?.join(name);
+    tempest_ui::history_run_scenes::prepare_install_notice_fixture(source, &root)?;
     Ok((temporary, root))
 }
 
@@ -2277,5 +2313,97 @@ mod tests {
         }
         assert!(!install_notice_scene(Some(HistoryRunScene::File)));
         assert!(!install_notice_scene(None));
+    }
+
+    fn tree_snapshot(
+        root: &std::path::Path,
+    ) -> Vec<(PathBuf, Option<Vec<u8>>, u64, std::time::SystemTime, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut entries = Vec::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(path) = pending.pop() {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                pending.extend(
+                    fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+            }
+            entries.push((
+                path.clone(),
+                metadata.is_file().then(|| fs::read(&path).unwrap()),
+                metadata.len(),
+                metadata.modified().unwrap(),
+                metadata.permissions().mode(),
+            ));
+        }
+        entries.sort();
+        entries
+    }
+
+    fn caller_install_project(parent: &std::path::Path) -> PathBuf {
+        let project = parent.join("project");
+        let marker = project.join("node_modules/.package-lock.json");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::create_dir_all(project.join("src/session")).unwrap();
+        fs::write(
+            project.join("package.json"),
+            r#"{"name":"caller","scripts":{"check":"eslint ."}}"#,
+        )
+        .unwrap();
+        fs::write(project.join("package-lock.json"), "{}").unwrap();
+        fs::write(&marker, "{}").unwrap();
+        fs::write(project.join("src/session/store.ts"), "export {};\n").unwrap();
+        project
+    }
+
+    #[test]
+    fn install_scene_preparation_leaves_the_supplied_project_untouched() {
+        use tempest_ui::{
+            history_run_scenes::prepare_history_run_scene,
+            state::history_run_scenes::HistoryRunScene,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let project = caller_install_project(&parent);
+        let support = parent.join("support");
+        let before = tree_snapshot(&project);
+        for kind in [
+            HistoryRunScene::InstallNotice,
+            HistoryRunScene::InstallNoticeRightDock,
+        ] {
+            prepare_history_run_scene(kind, &project, &support).unwrap();
+            assert_eq!(tree_snapshot(&project), before);
+        }
+    }
+
+    #[test]
+    fn the_install_scene_prepares_a_stale_copy_it_owns() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = caller_install_project(&temp.path().canonicalize().unwrap());
+        let before = tree_snapshot(&project);
+        let (temporary, root) = install_scene_fixture(&project).unwrap();
+        assert_eq!(tree_snapshot(&project), before);
+        assert!(root.starts_with(temporary.path().canonicalize().unwrap()));
+        assert_eq!(root.file_name(), project.file_name());
+        let modified = |path: &str| fs::metadata(root.join(path)).unwrap().modified().unwrap();
+        assert_eq!(
+            modified("node_modules/.package-lock.json"),
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1)
+        );
+        assert!(modified("package.json") > modified("package-lock.json"));
+        let manifest = fs::read_to_string(root.join("package.json")).unwrap();
+        assert!(
+            manifest.contains(r#""check": "tsc --noEmit""#),
+            "{manifest}"
+        );
+        assert_eq!(
+            fs::read(root.join("src/session/store.ts")).unwrap(),
+            fs::read(project.join("src/session/store.ts")).unwrap()
+        );
+        drop(temporary);
+        assert!(!root.exists());
     }
 }
