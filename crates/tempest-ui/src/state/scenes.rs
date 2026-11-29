@@ -83,6 +83,7 @@ pub enum Step {
     Json(JsonScene),
     DockTerminalDebuggerOffer,
     Nav(NavScene),
+    Insight(InsightScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -263,6 +264,19 @@ pub enum NavScene {
     RecentLocationsTelex,
     RecentLocationsEmpty,
     RecentLocationsChanged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsightScene {
+    Hints,
+    HintsDefaults,
+    HintsTelex,
+    TypeInfo,
+    TypeInfoSelection,
+    TypeInfoEmpty,
+    QuickDefinition,
+    QuickDefinitionMulti,
+    QuickDefinitionEmpty,
 }
 
 #[derive(Debug)]

@@ -328,3 +328,5 @@ mod inlay_hints;
 
 #[cfg(test)]
 mod inlay_hints_tests;
+
+pub mod insight_scenes;
