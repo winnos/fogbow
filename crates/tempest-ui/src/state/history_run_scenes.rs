@@ -3,4 +3,5 @@ pub enum HistoryRunScene {
     File,
     Empty,
     Folder,
+    Selection,
 }

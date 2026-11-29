@@ -2169,4 +2169,13 @@ mod tests {
             Some(HistoryRunScene::Folder)
         );
     }
+
+    #[test]
+    fn the_driver_dispatches_the_selection_history_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-selection").unwrap()),
+            Some(HistoryRunScene::Selection)
+        );
+    }
 }

@@ -21,6 +21,7 @@ const FILE: &str = "src/session/store.ts";
 const RETRY_LINE: &str = "const DEFAULT_RETRIES = 3;";
 const FOLDER: &str = "src/session";
 const DELETED: &str = "src/session/legacy-store.ts";
+const RETRY_ROW: u32 = 5;
 
 thread_local! {
     static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
@@ -39,7 +40,7 @@ pub fn prepare_history_run_scene(
     support: &Path,
 ) -> Result<(), HistoryError> {
     let file = match kind {
-        HistoryRunScene::File => Path::new(FILE),
+        HistoryRunScene::File | HistoryRunScene::Selection => Path::new(FILE),
         HistoryRunScene::Empty => return Ok(()),
         HistoryRunScene::Folder => return seed_deleted_file(root, support),
     };
@@ -100,6 +101,10 @@ impl Foundation {
             let scope = match kind {
                 HistoryRunScene::File | HistoryRunScene::Empty => Scope::File(FILE.into()),
                 HistoryRunScene::Folder => Scope::Folder(FOLDER.into()),
+                HistoryRunScene::Selection => Scope::Selection {
+                    path: FILE.into(),
+                    lines: RETRY_ROW..RETRY_ROW + 1,
+                },
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
                 self.focus_editor(window, cx);
@@ -115,7 +120,7 @@ impl Foundation {
             return false;
         };
         match kind {
-            HistoryRunScene::File => {
+            HistoryRunScene::File | HistoryRunScene::Selection => {
                 tab.status == Status::Ready
                     && tab.selected.is_some()
                     && tab.diff.content.as_ref().is_some_and(Result::is_ok)
@@ -136,6 +141,9 @@ impl Foundation {
                 path == Path::new(FILE)
             }
             (Scope::Folder(path), HistoryRunScene::Folder) => path == Path::new(FOLDER),
+            (Scope::Selection { path, lines }, HistoryRunScene::Selection) => {
+                path == Path::new(FILE) && *lines == (RETRY_ROW..RETRY_ROW + 1)
+            }
             _ => false,
         };
         expected.then_some(tab)
@@ -230,6 +238,7 @@ mod tests {
             ("history-file", HistoryRunScene::File),
             ("history-empty", HistoryRunScene::Empty),
             ("history-folder", HistoryRunScene::Folder),
+            ("history-selection", HistoryRunScene::Selection),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -272,5 +281,20 @@ mod tests {
         assert!(work.bounds("history-disclosure-0").is_some());
         assert!(work.bounds("history-row-1").is_some());
         assert!(work.bounds("history-restore-file").is_some());
+    }
+
+    #[gpui::test]
+    fn selection_history_reaches_ready_with_a_scoped_diff(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::Selection;
+        let (_temp, work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            let tab = view.documents.active().unwrap().local_history().unwrap();
+            assert_eq!(tab.rows.len(), 2);
+            let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(diff.line_count(), 1);
+            assert_eq!(diff.left.line(0), "const DEFAULT_RETRIES = 2;");
+            assert_eq!(diff.right.line(0), "const DEFAULT_RETRIES = 3;");
+        });
     }
 }
