@@ -73,6 +73,8 @@ use their defaults. For example:
 | `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
 | `editor.stickyLines.enabled` | `true` | Pin enclosing scope headers at the top of the editor while scrolling. |
 | `editor.stickyLines.max` | `5` | Maximum number of pinned scope headers (1–10). |
+| `clipboard.history.size` | `25` | Integer from 1 through 2000. Number of copied texts kept for Paste from History. |
+| `clipboard.history.persist` | `false` | Boolean. Keep the clipboard history on disk between sessions. When false it stays in memory only. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require

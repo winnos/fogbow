@@ -165,3 +165,5 @@ pub mod sticky;
 pub mod smart_paste;
 
 pub mod word_expansion;
+
+pub mod clipboard_history;
