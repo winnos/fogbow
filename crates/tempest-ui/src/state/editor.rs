@@ -107,6 +107,7 @@ pub struct Viewport {
     pub tab_width: usize,
     pub segments: HashMap<usize, Arc<LineSegments>>,
     pub glyph_widths: HashMap<String, f32>,
+    pub inlays: crate::state::inlay_hints::Snapshot,
 }
 impl Viewport {
     pub fn sync_segments(&mut self, version: (u64, u64), tab_width: usize) {

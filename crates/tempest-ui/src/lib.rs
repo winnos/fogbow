@@ -323,3 +323,5 @@ mod recent_locations_tests;
 #[cfg(test)]
 #[path = "../tests/support/lsp_trace.rs"]
 mod lsp_trace;
+
+mod inlay_hints;

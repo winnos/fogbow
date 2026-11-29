@@ -4,6 +4,8 @@ pub(crate) mod changes;
 mod diagnostics;
 mod run_lane;
 
+mod inlays;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -40,6 +42,7 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
+    inlays: crate::state::inlay_hints::Snapshot,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -214,9 +217,13 @@ struct Row {
     len: usize,
     parts: Vec<TextSegment>,
     number: ShapedLine,
+    inlays: Vec<inlays::Pill>,
 }
 impl Row {
     fn x_for_byte(&self, byte: usize) -> f32 {
+        if !self.inlays.is_empty() {
+            return inlays::x_for_byte(&self.parts, &self.inlays, byte);
+        }
         let part = self
             .parts
             .iter()
@@ -230,6 +237,9 @@ impl Row {
             .iter()
             .find(|p| x <= p.x + f32::from(p.text.width()))
             .unwrap_or_else(|| self.parts.last().unwrap());
+        if !self.inlays.is_empty() {
+            return self.start + inlays::hit_test_part(part, x);
+        }
         self.start + part.hit_test(x)
     }
 }
@@ -511,6 +521,7 @@ impl Foundation {
             tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), record);
             diagnostics.edited(std::slice::from_ref(record));
         }
+        let inlays = self.inlay_snapshot(doc, preview.as_ref());
         Some(EditorElement {
             owner: cx.entity(),
             document: doc.id,
@@ -544,6 +555,7 @@ impl Foundation {
                 scope: doc.find.scope.clone(),
                 preview,
             }),
+            inlays,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -1549,6 +1561,10 @@ impl Element for EditorElement {
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
+        if !v.inlays.is_empty() && self.inlays.is_empty() {
+            v.content_width = 0.;
+        }
+        v.inlays = self.inlays.clone();
         let previous_size = (v.width, v.height);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
@@ -1604,6 +1620,7 @@ impl Element for EditorElement {
             .zip(row_diagnostics)
             .map(|((display, index), row_diagnostics)| {
                 let start = self.buffer.line_to_byte(index);
+                let mut row_inlays = Vec::new();
                 let (len, parts, width) = if let Some(segments) =
                     line_index(&self.buffer, index, cell, &mut v, a, window)
                 {
@@ -1622,6 +1639,21 @@ impl Element for EditorElement {
                         })
                         .collect();
                     (segments.len, parts, segments.width)
+                } else if let Some(built) = inlays::row(
+                    &v,
+                    &self.buffer,
+                    index,
+                    start,
+                    map.as_ref()
+                        .and_then(|map| map.header(index))
+                        .map(|fold| fold.start - start),
+                    &self.syntax,
+                    &row_diagnostics,
+                    a,
+                    window,
+                ) {
+                    row_inlays = built.pills;
+                    (built.len, built.parts, built.width)
                 } else {
                     let source = self.buffer.line(index).unwrap().to_string();
                     let source = source.trim_end_matches('\n');
@@ -1760,6 +1792,7 @@ impl Element for EditorElement {
                             a,
                             window,
                         ),
+                        inlays: row_inlays,
                     },
                 }
             })
@@ -2849,6 +2882,7 @@ mod tests {
                     tabs: vec![],
                 }],
                 number: super::shape("1".into(), ink, a, window),
+                inlays: Vec::new(),
             };
             for byte in [0, 1, 4, 7, 18, 19] {
                 assert_eq!(row.hit_test(row.x_for_byte(byte)), byte, "byte {byte}");
@@ -3001,6 +3035,7 @@ mod tests {
                     .map(|p| super::shape_part(&buffer, 0, p, a, window))
                     .collect(),
                 number: super::shape("1".into(), ink, a, window),
+                inlays: Vec::new(),
             };
             let seam = index.parts[1].bytes.start;
             assert_eq!(seam, 1026, "combining cluster belongs to the first segment");
