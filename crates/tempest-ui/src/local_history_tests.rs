@@ -933,6 +933,34 @@ fn plain_rename(work: &mut Workbench, old: &str, new: &str) {
 }
 
 #[gpui::test]
+fn plain_rename_captures_an_untouched_closed_file(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.write(FILE, b"original bytes");
+    fs::create_dir(work.root.join("moved")).unwrap();
+    let destination = "moved/renamed.txt";
+    plain_rename(&mut work, FILE, destination);
+    let recorder = history(&work);
+    let lines = events(&recorder);
+    let store = recorder.history();
+    let revisions = store.revisions(Path::new(destination)).unwrap();
+    assert_eq!(
+        revisions.len(),
+        1,
+        "the renamed path must have its original revision"
+    );
+    let revision = &revisions[0];
+    assert_eq!(
+        store
+            .content(&revision.object, revision.revision.len)
+            .unwrap(),
+        b"original bytes"
+    );
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].kind, EventKind::Rename);
+    assert_eq!(lines[0].group, lines[1].group);
+}
+
+#[gpui::test]
 fn plain_rename_preserves_history_and_suppresses_both_echo_paths(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     let recorder = history(&work);

@@ -142,21 +142,25 @@ impl Recorder {
         to: &Path,
         record: bool,
     ) -> Option<SaveCapture> {
-        let from = item_path(self.0.history.root(), from)?.0;
+        let (from, source) = item_path(self.0.history.root(), from)?;
         let to = item_path(self.0.history.root(), to)?.0;
+        let before = record
+            .then(|| read_before(&source).ok().flatten())
+            .flatten();
         Some(self.on_publication(move |history, expected| {
             expected.expect_rename(&from, &to);
             if record {
+                let mut captures = Vec::new();
+                if let Some(bytes) = &before {
+                    captures.push(Capture::Baseline { path: &from, bytes });
+                }
+                captures.push(Capture::Renamed {
+                    from: &from,
+                    to: &to,
+                });
                 log_result(
                     history
-                        .record(
-                            EventKind::Rename,
-                            None,
-                            &[Capture::Renamed {
-                                from: &from,
-                                to: &to,
-                            }],
-                        )
+                        .record(EventKind::Rename, None, &captures)
                         .map(|_| ()),
                 );
             }
