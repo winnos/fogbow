@@ -45,6 +45,9 @@ pub fn prepare_history_run_scene(
         HistoryRunScene::File | HistoryRunScene::Selection => Path::new(FILE),
         HistoryRunScene::Empty | HistoryRunScene::PutLabel => return Ok(()),
         HistoryRunScene::Folder => return seed_deleted_file(root, support),
+        HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
+            return seed_recent_changes(root, support);
+        }
     };
     let current = fs::read_to_string(root.join(file))?;
     let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
@@ -108,6 +111,9 @@ impl Foundation {
                     lines: RETRY_ROW..RETRY_ROW + 1,
                 },
                 HistoryRunScene::PutLabel => return self.arrange_put_label_scene(root, window, cx),
+                HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
+                    return self.arrange_recent_changes_scene(kind, root, window, cx);
+                }
             };
             if self.open_local_history_tab(scope, None, cx).is_some() {
                 self.focus_editor(window, cx);
@@ -139,6 +145,21 @@ impl Foundation {
                     && self
                         .input_composition()
                         .is_some_and(|mark| mark.text == LABEL_MARK)
+            }
+            HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
+                let Some(rows) = self.recent_changes_rows() else {
+                    return false;
+                };
+                rows.len() == 5
+                    && self.popup.as_ref().is_some_and(|popup| {
+                        if kind == HistoryRunScene::RecentChangesFiltered {
+                            self.input_composition()
+                                .is_some_and(|mark| mark.text == LABEL_MARK)
+                                && popup.state.filtered.len() == 1
+                        } else {
+                            popup.state.filtered.len() == rows.len()
+                        }
+                    })
             }
         }
     }
@@ -276,6 +297,11 @@ mod tests {
             ("history-folder", HistoryRunScene::Folder),
             ("history-selection", HistoryRunScene::Selection),
             ("history-put-label", HistoryRunScene::PutLabel),
+            ("recent-changes", HistoryRunScene::RecentChanges),
+            (
+                "recent-changes-filtered",
+                HistoryRunScene::RecentChangesFiltered,
+            ),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -365,5 +391,97 @@ mod tests {
 
         work.keys("escape");
         assert!(!work.read(|view, _| view.history_run_scene_ready(kind)));
+    }
+
+    #[gpui::test]
+    fn recent_changes_reaches_ready_with_project_events(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::RecentChanges;
+        let (_temp, mut work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            let rows = view.recent_changes_rows().unwrap();
+            assert_eq!(rows.len(), 5);
+            assert!(rows.windows(2).all(|pair| pair[0].at_ms > pair[1].at_ms));
+        });
+        assert!(work.bounds("recent-changes-panel").is_some());
+        assert!(work.bounds("Before Checkout").is_some());
+    }
+
+    #[gpui::test]
+    fn recent_changes_filtered_reaches_ready_with_marked_text(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::RecentChangesFiltered;
+        let (_temp, mut work) = fixture(kind, cx);
+        assert!(work.read(|view, _| view.history_run_scene_ready(kind)));
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("recent-changes-row-0").is_some());
+        assert!(work.bounds("recent-changes-row-1").is_none());
+        assert_eq!(
+            crate::popup::QUERY_PAINT.with(|paint| paint.borrow().0.clone()),
+            LABEL_MARK
+        );
+    }
+}
+
+fn seed_recent_changes(root: &Path, support: &Path) -> Result<(), HistoryError> {
+    SEED_TIME.set(SystemTime::now() - Duration::from_secs(12 * 60));
+    let history =
+        ProjectHistory::open_with_clock(support, root, Retention::default(), step_seed_time)?;
+    let file = fs::read(root.join(FILE))?;
+    let store = Capture::Content {
+        path: Path::new(FILE),
+        bytes: &file,
+    };
+    let path = Path::new("src/session/types.ts");
+    history.record(EventKind::Revert, None, &[store])?;
+    history.record(EventKind::External, None, &[Capture::ExternalPath { path }])?;
+    history.record(EventKind::Vcs, Some("Before Checkout"), &[store])?;
+    history.record(
+        EventKind::Refactor,
+        Some("Rename session options"),
+        &[
+            store,
+            Capture::Content {
+                path,
+                bytes: b"export interface SessionOptions {}\n",
+            },
+        ],
+    )?;
+    history.record(EventKind::Label, Some("Kiểm tra tiếng Việt"), &[])?;
+    Ok(())
+}
+
+impl Foundation {
+    fn arrange_recent_changes_scene(
+        &mut self,
+        kind: HistoryRunScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.owned_popup(), Some(Owned::RecentChanges(_))) {
+            return;
+        }
+        let path = root.join(FILE);
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return;
+        }
+        self.open_recent_changes(window, cx);
+        if matches!(self.owned_popup(), Some(Owned::RecentChanges(_))) {
+            if kind == HistoryRunScene::RecentChangesFiltered {
+                self.replace_and_mark_text_in_range(None, LABEL_MARK, None, window, cx);
+            }
+            self.hold_scene_caret(cx);
+        }
     }
 }

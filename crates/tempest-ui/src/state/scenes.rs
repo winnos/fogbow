@@ -2238,6 +2238,26 @@ pub const SCENES: &[Scene] = &[
             Step::HistoryRun(super::history_run_scenes::HistoryRunScene::PutLabel),
         ],
     },
+    Scene {
+        name: "recent-changes",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChanges),
+        ],
+    },
+    Scene {
+        name: "recent-changes-filtered",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChangesFiltered),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

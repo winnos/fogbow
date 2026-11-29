@@ -1426,3 +1426,10 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `history-folder` | pending-manager | pending-manager | The Project tree and folder History tab are visible. The Delete group is expanded. The deleted file has full-width selection, its stored text is compared with an empty pane, and **Restore** is visible. |
 | `history-selection` | pending-manager | pending-manager | Local History shows only revisions that edited the selected retry line. The diff shows that line on both sides, with a revert chevron and **Revert Selection**. |
 | `history-put-label` | pending-manager | pending-manager | The Put Label card is open over the editor with the Project tree visible. The single field shows the underlined Telex composition **tiếng**. |
+
+### Recent Changes
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `recent-changes` | pending-manager | pending-manager | Recent Changes is open over the editor and Project tree. The newest label is selected. File paths, group file counts and relative times are legible. |
+| `recent-changes-filtered` | pending-manager | pending-manager | The filter shows the underlined Telex composition **tiếng** and the list shows the matching project label. |

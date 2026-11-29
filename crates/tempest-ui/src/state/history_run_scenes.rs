@@ -5,4 +5,6 @@ pub enum HistoryRunScene {
     Folder,
     Selection,
     PutLabel,
+    RecentChanges,
+    RecentChangesFiltered,
 }

@@ -2187,4 +2187,19 @@ mod tests {
             Some(HistoryRunScene::PutLabel)
         );
     }
+
+    #[test]
+    fn the_driver_dispatches_both_recent_changes_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("recent-changes", HistoryRunScene::RecentChanges),
+            (
+                "recent-changes-filtered",
+                HistoryRunScene::RecentChangesFiltered,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
 }
