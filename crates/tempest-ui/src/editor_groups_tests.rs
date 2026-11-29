@@ -843,3 +843,66 @@ fn shift_enter_in_the_editor_still_inserts_a_line_break(cx: &mut TestAppContext)
     assert_eq!(state(&owner, &visual).0, "\nalpha\n");
     assert!(!owner.read_with(&visual, |view, _| view.documents.groups.is_split()));
 }
+
+fn mark(owner: &Entity<Foundation>, visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+fn click_first_row(owner: &Entity<Foundation>, visual: &mut VisualTestContext, group: GroupId) {
+    draw(visual);
+    let bounds = element_bounds(visual, format!("group-{group}-editor-region")).unwrap();
+    let first_row = owner.read_with(visual, |_, cx| {
+        let theme = cx.global::<ThemeAdapter>();
+        length(theme.scales.space.step_1 + theme.scales.typography.code_md.line / 2.)
+    });
+    visual.simulate_click(
+        point(bounds.center().x, bounds.top() + first_row),
+        Modifiers::default(),
+    );
+}
+
+fn assert_committed_in(owner: &Entity<Foundation>, visual: &VisualTestContext, group: GroupId) {
+    owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "alphatiê\n");
+        assert_eq!(
+            doc.view_of(group).selections.selections,
+            [Selection::caret(9)]
+        );
+        assert!(view.input.composition.is_none());
+    });
+}
+
+#[gpui::test]
+fn clicking_the_other_split_while_composing_commits_the_marked_text(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    visual.simulate_keystrokes("cmd-right");
+    mark(&owner, &mut visual, "tiê");
+    click_first_row(&owner, &mut visual, left);
+    assert_eq!(focused(&owner, &visual), left);
+    assert_committed_in(&owner, &visual, right);
+}
+
+#[gpui::test]
+fn clicking_a_tab_of_the_other_split_while_composing_commits_the_marked_text(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\n");
+    visual.dispatch_action(actions::SplitRight);
+    let [left, right] = groups(&owner, &visual);
+    let id = owner.read_with(&visual, |view, _| view.documents.active.unwrap());
+    visual.simulate_keystrokes("cmd-right");
+    mark(&owner, &mut visual, "tiê");
+    draw(&mut visual);
+    let tab = element_bounds(&mut visual, format!("group-{left}-document-tab-{id}")).unwrap();
+    visual.simulate_click(tab.center(), Modifiers::default());
+    assert_eq!(focused(&owner, &visual), left);
+    assert_committed_in(&owner, &visual, right);
+}

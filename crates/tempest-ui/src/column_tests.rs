@@ -1109,3 +1109,40 @@ fn a_column_edit_at_a_folded_header_keeps_the_fold_in_both_panes(cx: &mut TestAp
         }
     });
 }
+
+#[gpui::test]
+fn clicking_the_other_split_while_composing_on_a_block_commits_with_its_padding(
+    cx: &mut TestAppContext,
+) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.dispatch_action(crate::actions::SplitRight);
+    let [left, right]: [_; 2] = owner.read_with(&v, |view, _| {
+        view.documents.groups.order().try_into().unwrap()
+    });
+    vertical_block(&owner, &mut v, 2, 9);
+    mark_block(&owner, &mut v, "tiê");
+    v.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+    });
+    let pane = v
+        .debug_bounds(format!("group-{left}-editor-region").leak())
+        .unwrap();
+    let row = at(&owner, &mut v, 0);
+    v.simulate_click(point(pane.center().x, row.y), Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.groups.focused(), left);
+        assert!(view.input.composition.is_none());
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.buffer.as_ref().unwrap().serialize(),
+            "abtiêcd\nx tiê\nabtiêcd"
+        );
+        let column = &doc.view_of(right).extras.column;
+        assert!(column.composition_group.is_none());
+        assert!(column.composition_before_padding.is_none());
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+}
