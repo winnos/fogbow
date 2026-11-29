@@ -14,6 +14,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, color},
 };
 
+pub(crate) const QUERY_PLACEHOLDER: &str = "Filter Node processes or type host:port";
+
 pub(crate) struct AttachPicker {
     generation: u64,
     rows: Vec<AttachRow>,

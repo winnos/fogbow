@@ -1380,6 +1380,8 @@ impl Foundation {
                         "Filter recent files"
                     } else if popup.files.is_some() {
                         "Type a file name"
+                    } else if view.attach_picker_live() {
+                        crate::attach_picker::QUERY_PLACEHOLDER
                     } else {
                         "Type a command name"
                     };

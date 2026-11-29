@@ -1697,6 +1697,13 @@ pub(crate) fn paint_query(
         shaped
             .paint(origin, line, TextAlign::Left, None, window, cx)
             .expect("picker text paint");
+        #[cfg(test)]
+        if matches!(
+            query.target,
+            crate::state::measurement::Target::LineInput { .. }
+        ) {
+            crate::attach_picker_tests::record_painted_query(cx, &text);
+        }
         if let Some(mark) = input.composition() {
             let left = shaped.x_for_index(mark.range.start);
             let right = shaped.x_for_index(mark.range.start + mark.text.len());

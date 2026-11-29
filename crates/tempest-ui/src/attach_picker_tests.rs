@@ -1,5 +1,5 @@
-use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
-use std::{fs, path::Path};
+use gpui::{App, Entity, EntityInputHandler, Global, TestAppContext, VisualTestContext};
+use std::{cell::RefCell, fs, path::Path};
 use tempest_dap::{Inspector, InspectorPort, InspectorProcess};
 
 use crate::{
@@ -14,6 +14,26 @@ use crate::{
     },
     theme_adapter::ThemeAdapter,
 };
+
+#[derive(Default)]
+struct PaintedQuery(RefCell<String>);
+
+impl Global for PaintedQuery {}
+
+pub(crate) fn record_painted_query(cx: &App, text: &str) {
+    if let Some(query) = cx.try_global::<PaintedQuery>() {
+        text.clone_into(&mut query.0.borrow_mut());
+    }
+}
+
+fn assert_painted_query(visual: &mut VisualTestContext, expected: &str) {
+    visual.update(|window, app| {
+        app.set_global(PaintedQuery::default());
+        window.refresh();
+        window.draw(app).clear(app);
+        assert_eq!(app.global::<PaintedQuery>().0.borrow().as_str(), expected);
+    });
+}
 
 #[test]
 fn the_typed_row_is_pinned_first_for_every_query() {
@@ -56,6 +76,25 @@ fn dispatch_attach(visual: &mut VisualTestContext) {
 
 fn open(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
     open_with(owner, visual, Vec::new());
+}
+
+#[gpui::test]
+fn the_command_palette_keeps_its_query_placeholder(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&owner, &mut visual);
+    visual.update(|window, app| owner.update(app, |view, cx| view.open_palette(window, cx)));
+    assert_painted_query(&mut visual, "Type a command name");
+}
+
+#[gpui::test]
+fn the_attach_picker_paints_its_query_placeholder(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open(&owner, &mut visual);
+    assert_painted_query(&mut visual, "Filter Node processes or type host:port");
 }
 
 fn open_with(owner: &Entity<Foundation>, visual: &mut VisualTestContext, rows: Vec<AttachRow>) {
@@ -740,6 +779,12 @@ fn attach_scenes_arrange_and_paint_in_both_themes(cx: &mut TestAppContext) {
             } else {
                 assert!(visual.debug_bounds("picker-input").is_some());
                 assert!(visual.debug_bounds("picker-row-0").is_some());
+                let expected = if name == "debug-attach-picker-telex" {
+                    "tiếng"
+                } else {
+                    "Filter Node processes or type host:port"
+                };
+                assert_painted_query(&mut visual, expected);
             }
             if name == "debug-attach-picker" {
                 assert!(
