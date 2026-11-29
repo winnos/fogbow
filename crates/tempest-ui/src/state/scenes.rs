@@ -273,6 +273,8 @@ pub enum ViewScene {
     IndentGuides,
     SplitRight,
     SplitDown,
+    ColumnBlock,
+    ColumnBlockTelex,
 }
 
 #[derive(Debug)]
@@ -2596,6 +2598,28 @@ pub const SCENES: &[Scene] = &[
             Step::View(ViewScene::SplitDown),
         ],
     },
+    Scene {
+        name: "column-block",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlock),
+        ],
+    },
+    Scene {
+        name: "column-block-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlockTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3126,6 +3150,8 @@ mod tests {
             ("indent-guides", ViewScene::IndentGuides),
             ("split-right", ViewScene::SplitRight),
             ("split-down", ViewScene::SplitDown),
+            ("column-block", ViewScene::ColumnBlock),
+            ("column-block-telex", ViewScene::ColumnBlockTelex),
         ] {
             let scene = find(name).expect(name);
             assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");

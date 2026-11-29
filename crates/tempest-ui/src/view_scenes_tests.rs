@@ -150,3 +150,33 @@ fn split_scenes_reach_readiness_with_different_carets(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn column_scenes_reach_readiness(cx: &mut TestAppContext) {
+    for kind in [ViewScene::ColumnBlock, ViewScene::ColumnBlockTelex] {
+        let (temp, owner, mut visual) = arrange_region_scene(cx, kind);
+        let root = temp.path().canonicalize().unwrap();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.arrange_view_scene(kind, &root, window, cx)
+            });
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("status-column").is_some());
+        owner.read_with(&visual, |view, _| {
+            assert!(view.view_scene_ready(kind));
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.selections.selections.len(), 5);
+            assert_eq!(
+                view.composition()
+                    .map(|composition| composition.text.as_str()),
+                (kind == ViewScene::ColumnBlockTelex).then_some("tiế")
+            );
+            if kind == ViewScene::ColumnBlockTelex {
+                let (painted, _, _) = view.editor_snapshot().unwrap();
+                assert_eq!(painted.serialize().matches("tiế").count(), 5);
+                assert!(!doc.buffer.as_ref().unwrap().serialize().contains("tiế"));
+            }
+        });
+    }
+}

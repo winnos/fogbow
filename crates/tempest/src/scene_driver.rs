@@ -2307,5 +2307,7 @@ mod tests {
         assert!(kinds.contains(&ViewScene::IndentGuides));
         assert!(kinds.contains(&ViewScene::SplitRight));
         assert!(kinds.contains(&ViewScene::SplitDown));
+        assert!(kinds.contains(&ViewScene::ColumnBlock));
+        assert!(kinds.contains(&ViewScene::ColumnBlockTelex));
     }
 }

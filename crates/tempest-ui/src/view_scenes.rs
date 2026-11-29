@@ -2,6 +2,7 @@
 use crate::{
     foundation::Foundation,
     state::{
+        actions::ActionId,
         documents::Document,
         editor_groups::{Axis, Node},
         scenes::ViewScene,
@@ -9,8 +10,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, length},
 };
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window,
-    point,
+    Context, EntityInputHandler, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, Window, point,
 };
 use std::path::Path;
 use tempest_text::Buffer;
@@ -21,6 +22,7 @@ pub fn fixture(kind: ViewScene) -> &'static str {
         ViewScene::IndentGuides | ViewScene::SplitRight | ViewScene::SplitDown => {
             "src/editor-view/sticky.ts"
         }
+        ViewScene::ColumnBlock | ViewScene::ColumnBlockTelex => "src/editor-view/columns.txt",
     }
 }
 
@@ -77,6 +79,8 @@ impl Foundation {
             }
             ViewScene::SplitRight => self.arrange_split_scene(Axis::Horizontal, window, cx),
             ViewScene::SplitDown => self.arrange_split_scene(Axis::Vertical, window, cx),
+            ViewScene::ColumnBlock => self.arrange_column_scene(false, window, cx),
+            ViewScene::ColumnBlockTelex => self.arrange_column_scene(true, window, cx),
         }
     }
 
@@ -99,6 +103,8 @@ impl Foundation {
             }
             ViewScene::SplitRight => self.split_scene_ready(doc, Axis::Horizontal),
             ViewScene::SplitDown => self.split_scene_ready(doc, Axis::Vertical),
+            ViewScene::ColumnBlock => self.column_scene_ready(doc, false),
+            ViewScene::ColumnBlockTelex => self.column_scene_ready(doc, true),
         }
     }
 
@@ -235,5 +241,63 @@ impl Foundation {
             && first_viewport.last_head == Some(first_head)
             && second_viewport.last_head == Some(second_head)
             && first_viewport.y < second_viewport.y
+    }
+}
+
+const COLUMN_LINES: usize = 5;
+const COLUMN_MARK: &str = "tiế";
+
+impl Foundation {
+    fn arrange_column_scene(
+        &mut self,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        if !doc
+            .buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.line_count() >= COLUMN_LINES)
+            || !self.input.bounds.is_some_and(|(id, _)| id == doc.id)
+        {
+            return;
+        }
+        let id = doc.id;
+        self.focus_editor(window, cx);
+        self.select_at(8, false, false, cx);
+        self.documents.get_mut(id).unwrap().views.extras.column.mode = true;
+        for _ in 1..COLUMN_LINES {
+            self.editor_command(ActionId::SelectDown, window, cx);
+        }
+        if composing {
+            self.replace_and_mark_text_in_range(None, COLUMN_MARK, None, window, cx);
+        } else {
+            for _ in 0..3 {
+                self.editor_command(ActionId::SelectRight, window, cx);
+            }
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
+    }
+
+    fn column_scene_ready(&self, doc: &Document, composing: bool) -> bool {
+        let column = &doc.views.extras.column;
+        self.document_scene_ready
+            && self.active_syntax_ready()
+            && column.mode
+            && column.block_for(&doc.selections).is_some_and(|block| {
+                block.set.selections.len() == COLUMN_LINES
+                    && if composing {
+                        !block.has_virtual_carets()
+                            && self.composition().is_some_and(|c| c.text == COLUMN_MARK)
+                    } else {
+                        block.has_virtual_carets()
+                            && block.set.selections.iter().any(|range| !range.is_empty())
+                            && self.composition().is_none()
+                    }
+            })
     }
 }
