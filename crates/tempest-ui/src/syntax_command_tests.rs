@@ -2817,3 +2817,75 @@ fn complete_statement_keeps_the_new_line_on_a_folded_header_visible(cx: &mut Tes
         assert!(!map.is_hidden(row));
     });
 }
+
+#[gpui::test]
+fn complete_statement_undoes_apart_from_the_typing_around_it_and_redoes(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foo(a, ");
+    select(&owner, &mut v, &[(7, 7)]);
+    v.simulate_keystrokes("b shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v),
+        ("foo(a, b);\n".into(), Selection::caret(11))
+    );
+    v.simulate_input("c");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "foo(a, b);\nc");
+    for (keys, text, caret) in [
+        ("cmd-z", "foo(a, b);\n", 11),
+        ("cmd-z", "foo(a, b", 8),
+        ("cmd-z", "foo(a, ", 7),
+        ("shift-cmd-z", "foo(a, b", 8),
+        ("shift-cmd-z", "foo(a, b);\n", 11),
+        ("shift-cmd-z", "foo(a, b);\nc", 12),
+    ] {
+        v.simulate_keystrokes(keys);
+        v.run_until_parked();
+        assert_eq!(
+            state(&owner, &v),
+            (text.into(), Selection::caret(caret)),
+            "{keys} -> {text:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_javascript_file_without_a_tree_is_not_completed_but_still_moves_by_brackets(
+    cx: &mut TestAppContext,
+) {
+    let source = "class A { run() { if (ok) { call(x) } } }";
+    let (temp, owner, mut v) = setup(cx, source.as_bytes());
+    file_type(&temp, &owner, &mut v, "a.js");
+    owner.update(&mut v, |s, cx| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        doc.syntax = Default::default();
+        let id = doc.id;
+        s.request_syntax(id, vec![0..source.len()], cx);
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        assert!(s.documents.active().unwrap().syntax.tree(0).is_none());
+    });
+    let call = source.find("call").unwrap();
+    select(&owner, &mut v, &[(call, call)]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v), (source.into(), Selection::caret(call)));
+    owner.read_with(&v, |s, _| {
+        assert!(!s.documents.active().unwrap().history.can_undo());
+    });
+    v.simulate_keystrokes("ctrl-shift-down");
+    assert_eq!(state(&owner, &v).1, Selection::caret(call));
+    v.simulate_keystrokes("ctrl-alt-[");
+    assert_eq!(
+        state(&owner, &v),
+        (source.into(), Selection::caret(source.rfind('{').unwrap()))
+    );
+}

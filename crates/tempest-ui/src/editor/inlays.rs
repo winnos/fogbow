@@ -1063,4 +1063,154 @@ mod tests {
             assert_eq!(pill(&mut visual).bounds, before, "{key}");
         }
     }
+
+    fn carets(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<Selection> {
+        owner.read_with(visual, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .selections
+                .selections
+                .clone()
+        })
+    }
+
+    fn anchors(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<usize> {
+        owner.read_with(visual, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .inlay_hints
+                .snapshot()
+                .on_row(0..=usize::MAX)
+                .iter()
+                .map(|hint| hint.byte)
+                .collect()
+        })
+    }
+
+    fn quads(visual: &mut VisualTestContext, caret_ink: bool) -> Vec<Quad> {
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let scale = window.scale_factor();
+            let mut quads: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    if caret_ink {
+                        (quad.background == color(a.theme.color.editor_caret).into()
+                            || quad.background
+                                == color(a.theme.color.editor_caret_secondary).into())
+                            && quad.bounds.size.width == (a.scales.border.indicator * scale).into()
+                    } else {
+                        quad.background == color(a.theme.color.editor_inlay_hint_background).into()
+                    }
+                })
+                .collect();
+            quads.sort_by(|a, b| {
+                (a.bounds.origin.y, a.bounds.origin.x)
+                    .partial_cmp(&(b.bounds.origin.y, b.bounds.origin.x))
+                    .unwrap()
+            });
+            quads
+        })
+    }
+
+    #[gpui::test]
+    fn two_carets_type_and_move_next_to_their_own_parameter_hints(cx: &mut TestAppContext) {
+        let source = "f(1, 2)\nf(3, 4)";
+        let (_temp, owner, mut visual) = setup(cx, source.as_bytes());
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(2, Kind::Parameter, "a:"),
+                hint(5, Kind::Parameter, "b:"),
+                hint(10, Kind::Parameter, "a:"),
+                hint(13, Kind::Parameter, "b:"),
+            ],
+        );
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.selections = SelectionSet {
+                selections: vec![Selection::caret(2), Selection::caret(10)],
+            };
+            view.reset_caret(cx);
+            cx.notify();
+        });
+        draw(&mut visual);
+        visual.simulate_input("x");
+        draw(&mut visual);
+        assert_eq!(state(&owner, &visual).0, "f(x1, 2)\nf(x3, 4)");
+        assert_eq!(
+            carets(&owner, &visual),
+            [Selection::caret(3), Selection::caret(12)]
+        );
+        assert_eq!(anchors(&owner, &visual), [2, 6, 11, 15]);
+
+        visual.simulate_keystrokes("left");
+        draw(&mut visual);
+        assert_eq!(
+            carets(&owner, &visual),
+            [Selection::caret(2), Selection::caret(11)]
+        );
+        let carets_painted = quads(&mut visual, true);
+        let pills = quads(&mut visual, false);
+        assert_eq!(carets_painted.len(), 2);
+        assert_eq!(pills.len(), 4);
+        assert_eq!(
+            carets_painted[0].bounds.origin.x,
+            carets_painted[1].bounds.origin.x
+        );
+        for (row, caret) in carets_painted.iter().enumerate() {
+            assert!(caret.bounds.origin.x > pills[row * 2].bounds.right());
+            assert!(caret.bounds.origin.x < pills[row * 2 + 1].bounds.origin.x);
+        }
+
+        visual.simulate_keystrokes("left");
+        assert_eq!(
+            carets(&owner, &visual),
+            [Selection::caret(1), Selection::caret(10)]
+        );
+        visual.simulate_keystrokes("cmd-z");
+        draw(&mut visual);
+        assert_eq!(state(&owner, &visual).0, source);
+        assert_eq!(anchors(&owner, &visual), [2, 5, 10, 13]);
+    }
+
+    #[gpui::test]
+    fn hints_inside_a_fold_are_laid_out_again_after_unfolding(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"header\nbody\nbelow");
+        owner.update(&mut visual, |view, cx| {
+            fold(
+                view.documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap(),
+                0,
+                1,
+            );
+            cx.notify();
+        });
+        set_hints(&owner, &mut visual, [hint(8, Kind::Parameter, "x:")]);
+        select(&owner, &mut visual, Selection::caret(0));
+        draw(&mut visual);
+        LABELS_SHAPED.with(|count| assert_eq!(count.get(), 0));
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.editor_command(crate::state::actions::ActionId::Unfold, window, cx)
+            })
+        });
+        draw(&mut visual);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.documents.active().unwrap().folds.is_empty())
+        });
+        LABELS_SHAPED.with(|count| assert_eq!(count.get(), 1));
+        assert_eq!(anchors(&owner, &visual), [8]);
+        select(&owner, &mut visual, Selection::caret(8));
+        draw(&mut visual);
+        assert!(caret(&mut visual).bounds.origin.x > pill(&mut visual).bounds.right());
+    }
 }

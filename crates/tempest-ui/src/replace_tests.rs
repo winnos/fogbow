@@ -945,3 +945,27 @@ fn option_cmd_enter_with_editor_focus_opens_a_line_above_while_the_replace_bar_i
     assert_eq!(state(&owner, &v), ("\naa\naa".into(), Selection::caret(0)));
     assert!(v.debug_bounds("replace-field").is_some());
 }
+
+#[gpui::test]
+fn option_cmd_enter_in_the_find_field_replaces_all_and_shift_cmd_enter_leaves_the_document(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, o, mut v) = setup(cx, b"aa(x aa aa");
+    open(&mut v);
+    text(&mut v, "aa");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("tab");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.find.as_ref().unwrap().focused, Field::Find)
+    });
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "aa(x aa aa");
+    v.simulate_keystrokes("alt-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "z(x z z");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.find.as_ref().unwrap().focused, Field::Find)
+    });
+}

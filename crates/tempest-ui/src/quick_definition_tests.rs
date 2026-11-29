@@ -1019,3 +1019,100 @@ fn the_quick_definition_scenes_require_the_expected_preview_and_visible_hint_cov
         });
     }
 }
+
+fn raw_key(h: &mut Harness, key: &str) {
+    // The platform IME owns keys while a mark is open; send the key without
+    // GPUI's synthetic test-only character input.
+    h.visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke {
+            key: key.into(),
+            key_char: None,
+            modifiers: Modifiers::default(),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    h.draw();
+}
+
+#[gpui::test]
+fn enter_and_tab_while_composing_neither_open_nor_step_the_definitions(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+        });
+    });
+    h.draw();
+    for key in ["enter", "tab"] {
+        raw_key(&mut h, key);
+        assert_eq!(h.status(), Some(Status::Ready), "{key}");
+        assert_eq!(
+            h.read(|view| view.quick_definition.as_ref().unwrap().session.counter()),
+            Some("1 of 2".to_owned()),
+            "{key}"
+        );
+        assert!(h.read(|view| view.composition().is_some()), "{key}");
+        assert!(
+            h.read(|view| view.documents.active().unwrap().path.ends_with("a.ts")),
+            "{key}"
+        );
+        assert_eq!(h.text(), ORIGIN, "{key}");
+    }
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_text_in_range(None, "tiế", window, cx)
+        });
+    });
+    h.draw();
+    let mut expected = ORIGIN.to_owned();
+    expected.insert_str(CARET, "tiế");
+    assert_eq!(h.text(), expected);
+    assert!(h.read(|view| view.composition().is_none()));
+}
+
+#[gpui::test]
+fn an_answer_for_a_peek_closed_by_a_caret_move_does_not_reach_the_next_peek(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx);
+    let second = h.second_target();
+    h.hold();
+    h.select(6);
+    assert_eq!(h.status(), None);
+    h.answer(json!([location(&second, 0, 13)]));
+    h.release();
+    h.until(|h| !h.messages("textDocument/didSave").is_empty());
+    h.show();
+    assert_eq!(h.messages(DEFINITION).len(), 2);
+    assert_eq!(
+        h.read(|view| view.quick_definition.as_ref().unwrap().session.counter()),
+        None
+    );
+    h.shown(|loaded| assert_eq!(loaded.buffer.to_string(), SECOND_TARGET));
+    assert_eq!(h.caret(), 6);
+}
+
+#[gpui::test]
+fn a_package_declaration_file_is_read_from_disk_with_a_relative_header(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let package = h.fixture.root.join("node_modules/widget");
+    fs::create_dir_all(&package).unwrap();
+    let declaration = "export declare class Widget {\n    size: number;\n}\n/** Make one. */\nexport declare function target(): Widget;\n";
+    let path = package.join("index.d.ts");
+    fs::write(&path, declaration).unwrap();
+    h.answer(json!([location(&path, 4, 24)]));
+    h.show();
+    h.shown(|loaded| {
+        assert_eq!(loaded.buffer.to_string(), declaration);
+        assert_eq!(loaded.label, "node_modules/widget/index.d.ts:5");
+    });
+    assert!(h.read(|view| view.documents.tabs.len() == 1));
+    h.press("enter");
+    h.assert_editor_at(
+        &path.canonicalize().unwrap(),
+        declaration.find("target").unwrap(),
+    );
+}

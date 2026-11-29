@@ -542,3 +542,98 @@ fn the_type_info_scenes_wait_for_their_card_and_visible_hint_coverage(cx: &mut T
     }
     assert_eq!(h.requests().len(), 2);
 }
+
+fn raw_key(h: &mut Harness, key: &str) {
+    // The platform IME owns keys while a mark is open; send the key without
+    // GPUI's synthetic test-only character input.
+    h.visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke {
+            key: key.into(),
+            key_char: None,
+            modifiers: gpui::Modifiers::default(),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    });
+    h.draw();
+}
+
+fn buffer_text(h: &Harness) -> String {
+    h.read(|view| {
+        view.documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .to_string()
+    })
+}
+
+#[gpui::test]
+fn enter_and_tab_while_composing_act_only_on_the_composition_and_commit_closes(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+        });
+    });
+    h.draw();
+    for key in ["enter", "tab"] {
+        raw_key(&mut h, key);
+        assert!(h.read(|view| view.composition().is_some()), "{key}");
+        assert_eq!(buffer_text(&h), SOURCE, "{key}");
+    }
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_text_in_range(None, "tiế", window, cx)
+        });
+    });
+    h.draw();
+    let mut expected = SOURCE.to_owned();
+    expected.insert_str(7, "tiế");
+    assert_eq!(buffer_text(&h), expected);
+    assert!(!h.shown());
+}
+
+#[gpui::test]
+fn an_answer_for_a_caret_that_has_since_moved_does_not_reach_the_next_card(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx);
+    h.request_held();
+    let total = SOURCE.find("total").unwrap();
+    h.select(total + 2..total + 2);
+    h.release();
+    h.until(|h| {
+        !h.fixture
+            .messages()
+            .iter()
+            .all(|message| message["method"] != "textDocument/didSave")
+    });
+    // Give the held reply time to reach the client while nothing is pending.
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        h.draw();
+        assert!(!h.shown(), "a stale answer opened the card");
+        std::thread::yield_now();
+    }
+    h.answer(
+        json!({"contents":{"kind":"markdown","value":"```typescript\nconst total: number\n```"}}),
+    );
+    h.show();
+    assert_eq!(h.requests().len(), 2);
+    h.read(|view| {
+        let card = view.type_info.card.as_ref().unwrap();
+        assert_eq!(card.anchor, total + 2);
+        match &card.content {
+            Content::Type(Block::Code { text, .. }) => {
+                assert_eq!(text.trim_end(), "const total: number")
+            }
+            _ => panic!("expected the type of the moved caret"),
+        }
+    });
+}
