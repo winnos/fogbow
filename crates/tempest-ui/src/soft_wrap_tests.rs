@@ -722,3 +722,109 @@ fn scrollbar_diagnostics_follow_the_wrapped_projection(cx: &mut TestAppContext) 
         assert_eq!(view.problems.borrow().marks_computations, mark_count);
     });
 }
+
+#[gpui::test]
+fn resizing_keeps_the_top_text_in_place(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\ntop anchor\n{}",
+        "abcdefghij ".repeat(160),
+        "tail\n".repeat(80)
+    );
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    let expected_byte = text.find("top anchor").unwrap();
+    let (line, before_display) = owner.read_with(&visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let v = doc.viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        (
+            line,
+            map.locate(buffer, expected_byte, Affinity::Downstream)
+                .display,
+        )
+    });
+    let remainder = -3.;
+    owner.update(&mut visual, |view, cx| {
+        view.scroll_editor(0., before_display as f32 * line + remainder, cx);
+    });
+    draw(&mut visual);
+    visual.simulate_resize(size(length(1100.), length(460.)));
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.viewport.borrow();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let map = v.wrap.as_ref().unwrap();
+        let after_display = map
+            .locate(buffer, expected_byte, Affinity::Downstream)
+            .display;
+        assert!(after_display < before_display);
+        let top = map.row_at(buffer, (v.y / line).ceil() as usize);
+        assert_eq!(top.bytes.start, expected_byte);
+        assert_eq!(v.y - top.display as f32 * line, remainder);
+        assert_eq!(v.top_text, Some((expected_byte, remainder)));
+    });
+}
+
+#[gpui::test]
+fn a_sibling_edit_keeps_the_parked_panes_top_wrap_slice(cx: &mut TestAppContext) {
+    let text = format!(
+        "before\n{}\n{}",
+        "abcdefghij ".repeat(160),
+        "tail\n".repeat(80)
+    );
+    let (_temp, owner, mut visual) = setup_wrap(cx, &text);
+    visual.simulate_resize(size(length(1250.), length(530.)));
+    visual.dispatch_action(crate::actions::SplitRight);
+    draw(&mut visual);
+    let (left, line) = owner.read_with(&visual, |view, cx| {
+        let order = view.documents.groups.order();
+        assert_eq!(view.documents.groups.focused(), order[1]);
+        (
+            order[0],
+            cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+        )
+    });
+    let display = 12;
+    let remainder = -4.;
+    let insertion = format!("{}\n", "inserted ".repeat(75));
+    let expected_byte = owner.update(&mut visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let mut v = doc.view_of(left).viewport.borrow_mut();
+        let row = v
+            .wrap
+            .as_ref()
+            .unwrap()
+            .row_at(doc.buffer.as_ref().unwrap(), display);
+        assert!(!row.first);
+        v.scroll_to(0., display as f32 * line + remainder);
+        cx.notify();
+        row.bytes.start
+    });
+    draw(&mut visual);
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            view.select_at(0, false, false, cx);
+            view.replace_text_in_range(None, &insertion, window, cx);
+            let doc = view.documents.active().unwrap();
+            let v = doc.view_of(left).viewport.borrow();
+            let map = v.wrap.as_ref().unwrap();
+            assert_eq!(map.key().version, doc.version);
+            assert!(!map.matches(&map.key()));
+        });
+    });
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let v = doc.view_of(left).viewport.borrow();
+        let map = v.wrap.as_ref().unwrap();
+        let top = map.row_at(doc.buffer.as_ref().unwrap(), (v.y / line).ceil() as usize);
+        let inserted_rows = map.first_display(1);
+        assert!(inserted_rows > 1);
+        assert_eq!(top.display, display + inserted_rows);
+        assert_eq!(top.bytes.start, expected_byte + insertion.len());
+        assert_eq!(v.y - top.display as f32 * line, remainder);
+        assert!(!v.restore_top);
+    });
+}

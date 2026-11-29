@@ -17,6 +17,10 @@ pub(super) fn navigation<'a>(
         .flatten()
 }
 
+fn text_width(v: &Viewport, a: &ThemeAdapter) -> f32 {
+    (v.width - a.scales.space.step_4).max(0.)
+}
+
 fn key(doc: &Document, v: &Viewport, cell: f32, a: &ThemeAdapter) -> WrapKey {
     let mut metrics = DefaultHasher::new();
     a.scales.font.code.family.hash(&mut metrics);
@@ -25,7 +29,7 @@ fn key(doc: &Document, v: &Viewport, cell: f32, a: &ThemeAdapter) -> WrapKey {
     style.weight.hash(&mut metrics);
     WrapKey {
         version: doc.version,
-        width: (v.width - a.scales.space.step_4).max(0.),
+        width: text_width(v, a),
         cell,
         tab_width: v.tab_width,
         metrics_revision: metrics.finish(),
@@ -58,7 +62,30 @@ pub(super) fn prepare(
     if v.wrap.is_none() {
         v.segments.clear();
     }
-    refresh(v, doc, pane, buffer, folds, preview, cell, a, window, true)
+    let width = text_width(v, a);
+    let line = a.scales.typography.code_md.line;
+    let resized = v.wrap.as_ref().filter(|map| map.key().width != width);
+    let anchor = if std::mem::take(&mut v.restore_top) {
+        v.top_text
+    } else {
+        resized.and_then(|map| {
+            if preview.is_none() && map.key().version == doc.version && map.matches(&map.key()) {
+                Some(wrap::top_anchor(map, buffer, v.y, line))
+            } else {
+                v.top_text
+            }
+        })
+    };
+    let frame = refresh(v, doc, pane, buffer, folds, preview, cell, a, window, true)?;
+    if let Some((byte, remainder)) = anchor {
+        v.y = wrap::restore_top(
+            &frame,
+            buffer,
+            (byte.min(buffer.len_bytes()), remainder),
+            line,
+        );
+    }
+    Some(frame)
 }
 
 pub(super) fn refresh(

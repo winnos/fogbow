@@ -1629,7 +1629,9 @@ impl Element for EditorElement {
             || display_map.display_rows(self.buffer.line_count()),
             |map| map.display_rows(),
         );
-        pane::restore_top(&mut v, &self.buffer, display_map, line_height);
+        if wrap.is_none() {
+            pane::restore_top(&mut v, &self.buffer, display_map, line_height);
+        }
         let primary = self.selections.selections[0];
         let head = primary.head;
         let navigation = wrap.as_ref().and_then(|_| {
@@ -1970,7 +1972,16 @@ impl Element for EditorElement {
             .map(|doc| {
                 guides::Snapshot::new(doc, &owner.settings, &self.buffer, &rows, caret_row, cell)
             });
-        pane::record_top(&mut v, &self.buffer, display_map, line_height, display_rows);
+        if let Some(map) = wrap.as_deref() {
+            v.top_text = Some(crate::state::wrap::top_anchor(
+                map,
+                &self.buffer,
+                v.y,
+                line_height,
+            ));
+        } else {
+            pane::record_top(&mut v, &self.buffer, display_map, line_height, display_rows);
+        }
         drop(v);
         let mut row_offset = 0;
         let mut runs = buffer_runs
