@@ -151,3 +151,6 @@ pub mod recent_locations;
 pub mod inlay_hints;
 pub mod quick_definition;
 pub mod type_info;
+
+pub mod analysis;
+pub mod analysis_store;
