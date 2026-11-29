@@ -14,6 +14,7 @@ use tempest_text::Buffer;
 pub fn fixture(kind: ViewScene) -> &'static str {
     match kind {
         ViewScene::RegionsFolded | ViewScene::RegionsUnfolded => "src/editor-view/regions.ts",
+        ViewScene::IndentGuides => "src/editor-view/sticky.ts",
     }
 }
 
@@ -23,6 +24,13 @@ fn region_caret(folded: bool, buffer: &Buffer) -> Option<usize> {
     } else {
         buffer.to_string().find("turnHalf")
     }
+}
+
+fn indent_guide_caret(doc: &Document) -> Option<usize> {
+    doc.buffer
+        .as_ref()?
+        .to_string()
+        .find("this.signal += gain;")
 }
 
 impl Foundation {
@@ -48,6 +56,19 @@ impl Foundation {
         match kind {
             ViewScene::RegionsFolded => self.arrange_region_scene(true, window, cx),
             ViewScene::RegionsUnfolded => self.arrange_region_scene(false, window, cx),
+            ViewScene::IndentGuides => {
+                let doc = self.documents.active().unwrap();
+                if self.input.bounds.is_some_and(|(id, _)| id == doc.id)
+                    && self.active_syntax_ready()
+                    && doc.syntax.tree(doc.version).is_some()
+                    && let Some(caret) = indent_guide_caret(doc)
+                {
+                    self.focus_editor(window, cx);
+                    self.select_at(caret, false, false, cx);
+                    self.document_scene_ready = true;
+                    self.hold_scene_caret(cx);
+                }
+            }
         }
     }
 
@@ -62,6 +83,12 @@ impl Foundation {
         match kind {
             ViewScene::RegionsFolded => self.region_scene_ready(doc, true),
             ViewScene::RegionsUnfolded => self.region_scene_ready(doc, false),
+            ViewScene::IndentGuides => {
+                self.document_scene_ready
+                    && self.active_syntax_ready()
+                    && doc.syntax.tree(doc.version).is_some()
+                    && indent_guide_caret(doc) == Some(doc.selections.selections[0].head)
+            }
         }
     }
 

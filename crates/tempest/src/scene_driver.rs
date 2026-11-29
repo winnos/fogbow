@@ -2304,5 +2304,6 @@ mod tests {
         }
         assert!(kinds.contains(&ViewScene::RegionsFolded));
         assert!(kinds.contains(&ViewScene::RegionsUnfolded));
+        assert!(kinds.contains(&ViewScene::IndentGuides));
     }
 }

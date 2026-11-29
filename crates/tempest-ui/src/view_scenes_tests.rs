@@ -91,3 +91,20 @@ fn regions_unfolded_reaches_readiness_with_the_outer_chevron_hovered(cx: &mut Te
         assert!(!view.view_scene_ready(ViewScene::RegionsUnfolded));
     });
 }
+
+#[gpui::test]
+fn indent_guides_scene_highlights_the_nested_block_through_a_blank_line(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = arrange_region_scene(cx, ViewScene::IndentGuides);
+    let line = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let line = buffer.byte_to_line(doc.selections.selections[0].head);
+        assert_eq!(buffer.line(line + 1).unwrap().to_string(), "\n");
+        line
+    });
+    let painted = crate::indent_guides_tests::painted_guides(&mut visual);
+    assert!(painted.contains(&(line, 4, true)));
+    assert!(painted.contains(&(line + 1, 4, true)));
+    assert!(painted.contains(&(line, 3, false)));
+    assert!(!painted.contains(&(line - 2, 4, true)));
+}

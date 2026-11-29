@@ -1513,3 +1513,9 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 |---|---|---|---|
 | `regions-folded` | pending-manager | pending-manager | The outer region in `src/editor-view/regions.ts` shows its opening marker, name, right chevron and `⋯` pill. Both bodies and their closing markers are hidden. |
 | `regions-unfolded` | pending-manager | pending-manager | Both regions and their end markers are visible. The caret is inside the outer region, and the hovered fold strip shows down chevrons. |
+
+### Indent guide scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `indent-guides` | pending-manager | pending-manager | In `src/editor-view/sticky.ts`, thin guides follow the two-space indent. The stronger guide follows the caret's inner loop through its blank lines and stops at the closing level. |

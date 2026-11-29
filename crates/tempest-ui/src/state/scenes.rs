@@ -270,6 +270,7 @@ pub enum NavScene {
 pub enum ViewScene {
     RegionsFolded,
     RegionsUnfolded,
+    IndentGuides,
 }
 
 #[derive(Debug)]
@@ -2560,6 +2561,17 @@ pub const SCENES: &[Scene] = &[
             Step::View(ViewScene::RegionsUnfolded),
         ],
     },
+    Scene {
+        name: "indent-guides",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::IndentGuides),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3087,6 +3099,7 @@ mod tests {
         for (name, kind) in [
             ("regions-folded", ViewScene::RegionsFolded),
             ("regions-unfolded", ViewScene::RegionsUnfolded),
+            ("indent-guides", ViewScene::IndentGuides),
         ] {
             let scene = find(name).expect(name);
             assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");
