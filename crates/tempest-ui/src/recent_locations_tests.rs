@@ -501,6 +501,23 @@ fn a_loaded_snippet_preserves_the_selected_match(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn filters_the_painted_snippet_but_ignores_hidden_code(cx: &mut TestAppContext) {
+    let source = format!("VISIBLE_PREFIX {} hidden_suffix", "x".repeat(4096));
+    let mut work = Work::new(cx, &source);
+    let place = work.active();
+    work.seed(&[place]);
+    work.open();
+    work.visual.simulate_input("hidden_suffix");
+    work.session(|session| {
+        assert!(session.shown.is_empty(), "hidden code must not match");
+    });
+    assert!(work.visual.debug_bounds("No matching locations").is_some());
+    work.press("cmd-a");
+    work.visual.simulate_input("visible_prefix");
+    work.session(|session| assert_eq!(session.shown, [0]));
+}
+
+#[gpui::test]
 fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut TestAppContext) {
     use crate::state::lsp::Event;
     use tempest_lsp::progress::{Progress, Token};

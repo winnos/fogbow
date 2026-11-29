@@ -62,37 +62,62 @@ pub(crate) enum Snippet {
         buffer: Buffer,
         lines: Range<usize>,
         caret_line: usize,
+        filter_text: String,
     },
     Missing,
     Unavailable,
 }
 
 impl Snippet {
-    fn text(&self) -> String {
+    fn filter_text(&self) -> &str {
         match self {
-            Self::Lines { buffer, lines, .. } => buffer
-                .slice(buffer.line_to_byte(lines.start)..buffer.line_to_byte(lines.end))
-                .unwrap()
-                .to_string(),
-            _ => String::new(),
+            Self::Lines { filter_text, .. } => filter_text,
+            _ => "",
         }
     }
 
-    fn from_buffer(buffer: &Buffer, byte: usize, line_count: usize) -> Self {
+    fn from_buffer(buffer: &Buffer, byte: usize, line_count: usize, bytes: usize) -> Self {
         let caret_line = buffer.byte_to_line(byte);
         let start = caret_line
             .saturating_sub((line_count - 1) / 2)
             .min(buffer.line_count().saturating_sub(line_count));
+        let lines = start..(start + line_count).min(buffer.line_count());
+        let mut filter_text = String::new();
+        for line in lines.clone() {
+            let start = buffer.line_to_byte(line);
+            let mut end = start
+                .saturating_add(bytes)
+                .min(buffer.line_to_byte(line + 1));
+            while !buffer.is_char_boundary(end) {
+                end -= 1;
+            }
+            let prefix = buffer.slice(start..end).unwrap().to_string();
+            let lowercase = prefix.strip_suffix('\n').unwrap_or(&prefix).to_lowercase();
+            if line != lines.start {
+                filter_text.push('\n');
+            }
+            let mut end = lowercase.len().min(bytes);
+            while !lowercase.is_char_boundary(end) {
+                end -= 1;
+            }
+            filter_text.push_str(&lowercase[..end]);
+        }
         Self::Lines {
             buffer: buffer.snapshot(),
-            lines: start..(start + line_count).min(buffer.line_count()),
+            lines,
             caret_line,
+            filter_text,
         }
     }
 }
 
 fn snippet_line_count(a: &ThemeAdapter) -> usize {
     (a.scales.metric.recent_locations_snippet_lines as usize).max(1)
+}
+
+fn snippet_line_bytes(a: &ThemeAdapter) -> usize {
+    (a.scales.metric.recent_locations_width / a.scales.typography.code_md.size) as usize
+        * char::MAX.len_utf8()
 }
 
 fn row_height(a: &ThemeAdapter) -> Pixels {
@@ -107,6 +132,7 @@ fn read_snippets(
     root: &Path,
     locations: Vec<(usize, Location)>,
     lines: usize,
+    bytes: usize,
 ) -> Vec<(usize, Snippet)> {
     let mut sources = HashMap::new();
     locations
@@ -123,7 +149,7 @@ fn read_snippets(
                 })
             });
             let snippet = match source {
-                Ok(buffer) => Snippet::from_buffer(buffer, location.byte, lines),
+                Ok(buffer) => Snippet::from_buffer(buffer, location.byte, lines, bytes),
                 Err(unavailable) => unavailable.clone(),
             };
             (index, snippet)
@@ -174,7 +200,9 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.sync_navigation_history();
-        let lines = snippet_line_count(cx.global::<ThemeAdapter>());
+        let a = cx.global::<ThemeAdapter>();
+        let lines = snippet_line_count(a);
+        let bytes = snippet_line_bytes(a);
         let entries: Vec<_> = self
             .history
             .recent()
@@ -197,7 +225,7 @@ impl Foundation {
                 let snippet = open
                     .and_then(|doc| doc.buffer.as_ref())
                     .map_or(Snippet::Pending, |buffer| {
-                        Snippet::from_buffer(buffer, location.byte, lines)
+                        Snippet::from_buffer(buffer, location.byte, lines, bytes)
                     });
                 let crumb = self
                     .outline_for(&location.key)
@@ -234,11 +262,11 @@ impl Foundation {
         popup.state.set_items(session.items());
         self.popup = Some(popup);
         self.recent_locations = Some(session);
-        self.load_recent_snippets(lines, cx);
+        self.load_recent_snippets(lines, bytes, cx);
         cx.notify();
     }
 
-    fn load_recent_snippets(&mut self, lines: usize, cx: &mut Context<Self>) {
+    fn load_recent_snippets(&mut self, lines: usize, bytes: usize, cx: &mut Context<Self>) {
         let session = self.recent_locations.as_mut().unwrap();
         let pending: Vec<_> = session
             .entries
@@ -265,7 +293,7 @@ impl Foundation {
             }
             let snippets = cx
                 .background_executor()
-                .spawn(async move { read_snippets(&root, pending, lines) })
+                .spawn(async move { read_snippets(&root, pending, lines, bytes) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.project.as_ref().map(Entity::entity_id) != project {
@@ -311,24 +339,14 @@ impl Foundation {
             return;
         }
         session.applied_changed_only = Some(session.changed_only);
-        let snippets: Vec<_> = if query.is_empty() {
-            Vec::new()
-        } else {
-            session
-                .entries
-                .iter()
-                .map(|entry| entry.snippet.text())
-                .collect()
-        };
         let rows: Vec<_> = session
             .entries
             .iter()
-            .enumerate()
-            .map(|(index, entry)| {
+            .map(|entry| {
                 (
                     entry.path.as_str(),
                     entry.crumb.as_str(),
-                    snippets.get(index).map_or("", String::as_str),
+                    entry.snippet.filter_text(),
                     entry.recent.changed,
                 )
             })
@@ -591,6 +609,7 @@ impl Foundation {
                 buffer,
                 lines,
                 caret_line,
+                ..
             } => {
                 let path = &entry.recent.location.key;
                 let tab_width = self
@@ -606,8 +625,7 @@ impl Foundation {
                     line_height: length(s.typography.code_md.line),
                     tab_width,
                     skip: 0,
-                    bytes: (s.metric.recent_locations_width / s.typography.code_md.size) as usize
-                        * char::MAX.len_utf8(),
+                    bytes: snippet_line_bytes(a),
                 };
                 let digits = lines.end.ilog10() as usize + 1;
                 return div().children(lines.clone().map(|line| {
@@ -897,5 +915,25 @@ fn remove_recent_history(history: &mut History, target: &Location, snippet: &Sni
                     || matches!(snippet, Snippet::Lines { buffer, caret_line, .. }
                         if buffer.byte_to_line(location.byte) == *caret_line))
         });
+    }
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::Snippet;
+    use tempest_text::Buffer;
+
+    #[test]
+    fn filters_the_painted_snippet_with_a_bounded_lowercase_prefix() {
+        let budget = 16;
+        let source = format!("VISIBLE_PREFIX!É{}", "X".repeat(1 << 20));
+        let snippet = Snippet::from_buffer(&Buffer::new(&source), 0, 1, budget);
+        let text = snippet.filter_text();
+        assert!(
+            text.len() <= budget,
+            "snippet filter text has {} bytes for a {budget}-byte line budget",
+            text.len()
+        );
+        assert_eq!(text, "visible_prefix!");
     }
 }

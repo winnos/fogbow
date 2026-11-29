@@ -1,5 +1,6 @@
 //! Case-insensitive filtering that preserves the history order.
 
+/// Snippet text is already lowercase.
 pub fn shown(rows: &[(&str, &str, &str, bool)], query: &str, changed_only: bool) -> Vec<usize> {
     let query = query.to_lowercase();
     rows.iter()
@@ -7,9 +8,9 @@ pub fn shown(rows: &[(&str, &str, &str, bool)], query: &str, changed_only: bool)
         .filter(|(_, (_, _, _, changed))| !changed_only || *changed)
         .filter(|(_, (file, crumb, snippet, _))| {
             query.is_empty()
-                || [file, crumb, snippet]
-                    .into_iter()
-                    .any(|text| text.to_lowercase().contains(&query))
+                || file.to_lowercase().contains(&query)
+                || crumb.to_lowercase().contains(&query)
+                || snippet.contains(&query)
         })
         .map(|(index, _)| index)
         .collect()
