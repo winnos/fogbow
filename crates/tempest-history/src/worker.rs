@@ -147,6 +147,7 @@ pub struct ExternalChange {
 }
 
 pub(crate) enum Observation<'a> {
+    PathOnly(&'a Path),
     Changed {
         path: &'a Path,
         before: Option<&'a [u8]>,
@@ -157,25 +158,77 @@ pub(crate) enum Observation<'a> {
 }
 
 impl ProjectHistory {
+    pub const MAX_WATCHER_CONTENT_PATHS: usize = 500;
+
     pub fn record_external(
         &self,
         changes: &[ExternalChange],
         expected: &mut Expected,
     ) -> Result<Option<u64>, HistoryError> {
+        self.observe_external(changes, expected, None, read_bounded)
+    }
+
+    /// Capture watcher content only for open files or paths with a prior revision.
+    /// Large batches retain paths without creating new content revisions.
+    pub fn record_watcher_changes(
+        &self,
+        changes: &[ExternalChange],
+        expected: &mut Expected,
+        is_open: impl Fn(&Path) -> bool,
+    ) -> Result<Option<u64>, HistoryError> {
+        self.observe_external(changes, expected, Some(&is_open), read_bounded)
+    }
+
+    fn observe_external(
+        &self,
+        changes: &[ExternalChange],
+        expected: &mut Expected,
+        is_open: Option<&dyn Fn(&Path) -> bool>,
+        read: impl Fn(&Path, u64) -> io::Result<Vec<u8>>,
+    ) -> Result<Option<u64>, HistoryError> {
+        let bulk = is_open.is_some() && changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
+        let mut historical_renames = None;
         let mut observed = Vec::new();
         for change in changes {
             let path = change.path.as_path();
             checked_path(path)?;
             if change.removed {
                 observed.push(Observation::Removed(path));
-            } else if let Some(bytes) = read_external_file(self.root(), path, read_bounded) {
+                continue;
+            }
+            let Some(absolute) = external_file(self.root(), path) else {
+                continue;
+            };
+            let previous = if is_open.is_some() && !bulk {
+                self.watcher_revision(path, &mut historical_renames)?
+            } else {
+                None
+            };
+            let path_only =
+                is_open.is_some_and(|is_open| bulk || (previous.is_none() && !is_open(path)));
+            let has_expected_write = expected.writes.iter().any(|(pending, _)| pending == path);
+            if path_only && !has_expected_write {
+                observed.push(Observation::PathOnly(path));
+                continue;
+            }
+            if let Ok(bytes) = read(&absolute, MAX_FILE_BYTES)
+                && ProjectHistory::storable(&bytes)
+            {
                 let object = Sha256::digest(&bytes);
                 if !expected.consume(path, &object.into()) {
-                    observed.push(Observation::Changed {
-                        path,
-                        before: change.before.as_deref(),
-                        bytes,
-                        object: format!("{object:x}"),
+                    let object = format!("{object:x}");
+                    if previous.as_deref() == Some(object.as_str()) {
+                        continue;
+                    }
+                    observed.push(if path_only {
+                        Observation::PathOnly(path)
+                    } else {
+                        Observation::Changed {
+                            path,
+                            before: change.before.as_deref().filter(|_| previous.is_none()),
+                            bytes,
+                            object,
+                        }
                     });
                 }
             }
@@ -184,11 +237,7 @@ impl ProjectHistory {
     }
 }
 
-fn read_external_file(
-    root: &Path,
-    relative: &Path,
-    read: impl FnOnce(&Path, u64) -> io::Result<Vec<u8>>,
-) -> Option<Vec<u8>> {
+fn external_file(root: &Path, relative: &Path) -> Option<PathBuf> {
     let parent = root.join(relative.parent()?).canonicalize().ok()?;
     if !parent.starts_with(root) {
         return None;
@@ -198,8 +247,7 @@ fn read_external_file(
     if !metadata.is_file() || !ProjectHistory::storable_len(metadata.len()) {
         return None;
     }
-    let bytes = read(&path, MAX_FILE_BYTES).ok()?;
-    ProjectHistory::storable(&bytes).then_some(bytes)
+    Some(path)
 }
 
 #[cfg(test)]
@@ -222,12 +270,63 @@ mod tests {
             read_bounded(path, limit)
         };
 
-        assert_eq!(read_external_file(&root, Path::new("large.ts"), read), None);
-        assert_eq!(reads.get(), 0);
-        assert_eq!(
-            read_external_file(&root, Path::new("small.ts"), read).as_deref(),
-            Some(&b"small"[..]),
-        );
+        let support = tempfile::tempdir().unwrap();
+        let history =
+            ProjectHistory::open(support.path(), &root, crate::Retention::default()).unwrap();
+        let changes = ["large.ts", "small.ts"].map(|path| ExternalChange {
+            path: path.into(),
+            removed: false,
+            before: None,
+        });
+        history
+            .observe_external(&changes, &mut Expected::default(), None, read)
+            .unwrap();
         assert_eq!(reads.get(), 1);
+        let events = history.events().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].path.as_deref(), Some(Path::new("small.ts")));
+        assert_eq!(
+            history
+                .content(events[0].object.as_deref().unwrap(), events[0].len)
+                .unwrap(),
+            b"small"
+        );
+    }
+
+    #[test]
+    fn a_bulk_batch_with_open_paths_never_reads_file_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let history = ProjectHistory::open(
+            support.path(),
+            directory.path(),
+            crate::Retention::default(),
+        )
+        .unwrap();
+        let changes: Vec<_> = (0..5000)
+            .map(|index| {
+                let path = PathBuf::from(format!("{index}.txt"));
+                fs::write(directory.path().join(&path), b"changed").unwrap();
+                ExternalChange {
+                    path,
+                    removed: false,
+                    before: None,
+                }
+            })
+            .collect();
+        let reads = Cell::new(0);
+        history
+            .observe_external(
+                &changes,
+                &mut Expected::default(),
+                Some(&|_| true),
+                |path, limit| {
+                    reads.set(reads.get() + 1);
+                    read_bounded(path, limit)
+                },
+            )
+            .unwrap();
+        assert_eq!(reads.get(), 0);
+        assert_eq!(history.events().unwrap().len(), 5000);
     }
 }

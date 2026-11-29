@@ -57,6 +57,7 @@ pub enum Capture<'a> {
     Baseline { path: &'a Path, bytes: &'a [u8] },
     Deleted { path: &'a Path },
     Renamed { from: &'a Path, to: &'a Path },
+    ExternalPath { path: &'a Path },
 }
 
 /// A project log backed by the shared per-user index and object store.
@@ -149,6 +150,12 @@ impl ProjectHistory {
                     events.push(event);
                     continue;
                 }
+                Capture::ExternalPath { path } => {
+                    let mut event = Event::new(group, at_ms, EventKind::External, label);
+                    event.path = Some(checked_path(path)?);
+                    events.push(event);
+                    continue;
+                }
             };
             if bytes.is_some_and(|bytes| !Self::storable(bytes)) {
                 continue;
@@ -214,6 +221,65 @@ impl ProjectHistory {
         Ok(Some(group))
     }
 
+    pub(crate) fn watcher_revision(
+        &self,
+        path: &Path,
+        renames: &mut Option<Vec<(Event, u64)>>,
+    ) -> Result<Option<String>, HistoryError> {
+        if let Some(object) = self.revision_object_at(path, u64::MAX)? {
+            return Ok(Some(object));
+        }
+        if renames.is_none() {
+            let bytes = match fs::read(&self.log) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(error.into()),
+            };
+            let mut group = 0;
+            let mut through = 0;
+            *renames = Some(
+                bytes
+                    .split(|byte| *byte == b'\n')
+                    .filter_map(Event::parse_line)
+                    .filter_map(|event| {
+                        if group != event.group {
+                            group = event.group;
+                            through = group;
+                        }
+                        through = through.max(event.id);
+                        (event.kind == EventKind::Rename).then_some((event, through))
+                    })
+                    .collect(),
+            );
+        }
+        let mut path = path.to_owned();
+        for (rename, through) in renames.as_ref().unwrap().iter().rev() {
+            if let Some(from) = rename.renamed_from(&path) {
+                if let Some(object) = self.revision_object_at(&from, *through)? {
+                    return Ok(Some(object));
+                }
+                path = from;
+            }
+        }
+        Ok(None)
+    }
+
+    fn revision_object_at(
+        &self,
+        path: &Path,
+        through: u64,
+    ) -> Result<Option<String>, HistoryError> {
+        match read_index(&self.file_index(path)?) {
+            Ok(entries) => Ok(entries
+                .into_iter()
+                .flatten()
+                .find(|entry| entry.revision.id <= through)
+                .map(|entry| entry.object)),
+            Err(HistoryError::Corrupt(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn record_observed(
         &self,
         observed: &[Observation<'_>],
@@ -239,6 +305,7 @@ impl ProjectHistory {
         let mut deletions = HashSet::new();
         for observation in observed {
             match observation {
+                Observation::PathOnly(path) => captures.push(Capture::ExternalPath { path }),
                 Observation::Changed {
                     path,
                     before,

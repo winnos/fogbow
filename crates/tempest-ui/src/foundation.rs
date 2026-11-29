@@ -807,6 +807,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_history_events(&project, cx);
         self.reset_git_project();
         self.project = Some(project);
         cx.notify();

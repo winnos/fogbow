@@ -17,7 +17,8 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, SystemTime},
 };
-use tempest_history::{Capture, EventKind, ExternalChange, ProjectHistory, Retention};
+use tempest_history::{Capture, Event, EventKind, ExternalChange, ProjectHistory, Retention};
+use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
 use tempest_text::{Change, EditKind, SelectionSet, Transaction};
 
 const FILE: &str = "notes.txt";
@@ -477,4 +478,269 @@ fn symlinked_tmp_root_maps_saves_and_excludes_escaping_symlinks(cx: &mut TestApp
     edit(&mut work, "after");
     save(&mut work, false);
     assert_eq!(snapshots(&recorder).len(), 2);
+}
+
+fn events(recorder: &Recorder) -> Vec<Event> {
+    flush(recorder);
+    recorder.history().events().unwrap()
+}
+
+fn send_event(work: &mut Workbench, event: ProjectEvent) {
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(Ok(event), cx);
+        });
+    });
+    work.settle();
+}
+
+fn send_changes<const N: usize>(work: &mut Workbench, paths: [(&str, ChangeKind); N]) {
+    send_event(
+        work,
+        ProjectEvent::Changes(
+            paths
+                .into_iter()
+                .map(|(path, kind)| ProjectChange {
+                    path: path.into(),
+                    kind,
+                })
+                .collect(),
+        ),
+    );
+}
+
+fn seed(recorder: &Recorder, path: &str, bytes: &[u8]) {
+    recorder
+        .history()
+        .record(
+            EventKind::Save,
+            None,
+            &[Capture::Content {
+                path: Path::new(path),
+                bytes,
+            }],
+        )
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_synthetic_watcher_batch_records_one_external_group(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    seed(&recorder, FILE, b"old");
+    seed(&recorder, "other.txt", b"older");
+    work.write(FILE, "new");
+    work.write("other.txt", "newer");
+    send_changes(
+        &mut work,
+        [
+            (FILE, ChangeKind::Changed),
+            ("other.txt", ChangeKind::Changed),
+        ],
+    );
+    let events = events(&recorder);
+    let external = &events[2..];
+    assert_eq!(external.len(), 2);
+    assert_eq!(external[0].group, external[1].group);
+    assert!(
+        external
+            .iter()
+            .all(|event| event.kind == EventKind::External && event.object.is_some())
+    );
+}
+
+#[gpui::test]
+fn watcher_paths_stay_relative_and_skip_symlinks_under_tmp(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join(FILE), "outside").unwrap();
+    std::os::unix::fs::symlink(outside.join(FILE), root.join("leaf.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let mut work = Workbench::new(&root, cx);
+    work.update(|view, _, cx| view.begin_folder_trust(temp.path().join("support"), cx));
+    work.settle();
+    let path = work.write(FILE, "inside");
+    work.open(&path);
+    external_write(&path, b"changed");
+    send_changes(
+        &mut work,
+        [
+            (FILE, ChangeKind::Changed),
+            ("leaf.txt", ChangeKind::Changed),
+            ("escape/notes.txt", ChangeKind::Changed),
+        ],
+    );
+    assert_eq!(
+        snapshots(&history(&work)),
+        [
+            (EventKind::Baseline, b"inside".to_vec()),
+            (EventKind::External, b"changed".to_vec()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn rescan_and_empty_batch_leave_history_empty(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    work.write(FILE, "outside");
+    send_event(&mut work, ProjectEvent::Rescan);
+    send_event(&mut work, ProjectEvent::Changes(vec![]));
+    assert!(events(&recorder).is_empty());
+}
+
+#[gpui::test]
+fn save_echo_delivered_through_the_tree_is_consumed(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    edit(&mut work, "new");
+    save(&mut work, false);
+    let recorder = history(&work);
+    recorder.record(
+        EventKind::Refactor,
+        None,
+        vec![(path, b"another revision".to_vec())],
+    );
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&recorder)
+            .iter()
+            .map(|(kind, _)| *kind)
+            .collect::<Vec<_>>(),
+        [EventKind::Baseline, EventKind::Save, EventKind::Refactor]
+    );
+}
+
+#[gpui::test]
+fn external_edit_keeps_the_clean_open_buffer_as_baseline(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    external_write(&path, b"external");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&history(&work)),
+        [
+            (EventKind::Baseline, b"old".to_vec()),
+            (EventKind::External, b"external".to_vec())
+        ]
+    );
+}
+
+#[gpui::test]
+fn external_edit_never_uses_the_dirty_buffer_as_baseline(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    edit(&mut work, "unsaved");
+    external_write(&path, b"external");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&history(&work)),
+        [(EventKind::External, b"external".to_vec())]
+    );
+}
+
+#[gpui::test]
+fn an_unopened_path_without_history_gets_a_path_only_event(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    work.write(FILE, "external");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let events = events(&history(&work));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, EventKind::External);
+    assert_eq!(events[0].path.as_deref(), Some(Path::new(FILE)));
+    assert!(events[0].object.is_none());
+}
+
+#[gpui::test]
+fn a_removed_file_keeps_its_last_revision(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.write(FILE, "before removal");
+    let recorder = history(&work);
+    seed(&recorder, FILE, b"before removal");
+    fs::remove_file(path).unwrap();
+    send_changes(&mut work, [(FILE, ChangeKind::Removed)]);
+    let events = events(&recorder);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, EventKind::Delete);
+    assert_eq!(events[1].object, events[0].object);
+}
+
+#[gpui::test]
+fn five_thousand_watcher_paths_queue_path_only_work(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    let path = work.write(FILE, "old");
+    work.open(&path);
+    seed(&recorder, FILE, b"old");
+    external_write(&path, b"outside");
+    let paths: Vec<_> = (1..5000)
+        .map(|index| {
+            let path = format!("changed-{index}.txt");
+            work.write(&path, "outside");
+            path
+        })
+        .collect();
+    let changes = std::iter::once(FILE.to_owned())
+        .chain(paths)
+        .map(|path| ProjectChange {
+            path: path.into(),
+            kind: ChangeKind::Changed,
+        })
+        .collect();
+    let (release, waiting) = mpsc::channel();
+    recorder.run(move |_, _| waiting.recv_timeout(Duration::from_secs(5)).unwrap());
+    send_event(&mut work, ProjectEvent::Changes(changes));
+    let before = recorder.history().events().unwrap();
+    release.send(()).unwrap();
+    assert_eq!(before.len(), 1);
+    let events = events(&recorder);
+    let bulk = &events[1..];
+    assert_eq!(bulk.len(), 5000);
+    assert!(bulk.iter().all(|event| event.group == bulk[0].group
+        && event.kind == EventKind::External
+        && event.object.is_none()));
+}
+
+#[gpui::test]
+fn watcher_subscription_follows_the_current_project(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    fs::write(first.join(FILE), "first").unwrap();
+    fs::write(second.join(FILE), "second").unwrap();
+    let owner = open_shell(cx);
+    let support = temp.path().join("support");
+    attach(&owner, cx, &first, &support);
+    let old_tree = owner.read_with(cx, |view, _| view.project.clone().unwrap());
+    let old_recorder = recorder(&owner, cx);
+    attach(&owner, cx, &second, &support);
+    let new_tree = owner.read_with(cx, |view, _| view.project.clone().unwrap());
+    let new_recorder = recorder(&owner, cx);
+    let deliver = |tree: &Entity<crate::tree::ProjectTree>, cx: &mut TestAppContext| {
+        tree.update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(ProjectEvent::Changes(vec![ProjectChange {
+                    path: FILE.into(),
+                    kind: ChangeKind::Changed,
+                }])),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+    deliver(&old_tree, cx);
+    assert!(new_recorder.history().events().unwrap().is_empty());
+    deliver(&new_tree, cx);
+    let lines = events(&new_recorder);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].path.as_deref(), Some(Path::new(FILE)));
+    assert!(old_recorder.history().events().unwrap().is_empty());
 }

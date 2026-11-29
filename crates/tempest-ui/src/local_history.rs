@@ -1,6 +1,7 @@
 //! Project-scoped history and the background queue used by its write hooks.
 
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
@@ -8,14 +9,18 @@ use std::{
 };
 
 use futures::{channel::oneshot, future::BoxFuture};
-use gpui::{Context, Task};
+use gpui::{Context, Entity, Task};
 use tempest_history::{
-    Capture, EventKind, Expected, HistoryError, ProjectHistory, Retention, Worker,
+    Capture, EventKind, Expected, ExternalChange, HistoryError, ProjectHistory, Retention, Worker,
 };
-use tempest_project::read_bounded;
+use tempest_project::{ChangeKind, ProjectChange, read_bounded};
 use tempest_text::Buffer;
 
-use crate::{foundation::Foundation, state::settings::Settings};
+use crate::{
+    foundation::Foundation,
+    state::settings::Settings,
+    tree::{ProjectFilesChanged, ProjectTree},
+};
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 const DRAIN_LIMIT: Duration = Duration::from_secs(1);
@@ -109,7 +114,6 @@ impl Recorder {
         self.enqueue(move |worker| worker.run(job));
     }
 
-    #[allow(dead_code)] // Watcher hooks use the lower-priority queue.
     pub(crate) fn run_external(
         &self,
         job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static,
@@ -271,6 +275,68 @@ fn log_result(result: Result<(), HistoryError>) {
 }
 
 impl Foundation {
+    pub(crate) fn attach_history_events(
+        &mut self,
+        project: &Entity<ProjectTree>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(project, |this, project, event: &ProjectFilesChanged, _| {
+            if this.project.as_ref() == Some(&project)
+                && let Some(recorder) = this.history_recorder()
+                && this.canonical_file_operation_root.as_deref() == Some(recorder.0.history.root())
+            {
+                this.record_watcher_history(recorder, event.0.clone());
+            }
+        })
+        .detach();
+    }
+
+    fn record_watcher_history(&self, recorder: Recorder, changes: Arc<[ProjectChange]>) {
+        let root = recorder.0.history.root();
+        let mut open = HashMap::new();
+        if changes.len() <= ProjectHistory::MAX_WATCHER_CONTENT_PATHS {
+            for doc in &self.documents.tabs {
+                if doc.is_diff() {
+                    continue;
+                }
+                let Some((relative, buffer)) = doc
+                    .key()
+                    .and_then(|key| key.path().strip_prefix(root).ok())
+                    .zip(doc.buffer.as_ref())
+                else {
+                    continue;
+                };
+                if !changes.iter().any(|change| {
+                    !matches!(change.kind, ChangeKind::Removed) && change.path == relative
+                }) {
+                    continue;
+                }
+                let before = (!doc.dirty
+                    && ProjectHistory::storable_len(buffer.len_bytes() as u64))
+                .then(|| buffer.snapshot());
+                open.insert(relative.to_owned(), before);
+            }
+        }
+        recorder.run_external(move |history, expected| {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|change| ExternalChange {
+                    before: open
+                        .get(&change.path)
+                        .and_then(Option::as_ref)
+                        .map(|buffer| buffer.serialize().into_bytes()),
+                    path: change.path.clone(),
+                    removed: change.kind == ChangeKind::Removed,
+                })
+                .collect();
+            log_result(
+                history
+                    .record_watcher_changes(&changes, expected, |path| open.contains_key(path))
+                    .map(|_| ()),
+            );
+        });
+    }
+
     pub(crate) fn sync_local_history(&mut self, cx: &mut Context<Self>) {
         if self.diff.local_history.stopped {
             return;
