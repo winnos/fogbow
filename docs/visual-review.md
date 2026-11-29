@@ -1416,3 +1416,10 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 - `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`
 - `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`
 - `debug-hover-value`, `debug-test-paused`
+
+### File History scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `history-file` | pending-manager | pending-manager | The Project tree and History tab are visible. Three save rows have distinct times. The newest revision has full-width selection, and the diff shows the changed retry budget. |
+| `history-empty` | pending-manager | pending-manager | The History tab shows **No history for this file yet** in the Revisions pane. The diff pane has no rows. |

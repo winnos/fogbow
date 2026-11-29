@@ -81,6 +81,7 @@ pub enum Step {
     PrettierLive,
     Breakpoints(BreakpointScene),
     Json(JsonScene),
+    HistoryRun(super::history_run_scenes::HistoryRunScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -2186,6 +2187,26 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "history-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::File),
+        ],
+    },
+    Scene {
+        name: "history-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Empty),
+        ],
     },
 ];
 

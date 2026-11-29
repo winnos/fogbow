@@ -197,6 +197,22 @@ pub fn start(
             None
         };
         let mut json_ready_frame = None;
+        let history_run_scene = history_run_kind(scene);
+        let mut history_run_ready_frame = None;
+        let history_run_root = if let Some(kind) = history_run_scene {
+            let root = PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+            let support = trust_directory.clone();
+            Some(executor.spawn(async move {
+                let root = root.canonicalize()?;
+                tempest_ui::history_run_scenes::prepare_history_run_scene(kind, &root, &support)?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(root)
+            }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: History or Run fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -589,6 +605,33 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && json_ready;
+            let history_run_ready = history_run_scene.zip(history_run_root.as_deref()).is_none_or(|(kind, root)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.history_run_scene_ready(kind) {
+                        view.arrange_history_run_scene(kind, root, window, cx);
+                    }
+                    view.history_run_scene_ready(kind)
+                        && view.tree_scene_ready(cx)
+                        && view.active_syntax_ready()
+                })).unwrap_or(false);
+                if !ready {
+                    history_run_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *history_run_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            // An empty History tab has no diff rows, which the generic document check requires.
+            let arranged = (arranged
+                || history_run_scene == Some(tempest_ui::state::history_run_scenes::HistoryRunScene::Empty))
+                && history_run_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -749,6 +792,7 @@ fn arrange(
             Step::PrettierLive => view.open_document(root().join("prettier.ts"), cx),
             Step::Breakpoints(_) => {}
             Step::Json(_) => {}
+            Step::HistoryRun(_) => {}
         }
     }
 }
@@ -1035,6 +1079,15 @@ fn breakpoint_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::Breakpoin
 fn json_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::JsonScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Json(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn history_run_kind(
+    scene: &Scene,
+) -> Option<tempest_ui::state::history_run_scenes::HistoryRunScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::HistoryRun(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2092,5 +2145,19 @@ mod tests {
             let (_temp, root) = crate::json_fixture::build(kind).unwrap();
             assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), source);
         }
+    }
+
+    #[test]
+    fn the_driver_reads_the_history_run_kind_from_the_scene_steps() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-file").unwrap()),
+            Some(HistoryRunScene::File)
+        );
+        assert_eq!(
+            history_run_kind(find("history-empty").unwrap()),
+            Some(HistoryRunScene::Empty)
+        );
+        assert_eq!(history_run_kind(find("shell").unwrap()), None);
     }
 }

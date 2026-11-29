@@ -1,0 +1,223 @@
+//! Screenshot fixtures and readiness for the History and Run scenes.
+use std::{
+    cell::Cell,
+    fs, io,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+use gpui::{Context, Window};
+use tempest_history::{Capture, EventKind, HistoryError, ProjectHistory, Retention};
+
+use crate::{
+    foundation::Foundation,
+    state::{
+        history_run_scenes::HistoryRunScene,
+        local_history::{HistoryTab, Scope, Status},
+    },
+};
+
+const FILE: &str = "src/session/store.ts";
+const RETRY_LINE: &str = "const DEFAULT_RETRIES = 3;";
+
+thread_local! {
+    static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
+}
+
+fn step_seed_time() -> SystemTime {
+    let time = SEED_TIME.get();
+    SEED_TIME.set(time + Duration::from_secs(120));
+    time
+}
+
+/// Seed the file scene in the same app-support directory used by the running scene.
+pub fn prepare_history_run_scene(
+    kind: HistoryRunScene,
+    root: &Path,
+    support: &Path,
+) -> Result<(), HistoryError> {
+    let file = match kind {
+        HistoryRunScene::File => Path::new(FILE),
+        HistoryRunScene::Empty => return Ok(()),
+    };
+    let current = fs::read_to_string(root.join(file))?;
+    let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "History scene retry line is missing",
+        )
+    })?;
+
+    SEED_TIME.set(SystemTime::now() - Duration::from_secs(10 * 60));
+    let history =
+        ProjectHistory::open_with_clock(support, root, Retention::default(), step_seed_time)?;
+    for retries in 0..3 {
+        let revision = format!("{prefix}const DEFAULT_RETRIES = {retries};{suffix}");
+        history.record(
+            EventKind::Save,
+            None,
+            &[Capture::Content {
+                path: file,
+                bytes: revision.as_bytes(),
+            }],
+        )?;
+    }
+    Ok(())
+}
+
+impl Foundation {
+    pub fn arrange_history_run_scene(
+        &mut self,
+        kind: HistoryRunScene,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            HistoryRunScene::File | HistoryRunScene::Empty => {
+                if self.canonical_file_operation_root.as_deref() == Some(root)
+                    && self.history_scene_tab().is_none()
+                    && self
+                        .open_local_history_tab(Scope::File(FILE.into()), None, cx)
+                        .is_some()
+                {
+                    self.focus_editor(window, cx);
+                    self.hold_scene_caret(cx);
+                }
+            }
+        }
+    }
+
+    pub fn history_run_scene_ready(&self, kind: HistoryRunScene) -> bool {
+        let Some(tab) = self.history_scene_tab() else {
+            return false;
+        };
+        match kind {
+            HistoryRunScene::File => {
+                tab.status == Status::Ready
+                    && tab.selected.is_some()
+                    && tab.diff.content.as_ref().is_some_and(Result::is_ok)
+            }
+            HistoryRunScene::Empty => tab.status == Status::Empty,
+        }
+    }
+
+    fn history_scene_tab(&self) -> Option<&HistoryTab> {
+        let tab = self.documents.active()?.local_history()?;
+        matches!(&tab.scope, Scope::File(path) if path == Path::new(FILE)).then_some(tab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        refactor_test_support::Workbench,
+        state::{local_history::Row, scenes},
+        tree::TreeScene,
+    };
+    use gpui::TestAppContext;
+
+    fn fixture(kind: HistoryRunScene, cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let support = temp.path().join("support");
+        fs::create_dir_all(root.join("src/session")).unwrap();
+        fs::write(
+            root.join(FILE),
+            include_str!("../../../fixtures/ts-sample/src/session/store.ts"),
+        )
+        .unwrap();
+        prepare_history_run_scene(kind, &root, &support).unwrap();
+
+        let mut work = Workbench::new(&root, cx);
+        work.update(|view, _, cx| {
+            view.begin_folder_trust(support, cx);
+            view.arrange_tree(TreeScene::Main, cx);
+        });
+        work.settle();
+        work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+        work.settle();
+        work.read(|view, cx| {
+            assert!(view.history_recorder().is_some());
+            assert!(view.tree_scene_ready(cx));
+            assert!(!view.history_run_scene_ready(kind));
+        });
+        let root = work.root.clone();
+        work.update(|view, window, cx| {
+            view.arrange_history_run_scene(kind, &root, window, cx);
+            view.arrange_history_run_scene(kind, &root, window, cx);
+            assert!(!view.history_run_scene_ready(kind));
+        });
+        work.settle();
+        (temp, work)
+    }
+
+    #[gpui::test]
+    fn file_history_reaches_ready_with_a_selected_revision_and_diff(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::File;
+        let (_temp, work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            let tab = view.documents.active().unwrap().local_history().unwrap();
+            assert_eq!(tab.selected, Some(0));
+            let diff = tab.diff.content.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(diff.left.line(5), "const DEFAULT_RETRIES = 2;");
+            assert_eq!(diff.right.line(5), "const DEFAULT_RETRIES = 3;");
+        });
+    }
+
+    #[gpui::test]
+    fn empty_file_history_reaches_ready_without_a_diff(cx: &mut TestAppContext) {
+        let kind = HistoryRunScene::Empty;
+        let (_temp, mut work) = fixture(kind, cx);
+        work.read(|view, _| {
+            assert!(view.history_run_scene_ready(kind));
+            assert!(!view.documents_ready());
+            let tab = view.documents.active().unwrap().local_history().unwrap();
+            assert!(tab.rows.is_empty());
+            assert!(tab.selected.is_none());
+            assert!(tab.diff.content.is_none());
+        });
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("No history for this file yet").is_some());
+    }
+
+    #[test]
+    fn both_file_history_scenes_arrange_the_shell_and_project_tree() {
+        use scenes::Step;
+        for (name, kind) in [
+            ("history-file", HistoryRunScene::File),
+            ("history-empty", HistoryRunScene::Empty),
+        ] {
+            let scene = scenes::find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::HistoryRun(kind)]
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn stepped_saves_stay_distinct_after_the_app_opens_the_store(cx: &mut TestAppContext) {
+        let (_temp, work) = fixture(HistoryRunScene::File, cx);
+        work.read(|view, _| {
+            let tab = view.documents.active().unwrap().local_history().unwrap();
+            assert_eq!(tab.rows.len(), 3);
+            let minutes: Vec<_> = tab
+                .rows
+                .iter()
+                .map(|row| match row {
+                    Row::Revision { revision } => revision.revision.saved_at_ms / 60_000,
+                    other => panic!("expected a single revision, got {other:?}"),
+                })
+                .collect();
+            assert!(minutes.windows(2).all(|pair| pair[0] > pair[1]));
+        });
+    }
+}
