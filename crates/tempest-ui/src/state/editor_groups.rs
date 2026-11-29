@@ -351,6 +351,8 @@ pub struct Views {
     pub live: GroupId,
     pub extras: ViewExtras,
     pub parked: Vec<(GroupId, EditorView)>,
+    /// Shared by every pane: the unit depends only on the text and its configuration.
+    pub indent_unit: super::indent_guides::UnitCache,
 }
 
 impl Views {
@@ -359,6 +361,7 @@ impl Views {
             live: group,
             extras: ViewExtras::default(),
             parked: Vec::new(),
+            indent_unit: Default::default(),
         }
     }
 

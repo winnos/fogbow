@@ -78,3 +78,17 @@ fn scripted_sessions_keep_guides_off_after_settings_reload(cx: &mut TestAppConte
     });
     assert!(!painted_guides(&mut visual).is_empty());
 }
+
+#[gpui::test]
+fn the_indent_unit_is_sampled_once_per_text_version(cx: &mut TestAppContext) {
+    use crate::state::indent_guides::unit_samples;
+    let (_temp, _owner, mut visual) = setup(cx, b"outer\n  inner\n    body\n");
+    painted_guides(&mut visual);
+    let first = unit_samples();
+    assert!(!painted_guides(&mut visual).is_empty());
+    assert_eq!(unit_samples(), first);
+    visual.simulate_input("x");
+    painted_guides(&mut visual);
+    painted_guides(&mut visual);
+    assert_eq!(unit_samples(), first + 1);
+}

@@ -1,5 +1,5 @@
 //! Bounded indentation queries for logical editor lines.
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 use tempest_text::Buffer;
 
 const SAMPLE_LINES: usize = 1_000;
@@ -28,6 +28,8 @@ pub fn unit(editorconfig: Option<usize>, buffer: &Buffer, fallback: usize) -> us
     if let Some(unit) = editorconfig {
         return unit.max(1);
     }
+    #[cfg(test)]
+    SAMPLES.with(|samples| samples.set(samples.get() + 1));
     let steps = [2, 4, 8];
     let mut counts = [0; 3];
     let mut previous = None;
@@ -55,6 +57,43 @@ pub fn unit(editorconfig: Option<usize>, buffer: &Buffer, fallback: usize) -> us
         .filter(|&(_, count)| count > 0)
         .max_by_key(|&(_, count)| count)
         .map_or(fallback.max(1), |(step, _)| step)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SAMPLES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times this thread has sampled a buffer for its indent unit.
+#[cfg(test)]
+pub(crate) fn unit_samples() -> usize {
+    SAMPLES.with(Cell::get)
+}
+
+/// The detected unit for one painted text version and indentation configuration.
+#[derive(Default)]
+pub struct UnitCache(Cell<Option<UnitEntry>>);
+
+type UnitEntry = ((u64, u64), Option<usize>, usize, usize);
+
+impl UnitCache {
+    pub fn unit(
+        &self,
+        version: (u64, u64),
+        editorconfig: Option<usize>,
+        buffer: &Buffer,
+        fallback: usize,
+    ) -> usize {
+        if let Some((cached, config, size, unit)) = self.0.get()
+            && (cached, config, size) == (version, editorconfig, fallback)
+        {
+            return unit;
+        }
+        let detected = unit(editorconfig, buffer, fallback);
+        self.0
+            .set(Some((version, editorconfig, fallback, detected)));
+        detected
+    }
 }
 
 fn level(buffer: &Buffer, line: usize, unit: usize, tab_width: usize) -> Option<u32> {

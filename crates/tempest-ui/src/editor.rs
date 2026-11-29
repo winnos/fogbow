@@ -1991,7 +1991,15 @@ impl Element for EditorElement {
         self.guides = doc
             .filter(|_| owner.editor_aids_enabled && owner.settings.indent_guides)
             .map(|doc| {
-                guides::Snapshot::new(doc, &owner.settings, &self.buffer, &rows, caret_row, cell)
+                guides::Snapshot::new(
+                    doc,
+                    &owner.settings,
+                    &self.buffer,
+                    self.version,
+                    &rows,
+                    caret_row,
+                    cell,
+                )
             });
         if let Some(map) = wrap.as_deref() {
             v.top_text = Some(crate::state::wrap::top_anchor(

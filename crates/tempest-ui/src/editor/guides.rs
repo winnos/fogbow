@@ -18,6 +18,7 @@ impl Snapshot {
         doc: &Document,
         settings: &Settings,
         buffer: &Buffer,
+        version: (u64, u64),
         rows: &[DisplayRow],
         caret_line: usize,
         cell: f32,
@@ -28,7 +29,10 @@ impl Snapshot {
             .as_ref()
             .and_then(|config| config.indent_size)
             .map(|_| indent.size);
-        let unit = indent_guides::unit(configured, buffer, indent.size);
+        let unit = doc
+            .views
+            .indent_unit
+            .unit(version, configured, buffer, indent.size);
         let mut levels = Vec::with_capacity(rows.len());
         for run in rows.chunk_by(|a, b| b.index <= a.index + 1) {
             let start = run[0].index;
