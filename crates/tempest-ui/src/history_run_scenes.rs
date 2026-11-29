@@ -72,28 +72,12 @@ pub fn prepare_history_run_scene(
         HistoryRunScene::RecentChanges | HistoryRunScene::RecentChangesFiltered => {
             return seed_recent_changes(root, support);
         }
-        HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
-            fs::create_dir_all(root.join("src"))?;
-            let path = root.join(RUN_FILE);
-            if !path.is_file() {
-                fs::write(
-                    path,
-                    "const message: string = 'TypeScript sample ran';\nconsole.log(message);\n",
-                )?;
-            }
-            return Ok(());
-        }
+        // These scenes add files, so they use a copy the driver owns.
+        HistoryRunScene::RunTsNode
+        | HistoryRunScene::RunTsTsx
+        | HistoryRunScene::TsconfigChooser
+        | HistoryRunScene::TsconfigChooserTelex => return Ok(()),
         HistoryRunScene::CompileTsProblems => return Ok(()),
-        HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
-            for config in CHOOSER_CONFIGS {
-                let path = root.join(config);
-                if !path.is_file() {
-                    fs::create_dir_all(path.parent().unwrap())?;
-                    fs::write(path, "{}\n")?;
-                }
-            }
-            return Ok(());
-        }
         // These scenes rewrite package metadata, so they use a copy the driver owns.
         HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock => return Ok(()),
     };
@@ -337,6 +321,51 @@ pub fn prepare_install_notice_fixture(source: &Path, destination: &Path) -> io::
     prepare_install_notice_scene(destination)
 }
 
+/// Whether `kind` adds files to its project, so the driver prepares it in a copy.
+pub fn run_scene_adds_files(kind: HistoryRunScene) -> bool {
+    matches!(
+        kind,
+        HistoryRunScene::RunTsNode
+            | HistoryRunScene::RunTsTsx
+            | HistoryRunScene::TsconfigChooser
+            | HistoryRunScene::TsconfigChooserTelex
+    )
+}
+
+/// Copy `source` to the new directory `destination`, keeping symlinks, and add
+/// the files `kind` shows. `source` itself is only read.
+pub fn prepare_run_scene_fixture(
+    kind: HistoryRunScene,
+    source: &Path,
+    destination: &Path,
+) -> io::Result<()> {
+    copy_tree(source, destination)?;
+    let root = destination;
+    match kind {
+        HistoryRunScene::RunTsNode | HistoryRunScene::RunTsTsx => {
+            fs::create_dir_all(root.join("src"))?;
+            let path = root.join(RUN_FILE);
+            if !path.is_file() {
+                fs::write(
+                    path,
+                    "const message: string = 'TypeScript sample ran';\nconsole.log(message);\n",
+                )?;
+            }
+        }
+        HistoryRunScene::TsconfigChooser | HistoryRunScene::TsconfigChooserTelex => {
+            for config in CHOOSER_CONFIGS {
+                let path = root.join(config);
+                if !path.is_file() {
+                    fs::create_dir_all(path.parent().unwrap())?;
+                    fs::write(path, "{}\n")?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
@@ -497,6 +526,10 @@ mod tests {
         let root = if requires_trust {
             let copy = temp.path().join("scene");
             prepare_install_notice_fixture(&root, &copy).unwrap();
+            copy
+        } else if run_scene_adds_files(kind) {
+            let copy = temp.path().join("scene");
+            prepare_run_scene_fixture(kind, &root, &copy).unwrap();
             copy
         } else {
             root
@@ -733,7 +766,8 @@ mod tests {
             (HistoryRunScene::RunTsTsx, "Using the project's tsx."),
         ] {
             let (temp, work) = fixture(kind, cx);
-            assert!(temp.path().join("project/src/main.ts").is_file());
+            assert!(temp.path().join("scene/src/main.ts").is_file());
+            assert!(!temp.path().join("project/src/main.ts").exists());
             work.read(|view, _| {
                 assert!(view.history_run_scene_ready(kind));
                 let run = view.runs.model.current().unwrap();

@@ -223,6 +223,17 @@ pub fn start(
             None
         };
         let history_run_root = install_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
+        // Run and tsconfig-chooser scenes add files, so they also prepare a copy the driver owns.
+        let mut run_fixture = if let Some(kind) = history_run_scene.filter(|kind| tempest_ui::history_run_scenes::run_scene_adds_files(*kind))
+            && let Some(source) = history_run_root.clone() {
+            Some(executor.spawn(async move { run_scene_fixture(kind, &source) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: run fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let history_run_root = run_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -293,6 +304,10 @@ pub fn start(
                         return false;
                     }
                     if let Some((_, root)) = &install_fixture
+                        && !view.open_install_notice_scene_root(root, &trust_directory, window, cx) {
+                        return false;
+                    }
+                    if let Some((_, root)) = &run_fixture
                         && !view.open_install_notice_scene_root(root, &trust_directory, window, cx) {
                         return false;
                     }
@@ -672,6 +687,11 @@ pub fn start(
                             async move { drop(temporary) }
                         }).detach();
                     }).is_err() {
+                    break;
+                }
+                // The open run project still needs its root after the driver returns.
+                if let Some(temporary) = run_fixture.take().map(|(temporary, _)| temporary)
+                    && cx.update(|_, cx| keep_chrome_fixture(temporary, cx)).is_err() {
                     break;
                 }
                 let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture, breakpoint_fixture, json_fixture]
@@ -1275,6 +1295,20 @@ fn install_scene_fixture(source: &std::path::Path) -> io::Result<(tempfile::Temp
     let name = source.file_name().unwrap_or("project".as_ref());
     let root = temporary.path().canonicalize()?.join(name);
     tempest_ui::history_run_scenes::prepare_install_notice_fixture(source, &root)?;
+    Ok((temporary, root))
+}
+
+fn run_scene_fixture(
+    kind: tempest_ui::state::history_run_scenes::HistoryRunScene,
+    source: &std::path::Path,
+) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-run-scene-")
+        .tempdir()?;
+    // Keep the supplied project's name for the tree root and window title.
+    let name = source.file_name().unwrap_or("project".as_ref());
+    let root = temporary.path().canonicalize()?.join(name);
+    tempest_ui::history_run_scenes::prepare_run_scene_fixture(kind, source, &root)?;
     Ok((temporary, root))
 }
 
@@ -2368,15 +2402,76 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().canonicalize().unwrap();
         let project = caller_install_project(&parent);
+        // The file-history scenes seed revisions from this line.
+        fs::write(
+            project.join("src/session/store.ts"),
+            "const DEFAULT_RETRIES = 3;\n",
+        )
+        .unwrap();
         let support = parent.join("support");
         let before = tree_snapshot(&project);
         for kind in [
             HistoryRunScene::InstallNotice,
             HistoryRunScene::InstallNoticeRightDock,
+            HistoryRunScene::File,
+            HistoryRunScene::Empty,
+            HistoryRunScene::Folder,
+            HistoryRunScene::Selection,
+            HistoryRunScene::PutLabel,
+            HistoryRunScene::RecentChanges,
+            HistoryRunScene::RecentChangesFiltered,
+            HistoryRunScene::Filter,
+            HistoryRunScene::RunTsNode,
+            HistoryRunScene::RunTsTsx,
+            HistoryRunScene::CompileTsProblems,
+            HistoryRunScene::TsconfigChooser,
+            HistoryRunScene::TsconfigChooserTelex,
         ] {
             prepare_history_run_scene(kind, &project, &support).unwrap();
             assert_eq!(tree_snapshot(&project), before);
         }
+    }
+
+    #[test]
+    fn run_scenes_add_their_files_to_a_copy_they_own() {
+        use tempest_ui::state::history_run_scenes::HistoryRunScene;
+
+        let temp = tempfile::tempdir().unwrap();
+        let project = caller_install_project(&temp.path().canonicalize().unwrap());
+        let before = tree_snapshot(&project);
+        for (kind, files) in [
+            (HistoryRunScene::RunTsNode, &["src/main.ts"][..]),
+            (HistoryRunScene::RunTsTsx, &["src/main.ts"]),
+            (
+                HistoryRunScene::TsconfigChooser,
+                &[
+                    "tsconfig.build.json",
+                    "tsconfig.json",
+                    "packages/api/tsconfig.json",
+                ],
+            ),
+            (
+                HistoryRunScene::TsconfigChooserTelex,
+                &[
+                    "tsconfig.build.json",
+                    "tsconfig.json",
+                    "packages/api/tsconfig.json",
+                ],
+            ),
+        ] {
+            assert!(tempest_ui::history_run_scenes::run_scene_adds_files(kind));
+            let (temporary, root) = run_scene_fixture(kind, &project).unwrap();
+            assert_eq!(tree_snapshot(&project), before);
+            assert!(root.starts_with(temporary.path().canonicalize().unwrap()));
+            assert_eq!(root.file_name(), project.file_name());
+            assert!(root.join("src/session/store.ts").is_file());
+            for file in files {
+                assert!(root.join(file).is_file(), "{kind:?} needs {file}");
+            }
+        }
+        assert!(!tempest_ui::history_run_scenes::run_scene_adds_files(
+            HistoryRunScene::File
+        ));
     }
 
     #[test]
