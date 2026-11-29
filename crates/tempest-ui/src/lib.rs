@@ -347,3 +347,6 @@ mod held_diagnostics_tests;
 mod syntax_errors;
 #[cfg(test)]
 mod syntax_errors_tests;
+
+#[cfg(test)]
+mod analysis_request_tests;

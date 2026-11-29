@@ -3,6 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
+        analysis::Passive,
         diagnostics::gutter_marker,
         documents::{Document, DocumentId},
         intention_bulb::{Bulb, Caret, Probe, Target},
@@ -71,7 +72,10 @@ impl Foundation {
 
     fn intention_probe_caret(&self) -> Option<Caret> {
         let doc = self.documents.active()?;
-        if self.composition().is_some() || self.input.drag.is_some() {
+        if !self.analysis_allows(Passive::IntentionProbe, doc)
+            || self.composition().is_some()
+            || self.input.drag.is_some()
+        {
             return None;
         }
         let target = self.intentions_target()?;

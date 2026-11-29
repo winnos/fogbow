@@ -164,10 +164,8 @@ impl Foundation {
         }
     }
 
-    // Used by the passive producers once they opt into the policy.
-    #[allow(dead_code)]
     pub(crate) fn analysis_allows(&self, passive: Passive, doc: &Document) -> bool {
-        analysis::allows(passive, doc.analysis.effective, doc.analysis.power_save)
+        document_allows(passive, doc)
     }
 
     #[allow(dead_code)]
@@ -338,4 +336,8 @@ fn write(writer: &Writer, generation: u64, stored: &Stored) {
     if let Err(error) = writer.write(generation, stored) {
         eprintln!("Could not save analysis settings: {error}");
     }
+}
+
+pub(crate) fn document_allows(passive: Passive, doc: &Document) -> bool {
+    analysis::allows(passive, doc.analysis.effective, doc.analysis.power_save)
 }

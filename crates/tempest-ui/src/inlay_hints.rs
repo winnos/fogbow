@@ -1,10 +1,12 @@
 use crate::{
     actions,
+    analysis::document_allows,
     foundation::Foundation,
     lsp::server_language,
     measurement,
     state::{
         actions::{ActionContext, ActionId},
+        analysis::Passive,
         documents::{Document, DocumentId},
         editor::visible_lines,
         inlay_hints::{Snapshot, preferences, request_window, request_windows},
@@ -135,15 +137,22 @@ impl Foundation {
                 doc.inlay_hints.clear();
             }
         }
-        self.inlay
-            .documents
-            .retain(|id, _| self.lsp_attached.contains_key(id));
+        self.inlay.documents.retain(|id, _| {
+            self.lsp_attached.contains_key(id)
+                && self
+                    .documents
+                    .get(*id)
+                    .is_some_and(|doc| document_allows(Passive::InlayHints, doc))
+        });
         // Retargeting keeps the tab's document, so drop what the old file answered.
         for (id, (key, language)) in std::mem::take(&mut self.inlay.hinted) {
             let Some(doc) = self.documents.get_mut(id) else {
                 continue;
             };
-            if doc.key() == Some(&key) && server_language(doc) == Some(language) {
+            if doc.key() == Some(&key)
+                && server_language(doc) == Some(language)
+                && document_allows(Passive::InlayHints, doc)
+            {
                 self.inlay.hinted.insert(id, (key, language));
             } else {
                 doc.inlay_hints.clear();
@@ -266,6 +275,7 @@ impl Foundation {
         let (session, generation) = self.inlay_connection()?;
         let doc = self.documents.get(document)?;
         if self.lsp_shutdown_started
+            || !self.analysis_allows(Passive::InlayHints, doc)
             || self.inlay_preferences() == Preferences::default()
             || server_language(doc).is_none()
             || self.lsp_attached.get(&document) != Some(doc.key()?)
@@ -431,7 +441,11 @@ impl Foundation {
         if self.inlay.connection != connection || self.inlay_connection() != connection {
             return;
         }
-        let active = self.documents.active;
+        let active = self
+            .documents
+            .active()
+            .filter(|doc| self.analysis_allows(Passive::InlayHints, doc))
+            .map(|doc| doc.id);
         self.inlay.documents.retain(|id, _| Some(*id) == active);
         let Some(document) = active else { return };
         let Some(pending) = self.inlay.documents.get_mut(&document) else {

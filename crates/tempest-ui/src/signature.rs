@@ -3,6 +3,7 @@ use crate::state::markdown::{Block, Paragraph};
 use crate::{
     foundation::Foundation,
     state::{
+        analysis::Passive,
         requests::{Anchor, Current},
         signature::{Request, Showing},
     },
@@ -72,6 +73,8 @@ impl Foundation {
             return;
         };
         let doc = self.documents.active().unwrap();
+        let automatic =
+            self.settings.parameter_hints && self.analysis_allows(Passive::AutoSignature, doc);
         let connection = self.lsp_status.connection.as_ref();
         let valid_owner = self.signature.seen.as_ref().is_none_or(|seen| {
             seen.session == current.session
@@ -84,7 +87,7 @@ impl Foundation {
             || self.menu.is_some()
             || self.dialog.is_some()
             || doc.selections.selections.len() != 1
-            || (!self.settings.parameter_hints && !self.signature.manual)
+            || (!automatic && !self.signature.manual)
             || (self.diagnostic_hover.caret_anchored() && self.diagnostic_hover.shown())
             || connection.is_none()
             || !doc.mode.language_features_enabled()
@@ -107,7 +110,7 @@ impl Foundation {
             current,
             &options.trigger,
             &options.retrigger,
-            self.settings.parameter_hints,
+            automatic,
             doc.selections.selections[0].head,
         );
         if self.signature.queued.is_some() {

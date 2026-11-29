@@ -4,6 +4,7 @@ use crate::theme_adapter::{ThemeAdapter, color, length};
 use crate::{
     foundation::Foundation,
     state::{
+        analysis::Passive,
         completion::{
             self, Armed, ItemIdentity, List, MainEdit, RankedView, ResolveFailure, ResolveState,
             ResolvedAnswer,
@@ -594,6 +595,8 @@ impl Foundation {
         let id = doc.id;
         let caret = doc.selections.selections[0].head;
         let composing = self.composition().is_some();
+        let completion_auto =
+            self.settings.completion_auto && self.analysis_allows(Passive::AutoCompletion, doc);
         let delay = self.settings.completion_delay;
         let changed_delay = self
             .completion_ui
@@ -604,7 +607,7 @@ impl Foundation {
         if changed_delay && doc.completion.armed.is_some() {
             doc.completion.clear_note();
         }
-        if !self.settings.completion_auto {
+        if !completion_auto {
             doc.completion.clear_note();
             if doc.completion.showing.as_ref().is_some_and(|l| !l.manual)
                 || doc
@@ -712,7 +715,7 @@ impl Foundation {
         });
         if let Some(ch) = trigger {
             self.close_completion();
-            if self.settings.completion_auto {
+            if completion_auto {
                 if self.completion_passive() {
                     self.start_completion(Trigger::Character(ch), false, cx);
                 } else {
@@ -756,9 +759,7 @@ impl Foundation {
             // Typed-ahead notes belong to this request, not to a second automatic one.
             return;
         } else if let Some(note) = note {
-            if self.settings.completion_auto
-                && completion::identifier_grapheme(&note.last.to_string())
-            {
+            if completion_auto && completion::identifier_grapheme(&note.last.to_string()) {
                 self.completion_ui.timer_id = self.completion_ui.timer_id.wrapping_add(1);
                 let timer = self.completion_ui.timer_id;
                 let epoch = *self

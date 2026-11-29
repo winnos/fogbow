@@ -1,5 +1,8 @@
 //! Delayed highlight requests; answers replace only document-owned marks.
-use crate::{foundation::Foundation, state::requests::Ticket};
+use crate::{
+    foundation::Foundation,
+    state::{analysis::Passive, requests::Ticket},
+};
 use gpui::*;
 use std::time::Duration;
 
@@ -56,6 +59,7 @@ impl Foundation {
         };
         let doc = self.documents.active().unwrap();
         let enabled = self.settings.usage_highlight
+            && self.analysis_allows(Passive::UsageHighlight, doc)
             && doc.selections.selections.len() == 1
             && self.occurrence_session().is_none()
             && doc.mode.language_features_enabled()

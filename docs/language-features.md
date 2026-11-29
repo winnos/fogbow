@@ -403,3 +403,21 @@ Problems** they also appear while the TypeScript server starts or is unavailable
 including in untrusted folders. The first TypeScript publish for a file takes
 over, even if it is empty. Restarting the server restores local errors until
 the new server publishes. **None** hides them.
+
+## Power Save Mode
+
+Choose **Power Save Mode** from the File menu or Command Palette. The choice
+is saved per project. While it is on, Tempest pauses inlay hints, usage
+highlighting, automatic context-action checks, automatic completion and
+signature help, and pointer-idle documentation. **Syntax Only** and **None**
+also pause inlay hints, usage highlighting, and automatic context-action
+checks for the current file.
+
+Under Power Save the outline, breadcrumbs and structure update on save.
+Tempest can still load the first outline for a document. File Structure
+can request the current symbols at any time.
+
+Go to Definition, **Ctrl+Space** completion, Reformat Code, Show Context
+Actions, Signature Help, and **F1** documentation stay available. The
+TypeScript server still analyses every open file after each edit. Power Save
+stops Tempest's own background requests.
