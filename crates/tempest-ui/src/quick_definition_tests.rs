@@ -688,13 +688,21 @@ fn read_only_editor_opens_peek_and_handles_unbound_tab_and_enter(cx: &mut TestAp
         cx.notify();
     });
     h.draw();
-    for key in ["tab", "shift-tab", "enter"] {
-        h.show();
-        h.press(key);
-        assert_eq!(h.status(), None);
-        assert_eq!(h.text(), ORIGIN);
-        assert_eq!(h.caret(), CARET);
-    }
+    h.second_target();
+    h.show();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.assert_target("2 of 2", SECOND_TARGET);
+    h.press("shift-tab");
+    h.assert_target("1 of 2", TARGET);
+    h.press("tab");
+    h.assert_target("2 of 2", SECOND_TARGET);
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
+    h.press("enter");
+    assert_eq!(h.status(), None);
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
 }
 
 #[gpui::test]
@@ -708,4 +716,123 @@ fn option_space_in_plain_text_shows_empty_and_never_inserts_nbsp(cx: &mut TestAp
     h.wait_for(Status::Empty);
     assert!(h.messages(DEFINITION).is_empty());
     assert_eq!(h.text(), ORIGIN);
+}
+
+const SECOND_TARGET: &str = "export const target = 42;\n";
+
+impl Harness {
+    fn second_target(&self) -> PathBuf {
+        let first = self.fixture.root.join("target.ts");
+        let second = self.fixture.root.join("second.ts");
+        fs::write(&second, SECOND_TARGET).unwrap();
+        self.answer(json!([location(&first, 1, 16), location(&second, 0, 13)]));
+        second.canonicalize().unwrap()
+    }
+
+    fn assert_target(&mut self, counter: &str, source: &str) {
+        assert!(
+            self.visual
+                .debug_bounds("quick-definition-counter")
+                .is_some()
+        );
+        assert_eq!(
+            self.read(|view| view.quick_definition.as_ref().unwrap().session.counter()),
+            Some(counter.to_owned())
+        );
+        self.shown(|loaded| assert_eq!(loaded.buffer.to_string(), source));
+    }
+
+    fn click_control(&mut self, name: &'static str) {
+        let bounds = self.visual.debug_bounds(name).expect(name);
+        self.visual
+            .simulate_click(bounds.center(), Modifiers::default());
+        self.draw();
+    }
+
+    fn disk_reads(&self) -> usize {
+        self.read(|view| {
+            view.quick_definition
+                .as_ref()
+                .unwrap()
+                .disk_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+}
+
+#[gpui::test]
+fn two_definitions_show_the_first_target_and_counter(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.assert_target("1 of 2", TARGET);
+}
+
+#[gpui::test]
+fn tab_shows_the_second_definition_without_editing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.assert_target("2 of 2", SECOND_TARGET);
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
+}
+
+#[gpui::test]
+fn shift_tab_returns_to_the_previous_definition(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.press("shift-tab");
+    h.assert_target("1 of 2", TARGET);
+}
+
+#[gpui::test]
+fn tab_wraps_after_the_last_definition(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.press("tab");
+    h.assert_target("1 of 2", TARGET);
+}
+
+#[gpui::test]
+fn header_chevrons_step_between_definitions(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.click_control("quick-definition-next");
+    h.wait_for(Status::Ready);
+    h.assert_target("2 of 2", SECOND_TARGET);
+    h.click_control("quick-definition-previous");
+    h.assert_target("1 of 2", TARGET);
+    assert_eq!(h.caret(), CARET);
+}
+
+#[gpui::test]
+fn targets_are_read_on_first_view_and_reused_on_return(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let second = h.second_target();
+    h.show();
+    assert_eq!(h.disk_reads(), 1);
+    let updated = "export const target = 99;\n";
+    fs::write(&second, updated).unwrap();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.assert_target("2 of 2", updated);
+    assert_eq!(h.disk_reads(), 2);
+
+    fs::write(second, SECOND_TARGET).unwrap();
+    h.press("shift-tab");
+    h.assert_target("1 of 2", TARGET);
+    h.press("tab");
+    h.assert_target("2 of 2", updated);
+    assert_eq!(h.disk_reads(), 2);
+    assert_eq!(h.messages(DEFINITION).len(), 1);
 }

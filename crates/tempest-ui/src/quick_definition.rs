@@ -19,7 +19,12 @@ use gpui::{
     Context, Div, IntoElement, KeyDownEvent, ScrollStrategy, Stateful, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
-use std::{cell::Cell, ops::Range, path::Path};
+#[cfg(test)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::{cell::Cell, collections::HashMap, ops::Range, path::Path};
 use tempest_syntax::language_for_path;
 
 pub(crate) struct Popup {
@@ -29,8 +34,7 @@ pub(crate) struct Popup {
     generation: Option<u64>,
     task: Option<Task<()>>,
     _shortcuts: Subscription,
-    columns: usize,
-    tab_width: usize,
+    layouts: HashMap<usize, ExcerptLayout>,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) visible_rows: Cell<usize>,
     pub(crate) line_height: Cell<f32>,
@@ -40,12 +44,18 @@ pub(crate) struct Popup {
     pub(crate) max_shaped_bytes: Cell<usize>,
     #[cfg(test)]
     pub(crate) read_on_background: bool,
+    #[cfg(test)]
+    pub(crate) disk_reads: Arc<AtomicUsize>,
+}
+
+struct ExcerptLayout {
+    tab_width: usize,
+    columns: usize,
 }
 
 struct LoadedTarget {
     loaded: Loaded,
-    tab_width: usize,
-    columns: usize,
+    layout: ExcerptLayout,
     #[cfg(test)]
     read_on_background: bool,
 }
@@ -117,6 +127,8 @@ impl Foundation {
                     && !action.is::<actions::MoveDown>()
                     && !action.is::<actions::MoveToLineStart>()
                     && !action.is::<actions::MoveToLineEnd>()
+                    && !action.is::<actions::Indent>()
+                    && !action.is::<actions::Outdent>()
                 {
                     view.close_quick_definition(cx);
                 }
@@ -129,8 +141,7 @@ impl Foundation {
             generation,
             task: None,
             _shortcuts: shortcuts,
-            columns: 0,
-            tab_width: self.settings.tab_size as usize,
+            layouts: HashMap::new(),
             scroll: UniformListScrollHandle::new(),
             visible_rows: Cell::new(0),
             line_height: Cell::new(0.),
@@ -140,6 +151,8 @@ impl Foundation {
             max_shaped_bytes: Cell::new(0),
             #[cfg(test)]
             read_on_background: false,
+            #[cfg(test)]
+            disk_reads: Arc::default(),
         };
 
         if let (Some(generation), Some(key), Some(server)) = (generation, key, &self.lsp_session) {
@@ -200,6 +213,8 @@ impl Foundation {
         let executor = cx.background_executor();
         #[cfg(test)]
         let background = executor.clone();
+        #[cfg(test)]
+        let disk_reads = popup.disk_reads.clone();
         let load = executor.spawn(async move {
             let path = target.key.path();
             #[cfg(test)]
@@ -207,6 +222,8 @@ impl Foundation {
             let (buffer, tree, parse, tab_width) = match open {
                 Some(snapshot) => snapshot,
                 None => {
+                    #[cfg(test)]
+                    disk_reads.fetch_add(1, Ordering::Relaxed);
                     let (opened, config) = read_document(path.to_path_buf(), root).ok()?;
                     let parse = opened.disk.read_only_reason().is_none()
                         && FILE_THRESHOLDS
@@ -226,8 +243,7 @@ impl Foundation {
             let columns = excerpt_columns(&loaded, tab_width);
             Some(LoadedTarget {
                 loaded,
-                tab_width,
-                columns,
+                layout: ExcerptLayout { tab_width, columns },
                 #[cfg(test)]
                 read_on_background,
             })
@@ -240,9 +256,11 @@ impl Foundation {
                     return;
                 }
                 let popup = view.quick_definition.as_mut().unwrap();
+                if popup.session.index() != Some(index) {
+                    return;
+                }
                 let loaded = loaded.map(|target| {
-                    popup.tab_width = target.tab_width;
-                    popup.columns = target.columns;
+                    popup.layouts.insert(index, target.layout);
                     #[cfg(test)]
                     {
                         popup.read_on_background = target.read_on_background;
@@ -284,6 +302,23 @@ impl Foundation {
         }
     }
 
+    fn step_quick_definition(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.composition().is_some() || !self.quick_definition_current() {
+            return;
+        }
+        let popup = self.quick_definition.as_mut().unwrap();
+        if !popup.session.step(forward) {
+            return;
+        }
+        popup.task = None;
+        popup.visible_rows.set(0);
+        popup.scroll = UniformListScrollHandle::new();
+        if popup.session.status == Status::Loading {
+            self.load_shown_target(cx);
+        }
+        cx.notify();
+    }
+
     fn scroll_quick_definition(&mut self, by: Scroll, cx: &mut Context<Self>) {
         let popup = self.quick_definition.as_mut().unwrap();
         let visible = popup.visible_rows.get();
@@ -315,6 +350,10 @@ impl Foundation {
             ActionId::MoveDown => Scroll::Rows(1),
             ActionId::MoveToLineStart => Scroll::Home,
             ActionId::MoveToLineEnd => Scroll::End,
+            ActionId::Indent | ActionId::Outdent => {
+                self.step_quick_definition(id == ActionId::Indent, cx);
+                return true;
+            }
             _ => {
                 self.close_quick_definition(cx);
                 return id == ActionId::CollapseSelections;
@@ -339,18 +378,15 @@ impl Foundation {
         let by = match key.key.as_str() {
             "pageup" if !mods.modified() => Scroll::Pages(-1),
             "pagedown" if !mods.modified() => Scroll::Pages(1),
+            // Read-only editors reach the raw listener for these bindings.
+            "tab" if !mods.alt && !mods.control && !mods.platform && !mods.function => {
+                self.step_quick_definition(!mods.shift, cx);
+                return true;
+            }
             key => {
-                // In read-only editors these bindings reach the raw key listener.
-                let read_only = self.action_context().read_only;
                 self.close_quick_definition(cx);
                 return (key == "escape" && !mods.modified())
-                    || (read_only
-                        && (key == "enter" && !mods.modified()
-                            || key == "tab"
-                                && !mods.alt
-                                && !mods.control
-                                && !mods.platform
-                                && !mods.function));
+                    || (self.action_context().read_only && key == "enter" && !mods.modified());
             }
         };
         self.scroll_quick_definition(by, cx);
@@ -402,7 +438,12 @@ impl Foundation {
             .layout_width(font, length(code.size), '0')
             .as_f32()
             .max(1.);
-        let header_width = label.chars().count() as f32 * cell + s.space.step_3 * 2.;
+        let counter = popup.session.counter();
+        let control_width = counter.as_ref().map_or(0., |counter| {
+            (counter.chars().count() + 2) as f32 * cell + s.space.step_2 * 4. + s.space.step_1 * 3.
+        });
+        let header_width =
+            label.chars().count() as f32 * cell + s.space.step_3 * 2. + control_width;
         let mut width = max_width.min(header_width + border * 2.);
         let body = popup.session.shown().and_then(|loaded| {
             let visible = (((max_height - header_height - border * 2.) / row_height).floor()
@@ -421,8 +462,10 @@ impl Foundation {
             }
             let digits = loaded.peek.rows.end.max(1).ilog10() as usize + 1;
             let inset = digits as f32 * cell + s.space.step_2 * 3. + border * 2.;
-            width = max_width.min(width.max(popup.columns as f32 * cell + inset));
+            let layout = popup.layouts.get(&popup.session.index()?)?;
+            width = max_width.min(width.max(layout.columns as f32 * cell + inset));
             let columns = ((width - inset) / cell).max(1.) as usize;
+            let tab_width = layout.tab_width;
             Some(
                 div()
                     .debug_selector(|| "quick-definition-source".into())
@@ -446,11 +489,13 @@ impl Foundation {
                                 popup.built_rows.set(popup.built_rows.get() + rows.len());
                                 rows.map(|row| {
                                     definition_row(
+                                        #[cfg(test)]
                                         popup,
                                         loaded,
                                         loaded.peek.rows.start + row,
                                         digits,
                                         columns,
+                                        tab_width,
                                         a,
                                     )
                                 })
@@ -462,6 +507,19 @@ impl Foundation {
                     ),
             )
         });
+        type Control = fn(&mut Foundation, &mut Context<Foundation>);
+        let button = |id: &'static str, label: &'static str, handler: Control| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex_shrink_0()
+                .px(length(s.space.step_2))
+                .rounded(length(s.radius.sm))
+                .cursor_pointer()
+                .hover(|el| el.bg(color(c.fill_hover)))
+                .child(label)
+                .on_click(cx.listener(move |view, _, _, cx| handler(view, cx)))
+        };
         let panel = div()
             .id("quick-definition")
             .debug_selector(|| "quick-definition".into())
@@ -483,13 +541,39 @@ impl Foundation {
             .text_color(color(c.text_secondary))
             .child(
                 div()
-                    .debug_selector(move || selector.into())
                     .w_full()
                     .h(length(header_height))
                     .px(length(s.space.step_3))
                     .py(length(s.space.step_2))
-                    .truncate()
-                    .child(label.to_owned()),
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .child(
+                        div()
+                            .debug_selector(move || selector.into())
+                            .flex_1()
+                            .min_w(length(s.space.step_0))
+                            .truncate()
+                            .child(label.to_owned()),
+                    )
+                    .when_some(counter, |el, counter| {
+                        el.child(button("quick-definition-previous", "‹", |view, cx| {
+                            view.step_quick_definition(false, cx);
+                        }))
+                        .child(
+                            div()
+                                .debug_selector(|| "quick-definition-counter".into())
+                                .flex_shrink_0()
+                                .child(counter),
+                        )
+                        .child(button(
+                            "quick-definition-next",
+                            "›",
+                            |view, cx| {
+                                view.step_quick_definition(true, cx);
+                            },
+                        ))
+                    }),
             )
             .children(body);
         Some(AnchoredLayer {
@@ -525,11 +609,12 @@ fn excerpt_columns(loaded: &Loaded, tab_width: usize) -> usize {
 }
 
 fn definition_row(
-    popup: &Popup,
+    #[cfg(test)] popup: &Popup,
     loaded: &Loaded,
     row: usize,
     digits: usize,
     columns: usize,
+    tab_width: usize,
     a: &ThemeAdapter,
 ) -> Stateful<Div> {
     let row_start = loaded.buffer.line_to_byte(row);
@@ -541,13 +626,13 @@ fn definition_row(
     {
         start = name
             .start
-            .saturating_sub(columns / 3 / popup.tab_width.max(1))
+            .saturating_sub(columns / 3 / tab_width.max(1))
             .max(start);
     }
     let style = Style {
         a,
         line_height: length(a.scales.typography.code_md.line),
-        tab_width: popup.tab_width,
+        tab_width,
         skip: start - row_start,
         bytes: range
             .end
