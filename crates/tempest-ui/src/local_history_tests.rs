@@ -1053,3 +1053,270 @@ fn replace_in_files_suppresses_the_echo_of_exact_mixed_line_endings(cx: &mut Tes
         [(EventKind::Save, b"hit\r\nkeep\nhit\r\n".to_vec())]
     );
 }
+
+mod vcs {
+    use super::*;
+    use crate::{git::GitSession, state::vcs::SyncOperation};
+
+    const SWITCHED: &str = "switched.txt";
+
+    fn workbench(git: &Fixture, cx: &mut TestAppContext, record: bool) -> Workbench {
+        cx.executor().allow_parking();
+        let mut work = Workbench::new(&git.root, cx);
+        let git_dir = tempest_git::discover(&git.root).unwrap().git_dir;
+        let session = GitSession::start(git.open(), &git_dir, &git.support, false).unwrap();
+        work.update(|view, _, cx| {
+            if record {
+                view.begin_git_trust(git.support.clone());
+            }
+            view.install_git_session(session, cx);
+            view.sync_local_history(cx);
+        });
+        drain_git(&mut work);
+        assert_eq!(
+            work.read(|view, _| view.history_recorder().is_some()),
+            record
+        );
+        work
+    }
+
+    fn drain_git(work: &mut Workbench) {
+        work.read(|view, _| view.git.session.as_ref().unwrap().drain());
+        work.settle();
+    }
+
+    fn dirty_repo() -> Fixture {
+        let git = Fixture::new();
+        git.commit_file(FILE, "committed\n");
+        fs::write(git.root.join(FILE), "dirty\n").unwrap();
+        git
+    }
+
+    fn mutate(work: &mut Workbench) {
+        let (started, wait) = mpsc::channel();
+        work.update(|view, _, _| {
+            assert!(view.git_mutation(
+                "Checkout",
+                false,
+                move |_, _, _| {
+                    started.send(()).unwrap();
+                    Ok::<_, tempest_git::GitError>(())
+                },
+                |_, result, _| result.unwrap(),
+            ));
+        });
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        drain_git(work);
+    }
+
+    #[gpui::test]
+    fn checkout_snapshots_one_group_before_the_job_changes_the_worktree(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file(FILE, "committed\n");
+        git.commit_file("staged.txt", "committed\n");
+        git.commit_file(SWITCHED, "main\n");
+        git.git(&["switch", "-c", "topic"]);
+        git.commit_file(SWITCHED, "topic\n");
+        git.git(&["switch", "main"]);
+        let mut work = workbench(&git, cx, true);
+        work.write(FILE, "unstaged\n");
+        work.write("staged.txt", "staged\n");
+        git.git(&["add", "staged.txt"]);
+        work.write("untracked.txt", "untracked\n");
+
+        let recorder = history(&work);
+        let store = recorder.history();
+        let (release, waiting) = mpsc::channel();
+        recorder.run(move |_, _| {
+            let _ = waiting.recv_timeout(Duration::from_secs(15));
+        });
+        work.update(|view, _, _| {
+            assert!(view.git_mutation(
+                "Checkout",
+                false,
+                move |repo, _, _| {
+                    assert_eq!(fs::read(repo.worktree().join(SWITCHED)).unwrap(), b"main\n");
+                    let entries = store.events().unwrap();
+                    assert_eq!(entries.len(), 3);
+                    for (entry, (path, bytes)) in entries.iter().zip([
+                        (FILE, b"unstaged\n".as_slice()),
+                        ("staged.txt", b"staged\n"),
+                        ("untracked.txt", b"untracked\n"),
+                    ]) {
+                        assert_eq!(entry.kind, EventKind::Vcs);
+                        assert_eq!(entry.group, entries[0].group);
+                        assert_eq!(entry.label.as_deref(), Some("Before Checkout"));
+                        assert_eq!(entry.path.as_deref(), Some(Path::new(path)));
+                        assert_eq!(
+                            store
+                                .content(entry.object.as_deref().unwrap(), entry.len)
+                                .unwrap(),
+                            bytes
+                        );
+                    }
+                    repo.switch("topic")
+                },
+                |_, result, _| result.unwrap(),
+            ));
+        });
+        drain_git(&mut work);
+        release.send(()).unwrap();
+        assert_eq!(fs::read(git.root.join(SWITCHED)).unwrap(), b"topic\n");
+    }
+
+    fn sync(work: &mut Workbench, operation: SyncOperation) {
+        work.update(|view, _, cx| {
+            view.start_vcs_sync(operation, cx);
+            assert_eq!(view.vcs_sync_operation(), Some(operation));
+        });
+        drain_git(work);
+        assert_eq!(work.read(|view, _| view.vcs_sync_operation()), None);
+    }
+
+    #[gpui::test]
+    fn update_snapshots_dirty_files_but_fetch_and_push_do_not(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        git.bare_remote();
+        git.git(&["push", "--set-upstream", "origin", "main"]);
+        let mut work = workbench(&git, cx, true);
+        let recorder = history(&work);
+        sync(&mut work, SyncOperation::Fetch);
+        sync(&mut work, SyncOperation::Push);
+        assert!(events(&recorder).is_empty());
+
+        sync(&mut work, SyncOperation::Update);
+        let entries = events(&recorder);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, EventKind::Vcs);
+        assert_eq!(entries[0].label.as_deref(), Some("Before Update Project"));
+        assert_eq!(entries[0].path.as_deref(), Some(Path::new(FILE)));
+    }
+
+    #[gpui::test]
+    fn checkout_of_a_clean_worktree_records_nothing(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file(FILE, "clean\n");
+        let mut work = workbench(&git, cx, true);
+        mutate(&mut work);
+        assert!(events(&history(&work)).is_empty());
+    }
+
+    #[gpui::test]
+    fn checkout_skips_gitignored_files(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        git.commit_file(".gitignore", "ignored.txt\n");
+        let mut work = workbench(&git, cx, true);
+        work.write("ignored.txt", "ignored\n");
+        mutate(&mut work);
+        assert_eq!(
+            snapshots(&history(&work)),
+            [(EventKind::Vcs, b"dirty\n".to_vec())]
+        );
+    }
+
+    #[gpui::test]
+    fn checkout_skips_modified_binary_and_symlink_entries(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        git.commit_file("data.bin", "previous\n");
+        let mut work = workbench(&git, cx, true);
+        work.write("data.bin", b"binary\0");
+        std::os::unix::fs::symlink(&git.support, git.root.join("escape")).unwrap();
+        mutate(&mut work);
+        assert_eq!(
+            snapshots(&history(&work)),
+            [(EventKind::Vcs, b"dirty\n".to_vec())]
+        );
+    }
+
+    #[gpui::test]
+    fn checkout_captures_a_staged_deletion_with_working_bytes_once(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file(FILE, "kept on disk\n");
+        git.git(&["rm", "--cached", FILE]);
+        let mut work = workbench(&git, cx, true);
+        mutate(&mut work);
+        assert_eq!(
+            snapshots(&history(&work)),
+            [(EventKind::Vcs, b"kept on disk\n".to_vec())]
+        );
+    }
+
+    #[gpui::test]
+    fn checkout_labels_a_file_even_when_its_revision_is_unchanged(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        let mut work = workbench(&git, cx, true);
+        let recorder = history(&work);
+        seed(&recorder, FILE, b"dirty\n");
+        mutate(&mut work);
+        let entries = events(&recorder);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].kind, EventKind::Vcs);
+        assert_eq!(entries[0].id, entries[1].id);
+        assert_eq!(entries[1].label.as_deref(), Some("Before Checkout"));
+    }
+
+    #[gpui::test]
+    fn checkout_caps_files_and_keeps_tracked_changes_first(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        let mut work = workbench(&git, cx, true);
+        for index in 0..501 {
+            work.write(&format!("generated-{index:03}.txt"), "generated\n");
+        }
+        mutate(&mut work);
+        let entries = events(&history(&work));
+        assert_eq!(entries.len(), 501);
+        assert_eq!(entries[0].path.as_deref(), Some(Path::new(FILE)));
+        assert!(
+            entries[..500]
+                .iter()
+                .all(|entry| entry.group == entries[0].group)
+        );
+        assert_eq!(entries[500].kind, EventKind::Label);
+        assert_eq!(
+            entries[500].label.as_deref(),
+            Some("Before Checkout (2 files not stored)")
+        );
+    }
+
+    #[gpui::test]
+    fn checkout_caps_total_captured_bytes(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file("tracked.txt", "committed\n");
+        let mut work = workbench(&git, cx, true);
+        let bytes = vec![b'x'; 8 * 1024 * 1024];
+        work.write("tracked.txt", &bytes);
+        for index in 0..8 {
+            work.write(&format!("generated-{index}.txt"), &bytes);
+        }
+        mutate(&mut work);
+        let entries = events(&history(&work));
+        assert_eq!(entries.len(), 9);
+        assert_eq!(entries[0].path.as_deref(), Some(Path::new("tracked.txt")));
+        assert_eq!(
+            entries[..8].iter().map(|entry| entry.len).sum::<u64>(),
+            64 * 1024 * 1024
+        );
+        assert_eq!(entries[8].kind, EventKind::Label);
+        assert_eq!(
+            entries[8].label.as_deref(),
+            Some("Before Checkout (1 files not stored)")
+        );
+    }
+
+    #[gpui::test]
+    fn checkout_runs_without_a_recorder(cx: &mut TestAppContext) {
+        let git = dirty_repo();
+        git.git(&["branch", "topic"]);
+        let mut work = workbench(&git, cx, false);
+        work.update(|view, _, _| {
+            assert!(view.git_mutation(
+                "Checkout",
+                false,
+                |repo, _, _| repo.switch("topic"),
+                |_, result, _| result.unwrap(),
+            ));
+        });
+        drain_git(&mut work);
+        assert_eq!(git.git(&["branch", "--show-current"]), "topic");
+    }
+}

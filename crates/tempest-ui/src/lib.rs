@@ -291,3 +291,5 @@ mod breakpoints_list_tests;
 mod local_history;
 #[cfg(test)]
 mod local_history_tests;
+
+mod local_history_vcs;
