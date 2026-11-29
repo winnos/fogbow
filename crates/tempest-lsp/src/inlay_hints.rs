@@ -132,6 +132,18 @@ pub async fn configure(connection: &Connection, preferences: &Preferences) -> Re
         .await
 }
 
+pub(crate) fn register(
+    router: &crate::rpc::Router,
+    server: crate::lifecycle::ServerId,
+    events: &tokio::sync::mpsc::UnboundedSender<crate::lifecycle::Event>,
+) {
+    let events = events.clone();
+    router.register_request_handler("workspace/inlayHint/refresh", move |_| {
+        let _ = events.send(crate::lifecycle::Event::InlayHintRefresh { server });
+        Ok(Value::Null)
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

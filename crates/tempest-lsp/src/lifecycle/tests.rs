@@ -1308,3 +1308,43 @@ fn ready_connection_carries_the_server_capabilities() {
         server.shutdown().await;
     });
 }
+
+#[test]
+fn inlay_hint_refresh_is_acknowledged_and_reported_by_the_lifecycle() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let path = process_peer_source(root.path());
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "    elif method == 'test/crash':",
+            r#"    elif method == 'test/refresh':
+        send({'jsonrpc':'2.0','id':'refresh','method':'workspace/inlayHint/refresh'})
+    elif message.get('id') == 'refresh':
+        send({'jsonrpc':'2.0','method':'test/refreshReply','params':message})
+    elif method == 'test/crash':"#,
+        );
+        std::fs::write(path, source).unwrap();
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        ready(&mut events, server.id(), 1).await;
+        server
+            .connection()
+            .unwrap()
+            .router
+            .notify("test/refresh", Value::Null)
+            .await
+            .unwrap();
+        let mut refresh = None;
+        let reply = loop {
+            match events.recv().await.unwrap() {
+                Event::InlayHintRefresh { server } => refresh = Some(server),
+                Event::Notification { method, params, .. } if method == "test/refreshReply" => {
+                    break params;
+                }
+                _ => (),
+            }
+        };
+        server.shutdown().await;
+        assert_eq!(reply, json!({"jsonrpc":"2.0","id":"refresh","result":null}));
+        assert_eq!(refresh, Some(server.id()));
+    });
+}
