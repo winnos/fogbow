@@ -1086,3 +1086,26 @@ fn undoing_a_block_edit_from_the_other_pane_restores_both_panes(cx: &mut TestApp
     v.simulate_keystrokes("cmd-z cmd-shift-z cmd-shift-z");
     assert_eq!(state(&owner, &v).0, "abQcd\nxQ\nabQcd");
 }
+
+#[gpui::test]
+fn a_column_edit_at_a_folded_header_keeps_the_fold_in_both_panes(cx: &mut TestAppContext) {
+    let original = "//#region z\nbody();\n//#endregion\n01234567890123456";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.simulate_keystrokes("alt-cmd-[");
+    v.run_until_parked();
+    v.dispatch_action(crate::actions::SplitRight);
+    let start = at(&owner, &mut v, original.find("0123").unwrap() + 14);
+    let header = at(&owner, &mut v, 0);
+    drag(&mut v, start, point(start.x, header.y), Modifiers::alt());
+    v.simulate_input("X");
+    assert_eq!(
+        state(&owner, &v).0,
+        "//#region z   X\nbody();\n//#endregion\n01234567890123X456"
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        for group in view.documents.groups.order() {
+            assert!(doc.view_of(group).folds.map().is_hidden(1), "{group}");
+        }
+    });
+}

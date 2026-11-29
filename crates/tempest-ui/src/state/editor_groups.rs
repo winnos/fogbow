@@ -483,7 +483,7 @@ impl Document {
         &mut self.views.parked[index].1.folds
     }
 
-    pub(crate) fn views_edited(&mut self, records: &[AppliedTransaction]) {
+    pub(crate) fn views_edited(&mut self, records: &[AppliedTransaction], preserve_headers: bool) {
         for viewport in std::iter::once(&self.viewport)
             .chain(self.views.parked.iter().map(|(_, view)| &view.viewport))
         {
@@ -546,7 +546,8 @@ impl Document {
                     _ => column.block = None,
                 }
             }
-            view.folds.edited(records);
+            view.folds
+                .edited_with_header_policy(records, preserve_headers);
         }
     }
 

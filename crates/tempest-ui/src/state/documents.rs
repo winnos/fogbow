@@ -277,7 +277,7 @@ impl Document {
             self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
-            self.views_edited(&records);
+            self.views_edited(&records, preserve_headers);
             if self
                 .snippet
                 .as_mut()
