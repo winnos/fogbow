@@ -1,6 +1,5 @@
 use crate::{
     actions,
-    breadcrumbs::Placement,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
@@ -889,56 +888,13 @@ impl Foundation {
             return self.render_welcome(a, cx);
         }
         let maximized = self.dock.maximized();
-        let editor = div()
-            .id("editor-column")
-            .debug_selector(|| "editor-column".into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(length(a.scales.space.step_0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.focus_region(FocusRegion::Editor, window, cx)
-                }),
-            )
-            .child(self.tabstrip(a, cx))
-            .children(self.find_bar(a, cx))
-            .children(self.breadcrumbs(Placement::Top, a, cx))
-            .child(
-                div()
-                    .id("editor-region")
-                    .debug_selector(|| "editor-region".into())
-                    .relative()
-                    .flex_1()
-                    .min_h(length(a.scales.space.step_0))
-                    .overflow_hidden()
-                    .bg(color(a.theme.color.surface_editor))
-                    .map(|el| {
-                        let focused = self.focus.owns(FocusRegion::Editor)
-                            && !self.active_document_is_trashing()
-                            && self.dialog.is_none()
-                            && self.menu.is_none()
-                            && self.intentions.is_none()
-                            && !self.rename.dialog_open()
-                            && self.line_input.is_none();
-                        if let Some(merge) = self.merge_view(focused, a, window, cx) {
-                            el.child(merge)
-                        } else {
-                            el.children(self.editor(focused, cx))
-                                .children(self.git_view(a, cx))
-                        }
-                    })
-                    .children(self.render_intention_bulb(a, window, cx))
-                    .children(self.problem_widget(a, cx)),
-            )
-            .children(self.breadcrumbs(Placement::Bottom, a, cx));
+        let editor = self.editor_group_columns(a, window, cx);
         if self.is_projectless_workbench() {
             return div()
                 .flex()
                 .flex_1()
                 .min_h(length(a.scales.space.step_0))
-                .child(editor);
+                .children(editor);
         }
         let sides: Vec<_> = TOOL_WINDOWS
             .iter()
@@ -962,7 +918,7 @@ impl Foundation {
                                 .flex_1()
                                 .min_h(length(a.scales.space.step_0))
                                 .children(self.dock_view(Side::Left, a, window, cx))
-                                .child(editor)
+                                .children(editor)
                                 .children(self.dock_view(Side::Right, a, window, cx)),
                         )
                     })

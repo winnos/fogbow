@@ -3,6 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::DocumentId,
+        editor_groups::GroupId,
         tooltip::Content,
         tree::{FileTint, file_glyph},
     },
@@ -11,18 +12,36 @@ use crate::{
 use gpui::{prelude::*, *};
 impl Foundation {
     pub(crate) fn tabstrip(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        self.group_tabstrip(self.documents.groups.focused(), a, cx)
+    }
+
+    pub(crate) fn group_tabstrip(
+        &self,
+        group: GroupId,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let s = &a.scales;
         let c = &a.theme.color;
-        self.tab_bounds.borrow_mut().clear();
-        let tabs = self
-            .documents
+        let focused = self.documents.groups.focused() == group;
+        let prefix = if focused {
+            String::new()
+        } else {
+            format!("group-{group}-")
+        };
+        if focused {
+            self.tab_bounds.borrow_mut().clear();
+        }
+        let group_state = self.documents.groups.group(group).unwrap();
+        let tabs = group_state
             .tabs
             .iter()
+            .filter_map(|&id| self.documents.get(id))
             .map(|doc| {
                 let id = doc.id;
                 let tab_bounds = self.tab_bounds.clone();
-                let active = self.documents.active == Some(id);
-                let hovered = self.hovered_tab == Some(id);
+                let active = group_state.active == Some(id);
+                let hovered = self.hovered_tab == Some((group, id));
                 let (icon, tint) = file_glyph(&doc.path);
                 let tint = match tint {
                     FileTint::TypeScript => c.file_ts,
@@ -33,7 +52,7 @@ impl Foundation {
                 };
                 let lock = doc.read_only_reason.as_ref().map(|reason| {
                     self.tooltips.anchor(
-                        &format!("tab-lock-{id}"),
+                        &format!("{prefix}tab-lock-{id}"),
                         Content::Text(reason.clone()),
                         div()
                             .id(("tab-lock", id))
@@ -49,7 +68,7 @@ impl Foundation {
                 });
                 div()
                     .id(("document-tab", id))
-                    .debug_selector(move || format!("document-tab-{id}"))
+                    .debug_selector(|| format!("{prefix}document-tab-{id}"))
                     .h(length(s.metric.tabstrip_height))
                     .min_w(length(s.metric.tab_min_width))
                     .max_w(length(s.metric.tab_max_width))
@@ -68,7 +87,7 @@ impl Foundation {
                     .when(active, |el| {
                         el.child(
                             div()
-                                .debug_selector(move || format!("tab-indicator-{id}"))
+                                .debug_selector(|| format!("{prefix}tab-indicator-{id}"))
                                 .absolute()
                                 .top(length(s.space.step_0))
                                 .left(length(s.space.step_0))
@@ -90,50 +109,56 @@ impl Foundation {
                     })
                     .relative()
                     .on_hover(cx.listener(move |this, hovered, _, cx| {
-                        this.hovered_tab = if *hovered { Some(id) } else { None };
+                        if *hovered {
+                            this.hovered_tab = Some((group, id));
+                        } else if this.hovered_tab == Some((group, id)) {
+                            this.hovered_tab = None;
+                        }
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if !event.modifiers().control {
-                            this.switch_document(id, window, cx)
+                            this.switch_group_document(group, id, window, cx)
                         }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.request_tab_menu(id, event.position, cx);
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.request_group_tab_menu(group, id, event.position, window, cx);
                             cx.stop_propagation();
                         }),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if event.modifiers.control {
-                                this.request_tab_menu(id, event.position, cx);
+                                this.request_group_tab_menu(group, id, event.position, window, cx);
                                 cx.stop_propagation();
                             }
                         }),
                     )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                tab_bounds.borrow_mut().insert(
-                                    id,
-                                    crate::state::tooltip::Rect {
-                                        x: bounds.origin.x.into(),
-                                        y: bounds.origin.y.into(),
-                                        width: bounds.size.width.into(),
-                                        height: bounds.size.height.into(),
-                                    },
-                                );
-                            },
-                            |_, _, _, _| {},
+                    .when(focused, |el| {
+                        el.child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    tab_bounds.borrow_mut().insert(
+                                        id,
+                                        crate::state::tooltip::Rect {
+                                            x: bounds.origin.x.into(),
+                                            y: bounds.origin.y.into(),
+                                            width: bounds.size.width.into(),
+                                            height: bounds.size.height.into(),
+                                        },
+                                    );
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top(length(s.space.step_0))
+                            .left(length(s.space.step_0))
+                            .size_full(),
                         )
-                        .absolute()
-                        .top(length(s.space.step_0))
-                        .left(length(s.space.step_0))
-                        .size_full(),
-                    )
+                    })
                     .child(
                         svg()
                             .path(icon)
@@ -172,7 +197,7 @@ impl Foundation {
                             .items_center()
                             .justify_center()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_document(id, cx);
+                                this.close_group_document(group, id, cx);
                                 cx.stop_propagation();
                             }))
                             .when(doc.dirty && !hovered, |el| {
@@ -196,6 +221,7 @@ impl Foundation {
             .collect::<Vec<_>>();
         div()
             .id("tabstrip")
+            .debug_selector(move || format!("{prefix}tabstrip"))
             .h(length(s.metric.tabstrip_height))
             .flex_shrink_0()
             .relative()
@@ -216,19 +242,19 @@ impl Foundation {
                     .w_full()
                     .flex()
                     .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
+                    .track_scroll(&self.editor_panes.tab_scroll(group))
                     .children(tabs),
             )
             .into_any_element()
     }
     pub(crate) fn ensure_active_tab_visible(&self) {
-        if let Some(index) = self
-            .documents
-            .tabs
-            .iter()
-            .position(|d| Some(d.id) == self.documents.active)
+        let group = self.documents.groups.focused();
+        let state = self.documents.groups.group(group).unwrap();
+        if let Some(index) = state
+            .active
+            .and_then(|id| state.tabs.binary_search(&id).ok())
         {
-            self.tab_scroll.scroll_to_item(index);
+            self.editor_panes.tab_scroll(group).scroll_to_item(index);
         }
     }
     pub fn switch_document(&mut self, id: DocumentId, window: &mut Window, cx: &mut Context<Self>) {

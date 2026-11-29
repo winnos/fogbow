@@ -156,8 +156,10 @@ pub struct Foundation {
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
     pub(crate) problems: std::rc::Rc<std::cell::RefCell<crate::state::problems::Cache>>,
-    pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
-    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) hovered_tab: Option<(
+        crate::state::editor_groups::GroupId,
+        crate::state::documents::DocumentId,
+    )>,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) canonical_file_operation_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
@@ -240,6 +242,7 @@ pub struct Foundation {
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
     pub(crate) recent_locations: Option<crate::recent_locations::Session>,
     pub(crate) editor_aids_enabled: bool,
+    pub(crate) editor_panes: crate::editor_groups::Panes,
 }
 
 impl Foundation {
@@ -364,7 +367,6 @@ impl Foundation {
             lsp_versions: Default::default(),
             documents: Default::default(),
             hovered_tab: None,
-            tab_scroll: ScrollHandle::new(),
             project_root: None,
             canonical_file_operation_root: None,
             project: None,
@@ -441,6 +443,7 @@ impl Foundation {
             call_hierarchy: Default::default(),
             recent_locations: None,
             editor_aids_enabled: true,
+            editor_panes: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1746,6 +1749,7 @@ impl Foundation {
             context.has_active_tab = self.text_target().is_some();
         }
         self.call_hierarchy_action_context(&mut context);
+        self.editor_view_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2000,6 +2004,7 @@ impl Render for Foundation {
             .map(|el| crate::structure_window::register(el, &context, cx))
             .map(|el| crate::call_hierarchy::register(el, &context, cx))
             .map(|el| crate::recent_locations::register(el, &context, cx))
+            .map(|el| crate::editor_groups::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

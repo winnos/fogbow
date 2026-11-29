@@ -448,6 +448,10 @@ expanded when recent projects are available.
 | `CallHierarchyWindow` | Call Hierarchy Tool Window | Unbound | Built |
 | `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
 | `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
+| `SplitRight` | Split Right | Unbound | Built |
+| `SplitDown` | Split Down | Unbound | Built |
+| `FocusNextSplit` | Focus Next Split | Unbound | Built |
+| `FocusPreviousSplit` | Focus Previous Split | Unbound | Built |
 
 <!-- /actions -->
 

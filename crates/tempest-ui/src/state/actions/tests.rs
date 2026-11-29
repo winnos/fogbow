@@ -443,6 +443,26 @@ fn enabled_rule_table() {
         (ready(), live.clone()),
         (
             ActionContext {
+                can_split: true,
+                editor_group_count: 2,
+                ..Default::default()
+            },
+            always
+                .iter()
+                .copied()
+                .chain([SplitRight, SplitDown, FocusNextSplit, FocusPreviousSplit])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                editor_group_count: 2,
+                composing: true,
+                ..Default::default()
+            },
+            always.clone(),
+        ),
+        (
+            ActionContext {
                 can_complete: false,
                 ..ready()
             },
@@ -1199,6 +1219,10 @@ fn enabled_rule_table() {
             DebugAttach,
             ShowCallHierarchy,
             RecentLocations,
+            SplitRight,
+            SplitDown,
+            FocusNextSplit,
+            FocusPreviousSplit,
         ]))
         .copied()
         .collect()
@@ -1516,6 +1540,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CallHierarchyWindow,
         ShowCallHierarchy,
         RecentLocations,
+        SplitRight,
+        SplitDown,
+        FocusNextSplit,
+        FocusPreviousSplit,
     ]
     .into_iter()
     .collect();

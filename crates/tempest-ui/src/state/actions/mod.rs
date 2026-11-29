@@ -175,6 +175,8 @@ pub struct ActionContext {
     pub save_actions_running: bool,
     pub debug_attached: bool,
     pub can_call_hierarchy: bool,
+    pub editor_group_count: usize,
+    pub can_split: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -678,4 +680,12 @@ fn debug_attached(c: &ActionContext) -> bool {
 
 fn call_hierarchy(c: &ActionContext) -> bool {
     c.can_call_hierarchy
+}
+
+fn can_split(c: &ActionContext) -> bool {
+    c.can_split
+}
+
+fn multiple_groups(c: &ActionContext) -> bool {
+    c.editor_group_count > 1 && !c.composing
 }

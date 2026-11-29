@@ -326,3 +326,7 @@ mod view_scenes_tests;
 
 #[cfg(test)]
 mod indent_guides_tests;
+
+mod editor_groups;
+#[cfg(test)]
+mod editor_groups_tests;

@@ -469,6 +469,10 @@ impl Document {
                 viewport.last_head = viewport.last_head.map(shift);
                 viewport.settled_input_head = viewport.settled_input_head.map(shift);
                 viewport.settled_input_find = viewport.settled_input_find.map(shift);
+                if let Some((byte, remainder)) = viewport.top_text {
+                    viewport.top_text = Some((shift(byte), remainder));
+                    viewport.restore_top = true;
+                }
             }
             view.selections.normalize();
             // A merge can move the primary head beyond either mapped endpoint.

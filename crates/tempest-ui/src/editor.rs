@@ -1,5 +1,6 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
 mod guides;
+mod pane;
 
 mod breakpoints;
 pub(crate) mod changes;
@@ -43,6 +44,8 @@ pub(crate) struct EditorElement {
     find: Option<FindPaint>,
     usages: UsagePaint,
     guides: Option<guides::Snapshot>,
+    pane: crate::state::editor_groups::GroupId,
+    primary: bool,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -472,28 +475,7 @@ impl Foundation {
         selections: &SelectionSet,
         preview: Option<&AppliedTransaction>,
     ) -> DisplayMapSnapshot<'a> {
-        let source = match preview {
-            Some(record) if !doc.folds.is_empty() => {
-                FoldSetSnapshot::Preview(doc.fold_cache.previewed(
-                    &doc.folds,
-                    doc.version,
-                    self.input.composition_generation,
-                    record,
-                ))
-            }
-            _ => FoldSetSnapshot::Committed(&doc.folds),
-        };
-        let reveal = doc.fold_cache.effective(
-            source.folds(),
-            doc.version,
-            self.input.composition_generation,
-            buffer,
-            selections,
-            self.find_reveal_pending()
-                .then(|| self.find_current(doc, preview))
-                .flatten(),
-        );
-        DisplayMapSnapshot { source, reveal }
+        self.display_map_of(doc.views.live, doc, buffer, selections, preview)
     }
 
     fn find_reveal_pending(&self) -> bool {
@@ -548,6 +530,8 @@ impl Foundation {
                 preview,
             }),
             guides: None,
+            pane: self.documents.groups.focused(),
+            primary: true,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -1517,7 +1501,8 @@ impl Element for EditorElement {
             .and_then(Document::key)
             .map(|key| key.path());
         let map = doc.map(|doc| {
-            owner.display_map_for(
+            owner.display_map_of(
+                self.pane,
                 doc,
                 &self.buffer,
                 &self.selections,
@@ -1557,6 +1542,7 @@ impl Element for EditorElement {
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
         let resized = previous_size != (v.width, v.height);
+        pane::restore_top(&mut v, &self.buffer, display_map, line_height);
         let primary = self.selections.selections[0];
         let head = primary.head;
         let input_head = v.settled_input_head.take();
@@ -1836,6 +1822,7 @@ impl Element for EditorElement {
             .map(|doc| {
                 guides::Snapshot::new(doc, &owner.settings, &self.buffer, &rows, caret_row, cell)
             });
+        pane::record_top(&mut v, &self.buffer, display_map, line_height, display_rows);
         drop(v);
         let mut row_offset = 0;
         let mut runs = buffer_runs
@@ -1880,13 +1867,17 @@ impl Element for EditorElement {
         if self.usages.preview.is_none() {
             let revealed = map.and_then(|snapshot| snapshot.reveal);
             self.owner.update(cx, |this, cx| {
-                if let Some(find) = &this.find {
+                let (header_windows, ranges) =
+                    this.pane_windows(self.pane, self.document, header_windows, ranges);
+                if self.primary
+                    && let Some(find) = &this.find
+                {
                     find.reveal_current.set(false);
                 }
                 if let Some(reveal) = revealed
                     && let Some(doc) = this.documents.get_mut(self.document)
                 {
-                    doc.folds.apply_reveal(&reveal);
+                    doc.view_folds_mut(self.pane).apply_reveal(&reveal);
                 }
                 if let Some(doc) = this.documents.get_mut(self.document) {
                     doc.syntax.set_header_windows(header_windows);
@@ -1895,7 +1886,19 @@ impl Element for EditorElement {
             });
         }
         #[cfg(test)]
-        display_tests::observe_layout(&rows, gutter);
+        {
+            display_tests::observe_layout(&rows, gutter);
+            crate::editor_groups_tests::observe_rows(self.pane, || {
+                rows.iter()
+                    .map(|row| {
+                        row.parts
+                            .iter()
+                            .map(|part| part.text.text.as_ref())
+                            .collect()
+                    })
+                    .collect()
+            });
+        }
         Layout {
             rows,
             fold_viewport,
@@ -2447,18 +2450,20 @@ impl Element for EditorElement {
             });
             drop(v);
         });
-        self.owner.update(cx, |this, _| {
-            this.input.bounds = Some((self.document, bounds));
-            this.diagnostic_targets = diagnostic_targets;
-            for (row, message, bounds) in breakpoint_tooltips {
-                this.tooltips.anchor_bounds(
-                    format!("breakpoint-row-{row}"),
-                    crate::state::tooltip::Content::Text(message),
-                    bounds,
-                );
-            }
-        });
-        if self.focused {
+        if self.primary {
+            self.owner.update(cx, |this, _| {
+                this.input.bounds = Some((self.document, bounds));
+                this.diagnostic_targets = diagnostic_targets;
+                for (row, message, bounds) in breakpoint_tooltips {
+                    this.tooltips.anchor_bounds(
+                        format!("breakpoint-row-{row}"),
+                        crate::state::tooltip::Content::Text(message),
+                        bounds,
+                    );
+                }
+            });
+        }
+        if self.primary && self.focused {
             let focus = self.owner.read(cx).focus_handle.clone();
             window.handle_input(
                 &focus,
@@ -2488,6 +2493,7 @@ impl Element for EditorElement {
         let owner = self.owner.clone();
         let hitbox = layout.hitbox.clone();
         let line_height = layout.line_height;
+        let viewport = self.viewport.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 let delta = match event.delta {
@@ -2501,12 +2507,10 @@ impl Element for EditorElement {
                         return;
                     }
                     this.diagnostic_hover.hide_on_scroll();
-                    if let Some(doc) = this.documents.active() {
-                        let mut v = doc.viewport.borrow_mut();
-                        let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));
-                        v.scroll_to(x, y);
-                        v.scrolling = event.touch_phase != TouchPhase::Ended;
-                    }
+                    let mut v = viewport.borrow_mut();
+                    let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));
+                    v.scroll_to(x, y);
+                    v.scrolling = event.touch_phase != TouchPhase::Ended;
                     cx.notify();
                 });
                 cx.stop_propagation();
@@ -2520,6 +2524,8 @@ impl Element for EditorElement {
         let gutter = layout.lanes.width;
         let lanes = layout.lanes.clone();
         let top = layout.top;
+        let pane = self.pane;
+        let version = self.version.0;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || !matches!(event.button, MouseButton::Left | MouseButton::Right)
@@ -2589,9 +2595,11 @@ impl Element for EditorElement {
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
+                this.focus_editor_group(pane, window, cx);
                 if this.dialog.is_some()
                     || this.menu.is_some()
                     || this.documents.active != Some(document)
+                    || this.documents.groups.focused() != pane
                 {
                     return;
                 }
@@ -2640,7 +2648,18 @@ impl Element for EditorElement {
                     this.edit_breakpoint_press_at(event.position, bounds, true, window, cx);
                     return;
                 }
-                let version = this.documents.active().unwrap().version;
+                let current = this.documents.active().unwrap();
+                // Focusing a sibling may commit marked text in this same buffer.
+                let byte = if version != current.version {
+                    current
+                        .completion
+                        .log
+                        .map_anchor(byte, version)
+                        .unwrap_or(byte)
+                } else {
+                    byte
+                };
+                let version = current.version;
                 let byte = if this.drain_pending_accept(cx) {
                     this.documents
                         .active()
@@ -2687,6 +2706,7 @@ impl Element for EditorElement {
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
                 let dragging = owner.read(cx).input.drag == Some(document)
+                    && owner.read(cx).documents.groups.focused() == pane
                     && event.pressed_button == Some(MouseButton::Left);
                 if dragging && !rows.is_empty() {
                     let v = viewport.borrow();
