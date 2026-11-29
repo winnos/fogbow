@@ -1434,7 +1434,7 @@ impl Foundation {
             }
         });
         if complete_statement {
-            self.complete_statement_after_accept(tree, &accepted.records, accepted.undo_group);
+            self.complete_statement_after_accept(tree, &accepted.records, accepted.undo_group, cx);
         }
         let doc = self
             .documents

@@ -173,6 +173,7 @@ impl Foundation {
             paths: self.config_comment_paths.clone(),
             epoch: self.input.epoch,
         };
+        doc.syntax.statement_group = None;
         doc.syntax.pending_command = Some(pending);
         let ranges = doc.syntax.desired();
         self.request_syntax(document, ranges, cx);
@@ -212,6 +213,7 @@ impl Foundation {
         previous_tree: Option<tempest_syntax::TreeSnapshot>,
         edits: &[tempest_text::AppliedTransaction],
         undo_group: Option<tempest_text::UndoGroupToken>,
+        cx: &mut Context<Self>,
     ) {
         let Some(doc) = self
             .documents
@@ -221,6 +223,23 @@ impl Foundation {
             return;
         };
         doc.snippet = None;
+        // Typing can leave the tree behind the buffer. Wait for the tree of
+        // the accepted text instead, and fall back as any deferred command does.
+        if previous_tree.is_none() {
+            let id = SyntaxCommand::CompleteStatement;
+            let deferred = self.defer_syntax_command(id.into(), cx);
+            if let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
+            {
+                doc.syntax.statement_group = undo_group;
+            }
+            if !deferred {
+                self.run_pending_syntax(id, cx);
+            }
+            return;
+        }
         // Input can drain the accept and then mutate the buffer in the same
         // event. Finish the statement before returning to that input.
         let tree = previous_tree.and_then(|tree| {

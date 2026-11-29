@@ -109,6 +109,8 @@ pub struct DocumentSyntax {
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,
     pub error: Option<String>,
+    /// The accept a deferred Complete Current Statement joins for one undo step.
+    pub(crate) statement_group: Option<tempest_text::UndoGroupToken>,
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -815,12 +817,19 @@ impl super::documents::Document {
                 }
             }
             SyntaxCommand::CompleteStatement => {
+                let group = self.syntax.statement_group.take();
                 if let Some(tx) =
                     self.statement_transaction(self.syntax.tree(self.version), settings)
                 {
-                    changed = self
-                        .apply(&tx, tempest_text::EditKind::Isolated, now)
-                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                    if group.is_some() {
+                        let version = self.version;
+                        changed =
+                            self.apply_joined(&tx, group, None).is_ok() && self.version != version;
+                    } else {
+                        changed = self
+                            .apply(&tx, tempest_text::EditKind::Isolated, now)
+                            .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                    }
                 }
             }
         }

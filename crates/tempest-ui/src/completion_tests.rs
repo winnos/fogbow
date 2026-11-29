@@ -4620,3 +4620,36 @@ fn complete_statement_runs_before_input_flushes_an_immediate_accept(cx: &mut Tes
     assert_eq!(h.text(), "start();\nalpha;\nx");
     h.shutdown();
 }
+
+#[gpui::test]
+fn complete_statement_waits_for_the_tree_when_typing_is_ahead_of_it(cx: &mut TestAppContext) {
+    let source = "start();\na";
+    let mut h = Harness::with_resolve(cx, source, true, false);
+    h.caret(source.len());
+    h.open();
+    h.owner.update_in(&mut h.v, |view, window, cx| {
+        view.replace_text_in_range(None, "l", window, cx);
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_none());
+        assert!(doc.completion.showing.is_some());
+        view.editor_command(
+            crate::state::actions::ActionId::CompleteStatement,
+            window,
+            cx,
+        );
+    });
+    h.until(|v| {
+        let doc = v.documents.active().unwrap();
+        doc.completion.pending.is_none() && doc.syntax.pending_command.is_none()
+    });
+    assert_eq!(h.accepts(), 1);
+    let expected = "start();\nalpha;\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
+    );
+    h.undo();
+    assert_eq!(h.text(), "start();\nal");
+    h.shutdown();
+}
