@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-editor-view]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1589,3 +1589,29 @@ including the background disk reads.
 The harness validates the completed workload, row counts, disk snippet count
 and minimum sample counts. All readings are informational and appear as
 `NOT MEASURED` when the scenario is omitted.
+
+## Editor view
+
+Run `scripts/perf.sh <label> perf-editor-view` with the frozen binary and the
+clean, pinned TypeScript fixture. The driver scrolls and edits
+`src/compiler/checker.ts` through the editor and keeps the typing changes in
+memory. It starts the aids scroll inside `createTypeChecker`, then runs the
+split, wrap and column phases with the aids off. Earlier perf workloads keep
+indent guides and sticky lines off, so the guides and sticky lines reading
+here is the one that measures their cost.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `wrap_scroll_frame_p95` | Draw start to submission for 300 scroll frames with soft wrap on | 10 ms |
+| `wrap_keystroke_p95` | 100 insertion keys from a continuation row to submission with the resulting edit | 10 ms |
+| `wrap_rewrap_ms` | Window resize request to the first submitted `perf/min.js` paint at the narrower text width | 16 ms |
+| `guides_sticky_scroll_frame_p95` | Draw start to submission for 300 scroll frames with indent guides and sticky headers painted | 10 ms |
+| `column_block_keystroke_p95` | 100 insertion keys on a 500-line block to submission with the resulting edit | 10 ms |
+| `split_scroll_frame_p95` | Draw start to submission for 300 scroll frames in one of two panes showing the same file | 10 ms |
+
+The rewrap workload opens the prepared `fixtures/ts-sample/perf/min.js` from
+the source checkout. It must open in Normal mode and already have continuation
+rows before the driver reduces the window width by 20%. Report a rewrap above
+16 ms for the chunked completion follow-up. The harness checks the continuation
+count, completion marker and sample minimums. All six readings are
+informational and appear as `NOT MEASURED` when the scenario is omitted.
