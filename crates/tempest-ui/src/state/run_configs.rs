@@ -32,27 +32,54 @@ impl Configs {
         let Target::Script { script, .. } = &target else {
             return;
         };
-        if let Some(index) = self.saved.iter().position(|entry| entry.target == target) {
+        if self.select_target(&target) {
+            return;
+        }
+        let label = single_line(script);
+        self.push_temporary(
+            if label.trim().is_empty() {
+                "Script"
+            } else {
+                &label
+            },
+            target,
+        );
+    }
+
+    pub fn record_temporary(&mut self, name: &str, target: Target) {
+        if matches!(target, Target::Command { .. }) && !self.select_target(&target) {
+            self.push_temporary(name, target);
+        }
+    }
+
+    pub(crate) fn select_file(&mut self, name: &str, cwd: &Path) -> bool {
+        self.select_matching(|entry| {
+            entry.name == name
+                && matches!(&entry.target, Target::Command { cwd: dir, .. } if dir == cwd)
+        })
+    }
+
+    fn select_target(&mut self, target: &Target) -> bool {
+        self.select_matching(|entry| &entry.target == target)
+    }
+
+    fn select_matching(&mut self, matches: impl Fn(&RunConfiguration) -> bool) -> bool {
+        if let Some(index) = self.saved.iter().position(&matches) {
             self.selected = Some(Selection::Saved(index));
-            return;
+            return true;
         }
-        if let Some(index) = self
-            .temporary
-            .iter()
-            .position(|entry| entry.target == target)
-        {
+        if let Some(index) = self.temporary.iter().position(matches) {
             self.selected = Some(Selection::Temporary(index));
-            return;
+            return true;
         }
+        false
+    }
+
+    fn push_temporary(&mut self, name: &str, target: Target) {
         if self.temporary.len() == TEMPORARY_LIMIT {
             self.temporary.remove(0);
         }
-        let label = single_line(script);
-        let name = self.unique_name(if label.trim().is_empty() {
-            "Script"
-        } else {
-            &label
-        });
+        let name = self.unique_name(&single_line(name));
         self.selected = Some(Selection::Temporary(self.temporary.len()));
         self.temporary.push(RunConfiguration { name, target });
     }
@@ -238,5 +265,44 @@ mod tests {
         assert_eq!(configs.selected, Some(Selection::Saved(0)));
         assert_eq!(configs.saved[0].name, "dev�server");
         assert_eq!(configs.saved[0].target, script("dev\nserver"));
+    }
+
+    fn command(line: &str) -> Target {
+        Target::Command {
+            line: line.into(),
+            cwd: "/project".into(),
+        }
+    }
+
+    #[test]
+    fn a_temporary_command_is_added_and_selected() {
+        let mut configs = Configs::default();
+        configs.record_temporary("main.ts", command("node main.ts"));
+        let entry = configs.selected().unwrap();
+        assert_eq!(configs.selected, Some(Selection::Temporary(0)));
+        assert_eq!(entry.name, "main.ts");
+        assert_eq!(entry.target, command("node main.ts"));
+    }
+
+    #[test]
+    fn the_same_command_target_selects_the_existing_entry() {
+        let mut configs = Configs::default();
+        configs.record_temporary("main.ts", command("node main.ts"));
+        configs.record_temporary("other.ts", command("node other.ts"));
+        configs.record_temporary("main.ts again", command("node main.ts"));
+        assert_eq!(configs.temporary.len(), 2);
+        assert_eq!(configs.selected().unwrap().name, "main.ts");
+    }
+
+    #[test]
+    fn the_sixth_temporary_command_evicts_the_oldest() {
+        let mut configs = Configs::default();
+        for i in 1..=6 {
+            let file = format!("{i}.ts");
+            configs.record_temporary(&file, command(&format!("node {file}")));
+        }
+        assert_eq!(configs.temporary.len(), 5);
+        assert_eq!(configs.temporary[0].name, "2.ts");
+        assert_eq!(configs.selected().unwrap().name, "6.ts");
     }
 }

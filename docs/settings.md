@@ -448,6 +448,7 @@ expanded when recent projects are available.
 | `PutLabel` | Put Label… | Unbound | Built |
 | `RecentChanges` | Recent Changes | `alt-shift-c` | Built |
 | `FilterHistory` | Filter Revisions | Unbound | Built |
+| `RunFile` | Run File | `ctrl-shift-r` | Built |
 
 <!-- /actions -->
 
@@ -694,3 +695,27 @@ revisions. Folder history keeps change groups whose stored files contain the
 text. Press ↑ or ↓ to compare revisions while typing. Enter returns focus to
 the revision list and keeps the filter. Escape clears the text, and Escape on
 an empty field returns focus to the list.
+
+## Run and Compile TypeScript
+
+In a trusted project, choose **Run File** in the Command Palette, press
+Control-Shift-R, or choose **Run 'filename'** in the editor or Project tree
+context menu. Tempest runs the on-disk `.ts`, `.mts`, or `.cts` file from its
+nearest package folder and opens its console in **Run**. Non-test TypeScript
+files do not have a run gutter marker.
+
+Tempest uses Node.js type stripping by default on Node 22.18+ within the 22.x
+series and on Node 23.6 and later. It passes `--experimental-strip-types` on
+22.6–22.17 and 23.0–23.5. On older versions, it looks for a declared and
+installed project-local `tsx`, then `ts-node`. If neither is available, Tempest
+shows which tools or Node versions you can install.
+
+Node's built-in stripping requires explicit import extensions and ignores
+`tsconfig.json` paths. It cannot run TypeScript syntax that needs
+transformation, including enums, namespaces with runtime code, parameter
+properties, and decorators. Running `ts-node` in an ESM package requires its
+ESM loader. The Run console explains the chosen runner at the top.
+
+To use a different command, save the temporary configuration with **Save
+Configuration**, then edit its command line under **Edit Configurations**.
+**Run File** uses that command when you run the file again.

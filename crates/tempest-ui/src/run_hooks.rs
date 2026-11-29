@@ -5,17 +5,26 @@ use std::{
 };
 
 use gpui::Context;
-use tempest_run::Target;
+use tempest_run::{RunConfiguration, Target};
 
 use crate::{
     foundation::Foundation,
+    run::RunPanel,
     state::{
-        runs::{Run, RunId, State as RunState},
+        run_configs::Configs,
+        runs::{Identity, Run, RunId, State as RunState},
         terminal::{Emulator, Stream},
     },
 };
 
 const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
+
+pub(crate) fn temporary_identity(entry: &RunConfiguration) -> Identity {
+    match entry.target {
+        Target::Command { .. } => Identity::Saved(entry.name.clone()),
+        Target::Script { .. } => Identity::from(&entry.target),
+    }
+}
 
 pub(crate) type Capture = Arc<Mutex<Vec<u8>>>;
 
@@ -57,6 +66,19 @@ impl State {
         {
             emulator.advance(Stream::Stdout, note.text.as_bytes());
             emulator.advance(Stream::Stdout, b"\r\n");
+        }
+    }
+}
+
+pub(crate) fn sync_file_note(panel: &mut RunPanel, configs: &Configs, id: RunId) {
+    if let Some(run) = panel.model.get(id)
+        && let (Identity::Saved(name), Target::Command { cwd, .. }) = (&run.identity, &run.target)
+        && let Some(note) = panel.typescript.note(name, cwd)
+    {
+        if configs.saved.iter().any(|entry| entry.name == *name) {
+            panel.hooks.notes.remove(&id);
+        } else {
+            panel.hooks.notes.insert(id, note.clone());
         }
     }
 }

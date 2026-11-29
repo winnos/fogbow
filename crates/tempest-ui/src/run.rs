@@ -47,6 +47,7 @@ pub(crate) struct RunPanel {
     pub scene: Option<(crate::state::scenes::Step, Instant)>,
     pub header_timer: Option<Task<()>>,
     pub(crate) hooks: crate::run_hooks::State,
+    pub(crate) typescript: crate::run_typescript::State,
 }
 
 pub(crate) struct Console {
@@ -171,7 +172,7 @@ impl Foundation {
     pub(crate) fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
         match self.run_configs.selected {
             Some(Selection::Saved(_)) => Identity::Saved(entry.name.clone()),
-            _ => Identity::from(&entry.target),
+            _ => crate::run_hooks::temporary_identity(entry),
         }
     }
 
@@ -330,6 +331,7 @@ impl Foundation {
     }
 
     fn spawn_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        crate::run_hooks::sync_file_note(&mut self.runs, &self.run_configs, id);
         let run = self.runs.model.get_mut(id).unwrap();
         let root = self.project_root.clone().unwrap();
         let trust_dir = self

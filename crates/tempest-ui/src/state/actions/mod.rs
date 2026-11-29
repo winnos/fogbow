@@ -179,6 +179,8 @@ pub struct ActionContext {
     pub history_selection: bool,
     pub history_ready: bool,
     pub history_view: bool,
+    pub run_file: bool,
+    pub run_file_available: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -698,4 +700,8 @@ fn can_open_recent_changes(c: &ActionContext) -> bool {
 
 fn history_view(c: &ActionContext) -> bool {
     c.history_view
+}
+
+fn run_file(c: &ActionContext) -> bool {
+    c.run_file && c.run_file_available && !c.composing && !c.dialog_open && !c.popup_open
 }

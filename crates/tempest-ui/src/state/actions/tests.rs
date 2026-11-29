@@ -1176,6 +1176,7 @@ fn enabled_rule_table() {
             PutLabel,
             RecentChanges,
             FilterHistory,
+            RunFile,
         ]))
         .copied()
         .collect()
@@ -1494,6 +1495,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         PutLabel,
         RecentChanges,
         FilterHistory,
+        RunFile,
     ]
     .into_iter()
     .collect();
@@ -1770,4 +1772,39 @@ fn filter_revisions_is_listed_for_the_history_view() {
         },
         true
     ));
+}
+
+#[test]
+fn run_file_has_a_shortcut_and_yields_to_composition_and_overlays() {
+    let spec = ActionId::RunFile.spec();
+    assert_eq!(spec.shortcut.unwrap().keystroke(), "ctrl-shift-r");
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    let context = ActionContext {
+        run_file: true,
+        run_file_available: true,
+        ..Default::default()
+    };
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    for blocked in [
+        ActionContext {
+            composing: true,
+            ..context
+        },
+        ActionContext {
+            dialog_open: true,
+            ..context
+        },
+        ActionContext {
+            popup_open: true,
+            ..context
+        },
+        ActionContext {
+            run_file_available: false,
+            ..context
+        },
+    ] {
+        assert!(!spec.enabled(&blocked, true));
+    }
 }

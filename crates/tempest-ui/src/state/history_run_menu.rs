@@ -3,11 +3,16 @@ use super::{
     actions::{ActionContext, ActionId},
     menu::Row,
 };
+use std::path::Path;
 
 pub(crate) fn editor_extra(context: &ActionContext, file_name: Option<&str>) -> Vec<Row> {
     let show = Row::action(ActionId::ShowHistory, context, true);
+    let run = file_name.and_then(|name| run_file_row(context, name));
     if file_name.is_none() || !show.enabled {
-        return Vec::new();
+        return run
+            .into_iter()
+            .flat_map(|row| [Row::separator(), row])
+            .collect();
     }
     let mut submenu = Row::separator();
     submenu.label = Some("Local History".into());
@@ -21,12 +26,31 @@ pub(crate) fn editor_extra(context: &ActionContext, file_name: Option<&str>) -> 
     submenu
         .children
         .push(Row::action(ActionId::PutLabel, context, true));
-    vec![Row::separator(), submenu]
+    let mut rows = vec![Row::separator(), submenu];
+    rows.extend(run);
+    rows
 }
 
-pub(crate) fn tree_extra(context: &ActionContext, _file_name: &str, _folder: bool) -> Vec<Row> {
-    vec![
+pub(crate) fn tree_extra(context: &ActionContext, file_name: &str, folder: bool) -> Vec<Row> {
+    let mut rows = vec![
         Row::separator(),
         Row::action(ActionId::ShowHistory, context, true),
-    ]
+    ];
+    if !folder {
+        let context = ActionContext {
+            run_file: true,
+            ..*context
+        };
+        rows.extend(run_file_row(&context, file_name));
+    }
+    rows
+}
+
+fn run_file_row(context: &ActionContext, file_name: &str) -> Option<Row> {
+    let mut row = Row::action(ActionId::RunFile, context, true);
+    if !row.enabled || !tempest_run::typescript::is_runnable(Path::new(file_name)) {
+        return None;
+    }
+    row.label = Some(format!("Run '{}'", super::label::single_line(file_name)));
+    Some(row)
 }

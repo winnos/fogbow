@@ -312,3 +312,6 @@ mod recent_changes;
 mod recent_changes_tests;
 
 mod run_hooks;
+mod run_typescript;
+#[cfg(test)]
+mod run_typescript_tests;
