@@ -1,7 +1,10 @@
+use std::sync::{Arc, OnceLock};
 use tempest_text::{AppliedTransaction, Buffer};
 use tree_sitter::{InputEdit, Parser, Point, Tree};
 
-use crate::LanguageConfig;
+use crate::{FoldCandidate, LanguageConfig};
+
+type RegionCache = Arc<OnceLock<Arc<Vec<FoldCandidate>>>>;
 
 /// Owned per-document parser and tree, movable to a background executor.
 /// Apply every record in order (including undo/redo), then reparse the latest
@@ -11,11 +14,12 @@ pub struct SyntaxState {
     parser: Parser,
     tree: Tree,
     implicit_comment_invalidation: bool,
+    regions: RegionCache,
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
 #[derive(Clone)]
-pub struct TreeSnapshot(pub(crate) Tree);
+pub struct TreeSnapshot(pub(crate) Tree, pub(crate) RegionCache);
 
 impl SyntaxState {
     pub fn new(
@@ -31,6 +35,7 @@ impl SyntaxState {
             // The JavaScript grammar's external ASI scanner can change the
             // ownership of a trailing comment after reusing an initializer.
             implicit_comment_invalidation: language.id == "javascript",
+            regions: Arc::default(),
         })
     }
 
@@ -39,7 +44,7 @@ impl SyntaxState {
     }
 
     pub fn snapshot(&self) -> TreeSnapshot {
-        TreeSnapshot(self.tree.clone())
+        TreeSnapshot(self.tree.clone(), Arc::clone(&self.regions))
     }
 
     pub fn apply(&mut self, record: &AppliedTransaction) {
@@ -58,6 +63,9 @@ impl SyntaxState {
                     edit.new_end_position.column,
                 ),
             });
+        }
+        if !record.edits.is_empty() {
+            self.regions = Arc::default();
         }
     }
 
@@ -81,6 +89,7 @@ impl SyntaxState {
         } else {
             tree
         };
+        self.regions = Arc::default();
     }
 }
 
