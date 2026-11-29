@@ -458,6 +458,7 @@ expanded when recent projects are available.
 | `Unsplit` | Unsplit | Unbound | Built |
 | `UnsplitAll` | Unsplit All | Unbound | Built |
 | `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
+| `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
 
 <!-- /actions -->
 
@@ -478,6 +479,8 @@ With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘�
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
+
+Column Selection Mode uses ⇧⌘8, registered as `cmd-*`. The Edit menu also toggles it for the focused editor tab. When the status bar shows **Column**, drag, Shift-click, or use Shift with the arrow keys to select a rectangle.
 
 With no selection, ⌘C copies the whole line and ⌘X cuts it; at multiple carets,
 each distinct line is taken once. Cutting an unterminated last line also removes
