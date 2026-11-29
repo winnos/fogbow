@@ -317,7 +317,21 @@ fn diff_contents(old: &[u8], new: &[u8]) -> Result<Vec<Hunk>, HistoryError> {
     Ok(diff_lines(old, new))
 }
 
+#[cfg(test)]
+thread_local! {
+    static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_index_reads(run: impl FnOnce()) -> usize {
+    INDEX_READS.set(0);
+    run();
+    INDEX_READS.get()
+}
+
 pub(crate) fn read_index(path: &Path) -> Result<Option<Vec<Entry>>, HistoryError> {
+    #[cfg(test)]
+    INDEX_READS.update(|reads| reads + 1);
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err(corrupt(path, "expected a regular index file")),

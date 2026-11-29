@@ -4,6 +4,7 @@ use crate::{
     worker::Observation,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, HashSet, hash_map},
     fs::{self, File, OpenOptions},
@@ -120,6 +121,42 @@ impl ProjectHistory {
         let lock = self.store.lock_file()?;
         lock.lock()?;
         self.record_locked(kind, label, captures)
+    }
+
+    /// Record a save and preserve any disk change that preceded it.
+    pub fn record_save(
+        &self,
+        path: &Path,
+        before: Option<&[u8]>,
+        post: &[u8],
+    ) -> Result<(), HistoryError> {
+        let path = &checked_path(path)?;
+        let lock = self.store.lock_file()?;
+        lock.lock()?;
+        let mut captures = Vec::new();
+        if let Some(before) = before {
+            let object = format!("{:x}", Sha256::digest(before));
+            match self.revision_object_at(path, u64::MAX)? {
+                None => captures.push(Capture::Baseline {
+                    path,
+                    bytes: before,
+                }),
+                Some(newest) if newest != object => {
+                    self.record_locked(
+                        EventKind::External,
+                        None,
+                        &[Capture::Content {
+                            path,
+                            bytes: before,
+                        }],
+                    )?;
+                }
+                Some(_) => {}
+            }
+        }
+        captures.push(Capture::Content { path, bytes: post });
+        self.record_locked(EventKind::Save, None, &captures)?;
+        Ok(())
     }
 
     fn record_locked(
@@ -662,6 +699,38 @@ pub(crate) fn checked_path(path: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::store::test_atomic_writes;
+
+    #[test]
+    fn saving_reads_only_the_target_index() {
+        let support = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let history =
+            ProjectHistory::open(support.path(), project.path(), Retention::default()).unwrap();
+        let paths: Vec<_> = (0..2000)
+            .map(|n| PathBuf::from(format!("{n}.ts")))
+            .collect();
+        let captures: Vec<_> = paths
+            .iter()
+            .map(|path| Capture::Content {
+                path,
+                bytes: b"old",
+            })
+            .collect();
+        history.record(EventKind::Save, None, &captures).unwrap();
+
+        let reads = crate::store::test_index_reads(|| {
+            history
+                .record_save(&paths[0], Some(b"old"), b"new")
+                .unwrap();
+        });
+        assert!(
+            reads <= 3,
+            "saving should read at most three indexes, read {reads}"
+        );
+        let events = history.events().unwrap();
+        assert_eq!(events.len(), 2001);
+        assert_eq!(events.last().unwrap().kind, EventKind::Save);
+    }
 
     #[test]
     fn grouped_capture_writes_the_counter_once_and_each_index_and_blob_once() {

@@ -211,7 +211,9 @@ impl Recorder {
     #[allow(dead_code)] // A caller with a completed write can publish its pre/post pair directly.
     pub(crate) fn saved(&self, path: &Path, before: Option<Vec<u8>>, post: Vec<u8>) {
         if let Some(relative) = self.relative_path(path) {
-            self.run(move |history, _| log_result(record_save(history, &relative, before, &post)));
+            self.run(move |history, _| {
+                log_result(history.record_save(&relative, before.as_deref(), &post))
+            });
         }
     }
 
@@ -261,7 +263,7 @@ impl Recorder {
         self.run(move |history, expected| {
             if outcome.recv().is_ok() {
                 expected.expect(&relative, &post);
-                log_result(record_save(history, &relative, before, &post));
+                log_result(history.record_save(&relative, before.as_deref(), &post));
             }
         });
         Some(SaveCapture(publish))
@@ -331,41 +333,6 @@ fn read_before(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn record_save(
-    history: &ProjectHistory,
-    path: &Path,
-    before: Option<Vec<u8>>,
-    post: &[u8],
-) -> Result<(), HistoryError> {
-    let mut captures = Vec::new();
-    if let Some(before) = before.as_deref() {
-        let revisions = history.revisions(path)?;
-        match revisions.first() {
-            None => captures.push(Capture::Baseline {
-                path,
-                bytes: before,
-            }),
-            Some(newest)
-                if newest.revision.len != before.len() as u64
-                    || history.content(&newest.object, newest.revision.len)? != before =>
-            {
-                history.record(
-                    EventKind::External,
-                    None,
-                    &[Capture::Content {
-                        path,
-                        bytes: before,
-                    }],
-                )?;
-            }
-            Some(_) => {}
-        }
-    }
-    captures.push(Capture::Content { path, bytes: post });
-    history.record(EventKind::Save, None, &captures)?;
-    Ok(())
 }
 
 fn log_result(result: Result<(), HistoryError>) {
