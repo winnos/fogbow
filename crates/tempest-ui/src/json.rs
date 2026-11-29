@@ -76,6 +76,7 @@ impl Foundation {
             for doc in &mut self.documents.tabs {
                 if self.json.documents.contains_key(&doc.id) {
                     doc.diagnostics.remove_server(JSON_SERVER);
+                    doc.held.remove_server(JSON_SERVER);
                 }
             }
             self.json.documents.clear();
@@ -101,6 +102,7 @@ impl Foundation {
             let Some((path, dialect)) = candidate else {
                 if self.json.documents.remove(&doc.id).is_some() {
                     doc.diagnostics.remove_server(JSON_SERVER);
+                    doc.held.remove_server(JSON_SERVER);
                 }
                 continue;
             };
@@ -230,11 +232,12 @@ impl Foundation {
         }
         let doc = self.documents.get_mut(id).unwrap();
         let ingress = Instant::now();
-        let accepted = doc.diagnostics.receive_local(
+        let version = doc.version;
+        let accepted = doc.diagnostic_store(JSON_SERVER).receive_local(
             JSON_SERVER,
             result.diagnostics,
             key.version,
-            doc.version,
+            version,
         );
         let ingress_elapsed = ingress.elapsed();
         if accepted {

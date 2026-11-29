@@ -1,8 +1,16 @@
 //! Per-project policy for passive analysis and visible diagnostics.
-use super::json::JSON_SERVER;
+use super::{
+    diagnostics::{Diagnostic, Diagnostics},
+    documents::Document,
+    json::JSON_SERVER,
+};
 use crate::eslint::ESLINT_SERVER;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 use tempest_lsp::lifecycle::ServerId;
 
 pub const SYNTAX_SERVER: ServerId = ServerId(u64::MAX - 2);
@@ -345,4 +353,60 @@ pub struct Cached {
     pub published: bool,
     pub revision: u64,
     pub(crate) path: Option<std::path::PathBuf>,
+}
+
+impl Cached {
+    fn shows(&self, server: ServerId) -> bool {
+        shows(self.effective, source(server), self.published)
+    }
+}
+
+impl Document {
+    pub(crate) fn diagnostic_store(&mut self, server: ServerId) -> &mut Diagnostics {
+        if self.analysis.shows(server) {
+            &mut self.diagnostics
+        } else {
+            &mut self.held
+        }
+    }
+
+    pub(crate) fn redistribute_diagnostics(&mut self) {
+        let servers: HashSet<_> = self
+            .diagnostics
+            .entries
+            .iter()
+            .chain(self.held.entries.iter())
+            .map(|entry| entry.server)
+            .collect();
+        for server in servers {
+            let (from, to) = if self.analysis.shows(server) {
+                (&mut self.held, &mut self.diagnostics)
+            } else {
+                (&mut self.diagnostics, &mut self.held)
+            };
+            to.absorb(from.take_server(server));
+        }
+    }
+}
+
+impl Diagnostics {
+    fn take_server(&mut self, server: ServerId) -> Vec<Diagnostic> {
+        if !self.entries.iter().any(|entry| entry.server == server) {
+            return Vec::new();
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Arc::make_mut(&mut self.entries)
+            .extract_if(.., |entry| entry.server == server)
+            .collect()
+    }
+
+    fn absorb(&mut self, entries: Vec<Diagnostic>) {
+        if entries.is_empty() {
+            return;
+        }
+        let combined = Arc::make_mut(&mut self.entries);
+        combined.extend(entries);
+        combined.sort_by_key(|entry| (entry.range.start, entry.severity, entry.server.0));
+        self.revision = self.revision.wrapping_add(1);
+    }
 }

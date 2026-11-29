@@ -346,6 +346,7 @@ impl Foundation {
                 .diagnostics
                 .entries
                 .iter()
+                .chain(doc.held.entries.iter())
                 .any(|entry| entry.server == ESLINT_SERVER)
         {
             return;
@@ -362,6 +363,7 @@ impl Foundation {
     fn clear_eslint_diagnostics(&mut self) {
         for doc in &mut self.documents.tabs {
             doc.diagnostics.remove_server(ESLINT_SERVER);
+            doc.held.remove_server(ESLINT_SERVER);
         }
         self.validate_diagnostic_hover();
     }

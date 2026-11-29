@@ -380,3 +380,16 @@ before completing the statement. One undo reverses both changes.
 In other file types the shortcut opens a line below. In JavaScript and TypeScript,
 the shortcut leaves the text as it is if a current syntax tree is unavailable
 when the command runs.
+
+## Highlighting level
+
+In a JavaScript, TypeScript or JSON file, choose a highlighting level from the
+Command Palette. **All Problems** shows available diagnostics. **Syntax Only**
+shows syntax errors and hides TypeScript server and ESLint diagnostics.
+**None** hides all diagnostics and keeps syntax colours.
+
+The editor, diagnostic hover, error stripe, Problems rows and counts, and
+**F8** and **Shift+F8** use the visible diagnostics. **Syntax Only** and
+**None** also hide compiler results for the file in **Project Errors**,
+including when the file is closed. Returning to **All Problems** shows held
+diagnostics without reopening the file.

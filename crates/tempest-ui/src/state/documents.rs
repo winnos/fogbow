@@ -82,6 +82,8 @@ pub struct Document {
     pub(crate) composition_generation: u64,
     pub inlay_hints: super::inlay_hints::Hints,
     pub analysis: super::analysis::Cached,
+    pub held: super::diagnostics::Diagnostics,
+    pub(crate) typescript_published: Option<u64>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -250,6 +252,7 @@ impl Document {
             self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            self.held.edited(&records);
             self.folds.edited(&records);
             self.find.edited(&records);
             self.changes.edited(&records);
@@ -532,6 +535,8 @@ impl Documents {
             composition_generation: 0,
             inlay_hints: Default::default(),
             analysis: Default::default(),
+            held: Default::default(),
+            typescript_published: None,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

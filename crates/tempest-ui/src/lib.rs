@@ -340,3 +340,6 @@ mod quick_definition_tests;
 mod type_info;
 #[cfg(test)]
 mod type_info_tests;
+
+#[cfg(test)]
+mod held_diagnostics_tests;

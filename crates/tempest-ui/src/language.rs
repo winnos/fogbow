@@ -72,6 +72,8 @@ impl Foundation {
         self.lsp_versions.clear();
         for doc in &mut self.documents.tabs {
             doc.diagnostics.clear();
+            doc.held.clear();
+            doc.typescript_published = None;
             doc.lsp_edits = None;
         }
         self.lsp_restart_running = true;

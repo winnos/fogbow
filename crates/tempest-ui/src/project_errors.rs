@@ -44,6 +44,7 @@ pub(crate) struct ProjectCheck {
     timed_out: bool,
     #[cfg(test)]
     pub(crate) timeout: Option<Duration>,
+    pub(crate) raw_problems: Vec<TscDiagnostic>,
 }
 
 impl ProjectCheck {
@@ -94,6 +95,7 @@ impl Foundation {
                 Status::Checking
             };
             check.scope = Some(scope);
+            check.raw_problems.clear();
         }
 
         let scope = check.scope.as_ref().unwrap();
@@ -187,7 +189,13 @@ impl Foundation {
         if !cancel.load(Ordering::Relaxed) {
             check.problems.status = match outcome {
                 Ok(rows) => {
-                    check.problems.replace(rows);
+                    check
+                        .problems
+                        .replace(self.analysis.visible_project_problems(
+                            &rows,
+                            self.canonical_file_operation_root.as_deref(),
+                        ));
+                    check.raw_problems = rows;
                     Status::Done
                 }
                 Err(TscError::Untrusted) => Status::Untrusted,

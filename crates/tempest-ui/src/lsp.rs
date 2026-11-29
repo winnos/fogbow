@@ -151,6 +151,8 @@ impl Foundation {
             {
                 for doc in &mut self.documents.tabs {
                     doc.diagnostics.remove_server(server);
+                    doc.held.remove_server(server);
+                    doc.typescript_published = None;
                 }
                 self.validate_diagnostic_hover();
                 self.stop_hover_documentation();

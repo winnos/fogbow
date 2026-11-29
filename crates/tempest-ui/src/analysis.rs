@@ -17,6 +17,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(200);
 pub(crate) struct Host {
     policy: AnalysisPolicy,
     persistence: Option<Persistence>,
+    problems_policy_revision: u64,
 }
 
 struct Persistence {
@@ -106,6 +107,21 @@ impl Host {
             levels: self.policy.levels(),
         }
     }
+
+    pub(crate) fn visible_project_problems(
+        &self,
+        rows: &[tempest_format::TscDiagnostic],
+        root: Option<&Path>,
+    ) -> Vec<tempest_format::TscDiagnostic> {
+        rows.iter()
+            .filter(|row| {
+                row.location.as_ref().is_none_or(|location| {
+                    self.policy.level(&policy_key(root, &location.path)) == Level::All
+                })
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 impl Foundation {
@@ -113,9 +129,18 @@ impl Foundation {
         let policy = &self.analysis.policy;
         let root = self.canonical_file_operation_root.as_deref();
         let revision = policy.revision();
+        let generation = self
+            .lsp_status
+            .connection
+            .as_ref()
+            .map(|connection| connection.generation);
         for doc in &mut self.documents.tabs {
             let path = document_path(doc);
-            if doc.analysis.revision == revision && doc.analysis.path.as_deref() == Some(path) {
+            let published = generation.is_some() && doc.typescript_published == generation;
+            if doc.analysis.revision == revision
+                && doc.analysis.path.as_deref() == Some(path)
+                && doc.analysis.published == published
+            {
                 continue;
             }
             let effective = policy.effective(&policy_key(root, path));
@@ -124,6 +149,18 @@ impl Foundation {
             doc.analysis.power_save = policy.power_save();
             doc.analysis.revision = revision;
             doc.analysis.path = Some(path);
+            doc.analysis.published = published;
+            doc.redistribute_diagnostics();
+        }
+        if self.analysis.problems_policy_revision != revision {
+            self.analysis.problems_policy_revision = revision;
+            let project = &mut self.code_quality.project;
+            if !project.raw_problems.is_empty() {
+                project.problems.replace(
+                    self.analysis
+                        .visible_project_problems(&project.raw_problems, root),
+                );
+            }
         }
     }
 
