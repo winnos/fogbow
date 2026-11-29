@@ -1535,3 +1535,14 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `column-block-telex` | pending-manager | pending-manager | The status bar shows **Column** and every caret displays underlined `tiế`. The short row is padded through the block column. |
 
 With a live macOS Vietnamese input source, compose on a rectangle that crosses a short line. Check that the candidate window follows the primary caret while all rows display the mark. Enter and Tab affect only the composition. Escape and Command+Z cancel it, preserve the block, and restore virtual space. After a commit, one Command+Z removes the text and its padding.
+
+### Soft wrap scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `soft-wrap` | pending-manager | pending-manager | The TypeScript header wraps with one logical line number and one fold control. The fold pill follows the last display row of the header, and the following long lines wrap at the text width. |
+| `soft-wrap-markdown` | pending-manager | pending-manager | The long paragraphs wrap at the text width, including the Vietnamese paragraph. Each paragraph displays one logical number. |
+
+Resize the editor while scrolled through a long line and check that the text
+at the top stays in view. Click a continuation and compose with Gõ Nhanh or
+Telex. The mark and candidate window should follow that display row.

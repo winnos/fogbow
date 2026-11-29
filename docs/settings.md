@@ -64,6 +64,8 @@ use their defaults. For example:
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
 | `editor.indentGuides` | `true` | Show indentation guides and highlight the enclosing block |
+| `editor.softWrap` | `false` | Wrap editor lines at the available width |
+| `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -459,6 +461,7 @@ expanded when recent projects are available.
 | `UnsplitAll` | Unsplit All | Unbound | Built |
 | `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
 | `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
+| `ToggleSoftWrap` | Soft Wrap | Unbound | Built |
 
 <!-- /actions -->
 
@@ -692,3 +695,18 @@ A failed, skipped or stopped action shows a warning in the status bar.
 Click it to see each recorded step, its outcome and how long it took.
 The next clean save clears the warning. An action that does not apply to the
 file or project leaves the status bar clear.
+
+## Soft wrap
+
+Set `editor.softWrap` to `true` to wrap every eligible file. With the global
+setting off, files matching `editor.softWrap.files` still wrap by default.
+Put semicolon-separated globs in this setting and use an empty string to
+disable the file-name defaults.
+
+Choose **View → Soft Wrap** or search for **Soft Wrap** in the Command Palette
+to override the setting for the focused editor view until you close it.
+Each split has its own override. Large File mode disables wrapping.
+
+Up and Down follow the rows you see. Command+Left, Command+Right, Home and End
+move to the edges of the current display row. Wraps preserve the file text and
+its logical line numbers.
