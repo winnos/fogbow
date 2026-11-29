@@ -1467,4 +1467,4 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `recent-locations-filtered` | pending-manager | pending-manager | `outline` matches the file name `outline.ts` and the import in `callers.ts`. |
 | `recent-locations-telex` | pending-manager | pending-manager | The filter underlines the marked `xoá` text and keeps the matching line in `src/session/store.ts`. |
 | `recent-locations-empty` | pending-manager | pending-manager | The focused filter sits above the static **No recent locations** message. |
-| `recent-locations-changed` | pending-manager | pending-manager | The header reads **Recently Changed Locations** and **Show changed only** is active. The edited `outline.ts` and `store.ts` snippets are visible. The visit to `callers.ts` is hidden. |
+| `recent-locations-changed` | pending-manager | pending-manager | The header reads **Recently Changed Locations** and **Show changed only** is checked. The edited `outline.ts` and `store.ts` snippets are visible. The visit to `callers.ts` is hidden. |

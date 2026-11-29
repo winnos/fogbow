@@ -1,6 +1,7 @@
 //! A picker over the workbench's in-memory navigation history.
 use crate::{
     actions, code_preview,
+    commit_panel::{self, Check},
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
     state::{
@@ -759,15 +760,22 @@ impl Foundation {
                     .flex()
                     .items_center()
                     .flex_shrink_0()
+                    .gap(length(s.space.step_1))
                     .h(length(s.metric.toolbar_button_height))
                     .px(length(s.space.step_2))
                     .rounded(length(s.radius.sm))
                     .cursor_pointer()
-                    .when(changed_only, |el| el.bg(color(c.fill_active)))
-                    .when(!changed_only, |el| {
-                        el.text_color(color(c.text_muted))
-                            .hover(|el| el.bg(color(c.fill_hover)))
-                    })
+                    .text_color(color(c.text_primary))
+                    .hover(|el| el.bg(color(c.fill_hover)))
+                    .child(
+                        commit_panel::checkbox(
+                            "recent-locations-changed-only-check",
+                            if changed_only { Check::On } else { Check::Off },
+                            true,
+                            a,
+                        )
+                        .debug_selector(|| "recent-locations-changed-only-check".into()),
+                    )
                     .child("Show changed only")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_recent_locations(window, cx);

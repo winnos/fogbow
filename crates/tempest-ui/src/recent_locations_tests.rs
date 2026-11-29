@@ -703,6 +703,36 @@ fn the_header_toggle_hides_visits_and_changes_the_title(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn show_changed_only_is_an_unchecked_then_checked_checkbox(cx: &mut TestAppContext) {
+    let mut work = with_changed_fixture(cx);
+    let assert_checked = |work: &mut Work, checked| {
+        let bounds = work
+            .visual
+            .debug_bounds("recent-locations-changed-only-check")
+            .expect("missing Show changed only checkbox");
+        work.visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let edge = length(a.scales.metric.commit_checkbox_size);
+            assert_eq!(bounds.size, size(edge, edge));
+            let bounds = Bounds::from_corners(
+                window.pixel_snap_point(bounds.origin),
+                window.pixel_snap_point(bounds.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            let fill = color(a.theme.color.checkbox_fill_checked).into();
+            let shows_checked_fill = window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == bounds && quad.background == fill);
+            assert_eq!(shows_checked_fill, checked);
+        });
+    };
+    assert_checked(&mut work, false);
+    work.press("cmd-shift-e");
+    assert_checked(&mut work, true);
+}
+
+#[gpui::test]
 fn the_second_shortcut_shows_changes_and_the_third_shows_all_places(cx: &mut TestAppContext) {
     let mut work = with_changed_fixture(cx);
     work.session(|session| assert!(session.shown.len() > 1));
