@@ -1832,7 +1832,7 @@ impl Element for EditorElement {
         };
         let top = s.space.step_1;
         self.guides = doc
-            .filter(|_| owner.editor_aids_enabled)
+            .filter(|_| owner.editor_aids_enabled && owner.settings.indent_guides)
             .map(|doc| {
                 guides::Snapshot::new(doc, &owner.settings, &self.buffer, &rows, caret_row, cell)
             });

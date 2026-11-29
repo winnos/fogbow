@@ -63,6 +63,7 @@ use their defaults. For example:
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
+| `editor.indentGuides` | `true` | Show indentation guides and highlight the enclosing block |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require

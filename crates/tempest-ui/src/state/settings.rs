@@ -151,6 +151,7 @@ settings_schema! {
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
     breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
     breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
+    indent_guides: bool, "editor.indentGuides", Boolean, true, None, "Show indentation guides and highlight the enclosing block.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -379,6 +380,7 @@ mod tests {
             "json.schemas",
             "editor.breadcrumbs.enabled",
             "editor.breadcrumbs.placement",
+            "editor.indentGuides",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

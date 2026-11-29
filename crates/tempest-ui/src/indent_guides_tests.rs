@@ -1,4 +1,4 @@
-use crate::{foundation::Foundation, input::tests::setup};
+use crate::{foundation::Foundation, input::tests::setup, state::settings};
 use gpui::{TestAppContext, VisualTestContext};
 use std::cell::RefCell;
 
@@ -49,4 +49,32 @@ fn guides_paint_only_for_visible_rows(cx: &mut TestAppContext) {
         painted,
         visible.map(|line| (line, 1, false)).collect::<Vec<_>>()
     );
+}
+
+#[gpui::test]
+fn the_setting_turns_guides_off(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"outer\n  inner\n    body\n");
+    assert!(!painted_guides(&mut visual).is_empty());
+    owner.update(&mut visual, |view, cx| {
+        let edited = settings::load(&view.settings, Some(r#"{"editor.indentGuides":false}"#));
+        view.apply_settings(edited, cx);
+    });
+    assert!(painted_guides(&mut visual).is_empty());
+}
+
+#[gpui::test]
+fn scripted_sessions_keep_guides_off_after_settings_reload(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"outer\n  inner\n");
+    assert!(!painted_guides(&mut visual).is_empty());
+    owner.update(&mut visual, |view, cx| {
+        view.set_editor_aids_enabled(false, cx);
+        let reloaded = settings::load(&view.settings, Some(r#"{"editor.indentGuides":true}"#));
+        view.apply_settings(reloaded, cx);
+        assert!(view.settings.indent_guides);
+    });
+    assert!(painted_guides(&mut visual).is_empty());
+    owner.update(&mut visual, |view, cx| {
+        view.set_editor_aids_enabled(true, cx);
+    });
+    assert!(!painted_guides(&mut visual).is_empty());
 }
