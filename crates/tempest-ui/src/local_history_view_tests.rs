@@ -575,3 +575,107 @@ fn show_history_requires_a_project_recorder_and_file_target(cx: &mut TestAppCont
     });
     assert!(!work.read(|view, _| view.action_context().history_target));
 }
+
+#[gpui::test]
+fn down_selects_the_next_revision_and_scrolls_it_into_view(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    for revision in 0..40 {
+        seed(
+            &work,
+            EventKind::Baseline,
+            &format!("revision {revision}"),
+            None,
+        );
+    }
+    let id = show(&mut work, None);
+    paint(&mut work);
+    let scroll_offset = |work: &Workbench| {
+        work.read(|view, _| {
+            view.diff_ui(id)
+                .unwrap()
+                .history
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y
+        })
+    };
+    assert_eq!(scroll_offset(&work), length(0.));
+    work.keys("down");
+    assert_eq!(comparison(&work).0, "revision 38");
+    work.keys("down ".repeat(38).trim_end());
+    paint(&mut work);
+    assert_eq!(comparison(&work).0, "revision 0");
+    assert!(scroll_offset(&work) < length(0.));
+    let viewport = work.bounds("history-list").unwrap();
+    let row = work.bounds("history-row-39").unwrap();
+    assert!(viewport.contains(&row.center()));
+}
+
+#[gpui::test]
+fn up_stays_on_the_first_revision(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "older", None);
+    seed(&work, EventKind::Save, "newer", None);
+    let id = show(&mut work, None);
+    paint(&mut work);
+    let stamp = work.read(|view, _| view.diff_ui(id).unwrap().history.stamp);
+    work.keys("up");
+    assert_eq!(comparison(&work).0, "newer");
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_eq!(tab.selected, Some(0));
+        assert_eq!(view.diff_ui(id).unwrap().history.stamp, stamp);
+    });
+}
+
+#[gpui::test]
+fn the_revision_arrows_leave_git_diff_keystrokes_unhandled(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "older", None);
+    seed(&work, EventKind::Save, "newer", None);
+    let history = show(&mut work, None);
+    let path = work.root.join(FILE);
+    let diff = work.update(|view, window, cx| {
+        let id = view.documents.open_view(
+            path.clone(),
+            GitView::Diff(DiffTab::new(path, DiffBase::HeadVsWorktree)),
+        );
+        view.focus_editor(window, cx);
+        id
+    });
+    paint(&mut work);
+    work.visual.update(|window, cx| {
+        for key in ["up", "down"] {
+            assert!(!window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+        }
+    });
+    work.read(|view, _| {
+        assert_eq!(view.documents.active, Some(diff));
+        let tab = view
+            .documents
+            .get(history)
+            .unwrap()
+            .local_history()
+            .unwrap();
+        assert_eq!(tab.selected, Some(0));
+    });
+}
+
+#[gpui::test]
+fn revision_arrows_keep_working_after_a_click_in_the_list(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "oldest", None);
+    seed(&work, EventKind::Refactor, "middle", Some("Rename"));
+    seed(&work, EventKind::Save, "newest", None);
+    show(&mut work, None);
+    paint(&mut work);
+    work.click("history-row-1");
+    assert_eq!(comparison(&work).0, "middle");
+    work.keys("down");
+    assert_eq!(comparison(&work).0, "oldest");
+    work.keys("up");
+    assert_eq!(comparison(&work).0, "middle");
+}

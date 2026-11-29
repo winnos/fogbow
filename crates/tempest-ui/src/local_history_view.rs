@@ -340,6 +340,60 @@ impl Foundation {
         cx.notify();
     }
 
+    fn move_local_history_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.editor_focused() || self.popup.is_some() {
+            cx.propagate();
+            return;
+        }
+        let Some((id, tab)) = self
+            .documents
+            .active()
+            .and_then(|doc| Some((doc.id, doc.local_history()?)))
+        else {
+            cx.propagate();
+            return;
+        };
+        let Some(ui) = self.diff_ui(id).map(|ui| &ui.history) else {
+            return;
+        };
+        let Some(selected) = ui.selection(tab).filter(|_| tab.status == Status::Ready) else {
+            return;
+        };
+
+        let (current, count) = if ui.visible.is_empty() {
+            (selected.row, tab.rows.len())
+        } else {
+            let parent = Address::parent(selected.row);
+            let Some(index) = ui
+                .visible
+                .iter()
+                .position(|&row| row == selected)
+                .or_else(|| ui.visible.iter().position(|&row| row == parent))
+            else {
+                return;
+            };
+            (index, ui.visible.len())
+        };
+        let selectable = |index| {
+            let address = ui
+                .visible
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| Address::parent(index));
+            address.revision(&tab.rows).map(|_| (index, address))
+        };
+        let next = if down {
+            (current + 1..count).find_map(selectable)
+        } else {
+            (0..current).rev().find_map(selectable)
+        };
+        if let Some((index, address)) = next {
+            ui.scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            self.pick_local_history_row(id, address, cx);
+        }
+    }
+
     fn toggle_history_saves(&mut self, id: DocumentId, row: usize, cx: &mut Context<Self>) {
         let tab = self.documents.get(id).unwrap().local_history().unwrap();
         let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
@@ -703,4 +757,10 @@ pub(crate) fn register(
             }
         }))
     })
+    .on_action(cx.listener(|this, _: &actions::MoveUp, _, cx| {
+        this.move_local_history_selection(false, cx);
+    }))
+    .on_action(cx.listener(|this, _: &actions::MoveDown, _, cx| {
+        this.move_local_history_selection(true, cx);
+    }))
 }
