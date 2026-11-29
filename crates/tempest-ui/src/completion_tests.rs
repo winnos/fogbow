@@ -4496,7 +4496,7 @@ fn complete_statement_applies_the_deferred_resolve_edit_before_finishing(cx: &mu
 }
 
 #[gpui::test]
-fn complete_statement_after_accept_has_two_undo_steps(cx: &mut TestAppContext) {
+fn complete_statement_after_accept_has_one_undo_step(cx: &mut TestAppContext) {
     let source = "start();\na";
     let mut h = Harness::with_resolve(cx, source, true, false);
     h.caret(source.len());
@@ -4505,16 +4505,17 @@ fn complete_statement_after_accept_has_two_undo_steps(cx: &mut TestAppContext) {
     h.v.run_until_parked();
     assert_eq!(h.text(), "start();\nalpha;\n");
     h.undo();
-    assert_eq!(h.text(), "start();\nalpha");
-    assert_eq!(
-        h.selections(),
-        tempest_text::SelectionSet::caret(source.len() + 4)
-    );
-    h.undo();
     assert_eq!(h.text(), source);
     assert_eq!(
         h.selections(),
         tempest_text::SelectionSet::caret(source.len())
+    );
+    h.redo();
+    let expected = "start();\nalpha;\n";
+    assert_eq!(h.text(), expected);
+    assert_eq!(
+        h.selections(),
+        tempest_text::SelectionSet::caret(expected.len())
     );
     h.shutdown();
 }

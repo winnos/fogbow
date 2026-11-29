@@ -19,7 +19,11 @@ thread_local! {
 }
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
-    Accept(&'a Transaction, &'a [Option<usize>]),
+    Accept(
+        &'a Transaction,
+        &'a [Option<usize>],
+        &'a mut Option<UndoGroupToken>,
+    ),
     Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
@@ -196,15 +200,22 @@ impl Document {
             self.pairs.clear();
         }
         let origin = match edit {
-            DocumentEdit::Accept(_, participants) => EditOrigin::Accept(participants),
+            DocumentEdit::Accept(_, participants, _) => EditOrigin::Accept(participants),
             _ => EditOrigin::User,
         };
         let before = self.history.version();
         let records = match edit {
-            DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
+            DocumentEdit::Transaction(tx) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
+            DocumentEdit::Accept(tx, _, ref mut group) => self
+                .history
+                .apply_joined(None, tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
             DocumentEdit::Merge(choice) => self
                 .history
                 .apply(&choice.transaction, buffer, &mut self.selections, kind, now)

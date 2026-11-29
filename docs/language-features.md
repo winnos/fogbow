@@ -375,8 +375,7 @@ and puts the caret on the next line, indented inside a newly opened block.
 One undo restores the changes at all carets.
 
 With the completion popup open, the same shortcut accepts the selected item
-before completing the statement. Undo once to reverse statement completion
-and again to reverse the accepted suggestion.
+before completing the statement. One undo reverses both changes.
 
 In other file types the shortcut opens a line below. In JavaScript and TypeScript,
 the shortcut leaves the text as it is if a current syntax tree is unavailable

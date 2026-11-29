@@ -211,8 +211,8 @@ impl Foundation {
         &mut self,
         previous_tree: Option<tempest_syntax::TreeSnapshot>,
         edits: &[tempest_text::AppliedTransaction],
+        undo_group: Option<tempest_text::UndoGroupToken>,
     ) {
-        let now = self.input_now();
         let Some(doc) = self
             .documents
             .active
@@ -228,7 +228,7 @@ impl Foundation {
                 .ok()
         });
         if let Some(tx) = doc.statement_transaction(tree.as_ref(), &self.settings)
-            && doc.apply(&tx, tempest_text::EditKind::Isolated, now).is_ok()
+            && doc.apply_joined(&tx, undo_group, None).is_ok()
         {
             doc.syntax.expansion.clear();
         }
