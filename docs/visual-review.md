@@ -1519,3 +1519,10 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | Scene | Squall Dark | Squall Light | Check |
 |---|---|---|---|
 | `indent-guides` | pending-manager | pending-manager | In `src/editor-view/sticky.ts`, thin guides follow the two-space indent. The stronger guide follows the caret's inner loop through its blank lines and stops at the closing level. |
+
+### Split scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `split-right` | pending-manager | pending-manager | Both side-by-side panes show `sticky.ts`. The left pane shows a selection near the top. The focused right pane shows the caret farther down. The vertical splitter separates the tab strips and editors. |
+| `split-down` | pending-manager | pending-manager | Both stacked panes show `sticky.ts`. The top pane shows a selection near the top of the file and the focused bottom pane shows the caret farther down. The horizontal splitter keeps both tab strips visible. |

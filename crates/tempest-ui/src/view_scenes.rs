@@ -1,7 +1,11 @@
 //! Editor view scenes use the ordinary editor and a fixture in the open project.
 use crate::{
     foundation::Foundation,
-    state::{documents::Document, scenes::ViewScene},
+    state::{
+        documents::Document,
+        editor_groups::{Axis, Node},
+        scenes::ViewScene,
+    },
     theme_adapter::{ThemeAdapter, length},
 };
 use gpui::{
@@ -14,7 +18,9 @@ use tempest_text::Buffer;
 pub fn fixture(kind: ViewScene) -> &'static str {
     match kind {
         ViewScene::RegionsFolded | ViewScene::RegionsUnfolded => "src/editor-view/regions.ts",
-        ViewScene::IndentGuides => "src/editor-view/sticky.ts",
+        ViewScene::IndentGuides | ViewScene::SplitRight | ViewScene::SplitDown => {
+            "src/editor-view/sticky.ts"
+        }
     }
 }
 
@@ -69,6 +75,8 @@ impl Foundation {
                     self.hold_scene_caret(cx);
                 }
             }
+            ViewScene::SplitRight => self.arrange_split_scene(Axis::Horizontal, window, cx),
+            ViewScene::SplitDown => self.arrange_split_scene(Axis::Vertical, window, cx),
         }
     }
 
@@ -89,6 +97,8 @@ impl Foundation {
                     && doc.syntax.tree(doc.version).is_some()
                     && indent_guide_caret(doc) == Some(doc.selections.selections[0].head)
             }
+            ViewScene::SplitRight => self.split_scene_ready(doc, Axis::Horizontal),
+            ViewScene::SplitDown => self.split_scene_ready(doc, Axis::Vertical),
         }
     }
 
@@ -170,5 +180,60 @@ impl Foundation {
             } else {
                 doc.folds.is_empty() && doc.viewport.borrow().hovered
             }
+    }
+
+    fn arrange_split_scene(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        if self.documents.groups.is_split() || !self.active_syntax_ready() {
+            return;
+        }
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        if doc.syntax.tree(doc.version).is_none()
+            || !self.input.bounds.is_some_and(|(id, _)| id == doc.id)
+        {
+            return;
+        }
+        let first = buffer.line_to_byte(3) + 2;
+        let second = buffer.line_to_byte(buffer.line_count().saturating_sub(8));
+        self.select_at(first, false, false, cx);
+        self.select_at(first + "floor".len(), true, false, cx);
+        self.split_editor_group(axis, window, cx);
+        if self.documents.groups.is_split() {
+            self.select_at(second, false, false, cx);
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn split_scene_ready(&self, doc: &Document, expected_axis: Axis) -> bool {
+        let groups = &self.documents.groups;
+        let Node::Split { axis, children, .. } = groups.root() else {
+            return false;
+        };
+        let [Node::Leaf(first), Node::Leaf(second)] = children.as_slice() else {
+            return false;
+        };
+        if !self.document_scene_ready
+            || *axis != expected_axis
+            || ![first, second]
+                .iter()
+                .all(|id| groups.group(**id).and_then(|group| group.active) == Some(doc.id))
+            || !self.active_syntax_ready()
+            || doc.syntax.tree(doc.version).is_none()
+        {
+            return false;
+        }
+        let first = doc.view_of(*first);
+        let second = doc.view_of(*second);
+        let first_head = first.selections.selections[0].head;
+        let second_head = second.selections.selections[0].head;
+        let first_viewport = first.viewport.borrow();
+        let second_viewport = second.viewport.borrow();
+        first_head != second_head
+            && first_viewport.last_head == Some(first_head)
+            && second_viewport.last_head == Some(second_head)
+            && first_viewport.y < second_viewport.y
     }
 }

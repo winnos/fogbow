@@ -108,3 +108,45 @@ fn indent_guides_scene_highlights_the_nested_block_through_a_blank_line(cx: &mut
     assert!(painted.contains(&(line, 3, false)));
     assert!(!painted.contains(&(line - 2, 4, true)));
 }
+
+#[gpui::test]
+fn split_scenes_reach_readiness_with_different_carets(cx: &mut TestAppContext) {
+    for kind in [ViewScene::SplitRight, ViewScene::SplitDown] {
+        let (temp, owner, mut visual) = arrange_region_scene(cx, kind);
+        let root = temp.path().canonicalize().unwrap();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.arrange_view_scene(kind, &root, window, cx)
+            });
+        });
+        let [first, second] = owner.read_with(&visual, |view, _| {
+            let groups = &view.documents.groups;
+            let [first, second] = groups.order().try_into().unwrap();
+            let doc = view.documents.active().unwrap();
+            assert_eq!(groups.group(first).unwrap().active, Some(doc.id));
+            assert_eq!(groups.group(second).unwrap().active, Some(doc.id));
+            assert_eq!(groups.focused(), second);
+            let first_view = doc.view_of(first);
+            let second_view = doc.view_of(second);
+            let first_selection = first_view.selections.selections[0];
+            let second_selection = second_view.selections.selections[0];
+            assert!(!first_selection.is_empty());
+            assert!(second_selection.is_empty());
+            assert_ne!(first_selection.head, second_selection.head);
+            assert!(first_view.viewport.borrow().y < second_view.viewport.borrow().y);
+            assert!(view.document_scene_ready);
+            [first, second]
+        });
+        let first = visual
+            .debug_bounds(format!("editor-group-{first}").leak())
+            .unwrap();
+        let second = visual
+            .debug_bounds(format!("editor-group-{second}").leak())
+            .unwrap();
+        match kind {
+            ViewScene::SplitRight => assert!(first.right() < second.left()),
+            ViewScene::SplitDown => assert!(first.bottom() < second.top()),
+            _ => unreachable!(),
+        }
+    }
+}
