@@ -116,7 +116,9 @@
     "checkbox.glyph-checked": "#101319",
     "debug.console-input": "#82BDF7",
     "debug.console-stderr": "#F4B970",
-    "debug.console-error": "#FF9B9B"
+    "debug.console-error": "#FF9B9B",
+    "editor.indent-guide": "#2B313E",
+    "editor.indent-guide-active": "#465066"
   },
   "syntax": {
     "keyword": {

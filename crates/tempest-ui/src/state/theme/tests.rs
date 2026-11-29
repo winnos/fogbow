@@ -1014,3 +1014,20 @@ fn debug_console_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn indent_guide_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#2B313E", "#465066"]),
+        (Appearance::Light, ["#E1E5EC", "#AEB7C6"]),
+    ] {
+        let colors = Theme::load(appearance).unwrap().color;
+        assert_eq!(
+            [
+                colors.editor_indent_guide,
+                colors.editor_indent_guide_active
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}

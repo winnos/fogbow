@@ -127,6 +127,8 @@ tokens!(Colors {
     debug_console_input: Color => "debug.console-input",
     debug_console_stderr: Color => "debug.console-stderr",
     debug_console_error: Color => "debug.console-error",
+    editor_indent_guide: Color => "editor.indent-guide",
+    editor_indent_guide_active: Color => "editor.indent-guide-active",
 });
 
 tokens!(Syntax {
