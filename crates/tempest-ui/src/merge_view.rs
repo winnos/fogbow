@@ -18,7 +18,7 @@ use crate::{
     actions,
     diff_view::{RowStyle, diff_button},
     foundation::Foundation,
-    local_history_vcs::{expect_git_write, tag_git_revision},
+    local_history_vcs::expect_git_write,
     state::{
         actions::{ActionContext, ActionId},
         dialog::{Button, Choice, Dialog},
@@ -525,14 +525,15 @@ impl Foundation {
             "Mark Resolved",
             false,
             move |repo, _, _| {
-                let snapshot = repo.resolve_conflict_with_publication(
+                repo.resolve_conflict_with_publication(
                     &entry,
                     &history,
                     &expected,
                     &bytes,
-                    |path, bytes| expect_git_write(recorder.as_ref(), path, bytes),
+                    |path, bytes, before| {
+                        expect_git_write(recorder.as_ref(), path, bytes, before, "Resolve Conflict")
+                    },
                 )?;
-                tag_git_revision(recorder.as_ref(), &path, "Resolve Conflict", snapshot);
                 Ok(read_disk(path))
             },
             move |this, result: Result<_, GitError>, cx| {

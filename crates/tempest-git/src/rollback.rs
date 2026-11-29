@@ -109,7 +109,7 @@ impl Repository {
         file: &FileDiff,
         hunks: &[usize],
     ) -> Result<RolledBack, RollbackError> {
-        self.rollback_hunks_with_publication(history, file, hunks, |_, _| || {})
+        self.rollback_hunks_with_publication(history, file, hunks, |_, _, _| || {})
     }
 
     /// Prepare a receipt for the exact worktree bytes, then acknowledge a verified rollback.
@@ -118,7 +118,7 @@ impl Repository {
         history: &HistoryStore,
         file: &FileDiff,
         hunks: &[usize],
-        prepare: impl FnOnce(&Path, &[u8]) -> F,
+        prepare: impl FnOnce(&Path, &[u8], Revision) -> F,
     ) -> Result<RolledBack, RollbackError> {
         let path = file
             .new_path
@@ -245,7 +245,7 @@ impl Repository {
             return Err(GitError::StalePatch.into());
         }
 
-        let published = prepare(&absolute, &expected);
+        let published = prepare(&absolute, &expected, revision);
         let applied =
             self.apply_reverse_patch(&reverse_patch_args(staged), &patch, Mode::Write, &[]);
         let after = self

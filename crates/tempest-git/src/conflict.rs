@@ -253,7 +253,7 @@ impl Repository {
         expected: &[u8],
         result: &[u8],
     ) -> Result<(), GitError> {
-        self.resolve_conflict_with_publication(entry, history, expected, result, |_, _| || {})
+        self.resolve_conflict_with_publication(entry, history, expected, result, |_, _, _| || {})
             .map(|_| ())
     }
 
@@ -264,7 +264,7 @@ impl Repository {
         history: &HistoryStore,
         expected: &[u8],
         result: &[u8],
-        prepare: impl FnOnce(&Path, &[u8]) -> F,
+        prepare: impl FnOnce(&Path, &[u8], Revision) -> F,
     ) -> Result<Revision, GitError> {
         let (path, _) = conflict_entry(entry)?;
         let file = self.conflict_file(path)?;
@@ -293,9 +293,8 @@ impl Repository {
             *latest
         };
         self.check_conflict(entry, &file, expected)?;
-        let published = prepare(&file, result);
+        let published = prepare(&file, result, revision);
         atomic::write(&file, result).map_err(io_error)?;
-        published();
         if let Err(error) = self.stage(&[path]) {
             if self
                 .conflict_file(path)
@@ -316,6 +315,7 @@ impl Repository {
             }
             return Err(error);
         }
+        published();
         Ok(revision)
     }
 

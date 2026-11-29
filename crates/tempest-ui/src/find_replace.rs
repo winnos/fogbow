@@ -22,9 +22,9 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
-use tempest_history::HistoryStore;
 #[cfg(test)]
 use tempest_history::Retention;
+use tempest_history::{EventKind, HistoryStore};
 use tempest_project::{
     FileFingerprint, FileSelection, ReplaceOutcome as DiskOutcome, ReplaceRequest, SearchRequest,
     atomic::StagedWrite, replace_in_files_with_staged_bytes, search_project_with_overlay,
@@ -321,6 +321,7 @@ impl Foundation {
             let _ = finished.send((outcome, refreshed));
         });
         cx.spawn(async move |view, cx| {
+            let mut history_group = None;
             while let Some((write, fingerprint, bytes, response)) = publications.next().await {
                 let result = view
                     .update(cx, |view, _| {
@@ -340,22 +341,36 @@ impl Foundation {
                         let path = write.path();
                         if !path.canonicalize().is_ok_and(|canonical| canonical == path)
                             || !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
-                            || !read_disk(path).is_ok_and(|bytes| fingerprint.matches(&bytes))
                         {
                             return Ok(false);
                         }
-                        let receipt = recorder
-                            .as_ref()
-                            .and_then(|recorder| recorder.expect(path, bytes));
+                        let Ok(before) = read_disk(path) else {
+                            return Ok(false);
+                        };
+                        if !fingerprint.matches(&before) {
+                            return Ok(false);
+                        }
+                        let receipt = recorder.as_ref().and_then(|recorder| {
+                            let group = history_group.get_or_insert_with(|| {
+                                recorder.begin_write_group(
+                                    EventKind::Refactor,
+                                    "Replace in Files".to_owned(),
+                                    Vec::new(),
+                                    Vec::new(),
+                                )
+                            });
+                            group.prepare_write(path, Some(before), &bytes)
+                        });
                         write.publish()?;
-                        if let Some(receipt) = receipt {
-                            receipt.saved();
+                        if let Some(published) = receipt {
+                            published();
                         }
                         Ok(true)
                     })
                     .unwrap_or(Ok(false));
                 let _ = response.send(result);
             }
+            drop(history_group);
             let Ok((outcome, refreshed)) = result.await else {
                 return;
             };

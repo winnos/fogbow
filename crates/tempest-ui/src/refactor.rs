@@ -584,7 +584,6 @@ impl Foundation {
             .is_some_and(|rename| rename.applies_to(&plan));
         let before = self.refactor_documents();
         let now = self.input_now();
-        self.record_refactor_history(&plan, &origin);
         let application = match Application::begin(plan, &mut self.documents, now) {
             Ok(application) => application,
             Err(error) => {
@@ -607,13 +606,13 @@ impl Foundation {
         let executor = cx.background_executor().clone();
         let tree_rename = origin.tree_rename.is_some();
         let recorder = self.history_recorder();
-        let disk_recorder = recorder.clone();
+        let history = self.begin_refactor_history(application.plan(), &origin);
+        let disk_history = history.clone();
         let disk = executor.spawn(async move {
             let mut application = application;
             let result = application
                 .write_disk_with(|path, bytes| {
-                    let receipt = disk_recorder.as_ref()?.expect(path, bytes.to_vec())?;
-                    Some(move || receipt.saved())
+                    disk_history.as_ref()?.prepare_write(path, None, bytes)
                 })
                 .map_err(|error| error.to_string());
             (application, result)
@@ -660,14 +659,13 @@ impl Foundation {
                     }
                     result = renamed;
                 } else {
+                    let ops_history = history.clone();
                     (application, result) = executor
                         .spawn(async move {
                             let result = application
                                 .apply_ops_with(
                                     |path, bytes| {
-                                        let receipt =
-                                            recorder.as_ref()?.expect(path, bytes.to_vec())?;
-                                        Some(move || receipt.saved())
+                                        ops_history.as_ref()?.prepare_write(path, None, bytes)
                                     },
                                     |from, to| {
                                         let receipt =
@@ -681,6 +679,7 @@ impl Foundation {
                         .await;
                 }
             }
+            drop(history);
             let _ = this.update(cx, |this, cx| {
                 let result = result.and_then(|()| {
                     if tree_rename {

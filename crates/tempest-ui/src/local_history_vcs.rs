@@ -110,32 +110,31 @@ pub(crate) fn expect_git_write(
     recorder: Option<&Recorder>,
     path: &Path,
     bytes: &[u8],
+    before: Revision,
+    label: &'static str,
 ) -> impl FnOnce() + use<> {
-    let receipt = recorder
-        .filter(|_| ProjectHistory::storable_len(bytes.len() as u64))
-        .and_then(|recorder| recorder.expect(path, bytes.to_vec()));
+    let receipt = recorder.and_then(|recorder| {
+        let history = recorder.history();
+        let relative = path.strip_prefix(history.root()).ok()?.to_owned();
+        let after = ProjectHistory::storable_len(bytes.len() as u64).then(|| bytes.to_vec());
+        Some(recorder.on_publication(move |history, expected| {
+            let path = relative.as_path();
+            let mut captures = vec![Capture::Existing {
+                path,
+                id: before.id,
+            }];
+            if let Some(bytes) = &after {
+                expected.expect(path, bytes);
+                captures.push(Capture::Content { path, bytes });
+            }
+            if let Err(error) = history.record(EventKind::Vcs, Some(label), &captures) {
+                log::warn!("Could not record Local History ({label}): {error}");
+            }
+        }))
+    });
     move || {
         if let Some(receipt) = receipt {
             receipt.saved();
         }
     }
-}
-
-pub(crate) fn tag_git_revision(
-    recorder: Option<&Recorder>,
-    path: &Path,
-    label: &'static str,
-    revision: Revision,
-) {
-    let Some(recorder) = recorder else { return };
-    let history = recorder.history();
-    let Ok(relative) = path.strip_prefix(history.root()) else {
-        return;
-    };
-    let relative = relative.to_owned();
-    recorder.run(move |history, _| {
-        if let Err(error) = history.tag_revision(EventKind::Vcs, label, &relative, revision.id) {
-            log::warn!("Could not record Local History ({label}): {error}");
-        }
-    });
 }

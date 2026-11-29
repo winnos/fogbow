@@ -494,6 +494,10 @@ impl Application {
         Ok(application)
     }
 
+    pub(crate) fn plan(&self) -> &EditPlan {
+        &self.plan
+    }
+
     fn apply_open(&mut self, documents: &mut Documents, now: Duration) -> Result<(), ApplyError> {
         for file in &self.plan.files {
             let Target::Open { id, .. } = file.target else {
@@ -630,8 +634,9 @@ impl Application {
         for op in &self.plan.ops {
             let (path, _) = op.paths();
             if let Some(copy) = &self.plan.tree_copy {
-                let copied = publish_copy(&self.plan.root, copy, path, &self.plan.files)
-                    .map_err(|err| ApplyError::at(path, err))?;
+                let copied =
+                    publish_copy(&self.plan.root, copy, path, &self.plan.files, &before_write)
+                        .map_err(|err| ApplyError::at(path, err))?;
                 self.entry.resources.push(ResourceRecord {
                     op: op.clone(),
                     stamp: None,
@@ -900,29 +905,32 @@ impl CopiedItem {
     }
 }
 
-fn publish_copy(
+fn publish_copy<Write: FnOnce()>(
     root: &Path,
     copy: &TreeCopy,
     path: &Path,
     edits: &[FilePlan],
+    before_write: &impl Fn(&Path, &[u8]) -> Option<Write>,
 ) -> io::Result<CopiedItem> {
     check_destination(root, path)?;
     existing_at(&copy.from, &copy.stamp)?;
     let stage = create_stage(path.parent().unwrap())?;
-    let result = stage_copy(root, copy, path, edits, &stage.join("item"));
+    let result = stage_copy(root, copy, path, edits, &stage.join("item"), before_write);
     let _ = fs::remove_dir_all(stage);
     result
 }
 
-fn stage_copy(
+fn stage_copy<Write: FnOnce()>(
     root: &Path,
     copy: &TreeCopy,
     path: &Path,
     edits: &[FilePlan],
     staged: &Path,
+    before_write: &impl Fn(&Path, &[u8]) -> Option<Write>,
 ) -> io::Result<CopiedItem> {
     copy_saved_item(&copy.from, staged)?;
     existing_at(&copy.from, &copy.stamp)?;
+    let mut receipts = Vec::new();
     for file in edits {
         let item = file_ops::renamed_path(file.key.path(), path, staged)
             .ok_or_else(|| io::Error::other("An import edit is outside the copy"))?;
@@ -934,12 +942,17 @@ fn stage_copy(
             ));
         }
         apply_to_buffer(&mut buffer, file.changes.clone()).map_err(io::Error::other)?;
-        fs::write(item, buffer.serialize())?;
+        let after = buffer.serialize();
+        fs::write(item, &after)?;
+        receipts.extend(before_write(file.key.path(), after.as_bytes()));
     }
     let fingerprints = RandomState::new();
     let manifest = copy_manifest(staged, &fingerprints)?;
     check_destination(root, path)?;
     file_ops::exclusive_rename(staged, path)?;
+    for published in receipts {
+        published();
+    }
     Ok(CopiedItem {
         manifest,
         fingerprints,

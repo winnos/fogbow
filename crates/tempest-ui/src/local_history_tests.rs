@@ -747,7 +747,7 @@ fn allow_refactoring(work: &mut Workbench) {
 }
 
 #[gpui::test]
-fn refactor_records_one_labeled_group_with_every_before_image(cx: &mut TestAppContext) {
+fn refactor_records_one_labeled_group_with_both_images(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     allow_refactoring(&mut work);
     let first = work.write(FILE, "old");
@@ -758,11 +758,11 @@ fn refactor_records_one_labeled_group_with_every_before_image(cx: &mut TestAppCo
     work.apply(plan, "Rename symbol");
     let recorder = history(&work);
     let lines = events(&recorder);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 4);
     assert!(lines.iter().all(|line| line.kind == EventKind::Refactor
         && line.group == lines[0].group
         && line.label.as_deref() == Some("Rename symbol")));
-    let originals: std::collections::BTreeMap<_, _> = lines
+    let originals: std::collections::BTreeMap<_, _> = lines[..2]
         .iter()
         .map(|line| {
             (
@@ -782,6 +782,26 @@ fn refactor_records_one_labeled_group_with_every_before_image(cx: &mut TestAppCo
         ]
         .into()
     );
+    let after: std::collections::BTreeMap<_, _> = lines[2..]
+        .iter()
+        .map(|line| {
+            (
+                line.path.clone().unwrap(),
+                recorder
+                    .history()
+                    .content(line.object.as_deref().unwrap(), line.len)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        after,
+        [
+            (PathBuf::from(FILE), b"new".to_vec()),
+            (PathBuf::from("other.txt"), b"newer".to_vec())
+        ]
+        .into()
+    );
 }
 
 #[gpui::test]
@@ -791,11 +811,56 @@ fn a_closed_refactor_write_is_not_recorded_again_by_the_watcher(cx: &mut TestApp
     let path = work.write(FILE, "old");
     let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
     work.apply(plan, "Rename symbol");
-    assert_eq!(fs::read(path).unwrap(), b"new");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let recorder = history(&work);
+    let group = events(&recorder);
+    assert!(
+        group
+            .iter()
+            .all(|event| event.kind == EventKind::Refactor && event.group == group[0].group)
+    );
+    use crate::state::local_history::{Row, Scope, Select, folder_rows};
+    let changes = crate::state::recent_changes::rows(&group);
+    assert_eq!(
+        changes[0].target,
+        (Scope::File(FILE.into()), Select::Revision(group[0].id)),
+        "Recent Changes must show the operation's before revision",
+    );
+    let rows = folder_rows(&group, Path::new(""));
+    let [Row::Group { files, .. }] = rows.as_slice() else {
+        panic!("expected a single operation group");
+    };
+    assert_eq!(files[0].revision.as_ref().unwrap().revision.id, group[0].id);
+    external_write(&path, b"outside");
     send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
     assert_eq!(
-        snapshots(&history(&work)),
-        [(EventKind::Refactor, b"old".to_vec())]
+        snapshots(&recorder),
+        [
+            (EventKind::Refactor, b"old".to_vec()),
+            (EventKind::Refactor, b"new".to_vec()),
+            (EventKind::External, b"outside".to_vec()),
+        ],
+        "history must keep the refactor's published bytes",
+    );
+}
+
+#[gpui::test]
+fn a_closed_refactor_write_followed_by_save_is_never_external(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, "old");
+    let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+    work.apply(plan, "Rename symbol");
+    work.open(&path);
+    edit(&mut work, "saved");
+    save(&mut work, false);
+    assert_eq!(fs::read(path).unwrap(), b"saved");
+    assert!(
+        events(&history(&work))
+            .iter()
+            .all(|event| event.kind != EventKind::External),
+        "saving after a closed refactor must not invent an External event",
     );
 }
 
@@ -819,16 +884,18 @@ fn refactor_file_rename_records_a_rename_and_suppresses_its_echo(cx: &mut TestAp
         ],
     );
     let lines = events(&history(&work));
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[0].kind, EventKind::Refactor);
-    assert_eq!(lines[1].kind, EventKind::Rename);
+    assert_eq!(lines[1].kind, EventKind::Refactor);
     assert_eq!(lines[1].group, lines[0].group);
-    assert_eq!(lines[1].from.as_deref(), Some(Path::new(FILE)));
-    assert_eq!(lines[1].path.as_deref(), Some(Path::new("renamed.txt")));
+    assert_eq!(lines[2].kind, EventKind::Rename);
+    assert_eq!(lines[2].group, lines[0].group);
+    assert_eq!(lines[2].from.as_deref(), Some(Path::new(FILE)));
+    assert_eq!(lines[2].path.as_deref(), Some(Path::new("renamed.txt")));
 }
 
 #[gpui::test]
-fn refactor_rejected_at_begin_keeps_the_before_group(cx: &mut TestAppContext) {
+fn refactor_rejected_at_begin_records_no_group(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     allow_refactoring(&mut work);
     let path = work.write(FILE, "old");
@@ -838,9 +905,9 @@ fn refactor_rejected_at_begin_keeps_the_before_group(cx: &mut TestAppContext) {
     work.apply(plan, "Stale rename");
     assert_eq!(work.text(id), "newer unsaved text");
     assert_eq!(fs::read(path).unwrap(), b"old");
-    assert_eq!(
-        snapshots(&history(&work)),
-        [(EventKind::Refactor, b"old".to_vec())]
+    assert!(
+        events(&history(&work)).is_empty(),
+        "a rejected plan must not leave a history group"
     );
 }
 
@@ -862,12 +929,16 @@ fn a_revert_origin_records_revert_and_suppresses_its_echo(cx: &mut TestAppContex
     send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
     assert_eq!(
         snapshots(&history(&work)),
-        [(EventKind::Revert, b"old".to_vec())]
+        [
+            (EventKind::Revert, b"old".to_vec()),
+            (EventKind::Revert, b"new".to_vec())
+        ]
     );
 }
 
 #[gpui::test]
 fn a_closed_history_revert_does_not_record_its_watcher_echo(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     let (_temp, mut work) = fixture(cx);
     allow_refactoring(&mut work);
     let path = work.write(FILE, "current");
@@ -882,7 +953,9 @@ fn a_closed_history_revert_does_not_record_its_watcher_echo(cx: &mut TestAppCont
     work.settle();
     work.visual
         .dispatch_action(crate::actions::RevertToRevision);
-    work.settle();
+    work.until("revert did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
     assert_eq!(fs::read(path).unwrap(), b"revision");
     send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
     let events = events(&recorder);
@@ -891,9 +964,22 @@ fn a_closed_history_revert_does_not_record_its_watcher_echo(cx: &mut TestAppCont
             .iter()
             .filter(|event| event.kind == EventKind::Revert)
             .count(),
-        1
+        2
     );
     assert!(!events.iter().any(|event| event.kind == EventKind::External));
+    let reverts: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::Revert)
+        .collect();
+    assert_eq!(reverts[0].group, reverts[1].group);
+    assert_eq!(
+        snapshots(&recorder),
+        [
+            (EventKind::Save, b"revision".to_vec()),
+            (EventKind::Revert, b"current".to_vec()),
+            (EventKind::Revert, b"revision".to_vec()),
+        ]
+    );
 }
 
 #[gpui::test]
@@ -1139,9 +1225,21 @@ fn replace_in_files_suppresses_the_echo_of_exact_mixed_line_endings(cx: &mut Tes
     });
     assert_eq!(fs::read(path).unwrap(), b"new\r\nkeep\nnew\r\n");
     send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    let lines = events(&recorder);
+    assert_eq!(
+        lines.len(),
+        3,
+        "Replace in Files must publish a group with both images"
+    );
+    assert_eq!(lines[1].label.as_deref(), Some("Replace in Files"));
+    assert_eq!(lines[1].group, lines[2].group);
     assert_eq!(
         snapshots(&recorder),
-        [(EventKind::Save, b"hit\r\nkeep\nhit\r\n".to_vec())]
+        [
+            (EventKind::Save, b"hit\r\nkeep\nhit\r\n".to_vec()),
+            (EventKind::Refactor, b"hit\r\nkeep\nhit\r\n".to_vec()),
+            (EventKind::Refactor, b"new\r\nkeep\nnew\r\n".to_vec()),
+        ],
     );
 }
 
@@ -1419,7 +1517,13 @@ mod vcs {
         assert_eq!(git.git(&["branch", "--show-current"]), "topic");
     }
 
-    fn assert_preimage(recorder: &Recorder, label: &str, path: &str, before: &[u8]) {
+    fn assert_vcs_images(
+        recorder: &Recorder,
+        label: &str,
+        path: &str,
+        before: &[u8],
+        after: &[u8],
+    ) {
         let store = recorder.history();
         let entries = events(recorder);
         assert!(
@@ -1431,7 +1535,7 @@ mod vcs {
             .iter()
             .filter(|event| event.kind == EventKind::Vcs)
             .collect();
-        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged.len(), 2);
         let entry = tagged[0];
         assert_eq!(entry.label.as_deref(), Some(label));
         assert_eq!(entry.path.as_deref(), Some(Path::new(path)));
@@ -1440,6 +1544,16 @@ mod vcs {
                 .content(entry.object.as_deref().unwrap(), entry.len)
                 .unwrap(),
             before
+        );
+        let published = tagged[1];
+        assert_eq!(published.group, entry.group);
+        assert_eq!(published.label, entry.label);
+        assert_eq!(published.path, entry.path);
+        assert_eq!(
+            store
+                .content(published.object.as_deref().unwrap(), published.len)
+                .unwrap(),
+            after
         );
     }
 
@@ -1482,7 +1596,66 @@ mod vcs {
         seed(&recorder, "a.ts", b"later revision");
         release.send(()).unwrap();
         send_changes(&mut work, [("a.ts", ChangeKind::Changed)]);
-        assert_preimage(&recorder, "Rollback Change", "a.ts", before);
+        assert_vcs_images(
+            &recorder,
+            "Rollback Change",
+            "a.ts",
+            before,
+            b"before\nold\nafter\n",
+        );
+    }
+
+    #[gpui::test]
+    fn conflict_resolution_stage_failure_leaves_no_write_receipt(cx: &mut TestAppContext) {
+        let git = Fixture::new();
+        git.commit_file(FILE, "base\n");
+        git.git(&["switch", "-c", "topic"]);
+        git.commit_file(FILE, "theirs\n");
+        git.git(&["switch", "main"]);
+        git.commit_file(FILE, "ours\n");
+        assert!(tempest_git::fixture::git(&git.root, &["merge", "topic"]).is_err());
+        fs::write(
+            git.root.join(".git/info/attributes"),
+            format!("{FILE} filter=fail\n"),
+        )
+        .unwrap();
+        git.git(&["config", "filter.fail.clean", "false"]);
+        git.git(&["config", "filter.fail.required", "true"]);
+        let mut work = workbench(&git, cx, true);
+        let path = git.root.join(FILE);
+        let before = fs::read(&path).unwrap();
+        work.open(&path);
+        work.until("merge view did not open", |work| {
+            work.read(|view, _| view.documents.active().unwrap().merge().is_some())
+        });
+        work.update(|view, _, cx| {
+            view.choose_merge_chunk(0, ChunkChoice::Accept(PaneSide::Right), cx);
+        });
+        work.settle();
+        work.click("merge-resolve");
+        drain_git(&mut work);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!git.git(&["ls-files", "-u", "--", FILE]).is_empty());
+        work.read(|view, _| {
+            assert!(
+                view.git
+                    .state
+                    .result_line
+                    .as_deref()
+                    .unwrap()
+                    .contains("clean filter")
+            );
+        });
+        let recorder = history(&work);
+        send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+        assert!(events(&recorder).is_empty());
+        external_write(&path, b"theirs\n");
+        send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+        assert_eq!(
+            snapshots(&recorder),
+            [(EventKind::External, b"theirs\n".to_vec())],
+            "the failed stage must not suppress a later genuine external write",
+        );
     }
 
     #[gpui::test]
@@ -1512,7 +1685,13 @@ mod vcs {
         assert_eq!(fs::read(&path).unwrap(), b"theirs\n");
         assert!(git.git(&["ls-files", "-u", "--", FILE]).is_empty());
         send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
-        assert_preimage(&history(&work), "Resolve Conflict", FILE, &before);
+        assert_vcs_images(
+            &history(&work),
+            "Resolve Conflict",
+            FILE,
+            &before,
+            b"theirs\n",
+        );
     }
 }
 

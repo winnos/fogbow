@@ -20,7 +20,7 @@ use crate::{
     foundation::Foundation,
     refactor::{HistoryMark, Origin},
     state::{
-        refactor::{EditPlan, FsOp},
+        refactor::{EditPlan, FsOp, Target},
         settings::Settings,
     },
     tree::{PackageManifestChanged, ProjectFilesChanged, ProjectTree},
@@ -130,12 +130,6 @@ impl Recorder {
         file_path(self.0.history.root(), path).map(|(relative, _)| relative)
     }
 
-    pub(crate) fn expect(&self, path: &Path, post: Vec<u8>) -> Option<SaveCapture> {
-        let path = self.relative_path(path)?;
-        ProjectHistory::storable_len(post.len() as u64)
-            .then(|| self.on_publication(move |_, expected| expected.expect(&path, &post)))
-    }
-
     pub(crate) fn expect_rename(
         &self,
         from: &Path,
@@ -193,7 +187,7 @@ impl Recorder {
         }))
     }
 
-    fn on_publication(
+    pub(crate) fn on_publication(
         &self,
         job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static,
     ) -> SaveCapture {
@@ -249,6 +243,50 @@ impl Recorder {
                 );
             }
         });
+    }
+
+    pub(crate) fn begin_write_group(
+        &self,
+        kind: EventKind,
+        label: String,
+        before: Vec<(PathBuf, Buffer)>,
+        renames: Vec<(PathBuf, PathBuf)>,
+    ) -> WriteGroup {
+        let (publish, published) = mpsc::channel::<PublishedWrite>();
+        self.run(move |history, expected| {
+            let before: Vec<_> = before
+                .into_iter()
+                .map(|(path, buffer)| (path, buffer.serialize()))
+                .collect();
+            let writes: Vec<_> = published.into_iter().collect();
+            let mut captures: Vec<_> = before
+                .iter()
+                .map(|(path, text)| Capture::Content {
+                    path,
+                    bytes: text.as_bytes(),
+                })
+                .collect();
+            for write in &writes {
+                let path = &write.path;
+                if let Some(bytes) = &write.before {
+                    captures.push(Capture::Content { path, bytes });
+                }
+                if let Some(bytes) = &write.after {
+                    expected.expect(path, bytes);
+                    captures.push(Capture::Content { path, bytes });
+                }
+            }
+            captures.extend(
+                renames
+                    .iter()
+                    .map(|(from, to)| Capture::Renamed { from, to }),
+            );
+            log_result(history.record(kind, Some(&label), &captures).map(|_| ()));
+        });
+        WriteGroup {
+            history: self.history(),
+            publish,
+        }
     }
 
     pub(crate) fn prepare_save(&self, path: &Path, buffer: &Buffer) -> Option<SaveCapture> {
@@ -316,6 +354,43 @@ fn scoped_path(root: &Path, path: &Path, include_dirs: bool) -> Option<(PathBuf,
 
 fn item_path(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
     scoped_path(root, path, true)
+}
+
+struct PublishedWrite {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+/// Keeps the worker's place in the queue until the operation's writes have published.
+#[derive(Clone)]
+pub(crate) struct WriteGroup {
+    history: Arc<ProjectHistory>,
+    publish: mpsc::Sender<PublishedWrite>,
+}
+
+impl WriteGroup {
+    pub(crate) fn prepare_write(
+        &self,
+        path: &Path,
+        before: Option<Vec<u8>>,
+        bytes: &[u8],
+    ) -> Option<impl FnOnce() + use<>> {
+        let path = path.strip_prefix(self.history.root()).ok()?.to_owned();
+        let after = ProjectHistory::storable_len(bytes.len() as u64).then(|| bytes.to_vec());
+        if before.is_none() && after.is_none() {
+            return None;
+        }
+        let write = PublishedWrite {
+            path,
+            before,
+            after,
+        };
+        let publish = self.publish.clone();
+        Some(move || {
+            let _ = publish.send(write);
+        })
+    }
 }
 
 pub(crate) struct SaveCapture(mpsc::Sender<()>);
@@ -417,14 +492,17 @@ impl Foundation {
         });
     }
 
-    pub(crate) fn record_refactor_history(&self, plan: &EditPlan, origin: &Origin) {
-        let Some(recorder) = self.history_recorder() else {
-            return;
-        };
+    pub(crate) fn begin_refactor_history(
+        &self,
+        plan: &EditPlan,
+        origin: &Origin,
+    ) -> Option<WriteGroup> {
+        let recorder = self.history_recorder()?;
         let root = recorder.0.history.root();
         let files: Vec<_> = plan
             .files
             .iter()
+            .filter(|file| !matches!(file.target, Target::Created))
             .filter_map(|file| {
                 let path = file.key.path().strip_prefix(root).ok()?;
                 ProjectHistory::storable_len(file.before.len_bytes() as u64)
@@ -442,15 +520,6 @@ impl Foundation {
                 FsOp::Create { .. } => None,
             })
             .collect();
-        let restores: Vec<_> = plan
-            .restored_files()
-            .filter_map(|(path, bytes)| {
-                Some((path.strip_prefix(root).ok()?.to_owned(), bytes.clone()))
-            })
-            .collect();
-        if files.is_empty() && renames.is_empty() && restores.is_empty() {
-            return;
-        }
         let kind = match origin.history {
             HistoryMark::Refactor => EventKind::Refactor,
             HistoryMark::Revert => EventKind::Revert,
@@ -461,30 +530,7 @@ impl Foundation {
             &plan.label
         }
         .clone();
-        recorder.run(move |history, _| {
-            let files: Vec<_> = files
-                .into_iter()
-                .map(|(path, before)| (path, before.serialize()))
-                .collect();
-            let captures: Vec<_> = files
-                .iter()
-                .map(|(path, text)| Capture::Content {
-                    path,
-                    bytes: text.as_bytes(),
-                })
-                .chain(
-                    restores
-                        .iter()
-                        .map(|(path, bytes)| Capture::Content { path, bytes }),
-                )
-                .chain(
-                    renames
-                        .iter()
-                        .map(|(from, to)| Capture::Renamed { from, to }),
-                )
-                .collect();
-            log_result(history.record(kind, Some(&label), &captures).map(|_| ()));
-        });
+        Some(recorder.begin_write_group(kind, label, files, renames))
     }
 
     pub(crate) fn sync_local_history(&mut self, cx: &mut Context<Self>) {

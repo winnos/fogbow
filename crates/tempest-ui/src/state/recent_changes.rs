@@ -4,7 +4,7 @@ use std::{collections::HashMap, path::Path};
 use tempest_history::{Event, EventKind};
 use unicode_normalization::UnicodeNormalization;
 
-use super::local_history::{Scope, Select};
+use super::local_history::{Scope, Select, replaces_group_file};
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Row {
@@ -42,7 +42,7 @@ fn build(events: &[Event], mut compared: impl FnMut()) -> Vec<Row> {
         group.label = group.label.or(event.label.as_deref());
         if let Some(path) = event.path.as_deref() {
             let previous = group.files.entry(path).or_insert(event);
-            if event.kind == EventKind::Delete || event.object.is_some() {
+            if replaces_group_file(previous, event) {
                 *previous = event;
             }
         }

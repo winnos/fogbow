@@ -364,13 +364,6 @@ impl EditPlan {
         Ok(())
     }
 
-    pub(crate) fn restored_files(&self) -> impl Iterator<Item = (&Path, &Arc<[u8]>)> {
-        self.ops.iter().filter_map(|op| match op {
-            FsOp::Create { path } => Some((path.as_path(), self.restore_bytes.get(path)?)),
-            FsOp::Rename { .. } => None,
-        })
-    }
-
     pub(crate) fn push_tree_copy(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
         if !from.starts_with(&self.root) || from == self.root || to.starts_with(&from) {
             return Err(Conflict::blocking(&from, "Invalid project copy paths"));

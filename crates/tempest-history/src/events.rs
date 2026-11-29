@@ -56,6 +56,7 @@ pub struct FileRevision {
 pub enum Capture<'a> {
     Content { path: &'a Path, bytes: &'a [u8] },
     Baseline { path: &'a Path, bytes: &'a [u8] },
+    Existing { path: &'a Path, id: u64 },
     Deleted { path: &'a Path },
     Renamed { from: &'a Path, to: &'a Path },
     ExternalPath { path: &'a Path },
@@ -176,10 +177,11 @@ impl ProjectHistory {
         }
 
         for capture in captures {
-            let (path, bytes, kind) = match *capture {
-                Capture::Content { path, bytes } => (path, Some(bytes), kind),
-                Capture::Baseline { path, bytes } => (path, Some(bytes), EventKind::Baseline),
-                Capture::Deleted { path } => (path, None, EventKind::Delete),
+            let (path, bytes, kind, id) = match *capture {
+                Capture::Content { path, bytes } => (path, Some(bytes), kind, None),
+                Capture::Baseline { path, bytes } => (path, Some(bytes), EventKind::Baseline, None),
+                Capture::Existing { path, id } => (path, None, kind, Some(id)),
+                Capture::Deleted { path } => (path, None, EventKind::Delete, None),
                 Capture::Renamed { from, to } => {
                     let mut event = Event::new(group, at_ms, EventKind::Rename, label);
                     event.from = Some(checked_path(from)?);
@@ -236,7 +238,11 @@ impl ProjectHistory {
                     pending.changed = true;
                 }
             }
-            if let Some(entry) = pending.entries.first() {
+            let entry = match id {
+                Some(id) => pending.entries.iter().find(|entry| entry.revision.id == id),
+                None => pending.entries.first(),
+            };
+            if let Some(entry) = entry {
                 let mut event = Event::new(group, at_ms, kind, label);
                 event.attach(path, &index, entry);
                 events.push(event);

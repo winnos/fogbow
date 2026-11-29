@@ -166,6 +166,20 @@ impl Row {
     }
 }
 
+pub(super) fn replaces_group_file(previous: &Event, event: &Event) -> bool {
+    // Group comparisons for Tempest's own operations start from the before-image.
+    if previous.object.is_some()
+        && previous.kind == event.kind
+        && matches!(
+            event.kind,
+            EventKind::Refactor | EventKind::Vcs | EventKind::Revert
+        )
+    {
+        return false;
+    }
+    event.kind == EventKind::Delete || event.object.is_some() || previous.object.is_none()
+}
+
 pub fn folder_rows(events: &[Event], folder: &Path) -> Vec<Row> {
     let mut groups = BTreeMap::new();
     for event in events {
@@ -179,9 +193,8 @@ pub fn folder_rows(events: &[Event], folder: &Path) -> Vec<Row> {
             .entry(event.group)
             .or_insert_with(|| (event, BTreeMap::new()));
         if let Some(path) = path {
-            // Keep one child per path and prefer the last event in the group with content.
             let file = files.entry(path).or_insert(event);
-            if event.object.is_some() || file.object.is_none() {
+            if replaces_group_file(file, event) {
                 *file = event;
             }
         }

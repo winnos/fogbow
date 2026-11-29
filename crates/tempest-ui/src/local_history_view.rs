@@ -1591,12 +1591,8 @@ impl Foundation {
             recorder.run(move |_, _| {
                 let _ = finished.send(());
             });
-            // Wait on the background executor because the history worker is a native thread.
-            let recorded = cx
-                .background_executor()
-                .spawn(async move { futures::executor::block_on(wait).is_ok() });
             cx.spawn(async move |this, cx| {
-                if recorded.await {
+                if wait.await.is_ok() {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.diff.tabs.get_mut(&id) {
                             ui.history.activation = 0;
