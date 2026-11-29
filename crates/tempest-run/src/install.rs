@@ -26,6 +26,12 @@ const DEPENDENCY_KEYS: &[&str] = &[
     "workspaces",
     "packageManager",
 ];
+const INSTALL_KEYS: &[&str] = &[
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+];
 
 pub const SLACK: Duration = Duration::from_secs(2);
 
@@ -89,10 +95,15 @@ pub fn is_input(root: &Path, path: &Path) -> bool {
         .any(|manager| lockfiles(manager).contains(&name))
 }
 
-/// Compare installation markers with the newest root input using metadata only.
+/// Compare installation markers with the newest root input by modification time.
+/// A root that declares nothing to install is fresh, because no manager writes
+/// `node_modules` or an install marker for it.
 pub fn freshness(root: &Path, detected: Detected) -> Freshness {
     if !root.join(MANIFEST).is_file() {
         return Freshness::NotApplicable;
+    }
+    if nothing_to_install(root) {
+        return Freshness::Fresh;
     }
 
     let berry =
@@ -128,6 +139,33 @@ pub fn freshness(root: &Path, detected: Detected) -> Freshness {
         }
     }
     newest.map_or(Freshness::Fresh, |(_, reason)| Freshness::Stale(reason))
+}
+
+// An unreadable manifest or a pnpm workspace file counts as something to install.
+fn nothing_to_install(root: &Path) -> bool {
+    if root.join(PNPM_WORKSPACE).exists() {
+        return false;
+    }
+    let Ok(bytes) = fs::read(root.join(MANIFEST)) else {
+        return false;
+    };
+    let source = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let Ok(Value::Object(manifest)) = serde_json::from_slice(source) else {
+        return false;
+    };
+    let workspaces = manifest
+        .get("workspaces")
+        .map(|value| value.get("packages").unwrap_or(value));
+    INSTALL_KEYS
+        .iter()
+        .filter_map(|key| manifest.get(*key))
+        .chain(workspaces)
+        .all(|value| match value {
+            Value::Null => true,
+            Value::Array(items) => items.is_empty(),
+            Value::Object(entries) => entries.is_empty(),
+            _ => false,
+        })
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

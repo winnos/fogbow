@@ -43,8 +43,23 @@ fn arm(f: &Fixture, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+// The shared run fixture declares no dependencies, which needs no install.
+const MANIFEST: &str = r#"{"name":"example","dependencies":{"left-pad":"1.3.0"},"scripts":{"build":"exit 0","test":"exit 0"}}"#;
+
+fn project(cx: &mut TestAppContext, trusted: bool) -> Fixture {
+    // Open unarmed, so the first evaluation reads the manifest written below.
+    cx.update(|app| {
+        if app.has_global::<Armed>() {
+            app.remove_global::<Armed>();
+        }
+    });
+    let f = Fixture::new(cx, trusted);
+    fs::write(f.project.join("package.json"), MANIFEST).unwrap();
+    f
+}
+
 fn fixture(cx: &mut TestAppContext) -> Fixture {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     arm(&f, cx);
     f
 }
@@ -386,7 +401,7 @@ fn install_card_stays_out_of_welcome_and_the_projectless_workbench(cx: &mut Test
 
 #[gpui::test]
 fn unarmed_does_not_evaluate_a_trusted_project(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     update(&f, cx, |view, _, cx| view.sync_project_errors(cx));
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
@@ -404,7 +419,7 @@ fn opening_a_trusted_project_offers_npm_install(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn waiting_for_trust_and_declining_trust_both_block_evaluation(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, false);
+    let f = project(cx, false);
     arm(&f, cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
     update(&f, cx, |view, _, cx| {
@@ -420,7 +435,7 @@ fn waiting_for_trust_and_declining_trust_both_block_evaluation(cx: &mut TestAppC
 
 #[gpui::test]
 fn opening_a_pnpm_project_offers_pnpm_install(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     fs::write(f.project.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'").unwrap();
     arm(&f, cx);
     assert_eq!(offer(&f, cx), "pnpm install");
@@ -428,7 +443,7 @@ fn opening_a_pnpm_project_offers_pnpm_install(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn evaluation_completes_after_the_ui_update(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     cx.update(|app| app.set_global(Armed));
     update(&f, cx, |view, _, cx| {
         view.sync_project_errors(cx);
@@ -441,12 +456,12 @@ fn evaluation_completes_after_the_ui_update(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_result_for_the_previous_project_is_ignored(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     let support = f.project.with_file_name("support");
     TrustStore::load(&support).trust(&f.next).unwrap();
     fs::write(
         f.next.join("package.json"),
-        r#"{"packageManager":"pnpm@9"}"#,
+        r#"{"packageManager":"pnpm@9","dependencies":{"left-pad":"1.3.0"}}"#,
     )
     .unwrap();
     cx.update(|app| app.set_global(Armed));
@@ -465,7 +480,7 @@ fn a_package_manifest_change_from_the_tree_rechecks(cx: &mut TestAppContext) {
     let f = fixture(cx);
     fs::write(
         f.project.join("package.json"),
-        r#"{"packageManager":"yarn@1"}"#,
+        r#"{"packageManager":"yarn@1","dependencies":{"left-pad":"1.3.0"}}"#,
     )
     .unwrap();
     change(&f, "package.json", cx);
@@ -503,7 +518,7 @@ fn unrelated_source_changes_do_not_recheck(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn project_error_sync_is_inert_during_shutdown(cx: &mut TestAppContext) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     update(&f, cx, |view, _, _| drop(view.code_quality.shutdown()));
     arm(&f, cx);
     change(&f, "package.json", cx);
@@ -633,7 +648,11 @@ fn touching_and_editing_scripts_do_not_rearm_a_dismissal(cx: &mut TestAppContext
     modified(&manifest, 30);
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
-    fs::write(manifest, r#"{"scripts":{"build":"another command"}}"#).unwrap();
+    fs::write(
+        manifest,
+        r#"{"dependencies":{"left-pad":"1.3.0"},"scripts":{"build":"another command"}}"#,
+    )
+    .unwrap();
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
 }
@@ -642,7 +661,7 @@ fn touching_and_editing_scripts_do_not_rearm_a_dismissal(cx: &mut TestAppContext
 fn a_fresh_baseline_suppresses_touches_and_scripts_edits_but_not_dependency_edits(
     cx: &mut TestAppContext,
 ) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     mark_fresh(&f);
     arm(&f, cx);
     let manifest = f.project.join("package.json");
@@ -650,7 +669,11 @@ fn a_fresh_baseline_suppresses_touches_and_scripts_edits_but_not_dependency_edit
     modified(&manifest, 30);
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
-    fs::write(&manifest, r#"{"scripts":{"build":"another command"}}"#).unwrap();
+    fs::write(
+        &manifest,
+        r#"{"dependencies":{"left-pad":"1.3.0"},"scripts":{"build":"another command"}}"#,
+    )
+    .unwrap();
     change(&f, "package.json", cx);
     assert_eq!(shown(&f, cx), Shown::Hidden);
     fs::write(manifest, r#"{"devDependencies":{"tempest-example":"1"}}"#).unwrap();
@@ -739,7 +762,7 @@ fn switching_projects_reaps_a_running_install(cx: &mut TestAppContext) {
 fn missing_modules_at_the_installed_fingerprint_offer_one_install_after_reopen(
     cx: &mut TestAppContext,
 ) {
-    let f = Fixture::new(cx, true);
+    let f = project(cx, true);
     mark_fresh(&f);
     arm(&f, cx);
     assert_eq!(state_on_disk(&f).installed, Some(hash(&f.project)));
@@ -758,4 +781,35 @@ fn missing_modules_at_the_installed_fingerprint_offer_one_install_after_reopen(
         );
     });
     assert_eq!(offer(&f, cx), "npm install");
+}
+
+#[gpui::test]
+fn a_project_with_nothing_to_install_shows_no_card_after_open_or_after_install(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new(cx, true);
+    let manifest = fs::read_to_string(f.project.join("package.json")).unwrap();
+    assert!(!manifest.contains("ependencies") && !manifest.contains("workspaces"));
+    arm(&f, cx);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    update(&f, cx, |view, _, _| {
+        assert!(!view.action_context().install_available)
+    });
+
+    // An install with nothing to install writes a lockfile and no node_modules.
+    fs::write(f.project.join("package-lock.json"), "{}").unwrap();
+    change(&f, "package-lock.json", cx);
+    assert_eq!(checks(&f, cx), 2);
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    assert!(!f.project.join("node_modules").exists());
+
+    let support = f.project.with_file_name("support");
+    update(&f, cx, |view, _, cx| {
+        view.open_project(f.project.clone(), cx);
+        view.begin_folder_trust(support, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&f, cx), Shown::Hidden);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("install-notice").is_none());
 }

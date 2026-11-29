@@ -615,3 +615,49 @@ fn real_bun_install_marker_probe() {
     run(&project, "after workspace install");
     run(&project, "after no-op workspace install");
 }
+
+#[test]
+fn a_manifest_with_nothing_to_install_is_fresh_for_every_manager() {
+    let all = [MANAGERS[0], MANAGERS[1], MANAGERS[2], BERRY, BUN];
+    for manifest in [
+        r#"{"name":"empty","scripts":{"build":"tsc"}}"#,
+        r#"{"dependencies":{},"devDependencies":{},"optionalDependencies":{},"peerDependencies":{},"workspaces":[]}"#,
+        r#"{"workspaces":{"packages":[]},"overrides":{"a":"1"},"packageManager":"npm@10"}"#,
+    ] {
+        for detected in all {
+            let project = Project::new(detected);
+            project.write_at("package.json", manifest, 10);
+            project.assert_freshness(Freshness::Fresh);
+        }
+    }
+}
+
+#[test]
+fn any_declared_dependency_or_workspace_still_needs_modules() {
+    for manifest in [
+        r#"{"dependencies":{"a":"1"}}"#,
+        r#"{"devDependencies":{"a":"1"}}"#,
+        r#"{"optionalDependencies":{"a":"1"}}"#,
+        r#"{"peerDependencies":{"a":"1"}}"#,
+        r#"{"workspaces":["packages/*"]}"#,
+        r#"{"workspaces":{"packages":["packages/*"]}}"#,
+        "not json",
+    ] {
+        for detected in MANAGERS {
+            let project = Project::new(detected);
+            project.write_at("package.json", manifest, 10);
+            project.assert_freshness(Freshness::Stale(Reason::MissingModules));
+        }
+        let project = Project::new(BERRY);
+        project.write_at("package.json", manifest, 10);
+        project.assert_freshness(Freshness::Stale(Reason::MissingMarker));
+    }
+}
+
+#[test]
+fn a_pnpm_workspace_file_is_something_to_install() {
+    let project = Project::new(MANAGERS[1]);
+    project.write_at("package.json", "{}", 10);
+    project.write_at("pnpm-workspace.yaml", "packages: ['packages/*']", 10);
+    project.assert_freshness(Freshness::Stale(Reason::MissingModules));
+}
