@@ -507,6 +507,41 @@ impl Foundation {
         cx.notify();
     }
 
+    pub(crate) fn select_history_scene_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(tab) = doc
+            .local_history()
+            .filter(|tab| tab.status == Status::Ready)
+        else {
+            return;
+        };
+        let id = doc.id;
+        let Some((row, child)) = tab.rows.iter().enumerate().find_map(|(row, item)| {
+            let Row::Group { files, .. } = item else {
+                return None;
+            };
+            let child = files
+                .iter()
+                .position(|file| file.deleted && file.path == path)?;
+            Some((row, child))
+        }) else {
+            return;
+        };
+        let address = Address {
+            row,
+            child: Some(child),
+        };
+        let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
+        if ui.expanded.insert(row) {
+            ui.rebuild_visible_rows(&tab.rows);
+        }
+        if ui.selection(tab) != Some(address) {
+            self.pick_local_history_row(id, address, cx);
+        }
+    }
+
     pub(crate) fn local_history_view(
         &self,
         a: &ThemeAdapter,

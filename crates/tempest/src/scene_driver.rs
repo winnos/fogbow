@@ -2160,4 +2160,13 @@ mod tests {
         );
         assert_eq!(history_run_kind(find("shell").unwrap()), None);
     }
+
+    #[test]
+    fn the_driver_dispatches_the_folder_history_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-folder").unwrap()),
+            Some(HistoryRunScene::Folder)
+        );
+    }
 }

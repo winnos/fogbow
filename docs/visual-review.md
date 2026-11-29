@@ -1423,3 +1423,4 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 |---|---|---|---|
 | `history-file` | pending-manager | pending-manager | The Project tree and History tab are visible. Three save rows have distinct times. The newest revision has full-width selection, and the diff shows the changed retry budget. |
 | `history-empty` | pending-manager | pending-manager | The History tab shows **No history for this file yet** in the Revisions pane. The diff pane has no rows. |
+| `history-folder` | pending-manager | pending-manager | The Project tree and folder History tab are visible. The Delete group is expanded. The deleted file has full-width selection, its stored text is compared with an empty pane, and **Restore** is visible. |

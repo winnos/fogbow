@@ -19,6 +19,8 @@ use crate::{
 
 const FILE: &str = "src/session/store.ts";
 const RETRY_LINE: &str = "const DEFAULT_RETRIES = 3;";
+const FOLDER: &str = "src/session";
+const DELETED: &str = "src/session/legacy-store.ts";
 
 thread_local! {
     static SEED_TIME: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
@@ -39,6 +41,7 @@ pub fn prepare_history_run_scene(
     let file = match kind {
         HistoryRunScene::File => Path::new(FILE),
         HistoryRunScene::Empty => return Ok(()),
+        HistoryRunScene::Folder => return seed_deleted_file(root, support),
     };
     let current = fs::read_to_string(root.join(file))?;
     let (prefix, suffix) = current.split_once(RETRY_LINE).ok_or_else(|| {
@@ -65,6 +68,23 @@ pub fn prepare_history_run_scene(
     Ok(())
 }
 
+fn seed_deleted_file(root: &Path, support: &Path) -> Result<(), HistoryError> {
+    SEED_TIME.set(SystemTime::now() - Duration::from_secs(10 * 60));
+    let history =
+        ProjectHistory::open_with_clock(support, root, Retention::default(), step_seed_time)?;
+    let path = Path::new(DELETED);
+    history.record(
+        EventKind::Save,
+        None,
+        &[Capture::Content {
+            path,
+            bytes: b"export interface LegacySession {\n  id: string;\n  retryCount: number;\n}\n",
+        }],
+    )?;
+    history.record(EventKind::Delete, None, &[Capture::Deleted { path }])?;
+    Ok(())
+}
+
 impl Foundation {
     pub fn arrange_history_run_scene(
         &mut self,
@@ -73,23 +93,25 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match kind {
-            HistoryRunScene::File | HistoryRunScene::Empty => {
-                if self.canonical_file_operation_root.as_deref() == Some(root)
-                    && self.history_scene_tab().is_none()
-                    && self
-                        .open_local_history_tab(Scope::File(FILE.into()), None, cx)
-                        .is_some()
-                {
-                    self.focus_editor(window, cx);
-                    self.hold_scene_caret(cx);
-                }
+        if self.canonical_file_operation_root.as_deref() != Some(root) {
+            return;
+        }
+        if self.history_scene_tab(kind).is_none() {
+            let scope = match kind {
+                HistoryRunScene::File | HistoryRunScene::Empty => Scope::File(FILE.into()),
+                HistoryRunScene::Folder => Scope::Folder(FOLDER.into()),
+            };
+            if self.open_local_history_tab(scope, None, cx).is_some() {
+                self.focus_editor(window, cx);
+                self.hold_scene_caret(cx);
             }
+        } else if kind == HistoryRunScene::Folder {
+            self.select_history_scene_file(Path::new(DELETED), cx);
         }
     }
 
     pub fn history_run_scene_ready(&self, kind: HistoryRunScene) -> bool {
-        let Some(tab) = self.history_scene_tab() else {
+        let Some(tab) = self.history_scene_tab(kind) else {
             return false;
         };
         match kind {
@@ -99,12 +121,24 @@ impl Foundation {
                     && tab.diff.content.as_ref().is_some_and(Result::is_ok)
             }
             HistoryRunScene::Empty => tab.status == Status::Empty,
+            HistoryRunScene::Folder => self.documents.active.is_some_and(|id| {
+                self.can_restore_history(id)
+                    && tab.diff.path.ends_with(DELETED)
+                    && tab.diff.content.as_ref().is_some_and(Result::is_ok)
+            }),
         }
     }
 
-    fn history_scene_tab(&self) -> Option<&HistoryTab> {
+    fn history_scene_tab(&self, kind: HistoryRunScene) -> Option<&HistoryTab> {
         let tab = self.documents.active()?.local_history()?;
-        matches!(&tab.scope, Scope::File(path) if path == Path::new(FILE)).then_some(tab)
+        let expected = match (&tab.scope, kind) {
+            (Scope::File(path), HistoryRunScene::File | HistoryRunScene::Empty) => {
+                path == Path::new(FILE)
+            }
+            (Scope::Folder(path), HistoryRunScene::Folder) => path == Path::new(FOLDER),
+            _ => false,
+        };
+        expected.then_some(tab)
     }
 }
 
@@ -151,6 +185,8 @@ mod tests {
             assert!(!view.history_run_scene_ready(kind));
         });
         work.settle();
+        work.update(|view, window, cx| view.arrange_history_run_scene(kind, &root, window, cx));
+        work.settle();
         (temp, work)
     }
 
@@ -193,6 +229,7 @@ mod tests {
         for (name, kind) in [
             ("history-file", HistoryRunScene::File),
             ("history-empty", HistoryRunScene::Empty),
+            ("history-folder", HistoryRunScene::Folder),
         ] {
             let scene = scenes::find(name).unwrap();
             assert!(scene.tree_required);
@@ -219,5 +256,21 @@ mod tests {
                 .collect();
             assert!(minutes.windows(2).all(|pair| pair[0] > pair[1]));
         });
+    }
+
+    #[gpui::test]
+    fn folder_history_reaches_ready_with_the_deleted_file_selected_and_restore_visible(
+        cx: &mut TestAppContext,
+    ) {
+        let kind = HistoryRunScene::Folder;
+        let (_temp, mut work) = fixture(kind, cx);
+        assert!(work.read(|view, _| view.history_run_scene_ready(kind)));
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(work.bounds("history-disclosure-0").is_some());
+        assert!(work.bounds("history-row-1").is_some());
+        assert!(work.bounds("history-restore-file").is_some());
     }
 }
