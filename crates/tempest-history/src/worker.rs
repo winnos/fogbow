@@ -16,6 +16,8 @@ const MAX_EXPECTED: usize = 256;
 #[derive(Default)]
 pub struct Expected {
     writes: VecDeque<(PathBuf, [u8; 32])>,
+    renames: VecDeque<(PathBuf, PathBuf)>,
+    removals: VecDeque<PathBuf>,
 }
 
 impl Expected {
@@ -37,6 +39,51 @@ impl Expected {
         matching
             .and_then(|position| self.writes.remove(position))
             .is_some()
+    }
+
+    pub fn expect_rename(&mut self, from: &Path, to: &Path) {
+        if self.renames.len() == MAX_EXPECTED {
+            self.renames.pop_front();
+        }
+        self.renames.push_back((from.to_owned(), to.to_owned()));
+    }
+
+    pub fn expect_removal(&mut self, path: &Path) {
+        if self.removals.len() == MAX_EXPECTED {
+            self.removals.pop_front();
+        }
+        self.removals.push_back(path.to_owned());
+    }
+
+    fn renames_in(&mut self, changes: &[ExternalChange]) -> Vec<(PathBuf, PathBuf)> {
+        let mut matched = Vec::new();
+        self.renames.retain(|(from, to)| {
+            let paired = changes
+                .iter()
+                .any(|change| change.removed && change.path == *from)
+                && changes
+                    .iter()
+                    .any(|change| !change.removed && change.path.starts_with(to));
+            if paired {
+                matched.push((from.clone(), to.clone()));
+            }
+            !paired
+        });
+        matched
+    }
+
+    fn removals_in(&mut self, changes: &[ExternalChange]) -> Vec<PathBuf> {
+        let mut matched = Vec::new();
+        self.removals.retain(|pending| {
+            let removed = changes
+                .iter()
+                .any(|change| change.removed && change.path.starts_with(pending));
+            if removed {
+                matched.push(pending.clone());
+            }
+            !removed
+        });
+        matched
     }
 }
 
@@ -187,13 +234,23 @@ impl ProjectHistory {
         read: impl Fn(&Path, u64) -> io::Result<Vec<u8>>,
     ) -> Result<Option<u64>, HistoryError> {
         let bulk = is_open.is_some() && changes.len() > Self::MAX_WATCHER_CONTENT_PATHS;
+        let renames = expected.renames_in(changes);
+        let removals = expected.removals_in(changes);
         let mut historical_renames = None;
         let mut observed = Vec::new();
         for change in changes {
             let path = change.path.as_path();
             checked_path(path)?;
+            if renames
+                .iter()
+                .any(|(from, to)| path.starts_with(if change.removed { from } else { to }))
+            {
+                continue;
+            }
             if change.removed {
-                observed.push(Observation::Removed(path));
+                if !removals.iter().any(|removed| path.starts_with(removed)) {
+                    observed.push(Observation::Removed(path));
+                }
                 continue;
             }
             let Some(absolute) = external_file(self.root(), path) else {

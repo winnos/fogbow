@@ -2,7 +2,8 @@ use crate::{
     foundation::Foundation,
     git_test_support::Fixture,
     local_history::Recorder,
-    refactor_test_support::{Workbench, edit_file},
+    refactor::{HistoryMark, Origin},
+    refactor_test_support::{Workbench, edit_file, uri},
     state::{
         settings::{self, Settings},
         theme::Appearance,
@@ -13,7 +14,7 @@ use gpui::{Entity, TestAppContext};
 use serde_json::json;
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, SystemTime},
 };
@@ -319,7 +320,7 @@ fn refactor_save_keeps_the_baseline_and_saved_bytes(cx: &mut TestAppContext) {
     assert_eq!(
         snapshots(&history(&work)),
         [
-            (EventKind::Baseline, b"old".to_vec()),
+            (EventKind::Refactor, b"old".to_vec()),
             (EventKind::Save, b"new".to_vec()),
         ]
     );
@@ -707,6 +708,274 @@ fn five_thousand_watcher_paths_queue_path_only_work(cx: &mut TestAppContext) {
         && event.object.is_none()));
 }
 
+fn allow_refactoring(work: &mut Workbench) {
+    work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    work.settle();
+}
+
+#[gpui::test]
+fn refactor_records_one_labeled_group_with_every_before_image(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let first = work.write(FILE, "old");
+    let second = work.write("other.txt", "older");
+    let plan = work.plan(json!({"documentChanges": [
+        edit_file(&first, 3, "new", None), edit_file(&second, 5, "newer", None)
+    ]}));
+    work.apply(plan, "Rename symbol");
+    let recorder = history(&work);
+    let lines = events(&recorder);
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| line.kind == EventKind::Refactor
+        && line.group == lines[0].group
+        && line.label.as_deref() == Some("Rename symbol")));
+    let originals: std::collections::BTreeMap<_, _> = lines
+        .iter()
+        .map(|line| {
+            (
+                line.path.clone().unwrap(),
+                recorder
+                    .history()
+                    .content(line.object.as_deref().unwrap(), line.len)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        originals,
+        [
+            (PathBuf::from(FILE), b"old".to_vec()),
+            (PathBuf::from("other.txt"), b"older".to_vec())
+        ]
+        .into()
+    );
+}
+
+#[gpui::test]
+fn a_closed_refactor_write_is_not_recorded_again_by_the_watcher(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, "old");
+    let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+    work.apply(plan, "Rename symbol");
+    assert_eq!(fs::read(path).unwrap(), b"new");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&history(&work)),
+        [(EventKind::Refactor, b"old".to_vec())]
+    );
+}
+
+#[gpui::test]
+fn refactor_file_rename_records_a_rename_and_suppresses_its_echo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let old = work.write(FILE, "old");
+    let new = work.root.join("renamed.txt");
+    let plan = work.plan(json!({"documentChanges": [
+        edit_file(&old, 3, "new", None),
+        {"kind": "rename", "oldUri": uri(&old), "newUri": uri(&new)}
+    ]}));
+    work.apply(plan, "Move file");
+    assert_eq!(fs::read(new).unwrap(), b"new");
+    send_changes(
+        &mut work,
+        [
+            (FILE, ChangeKind::Removed),
+            ("renamed.txt", ChangeKind::Changed),
+        ],
+    );
+    let lines = events(&history(&work));
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].kind, EventKind::Refactor);
+    assert_eq!(lines[1].kind, EventKind::Rename);
+    assert_eq!(lines[1].group, lines[0].group);
+    assert_eq!(lines[1].from.as_deref(), Some(Path::new(FILE)));
+    assert_eq!(lines[1].path.as_deref(), Some(Path::new("renamed.txt")));
+}
+
+#[gpui::test]
+fn refactor_rejected_at_begin_keeps_the_before_group(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, "old");
+    let id = work.open(&path);
+    let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+    edit(&mut work, "newer unsaved text");
+    work.apply(plan, "Stale rename");
+    assert_eq!(work.text(id), "newer unsaved text");
+    assert_eq!(fs::read(path).unwrap(), b"old");
+    assert_eq!(
+        snapshots(&history(&work)),
+        [(EventKind::Refactor, b"old".to_vec())]
+    );
+}
+
+#[gpui::test]
+fn a_revert_origin_records_revert_and_suppresses_its_echo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, "old");
+    let plan = work.plan(json!({"documentChanges": [edit_file(&path, 3, "new", None)]}));
+    work.update(|view, _, cx| {
+        let mut origin = Origin::new("Revert to revision");
+        origin.history = HistoryMark::Revert;
+        view.apply_refactor(plan, origin, false, cx);
+    });
+    work.until("revert did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert_eq!(fs::read(path).unwrap(), b"new");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&history(&work)),
+        [(EventKind::Revert, b"old".to_vec())]
+    );
+}
+
+#[gpui::test]
+fn restoring_a_closed_file_suppresses_the_creation_echo(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.root.join(FILE);
+    let plan = work.plan(json!({"documentChanges": [
+        {"kind": "create", "uri": uri(&path)},
+        edit_file(&path, 0, "restored", None)
+    ]}));
+    work.update(|view, _, cx| {
+        let mut origin = Origin::new("Restore file");
+        origin.history = HistoryMark::Revert;
+        view.start_refactor(plan, origin, cx);
+    });
+    work.until("restore did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert_eq!(fs::read(path).unwrap(), b"restored");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert!(
+        events(&history(&work))
+            .iter()
+            .all(|event| event.kind != EventKind::External)
+    );
+}
+
+fn plain_rename(work: &mut Workbench, old: &str, new: &str) {
+    let from = work.root.join(old);
+    let to = work.root.join(new);
+    work.update(|view, _, cx| view.request_tree_rename(from, to.clone(), false, false, cx));
+    work.until("tree rename did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert!(to.exists());
+}
+
+#[gpui::test]
+fn plain_rename_preserves_history_and_suppresses_both_echo_paths(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    work.write(FILE, "before");
+    seed(&recorder, FILE, b"before");
+    plain_rename(&mut work, FILE, "renamed.txt");
+    send_changes(
+        &mut work,
+        [
+            (FILE, ChangeKind::Removed),
+            ("renamed.txt", ChangeKind::Changed),
+        ],
+    );
+    let lines = events(&recorder);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].kind, EventKind::Rename);
+    assert_eq!(
+        recorder
+            .history()
+            .revisions(Path::new("renamed.txt"))
+            .unwrap()[0]
+            .revision
+            .id,
+        lines[0].id
+    );
+    fs::write(work.root.join("renamed.txt"), b"outside after the echo").unwrap();
+    send_changes(&mut work, [("renamed.txt", ChangeKind::Changed)]);
+    assert_eq!(events(&recorder).last().unwrap().kind, EventKind::External);
+}
+
+#[gpui::test]
+fn a_folder_rename_preserves_descendant_history(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let recorder = history(&work);
+    fs::create_dir(work.root.join("before")).unwrap();
+    work.write("before/child.txt", "original");
+    seed(&recorder, "before/child.txt", b"original");
+    plain_rename(&mut work, "before", "after");
+    send_changes(
+        &mut work,
+        [
+            ("before", ChangeKind::Removed),
+            ("after/child.txt", ChangeKind::Changed),
+        ],
+    );
+    let lines = events(&recorder);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].kind, EventKind::Rename);
+    let revisions = recorder
+        .history()
+        .revisions(Path::new("after/child.txt"))
+        .unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].revision.id, lines[0].id);
+    send_changes(&mut work, [("after/child.txt", ChangeKind::Changed)]);
+    assert_eq!(events(&recorder), lines);
+}
+
+fn move_to_test_trash(work: &mut Workbench, temp: &tempfile::TempDir, name: &str) {
+    allow_refactoring(work);
+    let trash = temp.path().join("test-trash");
+    fs::create_dir(&trash).unwrap();
+    let path = work.root.join(name);
+    work.update(|view, _, cx| {
+        view.test_trash_directory = Some(trash.clone());
+        view.request_trash(path, cx);
+    });
+    work.until("Trash did not finish", |work| {
+        !work.read(|view, _| view.file_operation)
+    });
+    assert!(trash.join(name).exists());
+}
+
+#[gpui::test]
+fn moving_a_file_to_trash_records_its_bytes_and_a_single_delete(cx: &mut TestAppContext) {
+    let (temp, mut work) = fixture(cx);
+    work.write(FILE, "recover this");
+    move_to_test_trash(&mut work, &temp, FILE);
+    send_changes(&mut work, [(FILE, ChangeKind::Removed)]);
+    let recorder = history(&work);
+    let lines = events(&recorder);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].kind, EventKind::Baseline);
+    assert_eq!(lines[1].kind, EventKind::Delete);
+    assert_eq!(lines[0].group, lines[1].group);
+    assert_eq!(lines[0].object, lines[1].object);
+    assert_eq!(
+        recorder
+            .history()
+            .content(lines[1].object.as_deref().unwrap(), lines[1].len)
+            .unwrap(),
+        b"recover this"
+    );
+}
+
+#[gpui::test]
+fn trash_skips_snapshots_for_a_folder_of_more_than_a_thousand_files(cx: &mut TestAppContext) {
+    let (temp, mut work) = fixture(cx);
+    fs::create_dir(work.root.join("large")).unwrap();
+    for index in 0..1001 {
+        work.write(&format!("large/{index}.txt"), "file");
+    }
+    move_to_test_trash(&mut work, &temp, "large");
+    assert!(events(&history(&work)).is_empty());
+}
+
 #[gpui::test]
 fn watcher_subscription_follows_the_current_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -743,4 +1012,44 @@ fn watcher_subscription_follows_the_current_project(cx: &mut TestAppContext) {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].path.as_deref(), Some(Path::new(FILE)));
     assert!(old_recorder.history().events().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn replace_in_files_suppresses_the_echo_of_exact_mixed_line_endings(cx: &mut TestAppContext) {
+    use crate::state::find_results::TextQuery;
+
+    cx.executor().allow_parking();
+    let (_temp, mut work) = fixture(cx);
+    allow_refactoring(&mut work);
+    let path = work.write(FILE, b"hit\r\nkeep\nhit\r\n");
+    let recorder = history(&work);
+    seed(&recorder, FILE, b"hit\r\nkeep\nhit\r\n");
+    work.update(|view, window, cx| {
+        view.begin_text_find(
+            TextQuery {
+                pattern: "hit".into(),
+                replace: Some("new".into()),
+                ..TextQuery::default()
+            },
+            window,
+            cx,
+        );
+        view.start_text_find(cx);
+    });
+    let clock = cx.executor().clone();
+    work.until("search did not finish", |work| {
+        clock.advance_clock(Duration::from_millis(32));
+        work.read(|view, _| view.find_replace_all_ready())
+    });
+    work.update(|view, window, cx| view.request_find_replace(true, window, cx));
+    work.update(|view, window, cx| view.confirm_find_replace(window, cx));
+    work.until("closed replacements did not finish", |work| {
+        !work.read(|view, _| view.find_window.replace.running.is_some())
+    });
+    assert_eq!(fs::read(path).unwrap(), b"new\r\nkeep\nnew\r\n");
+    send_changes(&mut work, [(FILE, ChangeKind::Changed)]);
+    assert_eq!(
+        snapshots(&recorder),
+        [(EventKind::Save, b"hit\r\nkeep\nhit\r\n".to_vec())]
+    );
 }

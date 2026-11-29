@@ -519,6 +519,13 @@ impl Application {
     }
 
     pub fn write_disk(&mut self) -> Result<(), ApplyError> {
+        self.write_disk_with(|_, _| None::<fn()>)
+    }
+
+    pub(crate) fn write_disk_with<Receipt: FnOnce()>(
+        &mut self,
+        before_write: impl Fn(&Path, &[u8]) -> Option<Receipt>,
+    ) -> Result<(), ApplyError> {
         for file in &self.plan.files {
             let Target::Disk { .. } = &file.target else {
                 continue;
@@ -537,8 +544,12 @@ impl Application {
                 .map_err(|reason| ApplyError::at(path, reason))?;
             let after: Arc<[u8]> = buffer.serialize().into_bytes().into();
             let mut stamp = original.clone();
+            let receipt = before_write(path, &after);
             let result = write_bytes(path, &mut stamp, &before, &after);
             if result.is_ok() || stamp != original {
+                if let Some(receipt) = receipt {
+                    receipt();
+                }
                 self.entry.files.push(FileRecord {
                     path: path.to_owned(),
                     before,
@@ -600,6 +611,14 @@ impl Application {
     }
 
     pub fn apply_ops(&mut self) -> Result<(), ApplyError> {
+        self.apply_ops_with(|_, _| None::<fn()>, |_, _| None::<fn()>)
+    }
+
+    pub(crate) fn apply_ops_with<Write: FnOnce(), Rename: FnOnce()>(
+        &mut self,
+        before_write: impl Fn(&Path, &[u8]) -> Option<Write>,
+        before_rename: impl Fn(&Path, &Path) -> Option<Rename>,
+    ) -> Result<(), ApplyError> {
         for op in &self.plan.ops {
             let (path, _) = op.paths();
             if let Some(copy) = &self.plan.tree_copy {
@@ -617,8 +636,13 @@ impl Application {
                 FsOp::Rename { from, to } => {
                     let current = self.rename_baseline(from).verify()?;
                     check_rename_destination(&self.plan.root, from, to)
-                        .and_then(|()| file_ops::exclusive_rename(from, to))
                         .map_err(|err| ApplyError::at(path, err))?;
+                    let receipt = before_rename(from, to);
+                    file_ops::exclusive_rename(from, to)
+                        .map_err(|err| ApplyError::at(path, err))?;
+                    if let Some(receipt) = receipt {
+                        receipt();
+                    }
                     // Exclusive rename preserves the identity and metadata.
                     (current, None)
                 }
@@ -630,8 +654,12 @@ impl Application {
                             .map_err(|err| ApplyError::at(path, err))?;
                     }
                     let bytes: Arc<[u8]> = buffer.serialize().into_bytes().into();
+                    let receipt = before_write(path, &bytes);
                     let stamp = write_new(&self.plan.root, path, &bytes)
                         .map_err(|err| ApplyError::at(path, err))?;
+                    if let Some(receipt) = receipt {
+                        receipt();
+                    }
                     (stamp, Some(bytes))
                 }
             };

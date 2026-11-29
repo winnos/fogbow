@@ -115,6 +115,13 @@ pub(crate) struct Origin {
     held: Option<HeldEdit>,
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
     pub(crate) warn_copy_imports: bool,
+    pub(crate) history: HistoryMark,
+}
+
+pub(crate) enum HistoryMark {
+    Refactor,
+    #[allow(dead_code)] // Local History's revert actions set this origin.
+    Revert,
 }
 
 struct HeldEdit {
@@ -149,6 +156,7 @@ impl Origin {
             held: None,
             tree_rename: None,
             warn_copy_imports: false,
+            history: HistoryMark::Refactor,
         }
     }
 
@@ -576,6 +584,7 @@ impl Foundation {
             .is_some_and(|rename| rename.applies_to(&plan));
         let before = self.refactor_documents();
         let now = self.input_now();
+        self.record_refactor_history(&plan, &origin);
         let application = match Application::begin(plan, &mut self.documents, now) {
             Ok(application) => application,
             Err(error) => {
@@ -597,9 +606,16 @@ impl Foundation {
         self.refresh_refactor(&before, &[], false, cx);
         let executor = cx.background_executor().clone();
         let tree_rename = origin.tree_rename.is_some();
+        let recorder = self.history_recorder();
+        let disk_recorder = recorder.clone();
         let disk = executor.spawn(async move {
             let mut application = application;
-            let result = application.write_disk().map_err(|error| error.to_string());
+            let result = application
+                .write_disk_with(|path, bytes| {
+                    let receipt = disk_recorder.as_ref()?.expect(path, bytes.to_vec())?;
+                    Some(move || receipt.saved())
+                })
+                .map_err(|error| error.to_string());
             (application, result)
         });
         cx.spawn(async move |this, cx| {
@@ -646,7 +662,20 @@ impl Foundation {
                 } else {
                     (application, result) = executor
                         .spawn(async move {
-                            let result = application.apply_ops().map_err(|error| error.to_string());
+                            let result = application
+                                .apply_ops_with(
+                                    |path, bytes| {
+                                        let receipt =
+                                            recorder.as_ref()?.expect(path, bytes.to_vec())?;
+                                        Some(move || receipt.saved())
+                                    },
+                                    |from, to| {
+                                        let receipt =
+                                            recorder.as_ref()?.expect_rename(from, to, false)?;
+                                        Some(move || receipt.saved())
+                                    },
+                                )
+                                .map_err(|error| error.to_string());
                             (application, result)
                         })
                         .await;

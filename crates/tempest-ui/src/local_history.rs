@@ -18,12 +18,17 @@ use tempest_text::Buffer;
 
 use crate::{
     foundation::Foundation,
-    state::settings::Settings,
+    refactor::{HistoryMark, Origin},
+    state::{
+        refactor::{EditPlan, FsOp},
+        settings::Settings,
+    },
     tree::{ProjectFilesChanged, ProjectTree},
 };
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 const DRAIN_LIMIT: Duration = Duration::from_secs(1);
+const TRASH_FILE_LIMIT: usize = 1000;
 
 pub(crate) fn retention(settings: &Settings) -> Retention {
     Retention {
@@ -125,14 +130,79 @@ impl Recorder {
         file_path(self.0.history.root(), path).map(|(relative, _)| relative)
     }
 
-    #[allow(dead_code)] // Non-save writers register their own expected writes.
-    pub(crate) fn expect(&self, path: &Path, post: Vec<u8>) {
-        if let Some(path) = self.relative_path(path) {
-            self.run(move |_, expected| expected.expect(&path, &post));
-        }
+    pub(crate) fn expect(&self, path: &Path, post: Vec<u8>) -> Option<SaveCapture> {
+        let path = self.relative_path(path)?;
+        ProjectHistory::storable_len(post.len() as u64)
+            .then(|| self.on_publication(move |_, expected| expected.expect(&path, &post)))
     }
 
-    #[allow(dead_code)] // The standalone before-image hook also serves non-save writers.
+    pub(crate) fn expect_rename(
+        &self,
+        from: &Path,
+        to: &Path,
+        record: bool,
+    ) -> Option<SaveCapture> {
+        let from = item_path(self.0.history.root(), from)?.0;
+        let to = item_path(self.0.history.root(), to)?.0;
+        Some(self.on_publication(move |history, expected| {
+            expected.expect_rename(&from, &to);
+            if record {
+                log_result(
+                    history
+                        .record(
+                            EventKind::Rename,
+                            None,
+                            &[Capture::Renamed {
+                                from: &from,
+                                to: &to,
+                            }],
+                        )
+                        .map(|_| ()),
+                );
+            }
+        }))
+    }
+
+    pub(crate) fn snapshot_trash(&self, path: &Path) -> Option<SaveCapture> {
+        let (relative, absolute) = item_path(self.0.history.root(), path)?;
+        let files = trash_files(&absolute).unwrap_or_default();
+        let files: Vec<_> = files
+            .into_iter()
+            .filter_map(|path| {
+                let (relative, absolute) = file_path(self.0.history.root(), &path)?;
+                Some((relative, read_before(&absolute).ok().flatten()?))
+            })
+            .collect();
+        Some(self.on_publication(move |history, expected| {
+            expected.expect_removal(&relative);
+            let captures: Vec<_> = files
+                .iter()
+                .flat_map(|(path, bytes)| {
+                    [Capture::Baseline { path, bytes }, Capture::Deleted { path }]
+                })
+                .collect();
+            log_result(
+                history
+                    .record(EventKind::Delete, Some("Move to Trash"), &captures)
+                    .map(|_| ()),
+            );
+        }))
+    }
+
+    fn on_publication(
+        &self,
+        job: impl FnOnce(&ProjectHistory, &mut Expected) + Send + 'static,
+    ) -> SaveCapture {
+        let (publish, outcome) = mpsc::channel();
+        self.run(move |history, expected| {
+            if outcome.recv().is_ok() {
+                job(history, expected);
+            }
+        });
+        SaveCapture(publish)
+    }
+
+    #[allow(dead_code)] // Keep the bounded before-image hook available for other writers.
     pub(crate) fn read_before(&self, path: &Path) -> Option<Vec<u8>> {
         let (_, absolute) = file_path(self.0.history.root(), path)?;
         read_before(&absolute).ok().flatten()
@@ -205,6 +275,43 @@ impl Recorder {
     }
 }
 
+fn trash_files(path: &Path) -> Option<Vec<PathBuf>> {
+    fn collect(path: PathBuf, files: &mut Vec<PathBuf>) -> Option<()> {
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if metadata.is_dir() {
+            for item in fs::read_dir(path).ok()? {
+                collect(item.ok()?.path(), files)?;
+            }
+        } else if metadata.is_file() {
+            if files.len() == TRASH_FILE_LIMIT {
+                return None;
+            }
+            files.push(path);
+        }
+        Some(())
+    }
+    let mut files = Vec::new();
+    collect(path.to_owned(), &mut files)?;
+    Some(files)
+}
+
+fn scoped_path(root: &Path, path: &Path, include_dirs: bool) -> Option<(PathBuf, PathBuf)> {
+    let parent = path.parent()?.canonicalize().ok()?;
+    let relative = parent.strip_prefix(root).ok()?.join(path.file_name()?);
+    let absolute = root.join(&relative);
+    match fs::symlink_metadata(&absolute) {
+        Ok(metadata) if metadata.is_file() || (include_dirs && metadata.is_dir()) => {
+            Some((relative, absolute))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some((relative, absolute)),
+        _ => None,
+    }
+}
+
+fn item_path(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    scoped_path(root, path, true)
+}
+
 pub(crate) struct SaveCapture(mpsc::Sender<()>);
 
 impl SaveCapture {
@@ -214,14 +321,7 @@ impl SaveCapture {
 }
 
 fn file_path(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let parent = path.parent()?.canonicalize().ok()?;
-    let relative = parent.strip_prefix(root).ok()?.join(path.file_name()?);
-    let absolute = root.join(&relative);
-    match fs::symlink_metadata(&absolute) {
-        Ok(metadata) if metadata.is_file() => Some((relative, absolute)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some((relative, absolute)),
-        _ => None,
-    }
+    scoped_path(root, path, false)
 }
 
 fn read_before(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -334,6 +434,65 @@ impl Foundation {
                     .record_watcher_changes(&changes, expected, |path| open.contains_key(path))
                     .map(|_| ()),
             );
+        });
+    }
+
+    pub(crate) fn record_refactor_history(&self, plan: &EditPlan, origin: &Origin) {
+        let Some(recorder) = self.history_recorder() else {
+            return;
+        };
+        let root = recorder.0.history.root();
+        let files: Vec<_> = plan
+            .files
+            .iter()
+            .filter_map(|file| {
+                let path = file.key.path().strip_prefix(root).ok()?;
+                ProjectHistory::storable_len(file.before.len_bytes() as u64)
+                    .then(|| (path.to_owned(), file.before.snapshot()))
+            })
+            .collect();
+        let renames: Vec<_> = plan
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                FsOp::Rename { from, to } => Some((
+                    from.strip_prefix(root).ok()?.to_owned(),
+                    to.strip_prefix(root).ok()?.to_owned(),
+                )),
+                FsOp::Create { .. } => None,
+            })
+            .collect();
+        if files.is_empty() && renames.is_empty() {
+            return;
+        }
+        let kind = match origin.history {
+            HistoryMark::Refactor => EventKind::Refactor,
+            HistoryMark::Revert => EventKind::Revert,
+        };
+        let label = if plan.label.is_empty() {
+            &origin.label
+        } else {
+            &plan.label
+        }
+        .clone();
+        recorder.run(move |history, _| {
+            let files: Vec<_> = files
+                .into_iter()
+                .map(|(path, before)| (path, before.serialize()))
+                .collect();
+            let captures: Vec<_> = files
+                .iter()
+                .map(|(path, text)| Capture::Content {
+                    path,
+                    bytes: text.as_bytes(),
+                })
+                .chain(
+                    renames
+                        .iter()
+                        .map(|(from, to)| Capture::Renamed { from, to }),
+                )
+                .collect();
+            log_result(history.record(kind, Some(&label), &captures).map(|_| ()));
         });
     }
 
