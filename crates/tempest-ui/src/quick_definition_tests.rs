@@ -688,7 +688,7 @@ fn read_only_editor_opens_peek_and_handles_unbound_tab_and_enter(cx: &mut TestAp
         cx.notify();
     });
     h.draw();
-    h.second_target();
+    let second = h.second_target();
     h.show();
     h.press("tab");
     h.wait_for(Status::Ready);
@@ -700,7 +700,8 @@ fn read_only_editor_opens_peek_and_handles_unbound_tab_and_enter(cx: &mut TestAp
     assert_eq!(h.text(), ORIGIN);
     assert_eq!(h.caret(), CARET);
     h.press("enter");
-    assert_eq!(h.status(), None);
+    h.assert_editor_at(&second, "export const ".len());
+    h.press("cmd-[");
     assert_eq!(h.text(), ORIGIN);
     assert_eq!(h.caret(), CARET);
 }
@@ -757,6 +758,12 @@ impl Harness {
                 .disk_reads
                 .load(std::sync::atomic::Ordering::Relaxed)
         })
+    }
+
+    fn assert_editor_at(&mut self, path: &Path, byte: usize) {
+        self.until(|h| h.read(|view| view.documents.active().is_some_and(|doc| doc.path == path)));
+        assert_eq!(self.caret(), byte);
+        assert_eq!(self.status(), None);
     }
 }
 
@@ -835,4 +842,82 @@ fn targets_are_read_on_first_view_and_reused_on_return(cx: &mut TestAppContext) 
     h.assert_target("2 of 2", updated);
     assert_eq!(h.disk_reads(), 2);
     assert_eq!(h.messages(DEFINITION).len(), 1);
+}
+
+#[gpui::test]
+fn enter_opens_the_shown_definition_and_back_returns_to_the_origin(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let second = h.second_target();
+    h.open(second.clone());
+    h.open(h.fixture.root.join("a.ts").canonicalize().unwrap());
+    h.select(CARET);
+    h.show();
+    h.press("tab");
+    h.wait_for(Status::Ready);
+    h.press("enter");
+    h.assert_editor_at(&second, "export const ".len());
+    h.press("cmd-[");
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
+}
+
+#[gpui::test]
+fn open_button_jumps_and_back_returns_to_the_origin(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("target.ts").canonicalize().unwrap();
+    h.show();
+    h.click_control("quick-definition-open");
+    h.assert_editor_at(&path, TARGET.find("target").unwrap());
+    h.press("cmd-[");
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
+}
+
+#[gpui::test]
+fn enter_opens_an_unopened_definition_in_a_tab(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("target.ts").canonicalize().unwrap();
+    h.show();
+    assert_eq!(h.read(|view| view.documents.tabs.len()), 1);
+    h.press("enter");
+    h.assert_editor_at(&path, TARGET.find("target").unwrap());
+    assert_eq!(h.read(|view| view.documents.tabs.len()), 2);
+}
+
+#[gpui::test]
+fn enter_while_the_selected_target_is_loading_leaves_the_editor_alone(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.second_target();
+    h.show();
+    h.visual.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx);
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    assert_eq!(h.status(), Some(Status::Loading));
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.caret(), CARET);
+    assert_eq!(h.read(|view| view.documents.tabs.len()), 1);
+    h.wait_for(Status::Ready);
+    h.assert_target("2 of 2", SECOND_TARGET);
+}
+
+#[gpui::test]
+fn enter_cannot_navigate_from_a_stale_peek_origin(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.selections = tempest_text::SelectionSet::caret(CARET + 1);
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), app);
+    });
+    h.draw();
+    assert_eq!(h.caret(), CARET + 1);
+    assert_eq!(h.text(), ORIGIN);
+    assert_eq!(h.read(|view| view.documents.tabs.len()), 1);
+    assert_eq!(h.status(), None);
 }

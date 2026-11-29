@@ -338,3 +338,9 @@ Scroll with the wheel, ↑ and ↓, Page Up and Page Down, or Home and End. Pres
 **Escape** or click outside the popup to close it. Typing or moving the editor
 caret also dismisses it. Use **⌘Y** if macOS or your input method reserves
 **⌥Space**.
+
+When there are several definitions, the header shows the current definition
+and the total. Use **Tab** or **Shift+Tab**, or click the next or previous
+chevron, to cycle through them. Press **Enter** or click **Open** to jump
+to the shown definition in the editor. Use **Back** (⌘[) to return to the
+original caret.

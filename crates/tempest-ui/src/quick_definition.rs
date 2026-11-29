@@ -129,6 +129,7 @@ impl Foundation {
                     && !action.is::<actions::MoveToLineEnd>()
                     && !action.is::<actions::Indent>()
                     && !action.is::<actions::Outdent>()
+                    && !action.is::<actions::InsertNewline>()
                 {
                     view.close_quick_definition(cx);
                 }
@@ -319,6 +320,25 @@ impl Foundation {
         cx.notify();
     }
 
+    fn open_quick_definition(&mut self, cx: &mut Context<Self>) {
+        if self.composition().is_some() || !self.quick_definition_current() {
+            return;
+        }
+        let popup = self.quick_definition.as_ref().unwrap();
+        if popup.session.status != Status::Ready {
+            return;
+        }
+        let (Some(generation), Some(target)) = (popup.generation, popup.session.target().cloned())
+        else {
+            return;
+        };
+        // The peek's original document, version and selection were checked
+        // above. Use the ordinary navigation checkpoint for the source jump.
+        let request = self.navigation.checkpoint(&self.documents, generation);
+        self.navigate_symbol_target(request, target, cx);
+        self.close_quick_definition(cx);
+    }
+
     fn scroll_quick_definition(&mut self, by: Scroll, cx: &mut Context<Self>) {
         let popup = self.quick_definition.as_mut().unwrap();
         let visible = popup.visible_rows.get();
@@ -350,6 +370,10 @@ impl Foundation {
             ActionId::MoveDown => Scroll::Rows(1),
             ActionId::MoveToLineStart => Scroll::Home,
             ActionId::MoveToLineEnd => Scroll::End,
+            ActionId::InsertNewline => {
+                self.open_quick_definition(cx);
+                return true;
+            }
             ActionId::Indent | ActionId::Outdent => {
                 self.step_quick_definition(id == ActionId::Indent, cx);
                 return true;
@@ -379,14 +403,17 @@ impl Foundation {
             "pageup" if !mods.modified() => Scroll::Pages(-1),
             "pagedown" if !mods.modified() => Scroll::Pages(1),
             // Read-only editors reach the raw listener for these bindings.
+            "enter" if !mods.modified() => {
+                self.open_quick_definition(cx);
+                return true;
+            }
             "tab" if !mods.alt && !mods.control && !mods.platform && !mods.function => {
                 self.step_quick_definition(!mods.shift, cx);
                 return true;
             }
             key => {
                 self.close_quick_definition(cx);
-                return (key == "escape" && !mods.modified())
-                    || (self.action_context().read_only && key == "enter" && !mods.modified());
+                return key == "escape" && !mods.modified();
             }
         };
         self.scroll_quick_definition(by, cx);
@@ -439,9 +466,18 @@ impl Foundation {
             .as_f32()
             .max(1.);
         let counter = popup.session.counter();
-        let control_width = counter.as_ref().map_or(0., |counter| {
-            (counter.chars().count() + 2) as f32 * cell + s.space.step_2 * 4. + s.space.step_1 * 3.
-        });
+        let ready = popup.session.status == Status::Ready;
+        let open_width = if ready {
+            "Open".len() as f32 * cell + s.space.step_2 * 2. + s.space.step_1
+        } else {
+            0.
+        };
+        let control_width = open_width
+            + counter.as_ref().map_or(0., |counter| {
+                (counter.chars().count() + 2) as f32 * cell
+                    + s.space.step_2 * 4.
+                    + s.space.step_1 * 3.
+            });
         let header_width =
             label.chars().count() as f32 * cell + s.space.step_3 * 2. + control_width;
         let mut width = max_width.min(header_width + border * 2.);
@@ -572,6 +608,13 @@ impl Foundation {
                             |view, cx| {
                                 view.step_quick_definition(true, cx);
                             },
+                        ))
+                    })
+                    .when(ready, |el| {
+                        el.child(button(
+                            "quick-definition-open",
+                            "Open",
+                            Self::open_quick_definition,
                         ))
                     }),
             )
