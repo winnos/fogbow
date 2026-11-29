@@ -524,5 +524,10 @@ fn relative_label(root: Option<&Path>, canonical_path: &Path) -> String {
         .into_owned()
 }
 
+/// The one line a Problems row shows for a diagnostic message; the model keeps the full text.
+pub fn row_message(message: &str) -> String {
+    crate::state::label::single_line(message.lines().next().unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests;

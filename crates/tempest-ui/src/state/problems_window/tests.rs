@@ -717,3 +717,15 @@ fn file_tab_merges_compiler_rows_until_typescript_publishes() {
     );
     assert_eq!(model.counts.get(Filter::Errors), 0);
 }
+
+#[test]
+fn a_multi_line_message_shows_its_first_line_in_the_row() {
+    let message = "Type 'number | \"3\"' is not assignable to type 'number'.\n  Type 'string' is not assignable to type 'number'.";
+    assert_eq!(
+        row_message(message),
+        "Type 'number | \"3\"' is not assignable to type 'number'."
+    );
+    assert_eq!(row_message("first\r\nsecond"), "first");
+    assert_eq!(row_message("one line"), "one line");
+    assert_eq!(row_message(""), "");
+}

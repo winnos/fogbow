@@ -446,7 +446,9 @@ impl Foundation {
                             .flex_1()
                             .min_w(length(s.space.step_0))
                             .truncate()
-                            .child(crate::state::label::single_line(&diagnostic.message)),
+                            .child(crate::state::problems_window::row_message(
+                                &diagnostic.message,
+                            )),
                     )
                     .child(
                         div()
@@ -477,7 +479,7 @@ impl Foundation {
                             .flex_1()
                             .min_w(length(s.space.step_0))
                             .truncate()
-                            .child(crate::state::label::single_line(&row.message)),
+                            .child(crate::state::problems_window::row_message(&row.message)),
                     )
                     .child(
                         div()
