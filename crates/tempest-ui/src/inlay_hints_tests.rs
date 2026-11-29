@@ -395,6 +395,28 @@ fn scroll_inside_coverage_is_free_and_outside_waits_100_ms(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn an_earlier_scroll_reply_preserves_hints_on_the_returned_viewport(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, &"call(20)\n".repeat(400));
+    h.hint(0, 5, "top:");
+    h.settled(1);
+    assert_eq!(h.hints(), [(5, "top:".into())]);
+    let distant = h.visible().len() * 4;
+    h.mode("timeout");
+    h.hint(distant, 5, "distant:");
+    h.scroll(distant);
+    h.advance(100);
+    h.wait_for_requests(2);
+    h.scroll(0);
+    assert_eq!(h.visible().start, 0);
+    h.release();
+    let distant_hint = (distant * "call(20)\n".len() + 5, "distant:".into());
+    h.until(|h| h.hints().contains(&distant_hint));
+    assert_eq!(h.messages(HINT).len(), 2);
+    assert_eq!(h.hints(), [(5, "top:".into()), distant_hint]);
+    h.shutdown();
+}
+
+#[gpui::test]
 fn a_three_thousand_line_fold_is_skipped_by_the_wire_requests(cx: &mut TestAppContext) {
     let mut h = Harness::new(
         cx,
@@ -447,7 +469,11 @@ fn a_three_thousand_line_fold_is_skipped_by_the_wire_requests(cx: &mut TestAppCo
     h.draw();
     h.advance(100);
     h.settled(3);
-    assert!(h.hints().is_empty());
+    let unfolded = &h.messages(HINT)[2]["params"]["range"];
+    assert_eq!(unfolded["start"], json!({"line":0,"character":0}));
+    assert!((2..3001).contains(&unfolded["end"]["line"].as_u64().unwrap()));
+    // The answer covers only the unfolded rows, so the hint below them stays.
+    assert_eq!(h.hints(), [(7 + 3000 * 7 + 5, "timeout:".into())]);
     h.shutdown();
 }
 

@@ -172,6 +172,7 @@ impl Hints {
 
     /// Publish all runs of the latest answer as one snapshot, with visible rows
     /// taking priority over the margins when the answer exceeds the hint cap.
+    /// Hints outside the requested window belong to another viewport and stay.
     pub fn replace_visible(
         &mut self,
         buffer: &Buffer,
@@ -180,7 +181,11 @@ impl Hints {
         covered: Range<usize>,
         mut hints: Vec<InlayHint>,
     ) {
-        hints.retain(|hint| !folds.is_hidden(buffer.byte_to_line(hint.byte)));
+        let to_end = covered.end == buffer.len_bytes();
+        let inside = |byte: usize| {
+            covered.start <= byte && (byte < covered.end || (to_end && byte == covered.end))
+        };
+        hints.retain(|hint| inside(hint.byte) && !folds.is_hidden(buffer.byte_to_line(hint.byte)));
         if hints.len() > HINT_LIMIT && !visible.is_empty() {
             hints.sort_by_cached_key(|hint| {
                 let row = folds.to_display(buffer.byte_to_line(hint.byte));
@@ -192,7 +197,29 @@ impl Hints {
             });
             hints.truncate(HINT_LIMIT);
         }
-        self.replace(covered, hints);
+        let previous = std::mem::take(&mut self.snapshot);
+        let mut kept: Vec<_> = previous
+            .0
+            .iter()
+            .filter(|hint| !inside(hint.byte))
+            .cloned()
+            .collect();
+        let room = HINT_LIMIT.saturating_sub(hints.len());
+        if kept.len() > room {
+            kept.sort_by_key(|hint| {
+                hint.byte
+                    .abs_diff(covered.start)
+                    .min(hint.byte.abs_diff(covered.end))
+            });
+            kept.truncate(room);
+        }
+        self.replace(covered.clone(), hints);
+        if !kept.is_empty() {
+            let mut merged = self.snapshot.0.to_vec();
+            merged.extend(kept);
+            merged.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
+            self.snapshot = Snapshot(Arc::new(merged));
+        }
     }
 
     pub fn clear(&mut self) {
@@ -445,6 +472,29 @@ mod tests {
         hints.clear();
         assert_eq!(hints.covered(), None);
         assert!(hints.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_viewport_reply_replaces_only_anchors_in_its_requested_rows() {
+        let buffer = Buffer::new("one\ntwo\nthree");
+        let mut hints = with_hints(
+            0..buffer.len_bytes(),
+            &[
+                (1, Kind::Type),
+                (5, Kind::Type),
+                (8, Kind::Other),
+                (13, Kind::Type),
+            ],
+        );
+        hints.replace_visible(
+            &buffer,
+            &DisplayMap::default(),
+            1..2,
+            4..8,
+            vec![wire(6, Kind::Type), wire(8, Kind::Parameter)],
+        );
+        assert_eq!(anchors(&hints), [1, 6, 8, 13]);
+        assert_eq!(hints.snapshot().on_row(8..=8)[0].kind, Kind::Other);
     }
 
     #[test]
