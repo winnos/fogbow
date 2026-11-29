@@ -7,7 +7,7 @@ use crate::{
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
-use gpui::{ShapedLine, TextRun, Window};
+use gpui::{App, Bounds, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill, point, size};
 use tempest_syntax::Span;
 use tempest_text::Buffer;
 use unicode_segmentation::UnicodeSegmentation;
@@ -194,6 +194,39 @@ pub(super) fn hit_test_part(part: &TextSegment, x: f32) -> usize {
     }
 }
 
+pub(super) fn paint(
+    pills: &[Pill],
+    origin: Point<Pixels>,
+    line_height: f32,
+    a: &ThemeAdapter,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if pills.is_empty() {
+        return;
+    }
+    let height = (a.scales.typography.code_sm.line * fold_zoom(a)).min(line_height);
+    let y = origin.y + length((line_height - height) / 2.);
+    let background = color(a.theme.color.editor_inlay_hint_background);
+    for pill in pills {
+        let x = origin.x + length(pill.x + pill.left_gap);
+        let bounds = Bounds::new(point(x, y), size(length(pill.fill_width()), length(height)));
+        let radius =
+            length(a.scales.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
+        window.paint_quad(fill(bounds, background).corner_radii(radius));
+        pill.label
+            .paint(
+                point(x + length(pill.pad), y),
+                length(height),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .expect("inlay hint glyph paint");
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static LABELS_SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -203,18 +236,19 @@ thread_local! {
 mod tests {
     use super::{LABELS_SHAPED, row};
     use crate::{
-        editor::{Row, SHAPED_TEXT},
+        editor::{Row, SHAPED_TEXT, display_tests::fold},
         foundation::Foundation,
-        input::tests::setup,
+        input::tests::{setup, state},
         state::{
             editor::{LONG_LINE_BYTES, Viewport, expand_tabs},
             lsp::InlayHint,
+            theme::{Appearance, Color, Colors},
         },
-        theme_adapter::ThemeAdapter,
+        theme_adapter::{ThemeAdapter, color},
     };
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, Quad, TestAppContext, VisualTestContext, point};
     use tempest_lsp::inlay_hints::Kind;
-    use tempest_text::Buffer;
+    use tempest_text::{Buffer, Selection, SelectionSet};
 
     fn hint(byte: usize, kind: Kind, label: &str) -> InlayHint {
         InlayHint {
@@ -243,6 +277,20 @@ mod tests {
         });
     }
 
+    fn select(owner: &Entity<Foundation>, visual: &mut VisualTestContext, selection: Selection) {
+        owner.update(visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.selections = SelectionSet {
+                selections: vec![selection],
+            };
+            view.reset_caret(cx);
+            cx.notify();
+        });
+    }
+
     fn draw(visual: &mut VisualTestContext) {
         SHAPED_TEXT.with(|calls| calls.borrow_mut().clear());
         LABELS_SHAPED.with(|count| count.set(0));
@@ -250,6 +298,50 @@ mod tests {
             window.refresh();
             window.draw(app).clear(app);
         });
+    }
+
+    fn quad_for(visual: &mut VisualTestContext, token: fn(&Colors) -> Color) -> Quad {
+        visual.update(|window, app| {
+            let ink = color(token(&app.global::<ThemeAdapter>().theme.color));
+            let mut matching = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == ink.into());
+            let quad = matching.next().expect("expected editor quad");
+            assert!(matching.next().is_none(), "expected one editor quad");
+            quad
+        })
+    }
+
+    fn pill(visual: &mut VisualTestContext) -> Quad {
+        quad_for(visual, |c| c.editor_inlay_hint_background)
+    }
+
+    fn caret(visual: &mut VisualTestContext) -> Quad {
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let ink = color(a.theme.color.editor_caret);
+            let scale = window.scale_factor();
+            let mut matching = window.painted_quads().into_iter().filter(|quad| {
+                quad.background == ink.into()
+                    && quad.bounds.size.height == (a.scales.typography.code_md.line * scale).into()
+                    && quad.bounds.size.width == (a.scales.border.indicator * scale).into()
+            });
+            let quad = matching.next().expect("expected editor caret");
+            assert!(matching.next().is_none(), "expected one editor caret");
+            quad
+        })
+    }
+
+    fn content_width(owner: &Entity<Foundation>, visual: &VisualTestContext) -> f32 {
+        owner.read_with(visual, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .content_width
+        })
     }
 
     #[gpui::test]
@@ -267,6 +359,118 @@ mod tests {
         draw(&mut visual);
         SHAPED_TEXT.with(|calls| assert_eq!(*calls.borrow(), before));
         LABELS_SHAPED.with(|count| assert_eq!(count.get(), 0));
+    }
+
+    #[gpui::test]
+    fn a_hint_takes_room_between_the_text_pieces(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(500)");
+        select(&owner, &mut visual, Selection::caret(4));
+        draw(&mut visual);
+        let plain = caret(&mut visual);
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "timeout:")]);
+        draw(&mut visual);
+        let hint = pill(&mut visual);
+        let shifted = caret(&mut visual);
+        assert!(shifted.bounds.origin.x - plain.bounds.origin.x > hint.bounds.size.width);
+        assert!(hint.bounds.origin.x > plain.bounds.origin.x - length_of_cell(&mut visual));
+        assert!(hint.bounds.right() < shifted.bounds.origin.x);
+    }
+
+    fn length_of_cell(visual: &mut VisualTestContext) -> gpui::ScaledPixels {
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let digit =
+                crate::editor::shape("0".into(), color(a.theme.color.text_primary), a, window);
+            (digit.width().as_f32() * window.scale_factor()).into()
+        })
+    }
+
+    #[gpui::test]
+    fn the_caret_at_a_parameter_hint_is_painted_after_the_label(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(500)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "timeout:")]);
+        select(&owner, &mut visual, Selection::caret(3));
+        draw(&mut visual);
+        assert!(caret(&mut visual).bounds.origin.x > pill(&mut visual).bounds.right());
+    }
+
+    #[gpui::test]
+    fn the_caret_at_a_type_hint_is_painted_before_the_label(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"let n = 500;");
+        set_hints(&owner, &mut visual, [hint(5, Kind::Type, ": number")]);
+        select(&owner, &mut visual, Selection::caret(5));
+        draw(&mut visual);
+        assert!(caret(&mut visual).bounds.origin.x < pill(&mut visual).bounds.origin.x);
+    }
+
+    #[gpui::test]
+    fn after_and_before_hints_at_one_anchor_surround_the_caret(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"abc");
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(1, Kind::Type, ": number"),
+                hint(1, Kind::Parameter, "n:"),
+            ],
+        );
+        select(&owner, &mut visual, Selection::caret(1));
+        draw(&mut visual);
+        let caret_x = caret(&mut visual).bounds.origin.x;
+        let pills: Vec<_> = visual.update(|window, app| {
+            let ink = color(
+                app.global::<ThemeAdapter>()
+                    .theme
+                    .color
+                    .editor_inlay_hint_background,
+            );
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == ink.into())
+                .collect()
+        });
+        assert_eq!(pills.len(), 2);
+        assert!(pills[0].bounds.right() < caret_x);
+        assert!(caret_x < pills[1].bounds.origin.x);
+        assert!(pills[0].bounds.size.width < pills[1].bounds.size.width);
+    }
+
+    #[gpui::test]
+    fn a_selection_across_a_hint_extends_to_the_text_on_both_sides(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(500)");
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "timeout:")]);
+        select(&owner, &mut visual, Selection { anchor: 2, head: 5 });
+        draw(&mut visual);
+        let selected = quad_for(&mut visual, |c| c.editor_selection);
+        let pill = pill(&mut visual);
+        assert!(selected.bounds.origin.x < pill.bounds.origin.x);
+        assert!(selected.bounds.right() > pill.bounds.right());
+        assert!(selected.order < pill.order);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_pill_puts_the_caret_at_the_anchor(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"abc");
+        for (anchor, kind) in [(0, Kind::Parameter), (1, Kind::Type), (3, Kind::Other)] {
+            select(
+                &owner,
+                &mut visual,
+                Selection::caret(if anchor == 0 { 3 } else { 0 }),
+            );
+            set_hints(&owner, &mut visual, [hint(anchor, kind, "label")]);
+            draw(&mut visual);
+            let center = pill(&mut visual).bounds.center();
+            let scale = visual.update(|window, _| window.scale_factor());
+            visual.simulate_click(
+                point(
+                    crate::theme_adapter::length(center.x.as_f32() / scale),
+                    crate::theme_adapter::length(center.y.as_f32() / scale),
+                ),
+                Modifiers::default(),
+            );
+            assert_eq!(state(&owner, &visual).1, Selection::caret(anchor));
+        }
     }
 
     fn hinted_row(
@@ -362,11 +566,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn content_width_includes_the_pills(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, &[b'x'; 200]);
+        draw(&mut visual);
+        let plain = content_width(&owner, &visual);
+        set_hints(&owner, &mut visual, [hint(1, Kind::Type, ": number")]);
+        draw(&mut visual);
+        let hint_width = visual.update(|window, _| window.scale_factor());
+        let pill_width = pill(&mut visual).bounds.size.width.as_f32() / hint_width;
+        assert!(content_width(&owner, &visual) > plain + pill_width);
+        set_hints(&owner, &mut visual, []);
+        draw(&mut visual);
+        assert_eq!(content_width(&owner, &visual), plain);
+    }
+
+    #[gpui::test]
     fn rows_over_the_long_line_limit_shape_no_labels(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = setup(cx, &vec![b'x'; LONG_LINE_BYTES + 1]);
         set_hints(&owner, &mut visual, [hint(1, Kind::Type, ": string")]);
         draw(&mut visual);
         LABELS_SHAPED.with(|count| assert_eq!(count.get(), 0));
+    }
+
+    #[gpui::test]
+    fn a_folded_header_lays_out_no_hint_at_or_after_the_fold(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"header\nbody\nbelow");
+        owner.update(&mut visual, |view, cx| {
+            fold(
+                view.documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap(),
+                0,
+                1,
+            );
+            cx.notify();
+        });
+        draw(&mut visual);
+        let before = quad_for(&mut visual, |c| c.editor_fold_placeholder);
+        set_hints(
+            &owner,
+            &mut visual,
+            [hint(6, Kind::Type, ": T"), hint(8, Kind::Parameter, "x:")],
+        );
+        draw(&mut visual);
+        LABELS_SHAPED.with(|count| assert_eq!(count.get(), 0));
+        let with_hidden_hints = quad_for(&mut visual, |c| c.editor_fold_placeholder);
+        assert_eq!(with_hidden_hints.bounds, before.bounds);
+        set_hints(&owner, &mut visual, [hint(3, Kind::Type, ": T")]);
+        draw(&mut visual);
+        LABELS_SHAPED.with(|count| assert_eq!(count.get(), 1));
+        assert!(
+            quad_for(&mut visual, |c| c.editor_fold_placeholder)
+                .bounds
+                .origin
+                .x
+                > pill(&mut visual).bounds.right()
+        );
     }
 
     #[gpui::test]
@@ -386,5 +641,33 @@ mod tests {
         });
         assert!((1..2_000).contains(&visible));
         LABELS_SHAPED.with(|count| assert_eq!(count.get(), visible));
+    }
+
+    #[gpui::test]
+    fn pills_use_the_inlay_tokens_in_both_themes(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"abc");
+        set_hints(&owner, &mut visual, [hint(1, Kind::Type, ": string")]);
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            visual.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+            draw(&mut visual);
+            let pill = pill(&mut visual);
+            visual.update(|window, app| {
+                let scales = &app.global::<ThemeAdapter>().scales;
+                let scale = window.scale_factor();
+                assert_eq!(
+                    pill.bounds.size.height,
+                    (scales.typography.code_sm.line * scale).into()
+                );
+                let radius = (scales.radius.full * scale).min(
+                    pill.bounds
+                        .size
+                        .width
+                        .as_f32()
+                        .min(pill.bounds.size.height.as_f32())
+                        / 2.,
+                );
+                assert_eq!(pill.corner_radii.top_left, radius.into());
+            });
+        }
     }
 }

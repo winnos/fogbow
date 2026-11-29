@@ -2183,6 +2183,14 @@ impl Element for EditorElement {
                                     layout.top + row.display as f32 * layout.line_height - scroll_y,
                                 );
                             let x = text_left - length(scroll_x);
+                            inlays::paint(
+                                &row.inlays,
+                                point(x, y),
+                                layout.line_height,
+                                a,
+                                window,
+                                cx,
+                            );
                             for part in &row.parts {
                                 part.text
                                     .paint(
