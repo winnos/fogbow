@@ -1526,3 +1526,14 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `type-info-selection` | Squall Light | The card shows the property type and anchors at the start of the selected `parcel.size` expression. | pending-manager |
 | `type-info-empty` | Squall Dark | The card at the `+` operator reads **No type information**. | pending-manager |
 | `type-info-empty` | Squall Light | The card at the `+` operator reads **No type information**. | pending-manager |
+
+## Quick Definition
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `quick-definition` | Squall Dark | The popup shows the project-relative path and line in `shapes.ts`, the function's JSDoc, the highlighted `formatSize` name, and **Open**. | pending-manager |
+| `quick-definition` | Squall Light | The popup shows the project-relative path and line in `shapes.ts`, the function's JSDoc, the highlighted `formatSize` name, and **Open**. | pending-manager |
+| `quick-definition-multi` | Squall Dark | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
+| `quick-definition-multi` | Squall Light | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
+| `quick-definition-empty` | Squall Dark | The popup at the number literal shows **No definition found**. | pending-manager |
+| `quick-definition-empty` | Squall Light | The popup at the number literal shows **No definition found**. | pending-manager |
