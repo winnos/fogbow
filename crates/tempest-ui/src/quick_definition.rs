@@ -10,7 +10,7 @@ use crate::{
         file_policy::FILE_THRESHOLDS,
         lsp::{Answer, Command, Query},
         navigation::Navigation,
-        quick_definition::{Loaded, Scroll, Session},
+        quick_definition::{Loaded, Scroll, Session, Status},
         symbols::relative_line,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -350,8 +350,15 @@ impl Foundation {
         if max_width <= 0. || max_height <= 0. {
             return None;
         }
-        let selector = "quick-definition-header";
-        let label = popup.session.shown()?.label.as_str();
+        let (selector, label) = match popup.session.status {
+            Status::Loading => ("quick-definition-loading", "Loading definition…"),
+            Status::Empty => ("quick-definition-empty", "No definition found"),
+            Status::Unreadable => ("quick-definition-unreadable", "Could not read the file"),
+            Status::Ready => (
+                "quick-definition-header",
+                popup.session.shown()?.label.as_str(),
+            ),
+        };
         let text = window.text_system();
         let code = &s.typography.code_md;
         let font = text.resolve_font(&a.font(true, code, false));
