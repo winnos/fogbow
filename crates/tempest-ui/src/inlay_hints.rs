@@ -32,6 +32,8 @@ pub(crate) struct Host {
     hinted: HashMap<DocumentId, (DocumentKey, &'static str)>,
     session_disabled: bool,
     perf_document: Option<DocumentId>,
+    // The preferences of the previous pass, to drop a kind once it turns off.
+    wanted: Preferences,
 }
 
 #[derive(Default)]
@@ -100,6 +102,12 @@ impl Foundation {
             return;
         }
         let wanted = self.inlay_preferences();
+        if self.inlay.wanted != wanted {
+            for doc in &mut self.documents.tabs {
+                doc.inlay_hints.remove_disabled(&self.inlay.wanted, &wanted);
+            }
+            self.inlay.wanted = wanted.clone();
+        }
         let connection = self.inlay_connection();
         if self.inlay.connection != connection {
             self.inlay.connection = connection;

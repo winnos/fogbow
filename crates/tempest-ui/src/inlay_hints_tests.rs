@@ -1111,3 +1111,25 @@ fn a_partial_folded_reply_retries_every_run_without_publishing_partial_hints(
     assert_eq!(h.hints(), [(4, "first:".into()), (21, "last:".into())]);
     h.shutdown();
 }
+
+#[gpui::test]
+fn turning_a_kind_off_removes_its_hints_outside_the_refetched_window(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, &"call(20)\n".repeat(400));
+    h.hint(0, 5, "top:");
+    h.settled(1);
+    let distant = h.visible().len() * 4;
+    h.hint(distant, 5, "distant:");
+    h.scroll(distant);
+    h.advance(100);
+    h.settled(2);
+    let distant_hint = (distant * "call(20)\n".len() + 5, "distant:".into());
+    assert_eq!(h.hints(), [(5, "top:".into()), distant_hint]);
+    h.answer(json!([]));
+    h.apply_inlay_settings(|s| s.inlay_parameter_names = false);
+    assert!(h.hints().is_empty());
+    h.settled(3);
+    h.scroll(0);
+    assert_eq!(h.visible().start, 0);
+    assert!(h.hints().is_empty());
+    h.shutdown();
+}

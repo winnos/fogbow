@@ -225,6 +225,25 @@ impl Hints {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// Drop every stored hint of a kind that `after` turned off. Variable and
+    /// return types share one kind, so turning off either drops both.
+    pub fn remove_disabled(&mut self, before: &Preferences, after: &Preferences) {
+        let off = |was: bool, now: bool| was && !now;
+        let parameter = off(before.parameter_names, after.parameter_names);
+        let types = off(before.variable_types, after.variable_types)
+            || off(before.return_types, after.return_types);
+        let other = off(before.enum_values, after.enum_values);
+        let removed = |kind: Kind| match kind {
+            Kind::Parameter => parameter,
+            Kind::Type => types,
+            Kind::Other => other,
+        };
+        if self.snapshot.0.iter().any(|hint| removed(hint.kind)) {
+            let kept = self.snapshot.0.iter().filter(|hint| !removed(hint.kind));
+            self.snapshot = Snapshot(Arc::new(kept.cloned().collect()));
+        }
+    }
 }
 
 fn truncate_label(label: String) -> Arc<str> {
@@ -635,5 +654,33 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(preferences(&settings, true), None);
+    }
+
+    #[test]
+    fn turning_a_kind_off_removes_only_its_hints_and_turning_one_on_removes_none() {
+        let entries = [(1, Kind::Parameter), (2, Kind::Type), (3, Kind::Other)];
+        let all = Preferences {
+            parameter_names: true,
+            variable_types: true,
+            return_types: true,
+            enum_values: true,
+        };
+        let cases: [(fn(&mut Preferences), Vec<usize>); 4] = [
+            (|p| p.parameter_names = false, vec![2, 3]),
+            (|p| p.variable_types = false, vec![1, 3]),
+            (|p| p.return_types = false, vec![1, 3]),
+            (|p| p.enum_values = false, vec![1, 2]),
+        ];
+        for (change, kept) in cases {
+            let mut after = all.clone();
+            change(&mut after);
+            let mut hints = with_hints(0..10, &entries);
+            hints.remove_disabled(&all, &after);
+            assert_eq!(anchors(&hints), kept);
+            assert_eq!(hints.covered(), Some(0..10));
+            let mut hints = with_hints(0..10, &entries);
+            hints.remove_disabled(&after, &all);
+            assert_eq!(anchors(&hints), [1, 2, 3]);
+        }
     }
 }
