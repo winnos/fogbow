@@ -274,6 +274,7 @@
     "welcome.width": 600,
     "intentions.width": 336,
     "intentions.preview.width": 420,
-    "breakpoint-popover.width": 360
+    "breakpoint-popover.width": 360,
+    "debug.console.input-max-lines": 6
   }
 }

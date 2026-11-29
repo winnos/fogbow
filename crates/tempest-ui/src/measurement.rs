@@ -2343,3 +2343,458 @@ impl crate::foundation::Foundation {
         .ok_or("measurement disabled")?
     }
 }
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_console(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{
+            debug::{DebugReply, LaunchKind, LaunchRequest},
+            dock::ToolWindowId,
+        };
+
+        let root = self.project_root.clone()?;
+        record(|m| m.debug_console = Some(Default::default()))?;
+        // Start the controller state without dispatching its adapter launch command.
+        self.debug.controller.launch(LaunchRequest {
+            name: "Console performance".into(),
+            target: LaunchKind::Program(root.join("server.js")),
+            cwd: root.clone(),
+            root,
+            args: Vec::new(),
+            breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
+        });
+        self.update_debug(
+            crate::debug::Update {
+                launch: self.debug.controller.launch_id(),
+                payload: crate::debug::Payload::Reply(DebugReply::Started),
+            },
+            cx,
+        );
+        self.debug.tab = crate::debug_panel::DebugTab::Console;
+        if !self.dock.showing(ToolWindowId::Debug) {
+            self.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        }
+        cx.notify();
+        Some(())
+    }
+
+    pub fn stream_perf_debug_console(&mut self, batch: usize, cx: &mut gpui::Context<Self>) {
+        use crate::{
+            debug::{Payload, Update},
+            state::{
+                debug::{DebugCommand, DebugReply},
+                measurement::DebugConsoleReadings,
+            },
+        };
+        use std::fmt::Write as _;
+        use tempest_dap::{OutputCategory, SessionEvent, SessionId, protocol::Variable};
+
+        const LINES_PER_BATCH: usize = 50;
+        let launch = self.debug.controller.launch_id();
+        let output = |category, text, variables_reference| SessionEvent::Output {
+            session: SessionId::ROOT,
+            category,
+            text,
+            source: None,
+            line: None,
+            variables_reference,
+        };
+        let stdout = |text| Update {
+            launch,
+            payload: Payload::Event(output(OutputCategory::Stdout, text, 0)),
+        };
+        let requested = now();
+        if batch > 0 && batch.is_multiple_of(4) {
+            self.update_debug(stdout(" completed\n".into()), cx);
+        }
+        let first_line = batch * LINES_PER_BATCH;
+        let last_line = first_line + LINES_PER_BATCH - 1;
+        let mut text = String::new();
+        for line in first_line..last_line {
+            if line == 7_450 {
+                text.push_str(&"x".repeat(200_000));
+                text.push('\n');
+            } else {
+                writeln!(text, "line {line}").unwrap();
+            }
+        }
+        // Interleave at a text boundary that leaves 10,000 rows after whole-entry eviction.
+        let with_object = batch == 0
+            || ((batch + 1).is_multiple_of(6) && batch + 1 < DebugConsoleReadings::STREAM_BATCHES);
+        if with_object {
+            self.update_debug(stdout(std::mem::take(&mut text)), cx);
+            let commands =
+                self.debug
+                    .controller
+                    .event(&output(OutputCategory::Console, String::new(), 1));
+            let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+                unreachable!("synthetic console object must request its children");
+            };
+            let result = [("status", "200"), ("retries", "1"), ("port", "9229")]
+                .into_iter()
+                .map(|(name, value)| Variable {
+                    name: name.into(),
+                    value: value.into(),
+                    type_name: Some("number".into()),
+                    variables_reference: 0,
+                })
+                .collect();
+            self.update_debug(
+                Update {
+                    launch,
+                    payload: Payload::Reply(DebugReply::ConsoleVariables {
+                        entry: *entry,
+                        result: Ok(result),
+                    }),
+                },
+                cx,
+            );
+        }
+        if batch % 4 == 3 && batch + 1 < DebugConsoleReadings::STREAM_BATCHES {
+            write!(text, "line {last_line} partial").unwrap();
+        } else {
+            writeln!(text, "line {last_line}").unwrap();
+        }
+        self.update_debug(stdout(text), cx);
+        let rebuilds = self.debug.controller.console().index_rebuilds();
+        record(|m| {
+            let readings = m.debug_console.as_mut().unwrap();
+            readings.request_stream(requested);
+            readings.object_entries += usize::from(with_object);
+            readings.index_rebuilds_streaming = rebuilds;
+        });
+    }
+
+    pub fn scroll_perf_debug_console(&self, to_bottom: bool, cx: &mut gpui::Context<Self>) {
+        let scroll = &self.debug.console_scroll.0.borrow().base_handle;
+        let y = if to_bottom {
+            -scroll.max_offset().y
+        } else {
+            gpui::Pixels::ZERO
+        };
+        assert_ne!(
+            scroll.offset().y,
+            y,
+            "Console scroll step must change position"
+        );
+        let requested = now();
+        record(|m| {
+            m.debug_console
+                .as_mut()
+                .unwrap()
+                .request_scroll(y.into(), requested)
+        });
+        scroll.set_offset(gpui::point(scroll.offset().x, y));
+        cx.notify();
+    }
+
+    pub fn finish_perf_debug_console(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugConsoleReadings as Readings;
+        record(|m| {
+            let readings = m
+                .debug_console
+                .as_mut()
+                .ok_or("missing Console measurements")?;
+            if readings.row_count < 10_000
+                || readings.object_entries < 50
+                || readings.index_rebuilds_streaming > readings.object_entries
+                || readings.stream_ms.len() != Readings::STREAM_BATCHES
+                || readings.scroll_ms.len() != Readings::SCROLL_SAMPLES
+            {
+                return Err("incomplete Console workload");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
+pub(crate) fn debug_console_perf_paint(
+    rows: usize,
+    scroll: &gpui::UniformListScrollHandle,
+) -> Option<impl IntoElement> {
+    use gpui::prelude::*;
+
+    (rows > 0 && record(|m| m.debug_console.is_some()).unwrap_or(false)).then(|| {
+        let scroll = scroll.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                let y = scroll.0.borrow().base_handle.offset().y;
+                let painted = now();
+                record(|m| {
+                    if let Some(readings) = &mut m.debug_console {
+                        readings.painted(rows, y.into(), painted);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn debug_console_workload_streams_and_scrolls_the_painted_console(cx: &mut gpui::TestAppContext) {
+    use crate::state::{debug_console::RowView, measurement::DebugConsoleReadings as Readings};
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = gpui::VisualTestContext::from_window(fixture.window.into(), cx);
+    let _session = tests::SessionGuard::new();
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.begin_perf_debug_console(window, cx).unwrap()
+        });
+    });
+    for batch in 0..Readings::STREAM_BATCHES {
+        let started = now();
+        visual.update(|_, app| {
+            owner.update(app, |view, cx| view.stream_perf_debug_console(batch, cx))
+        });
+        visual.run_until_parked();
+        record(|m| m.submitted(started, now(), None, None));
+    }
+    let (streamed, rows, objects, rebuilds) = record(|m| {
+        let readings = m.debug_console.as_ref().unwrap();
+        (
+            readings.stream_ms.len(),
+            readings.row_count,
+            readings.object_entries,
+            readings.index_rebuilds_streaming,
+        )
+    })
+    .unwrap();
+    assert_eq!((streamed, rows, objects), (300, 10_000, 50));
+    assert!(
+        rebuilds <= objects,
+        "{rebuilds} rebuilds for {objects} objects"
+    );
+    owner.read_with(&visual, |view, _| {
+        let console = view.debug.controller.console();
+        let RowView::Text { text, .. } = console.row_with_scope(console.widest().unwrap(), |_| true).unwrap() else {
+            panic!("the overlong line should still be the widest row");
+        };
+        assert!(text.ends_with("… (190000 more characters)"), "{text}");
+        assert!((0..console.len()).any(|index| {
+            matches!(console.row_with_scope(index, |_| true), Some(RowView::Text { text, .. }) if text == "line 9999 partial completed")
+        }));
+        assert!((0..console.len()).any(|index| {
+            matches!(console.row_with_scope(index, |_| true), Some(RowView::Value { key, value: "200", .. }) if key.as_slice() == ["status"])
+        }));
+    });
+    for to_bottom in [false, true] {
+        let started = now();
+        visual.update(|_, app| {
+            owner.update(app, |view, cx| {
+                view.scroll_perf_debug_console(to_bottom, cx)
+            })
+        });
+        visual.run_until_parked();
+        let edge_row = if to_bottom {
+            "debug-console-row-9999"
+        } else {
+            "debug-console-row-0"
+        };
+        assert!(visual.debug_bounds(edge_row).is_some(), "{edge_row}");
+        record(|m| m.submitted(started, now(), None, None));
+    }
+    assert_eq!(
+        record(|m| m.debug_console.as_ref().unwrap().scroll_ms.len()),
+        Some(2)
+    );
+    owner.read_with(&visual, |view, _| {
+        assert!(view.finish_perf_debug_console().is_err())
+    });
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_debug_attach_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::{attach_picker::AttachRow, state::measurement::DebugAttachPickerReadings};
+
+        let rows = (0..DebugAttachPickerReadings::PROCESS_ROWS)
+            .map(|index| {
+                let index = u16::try_from(index).unwrap();
+                let port = 10_000 + index;
+                let script = if index.is_multiple_of(2) {
+                    "worker"
+                } else {
+                    "api"
+                };
+                AttachRow::Process {
+                    pid: 20_000 + u32::from(index),
+                    command: format!("node --inspect={port} apps/{script}-{index:04}.js"),
+                    host: "127.0.0.1".into(),
+                    port: Some(port),
+                }
+            })
+            .collect();
+        let requested = now();
+        record(|m| {
+            let mut readings = DebugAttachPickerReadings::default();
+            readings.request(0, requested);
+            m.debug_attach_picker = Some(readings);
+        })?;
+        self.open_attach_picker_with(Some(rows), window, cx);
+        Some(())
+    }
+
+    pub fn type_perf_debug_attach_picker(
+        &mut self,
+        typed: usize,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::DebugAttachPickerReadings;
+        use gpui::EntityInputHandler as _;
+
+        let requested = now();
+        record(|m| {
+            m.debug_attach_picker
+                .as_mut()
+                .unwrap()
+                .request(typed, requested)
+        });
+        self.replace_text_in_range(
+            None,
+            &DebugAttachPickerReadings::FILTER[typed - 1..typed],
+            window,
+            cx,
+        );
+    }
+
+    pub fn clear_perf_debug_attach_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::DebugAttachPickerReadings;
+        use gpui::EntityInputHandler as _;
+        self.replace_text_in_range(
+            Some(0..DebugAttachPickerReadings::FILTER.len()),
+            "",
+            window,
+            cx,
+        );
+    }
+
+    pub fn finish_perf_debug_attach_picker(&self) -> Result<(), &'static str> {
+        use crate::state::measurement::DebugAttachPickerReadings as Readings;
+        record(|m| {
+            let readings = m
+                .debug_attach_picker
+                .as_mut()
+                .ok_or("missing attach picker measurements")?;
+            if readings.row_count < Readings::PROCESS_ROWS
+                || readings.open_ms.is_none()
+                || readings.filter_ms.len() != Readings::FILTER_SAMPLES
+                || !readings.filter_cleared()
+            {
+                return Err("incomplete attach picker workload");
+            }
+            readings.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub(crate) fn attach_picker_perf_paint(&self, index: usize) -> Option<impl IntoElement> {
+        use gpui::prelude::*;
+
+        if index != 0
+            || !self.attach_picker_live()
+            || !record(|m| m.debug_attach_picker.is_some()).unwrap_or(false)
+        {
+            return None;
+        }
+        let state = &self.popup.as_ref()?.state;
+        let rows = state.items.len().saturating_sub(1);
+        let query_len = state.query().len();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let painted = now();
+                    record(|m| {
+                        if let Some(readings) = &mut m.debug_attach_picker {
+                            readings.painted(rows, query_len, painted);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn debug_attach_picker_workload_opens_and_filters_the_painted_picker(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::state::measurement::DebugAttachPickerReadings as Readings;
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    let owner = fixture.view(cx);
+    let mut visual = gpui::VisualTestContext::from_window(fixture.window.into(), cx);
+    let _session = tests::SessionGuard::new();
+    let mut frame = |update: &mut dyn FnMut(
+        &mut crate::foundation::Foundation,
+        &mut Window,
+        &mut gpui::Context<crate::foundation::Foundation>,
+    )| {
+        let started = now();
+        visual.update(|window, app| owner.update(app, |view, cx| update(view, window, cx)));
+        visual.run_until_parked();
+        record(|m| m.submitted(started, now(), None, None));
+        owner.read_with(&visual, |view, _| {
+            let popup = &view.popup.as_ref().unwrap().state;
+            (
+                popup.query().to_owned(),
+                popup.filtered[0].index,
+                popup.filtered.len(),
+            )
+        })
+    };
+    frame(&mut |view, window, cx| view.begin_perf_debug_attach_picker(window, cx).unwrap());
+    assert_eq!(
+        record(|m| {
+            let run = m.debug_attach_picker.as_ref().unwrap();
+            (run.row_count, run.open_ms.is_some(), run.filter_ms.len())
+        }),
+        Some((5_000, true, 0))
+    );
+    for pass in 0..Readings::FILTER_PASSES {
+        for typed in 1..=Readings::FILTER.len() {
+            let (query, pinned, rows) = frame(&mut |view, window, cx| {
+                view.type_perf_debug_attach_picker(typed, window, cx)
+            });
+            assert_eq!(query, &Readings::FILTER[..typed]);
+            assert_eq!((pinned, rows), (0, 2_501));
+            assert_eq!(
+                record(|m| m.debug_attach_picker.as_ref().unwrap().filter_ms.len()),
+                Some(pass * Readings::FILTER.len() + typed)
+            );
+        }
+        let (query, pinned, rows) =
+            frame(&mut |view, window, cx| view.clear_perf_debug_attach_picker(window, cx));
+        assert!(query.is_empty());
+        assert_eq!((pinned, rows), (0, 5_001));
+    }
+    owner.read_with(&visual, |view, _| {
+        view.finish_perf_debug_attach_picker().unwrap()
+    });
+    assert_eq!(
+        record(|m| m.debug_attach_picker.as_ref().unwrap().complete),
+        Some(true)
+    );
+}

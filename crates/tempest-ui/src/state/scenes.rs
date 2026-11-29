@@ -81,6 +81,7 @@ pub enum Step {
     PrettierLive,
     Breakpoints(BreakpointScene),
     Json(JsonScene),
+    DockTerminalDebuggerOffer,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -165,6 +166,15 @@ pub enum DebugScene {
     QuickEvaluate,
     HoverValue,
     TestPaused,
+    ConsoleRepl,
+    ConsoleMultiline,
+    ConsoleTelex,
+    ConsoleCompletion,
+    ConsoleRunning,
+    AttachPicker,
+    AttachPickerTelex,
+    AttachPickerEmpty,
+    Attached,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2187,6 +2197,82 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "debug-console-repl",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleRepl)],
+    },
+    Scene {
+        name: "debug-console-multiline",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleMultiline)],
+    },
+    Scene {
+        name: "debug-console-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleTelex)],
+    },
+    Scene {
+        name: "debug-console-completion",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleCompletion)],
+    },
+    Scene {
+        name: "debug-console-running",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::ConsoleRunning)],
+    },
+    Scene {
+        name: "debug-attach-picker",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPicker)],
+    },
+    Scene {
+        name: "debug-attach-picker-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPickerTelex)],
+    },
+    Scene {
+        name: "debug-attach-picker-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::AttachPickerEmpty)],
+    },
+    Scene {
+        name: "debug-attached",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Debug(DebugScene::Attached)],
+    },
+    Scene {
+        name: "terminal-debugger-offer",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::DockTerminalDebuggerOffer,
+        ],
+    },
+    Scene {
+        name: "perf-debug-console",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-debug-attach-picker",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -2649,5 +2735,63 @@ mod tests {
             assert!(!scene.tree_required, "{}", scene.name);
             assert!(!arranges_a_tree(scene), "{}", scene.name);
         }
+    }
+
+    #[test]
+    fn the_console_scenes_are_registered() {
+        for name in [
+            "debug-console",
+            "debug-console-repl",
+            "debug-console-multiline",
+            "debug-console-telex",
+            "debug-console-completion",
+            "debug-console-running",
+        ] {
+            let scene = find(name).expect(name);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::Debug(_)]),
+                "{name}"
+            );
+            assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_attach_scenes_are_registered() {
+        let names = [
+            "debug-attach-picker",
+            "debug-attach-picker-telex",
+            "debug-attach-picker-empty",
+            "debug-attached",
+        ];
+        for name in names {
+            let scene = find(name).expect(name);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::Debug(_)]),
+                "{name}"
+            );
+            assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_terminal_debugger_offer_scene_arranges_the_main_tree() {
+        let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
+        assert!(scene.tree_required && !scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::MainTree, _]));
+    }
+
+    #[test]
+    fn perf_debug_console_is_registered() {
+        let scene = find("perf-debug-console").expect("console perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn perf_debug_attach_picker_is_registered() {
+        let scene = find("perf-debug-attach-picker").expect("attach picker perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
     }
 }

@@ -1,5 +1,7 @@
 //! The workbench owns the debug controller. The worker owns the DAP session.
 use std::{
+    cell::Cell,
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -18,8 +20,8 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionEvent,
-    SessionShutdown, locate,
+    AttachConfig, EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
+    SessionEvent, SessionShutdown, locate, protocol::EvaluateResult,
 };
 use tempest_project::TrustStore;
 use tempest_run::{Target, command_line, detect_package_manager};
@@ -30,9 +32,10 @@ use crate::{
     state::{
         actions::ActionId,
         debug::{
-            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose, LaunchKind,
-            LaunchRequest,
+            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose,
+            FrameSelection, LaunchKind, LaunchRequest, Ticket,
         },
+        debug_console::Completion,
         dock::ToolWindowId,
         evaluate::Evaluation,
         hover::WordKey,
@@ -43,6 +46,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const UNSUPPORTED_COMMAND: &str = "Debug requires a command of the form node <program> [args]";
 
 type Exit = Shared<BoxFuture<'static, ()>>;
+type ConsoleSubmissions = HashMap<u64, (Ticket, Option<FrameSelection>)>;
 
 pub(crate) struct Availability<K> {
     pub(crate) key: K,
@@ -80,6 +84,15 @@ pub(crate) struct Host {
     evaluate_sequence: u64,
     pub(crate) value_hover: Option<crate::hover::ValueHover>,
     pub(crate) breakpoints: crate::breakpoints_list::Host,
+    pub(crate) console_scroll: UniformListScrollHandle,
+    pub(crate) console_pinned: Cell<bool>,
+    pub(crate) console_selected: Option<(u64, crate::state::virtual_tree::Key)>,
+    #[cfg(test)]
+    pub(crate) console_rows_built: Cell<usize>,
+    pub(crate) console_input: crate::debug_console::ConsoleInput,
+    pub(crate) console_completion: Option<Completion>,
+    console_completion_sequence: u64,
+    pub(crate) attach_picker: Option<crate::attach_picker::AttachPicker>,
 }
 
 enum Work {
@@ -91,19 +104,27 @@ struct Worker {
     commands: worker_channel::Sender<Work>,
     cancel_launch: Option<oneshot::Sender<()>>,
     cancelled: Arc<AtomicBool>,
+    detach: Arc<AtomicBool>,
     shutdown: Arc<Mutex<Option<Arc<SessionShutdown>>>>,
     exit: Exit,
 }
 
 impl Worker {
     fn send(&mut self, command: DebugCommand) {
-        if matches!(command, DebugCommand::Disconnect) {
+        if matches!(command, DebugCommand::Disconnect | DebugCommand::Detach) {
+            let detach = matches!(command, DebugCommand::Detach);
+            self.detach.store(detach, Ordering::Relaxed);
             self.cancelled.store(true, Ordering::Release);
             if let Some(cancel) = self.cancel_launch.take() {
                 let _ = cancel.send(());
             }
-            if let Some(shutdown) = self.shutdown.lock().unwrap().as_ref() {
-                shutdown.request();
+            let shutdown = self.shutdown.lock().unwrap().take();
+            if let Some(shutdown) = shutdown {
+                if detach {
+                    thread::spawn(move || end_session(&shutdown, true));
+                } else {
+                    end_session(&shutdown, false);
+                }
             }
             return;
         }
@@ -125,6 +146,7 @@ pub(crate) enum Payload {
 struct Updates {
     launch: u64,
     send: mpsc::UnboundedSender<Update>,
+    console_evaluations: Arc<Mutex<ConsoleSubmissions>>,
     #[cfg(test)]
     wake: worker_channel::Sender<()>,
 }
@@ -141,6 +163,19 @@ impl Updates {
 
     fn reply(&self, reply: DebugReply) {
         self.post(Payload::Reply(reply));
+    }
+
+    fn console_evaluated(&self, entry: u64, result: Result<EvaluateResult, String>) {
+        // Claim the request once even if a reply arrives as its timeout expires.
+        let submission = self.console_evaluations.lock().unwrap().remove(&entry);
+        if let Some((ticket, frame)) = submission {
+            self.reply(DebugReply::ConsoleEvaluate {
+                ticket,
+                entry,
+                frame,
+                result,
+            });
+        }
     }
 
     fn wait<T: Send + 'static>(
@@ -305,6 +340,33 @@ impl Foundation {
         cx.notify();
     }
 
+    pub(crate) fn start_attach(
+        &mut self,
+        host: String,
+        port: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if let Some(reason) = self.debug_start_disabled_reason() {
+            return Err(reason);
+        }
+        let root = self
+            .project_root
+            .clone()
+            .ok_or("Open a project to attach the debugger")?;
+        let request = LaunchRequest {
+            name: format!("Attach {host}:{port}"),
+            cwd: root.clone(),
+            root,
+            target: LaunchKind::Attach { host, port },
+            args: Vec::new(),
+            breakpoints: self.breakpoint_requests(),
+            exception_filters: Vec::new(),
+        };
+        self.start_debug(request, window, cx);
+        Ok(())
+    }
+
     fn quick_evaluate_range(&self) -> Option<std::ops::Range<usize>> {
         let doc = self.documents.active()?;
         let buffer = doc.buffer.as_ref()?;
@@ -353,6 +415,9 @@ impl Foundation {
             self.debug.next_lookup_ticket();
         }
         let commands = self.debug.controller.act(action);
+        if !commands.is_empty() && action != DebugAction::Pause {
+            self.debug.console_completion = None;
+        }
         for command in commands {
             self.debug.send(command);
         }
@@ -368,9 +433,28 @@ impl Foundation {
         if update.launch != self.debug.controller.launch_id() {
             return;
         }
+        if matches!(
+            &update.payload,
+            Payload::Event(SessionEvent::Ended {
+                reason: EndReason::StartFailed(_),
+            }) | Payload::Reply(DebugReply::StartFailed(_))
+        ) && self.debug.controller.live()
+            && let Some((host, port)) = self.debug.controller.attach_target()
+        {
+            self.clear_terminal_inspector_offers(host, port, cx);
+            self.refresh_terminal_attach_offers(cx);
+        }
         let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {
+                if matches!(
+                    event,
+                    SessionEvent::Stopped { .. }
+                        | SessionEvent::Continued { .. }
+                        | SessionEvent::Ended { .. }
+                ) {
+                    self.debug.console_completion = None;
+                }
                 if matches!(event, SessionEvent::Ended { .. }) {
                     self.debug.worker = None;
                 }
@@ -398,6 +482,15 @@ impl Foundation {
                         Vec::new()
                     }
                     DebugReply::EvaluateChildren {
+                        purpose: EvaluatePurpose::Console(entry),
+                        key,
+                        result,
+                        ..
+                    } => {
+                        self.debug.controller.console_children(entry, &key, result);
+                        Vec::new()
+                    }
+                    DebugReply::EvaluateChildren {
                         ticket,
                         frame,
                         purpose,
@@ -410,6 +503,27 @@ impl Foundation {
                             purpose,
                         }) {
                             value.children(&key, result);
+                        }
+                        Vec::new()
+                    }
+                    DebugReply::Completions { request, result } => {
+                        let debug = &mut self.debug;
+                        let max_rows = cx
+                            .global::<crate::theme_adapter::ThemeAdapter>()
+                            .scales
+                            .metric
+                            .completion_max_rows as usize;
+                        if let Some(completion) = &mut debug.console_completion
+                            && completion.request == request
+                            && completion.list.is_none()
+                            && !completion.reply(
+                                debug.controller.console_completion_target(),
+                                &debug.console_input.input,
+                                result,
+                                max_rows,
+                            )
+                        {
+                            debug.console_completion = None;
                         }
                         Vec::new()
                     }
@@ -524,9 +638,22 @@ impl Foundation {
     ) {
         self.sync_evaluate_panel(cx);
         self.sync_value_hover();
+        if self
+            .debug
+            .console_completion
+            .as_ref()
+            .is_some_and(|completion| {
+                !completion.targets(self.debug.controller.console_completion_target())
+            })
+        {
+            self.debug.console_completion = None;
+        }
         for command in commands {
             match command {
                 DebugCommand::Launch(request) => {
+                    self.debug.console_scroll = UniformListScrollHandle::new();
+                    self.debug.console_pinned.set(true);
+                    self.debug.console_selected = None;
                     let sources = self.breakpoint_source_rows();
                     self.debug.controller.sync_breakpoint_sources(sources);
                     #[cfg(test)]
@@ -569,15 +696,18 @@ impl Foundation {
         let outgoing = Updates {
             launch,
             send,
+            console_evaluations: Arc::default(),
             #[cfg(test)]
             wake,
         };
         let cancelled = Arc::new(AtomicBool::new(false));
+        let detach = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(Mutex::new(None));
         self.debug.worker = Some(Worker {
             commands: commands.clone(),
             cancel_launch: Some(cancel),
             cancelled: cancelled.clone(),
+            detach: detach.clone(),
             shutdown: shutdown.clone(),
             exit: exit.map(|_| ()).boxed().shared(),
         });
@@ -597,18 +727,25 @@ impl Foundation {
                     ) {
                         Ok((session, events)) => {
                             let handle = Arc::new(session.shutdown_handle());
-                            {
-                                let mut active = shutdown.lock().unwrap();
-                                if cancelled() {
-                                    handle.request();
+                            *shutdown.lock().unwrap() = Some(handle.clone());
+                            if cancelled() {
+                                // Whichever side takes the handle owns shutdown. Release the
+                                // mutex before waiting for the DAP response.
+                                let active = shutdown.lock().unwrap().take();
+                                if let Some(active) = active {
+                                    end_session(&active, detach.load(Ordering::Relaxed));
                                 }
-                                *active = Some(handle.clone());
                             }
                             outgoing.reply(DebugReply::Started);
                             let reason = run_session(
                                 &session, events, commands, inbox, &outgoing, &cancelled,
                             );
-                            if cancelled() {
+                            if cancelled()
+                                || matches!(
+                                    reason,
+                                    EndReason::StartFailed(_) | EndReason::ConnectionClosed
+                                )
+                            {
                                 handle.wait_for_adapter(Duration::from_secs(1));
                             }
                             outgoing.post(Payload::Event(SessionEvent::Ended { reason }));
@@ -662,12 +799,32 @@ impl Host {
             evaluate_sequence: 0,
             value_hover: None,
             breakpoints: crate::breakpoints_list::Host::new(cx),
+            console_scroll: UniformListScrollHandle::new(),
+            console_pinned: Cell::new(true),
+            console_selected: None,
+            #[cfg(test)]
+            console_rows_built: Cell::new(0),
+            console_input: crate::debug_console::ConsoleInput::new(cx),
+            console_completion: None,
+            console_completion_sequence: 0,
+            attach_picker: None,
         }
     }
 
     pub(crate) fn next_lookup_ticket(&mut self) -> u64 {
         self.lookup_ticket += 1;
         self.lookup_ticket
+    }
+
+    pub(crate) fn request_console_completion(&mut self) {
+        self.console_completion_sequence += 1;
+        self.console_completion = self
+            .controller
+            .console_completions(self.console_completion_sequence, &self.console_input.input)
+            .map(|(command, completion)| {
+                self.send(command);
+                completion
+            });
     }
 
     pub(crate) fn is_current_lookup(&self, ticket: u64) -> bool {
@@ -745,6 +902,22 @@ fn launch_session(
     let target = match &request.target {
         LaunchKind::Program(program) => LaunchTarget::Program(program),
         LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
+        LaunchKind::Attach { host, port } => {
+            return Session::attach_cancellable(
+                &adapter,
+                AttachConfig {
+                    project_root: &request.root,
+                    host,
+                    port: *port,
+                    path_env: &path_env,
+                    breakpoints: request.breakpoints,
+                    exception_filters: request.exception_filters,
+                },
+                &trust,
+                cancelled,
+            )
+            .map_err(|error| error.to_string());
+        }
     };
     Session::launch_cancellable(
         &adapter,
@@ -764,6 +937,14 @@ fn launch_session(
     .map_err(|error| error.to_string())
 }
 
+pub(super) fn end_session(handle: &SessionShutdown, detach: bool) {
+    if detach {
+        handle.disconnect(false, Duration::from_secs(1));
+    } else {
+        handle.request();
+    }
+}
+
 fn run_session(
     session: &Session,
     events: worker_channel::Receiver<SessionEvent>,
@@ -777,11 +958,16 @@ fn run_session(
         thread::spawn(move || {
             let mut reason = EndReason::ConnectionClosed;
             for event in events {
-                if let SessionEvent::Ended { reason: end } = event {
-                    reason = end;
-                    break;
+                match event {
+                    SessionEvent::Ended { reason: end } => {
+                        reason = end;
+                        break;
+                    }
+                    SessionEvent::ConsoleEvaluation { entry, result } => {
+                        updates.console_evaluated(entry, result);
+                    }
+                    event => updates.post(Payload::Event(event)),
                 }
-                updates.post(Payload::Event(event));
             }
             let _ = commands.send(Work::Ended);
             reason
@@ -895,6 +1081,55 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             );
             return;
         }
+        ConsoleVariables {
+            ticket,
+            entry,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::ConsoleVariables { entry, result },
+            );
+            return;
+        }
+        ConsoleEvaluate {
+            ticket,
+            entry,
+            frame,
+            expression,
+        } => {
+            updates
+                .console_evaluations
+                .lock()
+                .unwrap()
+                .insert(entry, (ticket, frame));
+            let pending = session.evaluate_console(
+                ticket.session,
+                frame.map(|frame| frame.id),
+                &expression,
+                entry,
+            );
+            let updates = updates.clone();
+            thread::spawn(move || {
+                if let Err(error) = pending.wait(REQUEST_TIMEOUT) {
+                    updates.console_evaluated(entry, Err(error.to_string()));
+                }
+            });
+            return;
+        }
+        Completions {
+            ticket,
+            frame,
+            request,
+            text,
+            caret,
+        } => {
+            updates.wait(
+                session.completions(ticket.session, frame.map(|frame| frame.id), &text, caret),
+                move |result| DebugReply::Completions { request, result },
+            );
+            return;
+        }
         Resume { ticket, thread } => (
             ticket,
             thread,
@@ -931,7 +1166,9 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
             }
             return;
         }
-        Launch(_) | Disconnect => unreachable!("launch and disconnect are handled by the worker"),
+        Launch(_) | Disconnect | Detach => {
+            unreachable!("session startup and shutdown are handled by the worker")
+        }
     };
     updates.wait(pending, move |result| DebugReply::Control {
         ticket,

@@ -800,6 +800,7 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
+                .chain([DebugAttach])
                 .collect(),
         ),
         (
@@ -1067,6 +1068,17 @@ fn enabled_rule_table() {
                 .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
                 .collect(),
         ),
+        (
+            ActionContext {
+                debug_live: true,
+                debug_attached: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([DebugRestart, DebugStop, DebugDetach])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1170,6 +1182,8 @@ fn enabled_rule_table() {
             CancelActionsOnSave,
             EditBreakpoint,
             ShowBreakpoints,
+            DebugDetach,
+            DebugAttach,
         ]))
         .copied()
         .collect()
@@ -1482,6 +1496,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CancelActionsOnSave,
         EditBreakpoint,
         ShowBreakpoints,
+        DebugDetach,
+        DebugAttach,
     ]
     .into_iter()
     .collect();
@@ -1665,4 +1681,48 @@ fn show_breakpoints_requires_an_open_project() {
         },
         true
     ));
+}
+
+#[test]
+fn detach_requires_a_live_attach_session() {
+    let id = ActionId::from_identifier("DebugDetach").expect("detach debugger action");
+    assert_eq!(id, ActionId::DebugDetach);
+    assert_eq!(id.spec().title, "Detach Debugger");
+    assert!(id.spec().is_built() && id.spec().palette_listable);
+    assert!(id.spec().shortcut.is_none());
+    for debug_live in [false, true] {
+        for debug_attached in [false, true] {
+            let context = ActionContext {
+                debug_live,
+                debug_attached,
+                ..Default::default()
+            };
+            assert_eq!(
+                id.spec().enabled(&context, true),
+                debug_live && debug_attached
+            );
+        }
+    }
+}
+
+#[test]
+fn attach_requires_a_project_and_no_live_session() {
+    let id = ActionId::from_identifier("DebugAttach").expect("attach debugger action");
+    assert_eq!(id, ActionId::DebugAttach);
+    assert_eq!(id.spec().title, "Attach to Node.js/Chrome…");
+    assert!(id.spec().is_built() && id.spec().palette_listable);
+    assert!(id.spec().shortcut.is_none());
+    for has_project in [false, true] {
+        for debug_live in [false, true] {
+            let context = ActionContext {
+                has_project,
+                debug_live,
+                ..Default::default()
+            };
+            assert_eq!(
+                id.spec().enabled(&context, true),
+                has_project && !debug_live
+            );
+        }
+    }
 }

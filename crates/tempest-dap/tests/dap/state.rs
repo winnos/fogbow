@@ -79,6 +79,7 @@ fn output(session: SessionId, text: String) -> SessionEvent {
         text,
         source: None,
         line: None,
+        variables_reference: 0,
     }
 }
 
@@ -252,6 +253,23 @@ fn thread_exit_of_the_stopped_thread_clears_the_stop() {
     });
     let root = state.session(ROOT).unwrap();
     assert!(root.threads.is_empty() && root.stopped.is_none() && root.frames.is_empty());
+}
+
+#[test]
+fn output_entries_keep_the_variables_reference() {
+    let mut state = DebugState::new();
+    state.apply(&SessionEvent::Output {
+        session: ROOT,
+        category: OutputCategory::Console,
+        text: String::new(),
+        source: None,
+        line: None,
+        variables_reference: 7,
+    });
+    assert_eq!(
+        state.session(ROOT).unwrap().output[0].variables_reference,
+        7
+    );
 }
 
 #[test]

@@ -113,7 +113,10 @@
     "checkbox.border": "#65748D",
     "checkbox.border-disabled": "#6E7E98",
     "checkbox.fill-checked": "#506991",
-    "checkbox.glyph-checked": "#FAFBFD"
+    "checkbox.glyph-checked": "#FAFBFD",
+    "debug.console-input": "#215A94",
+    "debug.console-stderr": "#82510B",
+    "debug.console-error": "#A52638"
   },
   "syntax": {
     "keyword": {

@@ -1,4 +1,4 @@
-use crate::protocol::{Breakpoint, Capabilities};
+use crate::protocol::{Breakpoint, Capabilities, EvaluateResult};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -8,7 +8,7 @@ impl SessionId {
     pub const ROOT: SessionId = SessionId(0);
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum OutputCategory {
     Console,
     Stdout,
@@ -80,6 +80,7 @@ pub enum SessionEvent {
         text: String,
         source: Option<PathBuf>,
         line: Option<u32>,
+        variables_reference: i64,
     },
     Exited {
         session: SessionId,
@@ -95,5 +96,10 @@ pub enum SessionEvent {
     Capabilities {
         session: SessionId,
         capabilities: Capabilities,
+    },
+    /// A console evaluation reply, delivered alongside output in reader order.
+    ConsoleEvaluation {
+        entry: u64,
+        result: Result<EvaluateResult, String>,
     },
 }

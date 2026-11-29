@@ -705,6 +705,9 @@ impl Foundation {
             self.sync_usages_popup(cx);
             return;
         }
+        if self.attach_picker_live() {
+            return self.sync_attach_picker();
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -827,6 +830,11 @@ impl Foundation {
         {
             return self.usages_popup_key(event, window, cx);
         }
+        if self.attach_picker_live()
+            && let Some(handled) = self.attach_picker_key(event, window, cx)
+        {
+            return handled;
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -877,6 +885,9 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if self.attach_picker_live() {
+                    return self.accept_attach_picker_row(index, window, cx);
+                }
                 let popup = self.popup.as_ref().unwrap();
                 if popup.branches.is_some() {
                     self.accept_branch_row(index, window, cx);
@@ -1052,6 +1063,10 @@ impl Foundation {
                     }))
                     .child(text)
             }))
+            .when(self.attach_picker_live(), |el| {
+                el.children(self.attach_picker_detail(matched.index, a))
+            })
+            .children(self.attach_picker_perf_paint(matched.index))
             .when(item.enabled, |el| {
                 el.on_hover(cx.listener(move |this, hovered, _, cx| {
                     if *hovered {
@@ -1682,6 +1697,13 @@ pub(crate) fn paint_query(
         shaped
             .paint(origin, line, TextAlign::Left, None, window, cx)
             .expect("picker text paint");
+        #[cfg(test)]
+        if matches!(
+            query.target,
+            crate::state::measurement::Target::LineInput { .. }
+        ) {
+            crate::attach_picker_tests::record_painted_query(cx, &text);
+        }
         if let Some(mark) = input.composition() {
             let left = shaped.x_for_index(mark.range.start);
             let right = shaped.x_for_index(mark.range.start + mark.text.len());

@@ -770,6 +770,16 @@ impl Theme {
                 }
             }
         }
+        for (name, ink) in [
+            ("debug.console-input", self.color.debug_console_input),
+            ("debug.console-stderr", self.color.debug_console_stderr),
+            ("debug.console-error", self.color.debug_console_error),
+            ("debug.variable-name", self.color.debug_variable_name),
+            ("debug.variable-value", self.color.debug_variable_value),
+            ("debug.variable-type", self.color.debug_variable_type),
+        ] {
+            add(name, ink, "surface.editor", self.color.surface_editor, 4.5);
+        }
         pairs
     }
 }

@@ -1,20 +1,21 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 use tempest_dap::{
-    DebugState, EndReason, EvaluateContext, MAX_OUTPUT_ENTRIES, OutputEntry, SessionEvent,
-    SessionId, SessionState,
+    DebugState, EndReason, EvaluateContext, SessionEvent, SessionId, SessionState,
     protocol::{
-        Breakpoint, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint, StackFrame, Thread,
-        Variable,
+        Breakpoint, CompletionItem, EvaluateResult, ExceptionFilter, Scope, SourceBreakpoint,
+        StackFrame, Thread, Variable,
     },
 };
 
 use super::{
     breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
+    debug_console::{Completion, CompletionTarget, Console, RowView, Scope as ConsoleScope},
+    line_input::LineInput,
     virtual_tree::{Key, Node, VirtualTree},
 };
 
@@ -39,6 +40,10 @@ pub struct Ticket {
 pub struct FrameSelection {
     pub id: i64,
     revision: u64,
+}
+
+impl FrameSelection {
+    pub(crate) const NONE: Self = Self { id: 0, revision: 0 };
 }
 
 #[derive(Clone)]
@@ -109,6 +114,7 @@ pub enum EvaluatePurpose {
     Panel(u64),
     Quick(u64),
     Hover(u64),
+    Console(u64),
 }
 
 impl VariableRow {
@@ -128,6 +134,10 @@ pub enum LaunchKind {
     Runtime {
         executable: &'static str,
         args: Vec<String>,
+    },
+    Attach {
+        host: String,
+        port: u16,
     },
 }
 
@@ -204,6 +214,25 @@ pub enum DebugCommand {
         reference: i64,
     },
     SetExceptionFilters(Vec<String>),
+    ConsoleVariables {
+        ticket: Ticket,
+        entry: u64,
+        reference: i64,
+    },
+    ConsoleEvaluate {
+        ticket: Ticket,
+        entry: u64,
+        frame: Option<FrameSelection>,
+        expression: String,
+    },
+    Completions {
+        ticket: Ticket,
+        frame: Option<FrameSelection>,
+        request: u64,
+        text: String,
+        caret: usize,
+    },
+    Detach,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +285,20 @@ pub enum DebugReply {
         result: Result<Vec<Variable>, String>,
     },
     ExceptionFiltersFailed(String),
+    ConsoleVariables {
+        entry: u64,
+        result: Result<Vec<Variable>, String>,
+    },
+    ConsoleEvaluate {
+        ticket: Ticket,
+        entry: u64,
+        frame: Option<FrameSelection>,
+        result: Result<EvaluateResult, String>,
+    },
+    Completions {
+        request: u64,
+        result: Result<Vec<CompletionItem>, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +310,16 @@ pub enum DebugAction {
     StepOut,
     Restart,
     Stop,
+    Detach,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConsoleInputState<'a> {
+    Disabled(&'static str),
+    LoadingStack(&'static str),
+    Paused,
+    Running,
+    Connecting { host: &'a str, port: u16 },
 }
 
 static JS_DEBUG_EXCEPTION_FILTERS: LazyLock<[ExceptionFilter; 2]> = LazyLock::new(|| {
@@ -296,7 +349,7 @@ pub struct DebugController {
     source_rows: BTreeMap<PathBuf, BreakpointRows>,
     source_revisions: BTreeMap<PathBuf, u64>,
     confirmed_lines: BTreeMap<PathBuf, BTreeMap<SessionId, BTreeMap<u32, usize>>>,
-    console: VecDeque<OutputEntry>,
+    console: Console,
     selected_thread: Option<i64>,
     // Entries represent all-threads stops, with any subsequently resumed threads excluded.
     all_stopped: BTreeMap<SessionId, BTreeSet<i64>>,
@@ -413,6 +466,19 @@ impl DebugController {
         if !self.live() {
             return Vec::new();
         }
+        if let SessionEvent::Ended { reason } = event {
+            let failure = match reason {
+                EndReason::StartFailed(message) => Some(match self.attach_target() {
+                    Some((host, port)) if self.phase != Phase::Starting => {
+                        format!("No Node.js inspector at {host}:{port} ({message})")
+                    }
+                    _ => message.clone(),
+                }),
+                EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
+                _ => None,
+            };
+            return self.finish_session(reason, failure);
+        }
         let reply = match event {
             SessionEvent::Breakpoints {
                 session, source, ..
@@ -459,50 +525,40 @@ impl DebugController {
         if reply.is_some()
             || matches!(
                 event,
-                SessionEvent::BreakpointChanged { .. }
-                    | SessionEvent::ChildEnded { .. }
-                    | SessionEvent::Ended { .. }
+                SessionEvent::BreakpointChanged { .. } | SessionEvent::ChildEnded { .. }
             )
         {
             self.verification_revision = next_revision();
         }
-        if let SessionEvent::Ended { reason } = event {
-            self.phase = Phase::Idle;
-            if std::mem::take(&mut self.live_exception_filters_empty) {
-                self.exception_revision = next_revision();
-            }
-            self.selected = None;
-            self.reset_frame();
-            self.failure = match reason {
-                EndReason::StartFailed(message) => Some(message.clone()),
-                EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
-                _ => None,
-            };
-            if std::mem::take(&mut self.restart_pending)
-                && let Some(mut request) = self.launch.take()
-            {
-                request.breakpoints = std::mem::take(&mut self.sources).into_iter().collect();
-                return self.launch(request);
-            }
-            return Vec::new();
-        }
         if let SessionEvent::Output {
+            session,
             category,
             text,
-            source,
-            line,
+            variables_reference,
             ..
         } = event
         {
-            self.console.push_back(OutputEntry {
-                category: category.clone(),
-                text: text.clone(),
-                source: source.clone(),
-                line: *line,
-            });
-            if self.console.len() > MAX_OUTPUT_ENTRIES {
-                self.console.pop_front();
-            }
+            let scope = ConsoleScope::Session {
+                launch: self.launch_id,
+                session: *session,
+            };
+            let ticket = self
+                .state
+                .session(*session)
+                .filter(|_| *variables_reference > 0 && self.console_scope_live(scope))
+                .map(|session| self.ticket(session));
+            let reference = ticket.map_or(0, |_| *variables_reference);
+            return self
+                .console
+                .push_output(category.clone(), text, reference, scope)
+                .zip(ticket)
+                .map(|(entry, ticket)| DebugCommand::ConsoleVariables {
+                    ticket,
+                    entry,
+                    reference,
+                })
+                .into_iter()
+                .collect();
         }
         if self.phase == Phase::Ending {
             return Vec::new();
@@ -551,13 +607,46 @@ impl DebugController {
         Vec::new()
     }
 
+    fn finish_session(&mut self, reason: &EndReason, failure: Option<String>) -> Vec<DebugCommand> {
+        self.console.finish_session();
+        self.state.apply(&SessionEvent::Ended {
+            reason: reason.clone(),
+        });
+        self.verification_revision = next_revision();
+        self.phase = Phase::Idle;
+        if std::mem::take(&mut self.live_exception_filters_empty) {
+            self.exception_revision = next_revision();
+        }
+        self.selected = None;
+        self.reset_frame();
+        self.failure = failure;
+        if std::mem::take(&mut self.restart_pending)
+            && let Some(mut request) = self.launch.take()
+        {
+            request.breakpoints = std::mem::take(&mut self.sources).into_iter().collect();
+            return self.launch(request);
+        }
+        Vec::new()
+    }
+
     pub fn reply(&mut self, reply: DebugReply) -> Vec<DebugCommand> {
         match reply {
+            DebugReply::ConsoleVariables { entry, result } => {
+                self.console.object_children(entry, result);
+            }
+            DebugReply::ConsoleEvaluate {
+                ticket,
+                entry,
+                frame,
+                result,
+            } if ticket.launch == self.launch_id => {
+                let scope = ConsoleScope::evaluation(ticket, frame);
+                self.console.push_result(entry, scope, result);
+            }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
-            DebugReply::StartFailed(message) => {
-                return self.event(&SessionEvent::Ended {
-                    reason: EndReason::StartFailed(message),
-                });
+            DebugReply::StartFailed(message) if self.live() => {
+                return self
+                    .finish_session(&EndReason::StartFailed(message.clone()), Some(message));
             }
             DebugReply::Threads { ticket, result } if self.current_stop(ticket) => {
                 let previous = self.active_thread();
@@ -715,17 +804,24 @@ impl DebugController {
     }
 
     pub fn act(&mut self, action: DebugAction) -> Vec<DebugCommand> {
-        if action == DebugAction::Stop {
+        if action == DebugAction::Stop || (action == DebugAction::Detach && self.attached()) {
             self.restart_pending = false;
         }
         if !self.can(action) {
             return Vec::new();
         }
-        if matches!(action, DebugAction::Restart | DebugAction::Stop) {
+        if matches!(
+            action,
+            DebugAction::Restart | DebugAction::Stop | DebugAction::Detach
+        ) {
             self.restart_pending = action == DebugAction::Restart;
             self.phase = Phase::Ending;
             self.reset_frame();
-            return vec![DebugCommand::Disconnect];
+            return vec![if self.attached() {
+                DebugCommand::Detach
+            } else {
+                DebugCommand::Disconnect
+            }];
         }
         let (ticket, thread) = if action == DebugAction::Pause {
             self.running_thread()
@@ -742,7 +838,7 @@ impl DebugController {
             DebugAction::StepOver => DebugCommand::StepOver { ticket, thread },
             DebugAction::StepInto => DebugCommand::StepInto { ticket, thread },
             DebugAction::StepOut => DebugCommand::StepOut { ticket, thread },
-            DebugAction::Restart | DebugAction::Stop => unreachable!(),
+            DebugAction::Restart | DebugAction::Stop | DebugAction::Detach => unreachable!(),
         }]
     }
 
@@ -863,9 +959,21 @@ impl DebugController {
         self.phase != Phase::Idle
     }
 
+    pub(crate) fn attach_target(&self) -> Option<(&str, u16)> {
+        match &self.launch.as_ref()?.target {
+            LaunchKind::Attach { host, port } => Some((host, *port)),
+            _ => None,
+        }
+    }
+
+    pub fn attached(&self) -> bool {
+        self.live() && self.attach_target().is_some()
+    }
+
     pub fn can(&self, action: DebugAction) -> bool {
         match action {
             DebugAction::Restart | DebugAction::Stop => self.live() && self.phase != Phase::Ending,
+            DebugAction::Detach => self.attached() && self.can(DebugAction::Stop),
             DebugAction::Pause => self.phase == Phase::Running && self.running_thread().is_some(),
             _ => {
                 self.phase == Phase::Stopped
@@ -1115,8 +1223,138 @@ impl DebugController {
         self.breakpoint(path, enabled_index)?.message.as_deref()
     }
 
-    pub fn console(&self) -> impl Iterator<Item = &OutputEntry> {
-        self.console.iter()
+    pub(crate) fn console(&self) -> &Console {
+        &self.console
+    }
+
+    fn console_target(&self) -> Result<(Ticket, Option<FrameSelection>), &'static str> {
+        match self.phase {
+            Phase::Idle | Phase::Ending => Err("No debug session"),
+            Phase::Starting => Err("Starting…"),
+            Phase::Stopped => self
+                .evaluation_frame()
+                .map(|(ticket, frame)| (ticket, Some(frame)))
+                .ok_or("Loading the stack…"),
+            Phase::Running => self
+                .selected_session()
+                .into_iter()
+                .chain(self.state.sessions.iter().rev().filter(|s| !s.ended))
+                .find(|session| !session.threads.is_empty())
+                .map(|session| (self.ticket(session), None))
+                .ok_or("Waiting for the program to start"),
+        }
+    }
+
+    pub(crate) fn console_input_state(&self) -> ConsoleInputState<'_> {
+        match self.console_target() {
+            Ok((_, Some(_))) => ConsoleInputState::Paused,
+            Ok((_, None)) => ConsoleInputState::Running,
+            Err(reason) if self.phase == Phase::Stopped => ConsoleInputState::LoadingStack(reason),
+            Err(_) if self.phase == Phase::Running => match self.attach_target() {
+                Some((host, port)) => ConsoleInputState::Connecting { host, port },
+                None => ConsoleInputState::Disabled("Waiting for the program to start"),
+            },
+            Err(reason) => ConsoleInputState::Disabled(reason),
+        }
+    }
+
+    pub(crate) fn console_completion_target(&self) -> Option<CompletionTarget> {
+        let target = self.console_target().ok()?;
+        self.state
+            .session(target.0.session)?
+            .capabilities
+            .completions
+            .then_some(target)
+    }
+
+    pub(crate) fn console_completions(
+        &self,
+        request: u64,
+        input: &LineInput,
+    ) -> Option<(DebugCommand, Completion)> {
+        let (ticket, frame) = self.console_completion_target()?;
+        if input.composition().is_some() || !input.selections.selections[0].is_empty() {
+            return None;
+        }
+        let completion = Completion::new(request, (ticket, frame), input);
+        let command = DebugCommand::Completions {
+            ticket,
+            frame,
+            request,
+            text: completion.text.clone(),
+            caret: completion.caret,
+        };
+        Some((command, completion))
+    }
+
+    pub(crate) fn console_submit(&mut self, text: &str) -> Vec<DebugCommand> {
+        let Ok((ticket, frame)) = self.console_target() else {
+            return Vec::new();
+        };
+        let entry = self
+            .console
+            .push_input(text, ConsoleScope::evaluation(ticket, frame));
+        vec![DebugCommand::ConsoleEvaluate {
+            ticket,
+            entry,
+            frame,
+            expression: text.to_owned(),
+        }]
+    }
+
+    pub(crate) fn console_row(&self, index: usize) -> Option<RowView<'_>> {
+        self.console
+            .row_with_scope(index, |scope| self.console_scope_live(scope))
+    }
+
+    pub(crate) fn console_toggle(&mut self, seq: u64, key: &Key) -> Vec<DebugCommand> {
+        let Some(scope) = self.console.scope(seq) else {
+            return Vec::new();
+        };
+        let live = self.console_scope_live(scope);
+        let Some(reference) = self.console.toggle_node(seq, key, live) else {
+            return Vec::new();
+        };
+        let (ticket, frame) = match scope {
+            ConsoleScope::Stop { ticket, frame } => (ticket, frame),
+            ConsoleScope::Session { session, .. } => (
+                self.ticket(self.state.session(session).expect("live console session")),
+                FrameSelection::NONE,
+            ),
+        };
+        vec![DebugCommand::EvaluateChildren {
+            ticket,
+            frame,
+            purpose: EvaluatePurpose::Console(seq),
+            key: key.clone(),
+            reference,
+        }]
+    }
+
+    pub(crate) fn console_children(
+        &mut self,
+        seq: u64,
+        key: &Key,
+        result: Result<Vec<Variable>, String>,
+    ) {
+        self.console.children(seq, key, result);
+    }
+
+    fn console_scope_live(&self, scope: ConsoleScope) -> bool {
+        match scope {
+            ConsoleScope::Stop { ticket, frame } => self.accepts_frame(ticket, frame),
+            ConsoleScope::Session { launch, session } => {
+                launch == self.launch_id
+                    && matches!(
+                        self.phase,
+                        Phase::Starting | Phase::Running | Phase::Stopped
+                    )
+                    && self
+                        .state
+                        .session(session)
+                        .is_some_and(|state| !state.ended)
+            }
+        }
     }
 
     pub fn selected_session(&self) -> Option<&SessionState> {
@@ -1283,6 +1521,102 @@ mod tests {
         controller.launch(request());
         controller.reply(DebugReply::Started);
         controller
+    }
+
+    fn attach_request() -> LaunchRequest {
+        LaunchRequest {
+            target: LaunchKind::Attach {
+                host: "127.0.0.1".into(),
+                port: 9330,
+            },
+            ..request()
+        }
+    }
+
+    #[test]
+    fn an_attach_request_is_attached_from_starting() {
+        let mut controller = DebugController::default();
+        assert!(!controller.attached());
+        controller.launch(attach_request());
+        assert_eq!(controller.phase, Phase::Starting);
+        assert!(controller.attached());
+        controller.reply(DebugReply::Started);
+        assert!(controller.attached());
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        });
+        assert!(!controller.attached());
+        controller.launch(request());
+        assert!(!controller.attached());
+    }
+
+    #[test]
+    fn detach_during_attach_startup_cancels_without_a_thread() {
+        let mut controller = DebugController::default();
+        controller.launch(request());
+        assert!(!controller.can(DebugAction::Detach));
+        assert!(controller.act(DebugAction::Detach).is_empty());
+        assert_eq!(controller.phase, Phase::Starting);
+
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        assert!(controller.selected_session().unwrap().threads.is_empty());
+        assert!(controller.can(DebugAction::Detach));
+        assert_eq!(controller.act(DebugAction::Detach), [DebugCommand::Detach]);
+        assert_eq!(controller.phase, Phase::Ending);
+        assert!(!controller.can(DebugAction::Detach));
+    }
+
+    #[test]
+    fn a_failed_attach_names_the_host_and_port() {
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        controller.reply(DebugReply::Started);
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::StartFailed("connection refused".into()),
+        });
+        assert_eq!(
+            controller.failure.as_deref(),
+            Some("No Node.js inspector at 127.0.0.1:9330 (connection refused)")
+        );
+    }
+
+    #[test]
+    fn a_missing_adapter_is_not_reported_as_a_missing_inspector() {
+        let mut controller = DebugController::default();
+        controller.launch(attach_request());
+        controller.reply(DebugReply::StartFailed("adapter not found".into()));
+        assert_eq!(controller.phase, Phase::Idle);
+        assert_eq!(controller.failure.as_deref(), Some("adapter not found"));
+    }
+
+    #[test]
+    fn stop_and_restart_on_an_attach_session_emit_detach() {
+        for action in [DebugAction::Stop, DebugAction::Restart] {
+            let mut controller = DebugController::default();
+            controller.launch(attach_request());
+            controller.reply(DebugReply::Started);
+            assert_eq!(controller.act(action), [DebugCommand::Detach]);
+            assert_eq!(controller.phase, Phase::Ending);
+            let commands = controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            });
+            if action == DebugAction::Restart {
+                let [DebugCommand::Launch(request)] = commands.as_slice() else {
+                    panic!("expected re-attach, got {commands:?}");
+                };
+                assert_eq!(request.target, attach_request().target);
+                assert!(controller.attached());
+            } else {
+                assert!(commands.is_empty());
+                assert!(!controller.attached());
+            }
+        }
+    }
+
+    #[test]
+    fn stop_on_a_launch_session_still_emits_disconnect() {
+        assert_eq!(running().act(DebugAction::Stop), [DebugCommand::Disconnect]);
     }
 
     fn stop(controller: &mut DebugController, session: SessionId) -> Ticket {
@@ -1650,22 +1984,564 @@ mod tests {
             parent: ROOT,
             name: "child".into(),
         });
-        for (session, text) in [(ROOT, "first"), (CHILD, "second"), (ROOT, "third")] {
+        for (session, text) in [(ROOT, "first\n"), (CHILD, "second\n"), (ROOT, "third\n")] {
             controller.event(&SessionEvent::Output {
                 session,
                 category: OutputCategory::Stdout,
                 text: text.into(),
                 source: None,
                 line: None,
+                variables_reference: 0,
             });
         }
         assert_eq!(
-            controller
-                .console()
-                .map(|line| line.text.as_str())
+            (0..controller.console().len())
+                .map(|index| match controller.console_row(index).unwrap() {
+                    RowView::Text { text, .. } => text,
+                    row => panic!("expected output row, got {row:?}"),
+                })
                 .collect::<Vec<_>>(),
             vec!["first", "second", "third"]
         );
+    }
+
+    #[test]
+    fn the_none_frame_is_never_accepted() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let (selected, frame) = controller.evaluation_frame().unwrap();
+        assert_eq!(selected, ticket);
+        assert!(controller.accepts_frame(ticket, frame));
+        assert!(!controller.accepts_frame(ticket, FrameSelection::NONE));
+    }
+
+    fn console_output(session: SessionId, text: &str, reference: i64) -> SessionEvent {
+        SessionEvent::Output {
+            session,
+            category: OutputCategory::Console,
+            text: text.into(),
+            source: None,
+            line: None,
+            variables_reference: reference,
+        }
+    }
+
+    fn console_object(name: &str, value: &str, reference: i64) -> Variable {
+        Variable {
+            name: name.into(),
+            value: value.into(),
+            type_name: None,
+            variables_reference: reference,
+        }
+    }
+
+    #[test]
+    fn an_output_object_requests_its_container_once() {
+        let mut controller = running();
+        controller.event(&SessionEvent::ChildStarted {
+            session: CHILD,
+            parent: ROOT,
+            name: "child".into(),
+        });
+        let request = controller.event(&console_output(CHILD, "", 21));
+        assert_eq!(
+            request,
+            [DebugCommand::ConsoleVariables {
+                ticket: controller.ticket(controller.state.session(CHILD).unwrap()),
+                entry: 0,
+                reference: 21,
+            }]
+        );
+        assert!(matches!(controller.console_row(0), Some(RowView::Pending)));
+        assert!(
+            controller
+                .event(&console_output(CHILD, "text", 0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_output_object_reply_fills_the_entry_after_a_resume() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let commands = controller.event(&console_output(ROOT, "", 21));
+        let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+            panic!("expected one object request, got {commands:?}");
+        };
+        controller.event(&SessionEvent::Continued {
+            session: ticket.session,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        controller.event(&console_output(ROOT, "after", 0));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: *entry,
+            result: Ok(vec![console_object("arg0", "Object", 22)]),
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Text { text, .. }) if text == "after"
+        ));
+    }
+
+    #[test]
+    fn console_children_use_evaluate_children_with_the_console_purpose() {
+        let mut controller = running();
+        controller.event(&console_output(ROOT, "", 21));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: 0,
+            result: Ok(vec![console_object("arg0", "Object", 22)]),
+        });
+        let Some(RowView::Value { seq, key, .. }) = controller.console_row(0) else {
+            panic!("expected object row");
+        };
+        let key = key.clone();
+        assert_eq!(
+            controller.console_toggle(seq, &key),
+            [DebugCommand::EvaluateChildren {
+                ticket: controller.ticket(controller.state.session(ROOT).unwrap()),
+                frame: FrameSelection::NONE,
+                purpose: EvaluatePurpose::Console(seq),
+                key: key.clone(),
+                reference: 22,
+            }]
+        );
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        controller.console_children(seq, &key, Ok(vec![console_object("x", "42", 0)]));
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                name: Some("x"),
+                value: "42",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_expired_console_value_requests_nothing() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let frame = controller.selected_frame().unwrap();
+        let seq = controller
+            .console
+            .push_input("obj", ConsoleScope::Stop { ticket, frame });
+        controller.console.push_result(
+            seq,
+            ConsoleScope::Stop { ticket, frame },
+            Ok(EvaluateResult {
+                result: "Object".into(),
+                type_name: None,
+                variables_reference: 22,
+            }),
+        );
+        let Some(RowView::Value {
+            seq,
+            key,
+            expandable: true,
+            ..
+        }) = controller.console_row(1)
+        else {
+            panic!("expected expandable value while stopped");
+        };
+        let key = key.clone();
+        controller.event(&SessionEvent::Continued {
+            session: ticket.session,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        assert!(controller.console_toggle(seq, &key).is_empty());
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_new_launch_clears_the_console() {
+        let mut controller = running();
+        controller.event(&console_output(ROOT, "", 21));
+        controller.event(&end());
+        assert_eq!(controller.console().len(), 1);
+        controller.launch(request());
+        controller.event(&console_output(ROOT, "new", 0));
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: 0,
+            result: Ok(vec![console_object("old", "stale", 0)]),
+        });
+        assert_eq!(controller.console().len(), 1);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Text { text, .. }) if text == "new"
+        ));
+    }
+
+    #[test]
+    fn console_input_while_paused_evaluates_in_the_selected_frame_with_the_repl_context() {
+        let mut controller = running();
+        let ticket = stop(&mut controller, ROOT);
+        let mut reply = frames(ticket);
+        if let DebugReply::Frames {
+            result: Ok(frames), ..
+        } = &mut reply
+        {
+            frames.push(StackFrame {
+                id: 17,
+                name: "caller".into(),
+                ..frames[0].clone()
+            });
+        }
+        controller.reply(reply);
+        controller.select_frame(17);
+        let frame = controller.selected_frame().unwrap();
+        assert_eq!(frame.id, 17);
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Paused);
+        assert!(matches!(
+            controller.console_submit("x + 1").as_slice(),
+            [DebugCommand::ConsoleEvaluate {
+                ticket: target,
+                frame: Some(selected),
+                expression,
+                ..
+            }] if *target == ticket && *selected == frame && expression == "x + 1"
+        ));
+    }
+
+    fn start_console_thread(controller: &mut DebugController, session: SessionId) {
+        controller.event(&SessionEvent::Thread {
+            session,
+            thread_id: 7,
+            started: true,
+        });
+    }
+
+    fn running_console() -> DebugController {
+        let mut controller = running();
+        start_console_thread(&mut controller, ROOT);
+        controller
+    }
+
+    fn advertise_completions(controller: &mut DebugController, completions: bool) {
+        controller.event(&SessionEvent::Capabilities {
+            session: ROOT,
+            capabilities: tempest_dap::protocol::Capabilities {
+                completions,
+                ..Default::default()
+            },
+        });
+    }
+
+    #[test]
+    fn a_completion_request_needs_the_adapter_capability() {
+        let mut controller = running_console();
+        let input = super::super::line_input::LineInput::multiline("process.");
+        assert!(controller.console_completions(1, &input).is_none());
+        advertise_completions(&mut controller, true);
+        assert!(controller.console_completions(2, &input).is_some());
+        controller.act(DebugAction::Stop);
+        assert!(controller.console_completions(3, &input).is_none());
+    }
+
+    #[test]
+    fn a_completion_request_carries_the_frame_only_when_paused() {
+        let mut controller = running_console();
+        advertise_completions(&mut controller, true);
+        let input = super::super::line_input::LineInput::multiline("o.ấ");
+        assert!(matches!(
+            controller.console_completions(1, &input),
+            Some((DebugCommand::Completions { request: 1, ticket, frame: None, text, caret }, _))
+                if ticket.session == ROOT && text == "o.ấ" && caret == text.len()
+        ));
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        assert!(matches!(
+            controller.console_completions(2, &input),
+            Some((DebugCommand::Completions { request: 2, ticket: target, frame: Some(frame), .. }, _))
+                if target == ticket && Some(frame) == controller.selected_frame()
+        ));
+    }
+
+    #[test]
+    fn a_completion_reply_after_a_resume_is_dropped() {
+        let mut controller = running_console();
+        advertise_completions(&mut controller, true);
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let input = super::super::line_input::LineInput::multiline("o.al");
+        let (_, mut completion) = controller.console_completions(1, &input).unwrap();
+        controller.event(&SessionEvent::Continued {
+            session: ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        let items = vec![tempest_dap::protocol::CompletionItem {
+            label: "alpha".into(),
+            text: None,
+            sort_text: None,
+            kind: None,
+            start: None,
+            length: None,
+        }];
+        assert!(!completion.reply(controller.console_completion_target(), &input, Ok(items), 5));
+    }
+
+    #[test]
+    fn console_input_while_running_omits_the_frame() {
+        let mut controller = running_console();
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Running);
+        assert!(matches!(
+            controller.console_submit("process.pid").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, expression, .. }]
+                if ticket.session == ROOT && expression == "process.pid"
+        ));
+    }
+
+    #[test]
+    fn a_pending_console_evaluation_gets_an_error_on_session_end() {
+        let mut controller = running_console();
+        let late = console_evaluation_reply(&mut controller, console_evaluated("late", 0));
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: true, .. })
+        ));
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Terminated,
+        });
+        let input = controller.console_row(0);
+        assert!(
+            matches!(input, Some(RowView::Input { pending: false, .. })),
+            "expected the submitted input to clear its pending mark, got {input:?}"
+        );
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Error("The debug session ended"))
+        ));
+        controller.reply(late);
+        assert_eq!(controller.console().len(), 2);
+    }
+
+    #[test]
+    fn a_pending_console_object_gets_an_error_on_session_end() {
+        let mut controller = running_console();
+        let commands = controller.event(&console_output(ROOT, "", 21));
+        let [DebugCommand::ConsoleVariables { entry, .. }] = commands.as_slice() else {
+            panic!("expected one object request, got {commands:?}");
+        };
+        assert!(matches!(controller.console_row(0), Some(RowView::Pending)));
+        controller.event(&SessionEvent::Ended {
+            reason: EndReason::Disconnected,
+        });
+        let row = controller.console_row(0);
+        assert!(
+            matches!(row, Some(RowView::Error("The debug session ended"))),
+            "expected a session-end error for the pending object, got {row:?}"
+        );
+        controller.reply(DebugReply::ConsoleVariables {
+            entry: *entry,
+            result: Ok(vec![console_object("late", "Object", 22)]),
+        });
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Error("The debug session ended"))
+        ));
+    }
+
+    #[test]
+    fn a_running_evaluation_skips_a_session_without_threads() {
+        let mut controller = running();
+        assert_eq!(
+            controller.console_input_state(),
+            ConsoleInputState::Disabled("Waiting for the program to start")
+        );
+        assert!(controller.console_submit("x").is_empty());
+        let latest = SessionId(2);
+        for session in [CHILD, latest, SessionId(3)] {
+            controller.event(&SessionEvent::ChildStarted {
+                session,
+                parent: ROOT,
+                name: "child".into(),
+            });
+            if session != SessionId(3) {
+                start_console_thread(&mut controller, session);
+            }
+        }
+        assert!(matches!(
+            controller.console_submit("x").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, .. }] if ticket.session == latest
+        ));
+        start_console_thread(&mut controller, ROOT);
+        assert!(matches!(
+            controller.console_submit("x").as_slice(),
+            [DebugCommand::ConsoleEvaluate { ticket, frame: None, .. }] if ticket.session == ROOT
+        ));
+    }
+
+    #[test]
+    fn console_input_is_refused_while_idle_starting_or_ending() {
+        let mut controller = DebugController::default();
+        for (phase, reason) in [
+            (Phase::Idle, "No debug session"),
+            (Phase::Starting, "Starting…"),
+            (Phase::Ending, "No debug session"),
+        ] {
+            match phase {
+                Phase::Starting => {
+                    controller.launch(request());
+                }
+                Phase::Ending => {
+                    controller.act(DebugAction::Stop);
+                }
+                _ => {}
+            }
+            assert_eq!(controller.phase, phase);
+            assert_eq!(
+                controller.console_input_state(),
+                ConsoleInputState::Disabled(reason)
+            );
+            assert!(controller.console_submit("x").is_empty());
+            assert!(controller.console().is_empty());
+        }
+    }
+
+    #[test]
+    fn console_input_waits_for_the_stack_while_paused() {
+        let mut controller = running_console();
+        let ticket = stop(&mut controller, ROOT);
+        assert_eq!(
+            controller.console_input_state(),
+            ConsoleInputState::LoadingStack("Loading the stack…")
+        );
+        assert!(controller.console_submit("x").is_empty());
+        assert!(controller.console().is_empty());
+        controller.reply(frames(ticket));
+        assert_eq!(controller.console_input_state(), ConsoleInputState::Paused);
+    }
+
+    fn console_evaluation_reply(
+        controller: &mut DebugController,
+        result: Result<EvaluateResult, String>,
+    ) -> DebugReply {
+        let commands = controller.console_submit("expression");
+        let [
+            DebugCommand::ConsoleEvaluate {
+                entry,
+                ticket,
+                frame,
+                ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("expected a console evaluation, got {commands:?}");
+        };
+        DebugReply::ConsoleEvaluate {
+            entry: *entry,
+            ticket: *ticket,
+            frame: *frame,
+            result,
+        }
+    }
+
+    fn console_evaluated(text: &str, reference: i64) -> Result<EvaluateResult, String> {
+        Ok(EvaluateResult {
+            result: text.into(),
+            type_name: None,
+            variables_reference: reference,
+        })
+    }
+
+    #[test]
+    fn a_console_reply_after_resume_still_lands_and_is_expired() {
+        let mut controller = running_console();
+        let ticket = stop(&mut controller, ROOT);
+        controller.reply(frames(ticket));
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("Object", 22));
+        controller.event(&SessionEvent::Continued {
+            session: ROOT,
+            thread_id: 7,
+            all_threads_continued: true,
+        });
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Value {
+                value: "Object",
+                expandable: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_running_result_stays_expandable_across_a_pause() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("Object", 22));
+        controller.reply(reply);
+        stop(&mut controller, ROOT);
+        let Some(RowView::Value {
+            seq,
+            key,
+            expandable: true,
+            ..
+        }) = controller.console_row(1)
+        else {
+            panic!("expected the running result to stay expandable");
+        };
+        assert!(matches!(
+            controller.console_toggle(seq, &key.clone()).as_slice(),
+            [DebugCommand::EvaluateChildren { ticket, reference: 22, .. }] if ticket.session == ROOT
+        ));
+    }
+
+    #[test]
+    fn an_evaluation_error_becomes_an_error_row() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, Err("ReferenceError".into()));
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(1),
+            Some(RowView::Error("ReferenceError"))
+        ));
+    }
+
+    #[test]
+    fn output_logged_during_an_evaluation_precedes_its_result() {
+        let mut controller = running_console();
+        let reply = console_evaluation_reply(&mut controller, console_evaluated("42", 0));
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: true, .. })
+        ));
+        assert_eq!(controller.console().len(), 1);
+        controller.event(&console_output(ROOT, "logged\n", 0));
+        controller.reply(reply);
+        assert!(matches!(
+            controller.console_row(0),
+            Some(RowView::Input { pending: false, .. })
+        ));
+        assert!(
+            matches!(controller.console_row(1), Some(RowView::Text { text, .. }) if text == "logged")
+        );
+        assert!(matches!(
+            controller.console_row(2),
+            Some(RowView::Value { value: "42", .. })
+        ));
     }
 
     #[test]
