@@ -378,6 +378,6 @@ With the completion popup open, the same shortcut accepts the selected item
 before completing the statement. Undo once to reverse statement completion
 and again to reverse the accepted suggestion.
 
-In plain text the shortcut opens a line below. In JavaScript and TypeScript,
+In other file types the shortcut opens a line below. In JavaScript and TypeScript,
 the shortcut leaves the text as it is if a current syntax tree is unavailable
 when the command runs.

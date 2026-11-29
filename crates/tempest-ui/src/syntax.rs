@@ -2,7 +2,7 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::DocumentId,
-        syntax::{SyntaxCommand, syntax_language},
+        syntax::{SyntaxCommand, statement_language, syntax_language},
     },
 };
 use gpui::Context;
@@ -158,6 +158,7 @@ impl Foundation {
             || doc.syntax.error.is_some()
             || doc.syntax_snapshot().is_none()
             || syntax_language(&doc.path, doc.buffer.as_ref()).is_none()
+            || id == SyntaxCommand::CompleteStatement && statement_language(&doc.path).is_none()
         {
             return false;
         }

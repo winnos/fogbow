@@ -815,30 +815,32 @@ impl super::documents::Document {
                 }
             }
             SyntaxCommand::CompleteStatement => {
-                if let Some(tx) = self.buffer.as_ref().and_then(|buffer| {
-                    match syntax_language(&self.path, Some(buffer)) {
-                        Some(language) => {
-                            let tree = self.syntax.tree(self.version)?;
-                            let indentation = self.indentation(settings);
-                            tempest_syntax::statement::complete_statements(
-                                tree,
+                if let Some(tx) =
+                    self.buffer
+                        .as_ref()
+                        .and_then(|buffer| match statement_language(&self.path) {
+                            Some(language) => {
+                                let tree = self.syntax.tree(self.version)?;
+                                let indentation = self.indentation(settings);
+                                tempest_syntax::statement::complete_statements(
+                                    tree,
+                                    buffer,
+                                    &self.selections,
+                                    language.id,
+                                    tempest_syntax::statement::Indent {
+                                        size: indentation.size,
+                                        insert_spaces: indentation.insert_spaces,
+                                    },
+                                )
+                            }
+                            None => tempest_text::lines::line_transaction(
                                 buffer,
                                 &self.selections,
-                                language.id,
-                                tempest_syntax::statement::Indent {
-                                    size: indentation.size,
-                                    insert_spaces: indentation.insert_spaces,
-                                },
+                                tempest_text::lines::LineCommand::NewBelow,
                             )
-                        }
-                        None => tempest_text::lines::line_transaction(
-                            buffer,
-                            &self.selections,
-                            tempest_text::lines::LineCommand::NewBelow,
-                        )
-                        .ok(),
-                    }
-                }) {
+                            .ok(),
+                        })
+                {
                     changed = self
                         .apply(&tx, tempest_text::EditKind::Isolated, now)
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
@@ -856,6 +858,11 @@ impl super::documents::Document {
         }
         changed
     }
+}
+
+pub(crate) fn statement_language(path: &std::path::Path) -> Option<&'static LanguageConfig> {
+    tempest_syntax::language_for_path(path)
+        .filter(|language| matches!(language.id, "javascript" | "typescript" | "tsx"))
 }
 
 /// Select editor syntax using both the path and the content of ambiguous configs.

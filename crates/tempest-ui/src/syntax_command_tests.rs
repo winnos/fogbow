@@ -2784,6 +2784,28 @@ fn complete_statement_keeps_a_read_only_document_unchanged(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn complete_statement_opens_a_line_below_in_parsed_json(cx: &mut TestAppContext) {
+    let source = "{\n  \"value\": 1\n}";
+    let (temp, owner, mut v) = setup(cx, source.as_bytes());
+    file_type(&temp, &owner, &mut v, "config.json");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+    });
+    let caret = source.find('1').unwrap() + 1;
+    select(&owner, &mut v, &[(caret, caret)]);
+    v.simulate_keystrokes("shift-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v),
+        (
+            "{\n  \"value\": 1\n  \n}".into(),
+            Selection::caret(caret + 3)
+        )
+    );
+}
+
+#[gpui::test]
 fn complete_statement_keeps_the_new_line_on_a_folded_header_visible(cx: &mut TestAppContext) {
     let source = "if (x) {\n  work();\n}\n";
     let (_temp, owner, mut v) = setup(cx, source.as_bytes());
