@@ -420,6 +420,41 @@ fn unanswered_requests_leave_the_editor_responsive(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_failed_outline_request_retries_when_returning_to_the_tab(cx: &mut TestAppContext) {
+    let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(1), true);
+    h.until(Foundation::language_server_ready);
+    let first = h.document();
+    h.write(".mode", b"timeout");
+    h.press("cmd-7");
+    h.wait_for_requests(1);
+    h.until(|view| view.active_outline().0 == Status::Unavailable);
+    h.write(".mode", b"");
+    h.open("notes.txt");
+    h.until(|view| view.outline_wanted() && view.active_outline().0 == Status::NoLanguage);
+    h.switch(first);
+    h.wait_for_requests(2);
+    h.ready();
+    h.close();
+}
+
+#[gpui::test]
+fn a_failed_outline_request_retries_when_structure_reopens(cx: &mut TestAppContext) {
+    let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(1), true);
+    h.until(Foundation::language_server_ready);
+    h.write(".mode", b"timeout");
+    h.press("cmd-7");
+    h.wait_for_requests(1);
+    h.until(|view| view.active_outline().0 == Status::Unavailable);
+    h.write(".mode", b"");
+    h.press("cmd-7");
+    h.until(|view| !view.outline_wanted());
+    h.press("cmd-7");
+    h.wait_for_requests(2);
+    h.ready();
+    h.close();
+}
+
+#[gpui::test]
 fn quitting_with_a_pending_outline_request_shuts_the_server_down(cx: &mut TestAppContext) {
     let mut h = Harness::start_with_timeout(cx, true, true, false, Duration::from_secs(60), true);
     h.until(Foundation::language_server_ready);

@@ -22,6 +22,7 @@ type Shift = (Range<usize>, Range<usize>);
 #[derive(Default)]
 pub(crate) struct Host {
     generation: Option<Generation>,
+    last_sync: (Option<DocumentId>, bool),
     entries: HashMap<DocumentKey, Entry>,
     cache: Outlines,
     measurement: Option<MeasurementOutline>,
@@ -105,7 +106,11 @@ impl Foundation {
             }
             keep
         });
-        if !self.outline_wanted() {
+        let wanted = self.outline_wanted();
+        let active = self.documents.active;
+        let (previous_document, was_wanted) =
+            std::mem::replace(&mut self.outline.last_sync, (active, wanted));
+        if !wanted {
             return;
         }
         let Some(generation) = generation else {
@@ -119,6 +124,20 @@ impl Foundation {
         };
         if self.outline.measurement_owns(doc.id) {
             return;
+        }
+        let document = doc.id;
+        let version = doc.version;
+        if (active != previous_document || !was_wanted)
+            && let Some(entry) = doc.key().and_then(|key| self.outline.entries.get_mut(key))
+            && entry.request.is_none()
+            && entry.attempted == Some(version)
+            && self
+                .outline
+                .cache
+                .get(document)
+                .is_none_or(|outline| outline.version != version)
+        {
+            entry.attempted = None;
         }
         let Some(key) = self
             .lsp_attached
@@ -137,8 +156,6 @@ impl Foundation {
             return;
         }
 
-        let document = doc.id;
-        let version = doc.version;
         let entry = self
             .outline
             .entries
