@@ -1504,3 +1504,14 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `recent-locations-telex` | pending-manager | pending-manager | The filter underlines the marked `xoá` text and keeps the matching line in `src/session/store.ts`. |
 | `recent-locations-empty` | pending-manager | pending-manager | The focused filter sits above the static **No recent locations** message. |
 | `recent-locations-changed` | pending-manager | pending-manager | The header reads **Recently Changed Locations** and **Show changed only** is checked. The edited `outline.ts` and `store.ts` snippets are visible. The visit to `callers.ts` is hidden. |
+
+## M3 Inlay hints
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `inlay-hints` | Squall Dark | The editor shows parameter names, inferred variable and return types, and enum values. The selection spans the `timeoutMs:` hint at `500`, and the primary caret sits just after the hint at `250`. | pending-manager |
+| `inlay-hints` | Squall Light | The editor shows parameter names, inferred variable and return types, and enum values. The selection spans the `timeoutMs:` hint at `500`, and the primary caret sits just after the hint at `250`. | pending-manager |
+| `inlay-hints-defaults` | Squall Dark | Parameter names, return types, and enum values are visible. Variable names have no type pills. | pending-manager |
+| `inlay-hints-defaults` | Squall Light | Parameter names, return types, and enum values are visible. Variable names have no type pills. | pending-manager |
+| `inlay-hints-telex` | Squall Dark | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
+| `inlay-hints-telex` | Squall Light | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
