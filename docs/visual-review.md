@@ -1546,3 +1546,12 @@ With a live macOS Vietnamese input source, compose on a rectangle that crosses a
 Resize the editor while scrolled through a long line and check that the text
 at the top stays in view. Click a continuation and compose with Gõ Nhanh or
 Telex. The mark and candidate window should follow that display row.
+
+### Sticky lines scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `sticky-lines` | pending-manager | pending-manager | The class, method and conditional headers in `sticky.ts` are pinned below the editor padding. Each has its original line number and syntax colors. One separator sits under the last header. |
+
+Scroll across the end of a nested scope and check that its header leaves the stack.
+Hover and click a pinned header to jump to its first row, then scroll again.

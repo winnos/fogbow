@@ -277,6 +277,7 @@ pub enum ViewScene {
     ColumnBlockTelex,
     SoftWrap,
     SoftWrapMarkdown,
+    StickyLines,
 }
 
 #[derive(Debug)]
@@ -2644,6 +2645,17 @@ pub const SCENES: &[Scene] = &[
             Step::View(ViewScene::SoftWrapMarkdown),
         ],
     },
+    Scene {
+        name: "sticky-lines",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::StickyLines),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3178,6 +3190,7 @@ mod tests {
             ("column-block-telex", ViewScene::ColumnBlockTelex),
             ("soft-wrap", ViewScene::SoftWrap),
             ("soft-wrap-markdown", ViewScene::SoftWrapMarkdown),
+            ("sticky-lines", ViewScene::StickyLines),
         ] {
             let scene = find(name).expect(name);
             assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");

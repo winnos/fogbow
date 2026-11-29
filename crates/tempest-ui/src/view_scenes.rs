@@ -25,6 +25,7 @@ pub fn fixture(kind: ViewScene) -> &'static str {
         ViewScene::ColumnBlock | ViewScene::ColumnBlockTelex => "src/editor-view/columns.txt",
         ViewScene::SoftWrap => "src/editor-view/wrap.ts",
         ViewScene::SoftWrapMarkdown => "src/editor-view/notes.md",
+        ViewScene::StickyLines => "src/editor-view/sticky.ts",
     }
 }
 
@@ -85,6 +86,7 @@ impl Foundation {
             ViewScene::ColumnBlockTelex => self.arrange_column_scene(true, window, cx),
             ViewScene::SoftWrap => self.arrange_soft_wrap_scene(true, window, cx),
             ViewScene::SoftWrapMarkdown => self.arrange_soft_wrap_scene(false, window, cx),
+            ViewScene::StickyLines => self.arrange_sticky_lines_scene(window, cx),
         }
     }
 
@@ -111,6 +113,7 @@ impl Foundation {
             ViewScene::ColumnBlockTelex => self.column_scene_ready(doc, true),
             ViewScene::SoftWrap => self.soft_wrap_scene_ready(doc, true),
             ViewScene::SoftWrapMarkdown => self.soft_wrap_scene_ready(doc, false),
+            ViewScene::StickyLines => self.sticky_lines_scene_ready(doc),
         }
     }
 
@@ -360,5 +363,55 @@ impl Foundation {
                     && (!fold || wrap.first_display(1) == wrap.first_display(0))
                     && wrap.display_rows() > doc.folds.map().display_rows(buffer.line_count())
             })
+    }
+}
+
+const STICKY_SCENE_TOP: usize = 32;
+const STICKY_SCENE_CARET: usize = 37;
+const STICKY_SCENE_HEADERS: [usize; 3] = [0, 7, 8];
+
+impl Foundation {
+    fn arrange_sticky_lines_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        if self.document_scene_ready
+            || doc.syntax.tree(doc.version).is_none()
+            || !self.active_syntax_ready()
+            || !self.input.bounds.is_some_and(|(id, _)| id == doc.id)
+        {
+            return;
+        }
+        let viewport = doc.viewport.clone();
+        let caret = buffer.line_to_byte(STICKY_SCENE_CARET);
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        self.focus_editor(window, cx);
+        self.select_at(caret, false, false, cx);
+        {
+            let mut viewport = viewport.borrow_mut();
+            viewport.scroll_to(0., STICKY_SCENE_TOP as f32 * line);
+            viewport.last_head = Some(caret);
+            viewport.reveal_caret = false;
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
+    }
+
+    fn sticky_lines_scene_ready(&self, doc: &Document) -> bool {
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        self.document_scene_ready
+            && self.active_syntax_ready()
+            && doc.syntax.tree(doc.version).is_some()
+            && doc
+                .viewport
+                .borrow()
+                .sticky
+                .bytes
+                .iter()
+                .map(|&byte| buffer.byte_to_line(byte))
+                .eq(STICKY_SCENE_HEADERS)
     }
 }

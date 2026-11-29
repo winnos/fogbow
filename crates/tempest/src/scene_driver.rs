@@ -2311,5 +2311,6 @@ mod tests {
         assert!(kinds.contains(&ViewScene::ColumnBlockTelex));
         assert!(kinds.contains(&ViewScene::SoftWrap));
         assert!(kinds.contains(&ViewScene::SoftWrapMarkdown));
+        assert!(kinds.contains(&ViewScene::StickyLines));
     }
 }

@@ -237,3 +237,29 @@ fn markdown_wraps_by_default_and_typescript_does_not(cx: &mut TestAppContext) {
         assert!(doc.views.extras.wrap.override_on.is_none());
     });
 }
+
+#[gpui::test]
+fn sticky_lines_scene_reaches_readiness_with_three_pinned_headers(cx: &mut TestAppContext) {
+    let kind = ViewScene::StickyLines;
+    let (temp, owner, mut visual) = arrange_region_scene(cx, kind);
+    let root = temp.path().canonicalize().unwrap();
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.arrange_view_scene(kind, &root, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, cx| {
+        assert!(view.view_scene_ready(kind));
+        let doc = view.documents.active().unwrap();
+        let line = cx
+            .global::<crate::theme_adapter::ThemeAdapter>()
+            .scales
+            .typography
+            .code_md
+            .line;
+        let viewport = doc.viewport.borrow();
+        assert_eq!(viewport.y, 32. * line);
+        assert_eq!(viewport.top_inset, 3. * line);
+    });
+}
