@@ -577,10 +577,11 @@ fn alt_click_on_a_caret_removes_it_but_not_the_last(cx: &mut TestAppContext) {
     assert_eq!(caret_set(&o, &v), vec![Selection::caret(0)]);
 }
 #[gpui::test]
-fn alt_drag_adds_one_selection(cx: &mut TestAppContext) {
-    let (_t, o, mut v) = setup(cx, b"abcdef");
+fn alt_drag_builds_a_block_replacing_other_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcdef\nabcdef\nabcdef");
+    click_at(&o, &mut v, 8, true);
     let start = pointer_at(&o, &mut v, 2);
-    let end = pointer_at(&o, &mut v, 5);
+    let end = pointer_at(&o, &mut v, 19);
     let modifiers = gpui::Modifiers {
         alt: true,
         ..Default::default()
@@ -591,7 +592,17 @@ fn alt_drag_adds_one_selection(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert_eq!(
         caret_set(&o, &v),
-        vec![Selection { anchor: 2, head: 5 }, Selection::caret(0)]
+        vec![
+            Selection {
+                anchor: 16,
+                head: 19
+            },
+            Selection { anchor: 2, head: 5 },
+            Selection {
+                anchor: 9,
+                head: 12
+            },
+        ]
     );
 }
 #[gpui::test]

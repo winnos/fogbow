@@ -215,6 +215,36 @@ impl UndoHistory {
         self.break_group();
         Ok(records)
     }
+
+    /// Start a cancellable isolated group and retain the prior redo entries.
+    pub fn apply_provisional(
+        &mut self,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<(AppliedTransaction, Option<UndoGroupToken>), TransactionError> {
+        let redo = std::mem::take(&mut self.redo);
+        let result = self.apply_joined(None, transaction, buffer, selections);
+        self.redo = redo;
+        result
+    }
+
+    /// Roll back only the current provisional group, without making it redoable.
+    pub fn cancel_joined(
+        &mut self,
+        token: UndoGroupToken,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<Vec<AppliedTransaction>, TransactionError> {
+        let Some(group) = self.undo.last().filter(|group| group.after == token.0) else {
+            return Ok(Vec::new());
+        };
+        let (_, records) = replay(group, buffer, selections, false)?;
+        self.version = group.before;
+        self.undo.pop();
+        self.break_group();
+        Ok(records)
+    }
 }
 
 fn is_typing_edit(applied: &AppliedTransaction) -> bool {

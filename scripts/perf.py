@@ -818,6 +818,14 @@ STRUCTURE_NAV_INFORMATIONAL_ROWS = {
     'recent_locations_open_ms': 100,
 }
 INLAY_INFORMATIONAL_ROWS = {'inlay_scroll_frame_p95': 10, 'inlay_keystroke_p95': 10}
+EDITOR_VIEW_INFORMATIONAL_ROWS = {
+    'wrap_scroll_frame_p95': 10,
+    'wrap_keystroke_p95': 10,
+    'wrap_rewrap_ms': 16,
+    'guides_sticky_scroll_frame_p95': 10,
+    'column_block_keystroke_p95': 10,
+    'split_scroll_frame_p95': 10,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1139,6 +1147,35 @@ def inlay_readings(record):
                 raise RuntimeError(f'{name} has an invalid sample')
             timings.append(ms)
         values[name] = sorted(timings)[(len(timings) * 95 + 99) // 100 - 1]
+    return values
+
+
+def editor_view_readings(record):
+    if record is None:
+        return dict.fromkeys(EDITOR_VIEW_INFORMATIONAL_ROWS)
+    workload = record.get('editor_view') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-editor-view requires a completed workload record')
+    wrapped_rows = workload.get('wrapped_rows')
+    if type(wrapped_rows) is not int or wrapped_rows < 1:
+        raise RuntimeError('wrap_rewrap_ms requires continuation rows before rewrap')
+    rewrap = workload.get('wrap_rewrap_ms')
+    if not search_timing(rewrap):
+        raise RuntimeError('wrap_rewrap_ms has an invalid timing')
+    values = {'wrap_rewrap_ms': rewrap}
+    for name, field, minimum in [
+        ('wrap_scroll_frame_p95', 'wrap_scroll_ms', 300),
+        ('wrap_keystroke_p95', 'wrap_keystroke_ms', 100),
+        ('guides_sticky_scroll_frame_p95', 'guides_sticky_scroll_ms', 300),
+        ('column_block_keystroke_p95', 'column_block_keystroke_ms', 100),
+        ('split_scroll_frame_p95', 'split_scroll_ms', 300),
+    ]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
 
@@ -1550,7 +1587,8 @@ def compare(limits, values, snippet=None):
                             *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items(),
                             *STRUCTURE_NAV_INFORMATIONAL_ROWS.items(),
-                            *INLAY_INFORMATIONAL_ROWS.items()]:
+                            *INLAY_INFORMATIONAL_ROWS.items(),
+                            *EDITOR_VIEW_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1570,7 +1608,8 @@ def compare(limits, values, snippet=None):
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
               or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
               or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
-              or name in INLAY_INFORMATIONAL_ROWS) and name in values:
+              or name in INLAY_INFORMATIONAL_ROWS
+              or name in EDITOR_VIEW_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1632,7 +1671,8 @@ def arguments():
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
-                                      'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay'}:
+                                      'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
+                                      'perf-editor-view'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1777,6 +1817,7 @@ def run_set(destination, scenarios, identity, window, options):
     debug_console = debug_attach_picker = None
     structure_nav = None
     inlay = None
+    editor_view = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1833,6 +1874,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-debug-attach-picker': debug_attach_picker = result
                 elif scenario == 'perf-structure-nav': structure_nav = result
                 elif scenario == 'perf-inlay': inlay = result
+                elif scenario == 'perf-editor-view': editor_view = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1856,6 +1898,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(debug_attach_picker_readings(debug_attach_picker))
     values.update(structure_nav_readings(structure_nav))
     values.update(inlay_readings(inlay))
+    values.update(editor_view_readings(editor_view))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

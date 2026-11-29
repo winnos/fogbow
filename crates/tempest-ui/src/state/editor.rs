@@ -87,7 +87,7 @@ impl GutterLanes {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Viewport {
     /// Visible rows in display coordinates, including overscan.
     pub visible: Range<usize>,
@@ -108,6 +108,12 @@ pub struct Viewport {
     pub segments: HashMap<usize, Arc<LineSegments>>,
     pub glyph_widths: HashMap<String, f32>,
     pub inlays: crate::state::inlay_hints::Snapshot,
+    /// The first fully visible row's byte and the scroll offset from that row.
+    pub top_text: Option<(usize, f32)>,
+    pub restore_top: bool,
+    pub wrap: Option<std::rc::Rc<super::wrap::WrapMap>>,
+    pub top_inset: f32,
+    pub(crate) sticky: super::sticky::Headers,
 }
 impl Viewport {
     pub fn sync_segments(&mut self, version: (u64, u64), tab_width: usize) {
@@ -139,8 +145,8 @@ impl Viewport {
         } else {
             self.x.max(x - self.width + line)
         };
-        let top = if y < self.y {
-            y
+        let top = if y < self.y + self.top_inset {
+            y - self.top_inset
         } else {
             self.y.max(y + line - self.height)
         };
@@ -252,6 +258,19 @@ mod tests {
         assert_eq!((v.x, v.y), (0., 20.));
         v.reveal(200., 600., 20.);
         assert_eq!((v.x, v.y), (120., 520.));
+    }
+
+    #[test]
+    fn sticky_inset_is_subtracted_when_revealing_an_overlaid_row() {
+        let mut v = Viewport {
+            y: 100.,
+            height: 100.,
+            content_height: 1000.,
+            top_inset: 40.,
+            ..Default::default()
+        };
+        v.reveal(0., 120., 20.);
+        assert_eq!(v.y, 80.);
     }
 }
 

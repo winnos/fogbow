@@ -1014,3 +1014,72 @@ fn debug_console_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn indent_guide_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#2B313E", "#465066"]),
+        (Appearance::Light, ["#E1E5EC", "#AEB7C6"]),
+    ] {
+        let colors = Theme::load(appearance).unwrap().color;
+        assert_eq!(
+            [
+                colors.editor_indent_guide,
+                colors.editor_indent_guide_active
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}
+
+#[test]
+fn editor_group_splitter_tokens_match_the_squall_ramps() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#20252E", "#465066"]),
+        (Appearance::Light, ["#E1E5EC", "#AEB7C6"]),
+    ] {
+        let colors = Theme::load(appearance).unwrap().color;
+        assert_eq!(
+            [
+                colors.editor_group_splitter,
+                colors.editor_group_splitter_hover,
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}
+
+#[test]
+fn sticky_tokens_match_the_approved_delta() {
+    for (appearance, expected) in [
+        (Appearance::Dark, ["#101319", "#212733", "#465066"]),
+        (Appearance::Light, ["#FCFDFE", "#E2E6ED", "#AEB7C6"]),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let colors = &theme.color;
+        assert_eq!(
+            [
+                colors.editor_sticky_background,
+                colors.editor_sticky_hover,
+                colors.editor_sticky_separator
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+        let pairs = theme.contrast_pairs();
+        for (foreground, background) in [
+            ("text.primary", "editor.sticky-background"),
+            ("text.secondary", "editor.sticky-background"),
+            ("editor.line-number", "editor.sticky-background"),
+            ("text.primary", "editor.sticky-hover"),
+            ("text.secondary", "editor.sticky-hover"),
+        ] {
+            assert!(
+                pairs.iter().any(|pair| pair.foreground == foreground
+                    && pair.background == background
+                    && pair.minimum == 4.5
+                    && pair.ratio >= pair.minimum),
+                "{foreground} on {background} in {appearance:?}"
+            );
+        }
+    }
+}

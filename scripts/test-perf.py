@@ -2278,6 +2278,77 @@ class InlayTests(unittest.TestCase):
         ])
 
 
+class EditorViewTests(unittest.TestCase):
+    def record(self):
+        return {'editor_view': {
+            'complete': True, 'wrapped_rows': 173, 'wrap_rewrap_ms': 19,
+            'wrap_scroll_ms': [4] * 285 + [14] * 15,
+            'wrap_keystroke_ms': list(range(1, 101)),
+            'guides_sticky_scroll_ms': [7] * 300,
+            'column_block_keystroke_ms': [8] * 100,
+            'split_scroll_ms': [9] * 300,
+        }}
+
+    def test_editor_view_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'editor', 'perf-editor-view']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-editor-view'])
+
+    def test_editor_view_readings_use_their_samples(self):
+        self.assertEqual(perf.editor_view_readings(self.record()), {
+            'wrap_scroll_frame_p95': 4,
+            'wrap_keystroke_p95': 95,
+            'wrap_rewrap_ms': 19,
+            'guides_sticky_scroll_frame_p95': 7,
+            'column_block_keystroke_p95': 8,
+            'split_scroll_frame_p95': 9,
+        })
+
+    def test_editor_view_rows_are_informational_with_thresholds(self):
+        values = dict.fromkeys(perf.editor_view_readings(self.record()), 20)
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            threshold = 16 if name == 'wrap_rewrap_ms' else 10
+            self.assertIn(f'{name} | informational | 20.000 ms | informational; '
+                          f'above report threshold {threshold} ms', rows)
+
+    def test_incomplete_or_short_records_are_rejected(self):
+        for field, value, message in [
+            ('complete', False, 'completed workload'),
+            ('wrap_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('wrap_keystroke_ms', [1] * 99, 'requires at least 100 valid samples'),
+            ('guides_sticky_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('column_block_keystroke_ms', [1] * 99, 'requires at least 100 valid samples'),
+            ('split_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('wrap_rewrap_ms', float('inf'), 'invalid timing'),
+            ('split_scroll_ms', [1] * 299 + [float('nan')], 'invalid timing'),
+        ]:
+            with self.subTest(field=field, message=message):
+                record = self.record()
+                record['editor_view'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.editor_view_readings(record)
+
+    def test_wrap_rewrap_requires_wrapped_rows(self):
+        for count in [0, None, True, -1]:
+            with self.subTest(count=count):
+                record = self.record()
+                record['editor_view']['wrapped_rows'] = count
+                with self.assertRaisesRegex(RuntimeError, 'continuation rows'):
+                    perf.editor_view_readings(record)
+
+    def test_rows_are_not_measured_without_the_scenario(self):
+        values = perf.editor_view_readings(None)
+        self.assertEqual(values, dict.fromkeys(perf.editor_view_readings(self.record())))
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+
+
 if __name__ == '__main__':
     import sys
 

@@ -31,6 +31,13 @@ pub(crate) struct EditorInput {
     pub composition_generation: u64,
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
     pub line_bounds: Option<Bounds<Pixels>>,
+    pub column_drag: Option<crate::editor::column::ColumnDrag>,
+    pub wrap_navigation: Option<(
+        DocumentId,
+        crate::state::editor_groups::GroupId,
+        u64,
+        crate::state::wrap::Navigation,
+    )>,
 }
 impl EditorInput {
     pub(crate) fn new(executor_epoch: Instant) -> Self {
@@ -50,6 +57,8 @@ impl EditorInput {
             composition_generation: 0,
             bounds: None,
             line_bounds: None,
+            column_drag: None,
+            wrap_navigation: None,
         }
     }
 }
@@ -238,6 +247,7 @@ impl Foundation {
                 crate::state::line_input::pasted_text(&text)
             };
             self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+        } else if self.column_paste(&text, item.metadata().map(String::as_str), cx) {
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
             crate::state::clipboard::paste(
                 doc.buffer.as_ref()?,

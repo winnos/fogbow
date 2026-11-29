@@ -68,6 +68,11 @@ use their defaults. For example:
 | `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
 | `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
 | `editor.inlayHints.enumValues` | `true` | Show inferred enum member values |
+| `editor.indentGuides` | `true` | Show indentation guides and highlight the enclosing block |
+| `editor.softWrap` | `false` | Wrap editor lines at the available width |
+| `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
+| `editor.stickyLines.enabled` | `true` | Pin enclosing scope headers at the top of the editor while scrolling. |
+| `editor.stickyLines.max` | `5` | Maximum number of pinned scope headers (1–10). |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -462,6 +467,18 @@ expanded when recent projects are available.
 | `SelectToBlockStart` | Select to Block Start | `ctrl-alt-{` | Built |
 | `SelectToBlockEnd` | Select to Block End | `ctrl-alt-}` | Built |
 | `CompleteStatement` | Complete Current Statement | `shift-cmd-enter` | Built |
+| `SplitRight` | Split Right | `cmd-\` | Built |
+| `SplitDown` | Split Down | Unbound | Built |
+| `FocusNextSplit` | Focus Next Split | `alt-tab` | Built |
+| `FocusPreviousSplit` | Focus Previous Split | `alt-shift-tab` | Built |
+| `SplitAndMoveRight` | Split and Move Right | Unbound | Built |
+| `SplitAndMoveDown` | Split and Move Down | Unbound | Built |
+| `MoveTabToOtherSplit` | Move Tab to Other Split | Unbound | Built |
+| `Unsplit` | Unsplit | Unbound | Built |
+| `UnsplitAll` | Unsplit All | Unbound | Built |
+| `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
+| `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
+| `ToggleSoftWrap` | Soft Wrap | Unbound | Built |
 
 <!-- /actions -->
 
@@ -484,6 +501,8 @@ With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘�
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
 Go to Matching Bracket also uses ⇧⌘M (`shift-cmd-m`).
 Select to Block Start and End use ⌃⌥⇧[ and ⌃⌥⇧], written as `ctrl-alt-{` and `ctrl-alt-}`.
+
+Column Selection Mode uses ⇧⌘8, registered as `cmd-*`. The Edit menu also toggles it for the focused editor tab. When the status bar shows **Column**, drag, Shift-click, or use Shift with the arrow keys to select a rectangle.
 
 With no selection, ⌘C copies the whole line and ⌘X cuts it; at multiple carets,
 each distinct line is taken once. Cutting an unterminated last line also removes
@@ -636,6 +655,17 @@ changes in Refactor Preview.
 ⌥⌘Enter runs Replace All in the Find or Replace field and New Line Above when
 the editor has focus.
 
+In the Project tree or Search Everywhere, press ⇧Enter on a file result to
+open it in the next editor split. Tempest creates a split to the right if
+the editor has one group. ⇧Enter inserts a line break when the editor has
+focus.
+
+Right-click an editor tab to split, move the tab to another group, or merge
+groups with **Unsplit** or **Unsplit All**. **Split and Move** requires another
+tab in the source group. **Close Others** and **Close All** close tabs in the
+target group. A shared file stays open in its other groups, and Tempest asks
+about unsaved changes when closing its last tab.
+
 ## Project check
 
 The Problems dock's **Project Errors** tab checks the saved files in a trusted
@@ -688,3 +718,18 @@ A failed, skipped or stopped action shows a warning in the status bar.
 Click it to see each recorded step, its outcome and how long it took.
 The next clean save clears the warning. An action that does not apply to the
 file or project leaves the status bar clear.
+
+## Soft wrap
+
+Set `editor.softWrap` to `true` to wrap every eligible file. With the global
+setting off, files matching `editor.softWrap.files` still wrap by default.
+Put semicolon-separated globs in this setting and use an empty string to
+disable the file-name defaults.
+
+Choose **View → Soft Wrap** or search for **Soft Wrap** in the Command Palette
+to override the setting for the focused editor view until you close it.
+Each split has its own override. Large File mode disables wrapping.
+
+Up and Down follow the rows you see. Command+Left, Command+Right, Home and End
+move to the edges of the current display row. Wraps preserve the file text and
+its logical line numbers.

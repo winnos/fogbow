@@ -156,6 +156,11 @@ settings_schema! {
     inlay_variable_types: bool, "editor.inlayHints.variableTypes", Boolean, false, None, "Show inferred variable types.";
     inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
     inlay_enum_values: bool, "editor.inlayHints.enumValues", Boolean, true, None, "Show inferred enum member values.";
+    indent_guides: bool, "editor.indentGuides", Boolean, true, None, "Show indentation guides and highlight the enclosing block.";
+    soft_wrap: bool, "editor.softWrap", Boolean, false, None, "Wrap editor lines at the available width.";
+    soft_wrap_files: String, "editor.softWrap.files", String, "*.md; *.markdown; *.txt; *.rst".into(), None, "Wrap matching file names by default. Separate globs with semicolons.";
+    sticky_lines: bool, "editor.stickyLines.enabled", Boolean, true, None, "Pin enclosing scope headers at the top of the editor while scrolling.";
+    sticky_lines_max: u32, "editor.stickyLines.max", Integer, 5, Some((1.0, 10.0)), "Maximum number of pinned scope headers (1–10).";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -389,6 +394,11 @@ mod tests {
             "editor.inlayHints.variableTypes",
             "editor.inlayHints.returnTypes",
             "editor.inlayHints.enumValues",
+            "editor.indentGuides",
+            "editor.softWrap",
+            "editor.softWrap.files",
+            "editor.stickyLines.enabled",
+            "editor.stickyLines.max",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -533,5 +543,19 @@ mod tests {
         .unwrap_err();
         assert!(error.message.contains("editor.breadcrumbs.placement"));
         assert!(error.message.contains("unknown variant"));
+    }
+
+    #[test]
+    fn soft_wrap_settings_parse_and_default() {
+        let defaults = Settings::default();
+        assert!(!defaults.soft_wrap);
+        assert_eq!(defaults.soft_wrap_files, "*.md; *.markdown; *.txt; *.rst");
+        let settings = load(
+            &defaults,
+            Some(r#"{"editor.softWrap":true,"editor.softWrap.files":"*.log; *.adoc"}"#),
+        )
+        .unwrap();
+        assert!(settings.soft_wrap);
+        assert_eq!(settings.soft_wrap_files, "*.log; *.adoc");
     }
 }

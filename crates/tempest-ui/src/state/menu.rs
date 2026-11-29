@@ -183,13 +183,24 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
     use ActionId::*;
-    vec![
+    let mut rows = vec![
         Row::action(CloseTab, context, true),
         Row::action(CloseOthers, context, true),
         Row::action(CloseAll, context, true),
         Row::separator(),
         Row::action(CopyPath, context, true),
-    ]
+        Row::separator(),
+        Row::action(SplitRight, context, true),
+        Row::action(SplitDown, context, true),
+        Row::action(SplitAndMoveRight, context, true),
+        Row::action(SplitAndMoveDown, context, true),
+    ];
+    if context.editor_group_count > 1 {
+        rows.extend(
+            [MoveTabToOtherSplit, Unsplit, UnsplitAll].map(|id| Row::action(id, context, true)),
+        );
+    }
+    rows
 }
 
 pub fn editor_context_selection(

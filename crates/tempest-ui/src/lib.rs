@@ -336,3 +336,28 @@ mod quick_definition_tests;
 mod type_info;
 #[cfg(test)]
 mod type_info_tests;
+
+pub mod view_scenes;
+#[cfg(test)]
+mod view_scenes_tests;
+
+#[cfg(test)]
+mod indent_guides_tests;
+
+mod editor_groups;
+#[cfg(test)]
+mod editor_groups_tests;
+
+mod column;
+#[cfg(test)]
+mod column_tests;
+
+#[cfg(test)]
+mod soft_wrap_tests;
+
+mod soft_wrap;
+
+#[cfg(test)]
+mod sticky_lines_tests;
+
+pub mod view_perf;

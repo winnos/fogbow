@@ -93,6 +93,11 @@ impl Foundation {
         }
     }
     pub(crate) fn clear_composition(&mut self) {
+        self.column_rollback_padding();
+        self.clear_composition_mark();
+    }
+
+    fn clear_composition_mark(&mut self) {
         if let Some(input) = self.text_target_mut() {
             input.composition = None;
         }
@@ -122,6 +127,16 @@ impl Foundation {
         self.commit_document_composition();
     }
     pub(crate) fn commit_document_composition(&mut self) {
+        if self
+            .composition()
+            .is_some_and(|composition| composition.text.is_empty())
+            && self.column_cancel_composition()
+        {
+            return;
+        }
+        if self.composition().is_none() {
+            self.column_rollback_padding();
+        }
         let start = self.input_started();
         let now = self.input_now();
         let mut changed = false;
@@ -143,7 +158,7 @@ impl Foundation {
                     .committed_transaction(doc.buffer.as_ref().expect("composition buffer"), false);
                 doc.completion.clear_note();
                 changed = doc
-                    .apply(&transaction, EditKind::Isolated, now)
+                    .apply_composition_commit(&transaction, EditKind::Isolated, now)
                     .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 if changed {
                     self.signature
@@ -341,10 +356,14 @@ impl EntityInputHandler for Foundation {
         }
         let had_composition = self.input_composition().is_some();
         let explicit_range = range.is_some() && !had_composition;
-        let Some(replacement) = self.replacement(range, text, None) else {
+        let Some(replacement) = self.replacement(range.clone(), text, None) else {
             return;
         };
-        self.clear_composition();
+        if had_composition && self.text_target().is_none() {
+            self.clear_composition_mark();
+        } else {
+            self.clear_composition();
+        }
         let kind = if had_composition {
             EditKind::Isolated
         } else {
@@ -352,6 +371,10 @@ impl EntityInputHandler for Foundation {
         };
         if let Some(input) = self.text_target_mut() {
             changed = input.apply(&replacement.transaction(), kind, now);
+        } else if !had_composition
+            && let Some(changed_now) = self.column_insert(range, explicit_range, text, now)
+        {
+            changed = changed_now;
         } else if let Some(doc) = self
             .documents
             .active
@@ -392,9 +415,15 @@ impl EntityInputHandler for Foundation {
             } else {
                 transaction
             };
-            changed = doc
-                .apply(&transaction, kind, now)
-                .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+            let applied = if had_composition {
+                doc.apply_composition_commit(&transaction, kind, now)
+            } else {
+                doc.apply(&transaction, kind, now)
+            };
+            if !had_composition && applied.is_ok() {
+                doc.rewrap_column(&replacement.before);
+            }
+            changed = applied.is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             if changed {
                 self.signature.note(text, doc.selections.selections[0].head);
                 doc.completion
@@ -436,6 +465,7 @@ impl EntityInputHandler for Foundation {
         if self.text_target().is_some_and(|input| !input.multiline) && text.contains(['\r', '\n']) {
             return;
         }
+        let range = self.column_begin_composition(range);
         let Some(composition) = self.replacement(range, text, selected) else {
             return;
         };

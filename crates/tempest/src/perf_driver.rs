@@ -12,6 +12,9 @@ fn trust_folder_for_scene(scene: &str) -> bool {
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
+    view.update(cx, |view, cx| {
+        view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+    });
     window
         .spawn(cx, async move |cx| {
             let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
@@ -3497,6 +3500,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-debug-attach-picker" => Some(run_debug_attach_picker),
         "perf-structure-nav" => Some(run_structure_nav),
         "perf-inlay" => Some(run_inlay),
+        "perf-editor-view" => Some(editor_view::run_editor_view),
         _ => None,
     }
 }
@@ -4646,3 +4650,5 @@ fn scroll_inlay(window: &mut Window, view: Entity<Foundation>) {
     });
     window.refresh();
 }
+
+mod editor_view;

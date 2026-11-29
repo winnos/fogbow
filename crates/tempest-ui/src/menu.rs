@@ -92,17 +92,25 @@ impl Foundation {
 
     pub fn request_tab_menu(
         &mut self,
+        group: crate::state::editor_groups::GroupId,
         id: crate::state::documents::DocumentId,
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.action_context().dialog_open || self.documents.get(id).is_none() {
+        if self.action_context().dialog_open
+            || !self
+                .documents
+                .groups
+                .group(group)
+                .is_some_and(|group| group.tabs.contains(&id))
+        {
             return;
         }
         self.break_edit_run();
         self.clear_menu(cx);
         self.diagnostic_hover.hide();
         self.tab_menu_target = Some(id);
+        self.editor_panes.menu_group = Some(group);
         self.menu_generation += 1;
         self.menu = Some(Session {
             state: MenuState::new(crate::state::menu::tab_rows(&self.action_context())),
@@ -134,6 +142,7 @@ impl Foundation {
         let bounds = self.tab_bounds.borrow().get(&id).copied();
         if let Some(bounds) = bounds {
             self.request_tab_menu(
+                self.documents.groups.focused(),
                 id,
                 point(
                     length(bounds.x + bounds.width / 2.),

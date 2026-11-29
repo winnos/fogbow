@@ -1537,3 +1537,54 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `quick-definition-multi` | Squall Light | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
 | `quick-definition-empty` | Squall Dark | The popup at the number literal shows **No definition found**. | pending-manager |
 | `quick-definition-empty` | Squall Light | The popup at the number literal shows **No definition found**. | pending-manager |
+
+## M3 editor view review
+
+### Region scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `regions-folded` | pending-manager | pending-manager | The outer region in `src/editor-view/regions.ts` shows its opening marker, name, right chevron and `⋯` pill. Both bodies and their closing markers are hidden. |
+| `regions-unfolded` | pending-manager | pending-manager | Both regions and their end markers are visible. The caret is inside the outer region, and the hovered fold strip shows down chevrons. |
+
+### Indent guide scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `indent-guides` | pending-manager | pending-manager | In `src/editor-view/sticky.ts`, thin guides follow the two-space indent. The stronger guide follows the caret's inner loop through its blank lines and stops at the closing level. |
+
+### Split scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `split-right` | pending-manager | pending-manager | Both side-by-side panes show `sticky.ts`. The left pane shows a selection near the top. The focused right pane shows the caret farther down. The vertical splitter separates the tab strips and editors. |
+| `split-down` | pending-manager | pending-manager | Both stacked panes show `sticky.ts`. The top pane shows a selection near the top of the file and the focused bottom pane shows the caret farther down. The horizontal splitter keeps both tab strips visible. |
+
+### Column block scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `column-block` | pending-manager | pending-manager | The status bar shows **Column**. The rectangular selection crosses spaces, tabs, and CJK and Vietnamese text. The short row shows a caret past the line end. |
+| `column-block-telex` | pending-manager | pending-manager | The status bar shows **Column** and every caret displays underlined `tiế`. The short row is padded through the block column. |
+
+With a live macOS Vietnamese input source, compose on a rectangle that crosses a short line. Check that the candidate window follows the primary caret while all rows display the mark. Enter and Tab affect only the composition. Escape and Command+Z cancel it, preserve the block, and restore virtual space. After a commit, one Command+Z removes the text and its padding.
+
+### Soft wrap scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `soft-wrap` | pending-manager | pending-manager | The TypeScript header wraps with one logical line number and one fold control. The fold pill follows the last display row of the header, and the following long lines wrap at the text width. |
+| `soft-wrap-markdown` | pending-manager | pending-manager | The long paragraphs wrap at the text width, including the Vietnamese paragraph. Each paragraph displays one logical number. |
+
+Resize the editor while scrolled through a long line and check that the text
+at the top stays in view. Click a continuation and compose with Gõ Nhanh or
+Telex. The mark and candidate window should follow that display row.
+
+### Sticky lines scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `sticky-lines` | pending-manager | pending-manager | The class, method and conditional headers in `sticky.ts` are pinned below the editor padding. Each has its original line number and syntax colors. One separator sits under the last header. |
+
+Scroll across the end of a nested scope and check that its header leaves the stack.
+Hover and click a pinned header to jump to its first row, then scroll again.

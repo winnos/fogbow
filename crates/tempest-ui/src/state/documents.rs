@@ -34,6 +34,11 @@ pub enum DocumentEdit<'a> {
         &'a [Option<usize>],
         &'a mut Option<UndoGroupToken>,
     ),
+    /// A block edit can append to a visible fold header without opening its body.
+    Column(&'a Transaction),
+    ColumnJoined(&'a Transaction, &'a mut Option<UndoGroupToken>),
+    ColumnPadding(&'a Transaction, &'a mut Option<UndoGroupToken>),
+    CancelColumnPadding(UndoGroupToken),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -81,6 +86,7 @@ pub struct Document {
     pub breakpoints: super::breakpoints::Lines,
     pub(crate) composition_generation: u64,
     pub inlay_hints: super::inlay_hints::Hints,
+    pub(crate) views: super::editor_groups::Views,
 }
 pub struct Indentation {
     pub size: usize,
@@ -178,7 +184,10 @@ impl Document {
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
         let mut edit = edit.into();
-        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
+        let replay = matches!(
+            edit,
+            DocumentEdit::Undo | DocumentEdit::Redo | DocumentEdit::CancelColumnPadding(_)
+        );
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
             return Err("The merge result is being refreshed".into());
@@ -208,7 +217,9 @@ impl Document {
         };
         let before = self.history.version();
         let records = match edit {
-            DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
+            DocumentEdit::Transaction(tx)
+            | DocumentEdit::Accept(tx, _)
+            | DocumentEdit::Column(tx) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
@@ -232,6 +243,24 @@ impl Document {
                     **group = token;
                     vec![record]
                 }),
+            DocumentEdit::ColumnJoined(tx, ref mut group) => self
+                .history
+                .apply_joined(**group, tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
+            DocumentEdit::ColumnPadding(tx, ref mut group) => self
+                .history
+                .apply_provisional(tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
+            DocumentEdit::CancelColumnPadding(token) => {
+                self.history
+                    .cancel_joined(token, buffer, &mut self.selections)
+            }
         }
         .map_err(|e| e.to_string())?;
         self.pairs.edited(&records);
@@ -249,13 +278,22 @@ impl Document {
             self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
-            self.folds.edited(&records);
+            let preserve_headers = matches!(
+                edit,
+                DocumentEdit::Column(_)
+                    | DocumentEdit::ColumnJoined(..)
+                    | DocumentEdit::ColumnPadding(..)
+                    | DocumentEdit::CancelColumnPadding(_)
+            );
+            self.folds
+                .edited_with_header_policy(&records, preserve_headers);
             self.find.edited(&records);
             self.changes.edited(&records);
             self.breakpoints.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
             self.inlay_hints.edited(&records);
+            self.views_edited(&records, preserve_headers);
             if self
                 .snippet
                 .as_mut()
@@ -411,6 +449,7 @@ pub struct Documents {
     pub recent: super::recent::Recent,
     pub(crate) breakpoints: super::breakpoints::Breakpoints,
     successful_save_revision: u64,
+    pub groups: super::editor_groups::EditorGroups,
 }
 impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
@@ -454,6 +493,7 @@ impl Documents {
             }
             debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         }
+        let active = self.groups_transition(active, remove);
         self.active = active;
     }
 
@@ -530,6 +570,7 @@ impl Documents {
             breakpoints: Default::default(),
             composition_generation: 0,
             inlay_hints: Default::default(),
+            views: super::editor_groups::Views::new(self.groups.focused()),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -556,6 +597,7 @@ impl Documents {
                     } else {
                         self.active
                     };
+                    self.redirect_group_tabs(id, existing);
                     self.transition(active, Some(id));
                     let doc = self.get_mut(existing).unwrap();
                     doc.last_activation = doc.last_activation.max(activation);
@@ -700,7 +742,7 @@ impl Documents {
             };
             let was_active = self.active == Some(id);
             self.transition(active, Some(id));
-            if was_active && let Some(active) = active {
+            if was_active && let Some(active) = self.active {
                 self.record_activation(active);
             }
         }

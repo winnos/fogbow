@@ -151,3 +151,13 @@ pub mod recent_locations;
 pub mod inlay_hints;
 pub mod quick_definition;
 pub mod type_info;
+
+pub mod indent_guides;
+
+pub mod editor_groups;
+
+pub mod column;
+
+pub mod wrap;
+
+pub mod sticky;
