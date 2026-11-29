@@ -863,6 +863,7 @@ fn position_x(
     v: &mut Viewport,
     a: &ThemeAdapter,
     window: &Window,
+    map: &DisplayMap,
 ) -> f32 {
     let row = buffer.byte_to_line(byte);
     let start = buffer.line_to_byte(row);
@@ -876,12 +877,23 @@ fn position_x(
         )
         .x_for_byte(byte - start)
     } else {
+        if let Some(x) = inlays::position_x(v, buffer, row, start, byte, map, a, window) {
+            return x;
+        }
         let source = buffer.line(row).unwrap().to_string();
         let (text, tabs) = expand_tabs(source.trim_end_matches('\n'), v.tab_width);
         f32::from(
             shape(text, color(a.theme.color.text_primary), a, window)
                 .x_for_index(display_byte(byte - start, &tabs)),
         )
+    }
+}
+
+fn position_x_in(
+    map: &DisplayMap,
+) -> impl Fn(&Buffer, usize, f32, &mut Viewport, &ThemeAdapter, &Window) -> f32 + '_ {
+    move |buffer, byte, cell, viewport, theme, window| {
+        position_x(buffer, byte, cell, viewport, theme, window, map)
     }
 }
 
@@ -1103,6 +1115,7 @@ fn settle_viewport(
         v.reveal_caret = true;
     }
     let revealed_head = v.reveal_caret.then_some(head);
+    let position_x = position_x_in(map);
     for byte in revealed_head.into_iter().chain(find_reveal) {
         let x = position_x(buffer, byte, cell, v, a, window);
         v.content_width = v.content_width.max(x + line);
@@ -1174,6 +1187,7 @@ impl Foundation {
                 (doc.version, self.input.composition_generation),
                 doc.indentation(&self.settings).tab_width,
             );
+            inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, None));
             self.settle_input_viewport(
                 buffer,
                 &doc.selections,
@@ -1198,6 +1212,7 @@ impl Foundation {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
                 }
+                let position_x = position_x_in(&map);
                 let text_right = position_x(buffer, fold.start, cell, &mut v, a, window);
                 let header = folded_header_layout(buffer, fold, text_right, a, window);
                 let local = point(press.x - text_left + length(v.x), press.y - top);
@@ -1308,6 +1323,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, preview.as_ref()));
         self.settle_input_viewport(
             &buffer,
             &selections,
@@ -1321,6 +1337,7 @@ impl Foundation {
         if range.is_empty() && row != buffer_row {
             return None;
         }
+        let position_x = position_x_in(&map);
         let (left, right) = if row != buffer_row {
             let fold = map.header(row).expect("hidden row has a header");
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
@@ -1382,6 +1399,7 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        inlays::sync_snapshot(&mut v, self.inlay_snapshot(doc, preview.as_ref()));
         self.settle_input_viewport(
             &buffer,
             &selections,
@@ -1399,6 +1417,7 @@ impl Foundation {
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
         let row = map.to_buffer(display);
         if let Some(fold) = map.header(row) {
+            let position_x = position_x_in(&map);
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
             let header = folded_header_layout(&buffer, fold, text_right, a, window);
             if x >= header.text_right {
@@ -1694,6 +1713,7 @@ impl Element for EditorElement {
                     (fold, severity)
                 });
                 let header = fold.map(|fold| {
+                    let position_x = position_x_in(display_map);
                     let text_right = parts
                         .last()
                         .filter(|part| part.source.end == len)

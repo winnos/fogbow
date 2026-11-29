@@ -3,7 +3,8 @@ use crate::{
     state::{
         diagnostics::Diagnostic,
         editor::{LONG_LINE_BYTES, Viewport, expand_tabs_at, source_byte},
-        inlay_hints::{Bias, Hint},
+        folds::DisplayMap,
+        inlay_hints::{Bias, Hint, Snapshot},
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -174,6 +175,45 @@ pub(super) fn x_for_byte(parts: &[TextSegment], pills: &[Pill], byte: usize) -> 
     parts[part].x_for_byte(byte)
 }
 
+pub(super) fn sync_snapshot(v: &mut Viewport, snapshot: Snapshot) {
+    if !v.inlays.is_empty() && snapshot.is_empty() {
+        v.content_width = 0.;
+    }
+    v.inlays = snapshot;
+}
+
+fn geometry_row(
+    v: &Viewport,
+    buffer: &Buffer,
+    index: usize,
+    start: usize,
+    map: &DisplayMap,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<Built> {
+    if v.inlays.is_empty() {
+        return None;
+    }
+    // A fold starts at the visible header's delimiter, just before its first hidden row.
+    let limit = (map.outer_header(index + 1) == Some(index))
+        .then(|| buffer.line_to_byte(index + 1) - start - 1);
+    row(v, buffer, index, start, limit, &[], &[], a, window)
+}
+
+pub(super) fn position_x(
+    v: &Viewport,
+    buffer: &Buffer,
+    index: usize,
+    start: usize,
+    byte: usize,
+    map: &DisplayMap,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<f32> {
+    let built = geometry_row(v, buffer, index, start, map, a, window)?;
+    Some(x_for_byte(&built.parts, &built.pills, byte - start))
+}
+
 pub(super) fn hit_test_part(part: &TextSegment, x: f32) -> usize {
     let byte = part.hit_test(x);
     let end_x = part.x + f32::from(part.text.width());
@@ -246,7 +286,8 @@ mod tests {
         },
         theme_adapter::{ThemeAdapter, color},
     };
-    use gpui::{Entity, Modifiers, Quad, TestAppContext, VisualTestContext, point};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, Quad, TestAppContext, VisualTestContext, point};
+    use std::ops::Range;
     use tempest_lsp::inlay_hints::Kind;
     use tempest_text::{Buffer, Selection, SelectionSet};
 
@@ -668,6 +709,115 @@ mod tests {
                 );
                 assert_eq!(pill.corner_radii.top_left, radius.into());
             });
+        }
+    }
+
+    fn input_bounds(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        range: Range<usize>,
+    ) -> Bounds<Pixels> {
+        visual.update(|window, app| {
+            let view = owner.read(app);
+            view.input_range_bounds(range, view.input.bounds.unwrap().1, window, app)
+                .unwrap()
+        })
+    }
+
+    #[gpui::test]
+    fn input_bounds_at_a_hinted_caret_match_the_painted_caret(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"fn(500)");
+        select(&owner, &mut visual, Selection::caret(3));
+        draw(&mut visual);
+        set_hints(&owner, &mut visual, [hint(3, Kind::Parameter, "timeout:")]);
+        let bounds = input_bounds(&owner, &mut visual, 3..3);
+        draw(&mut visual);
+        let painted = caret(&mut visual).bounds;
+        visual.update(|window, _| {
+            let bounds = window
+                .pixel_snap_bounds(bounds)
+                .scale(window.scale_factor());
+            assert_eq!(bounds.origin, painted.origin);
+            assert_eq!(bounds.size.height, painted.size.height);
+        });
+    }
+
+    #[gpui::test]
+    fn revealing_a_caret_right_of_hints_scrolls_far_enough(cx: &mut TestAppContext) {
+        let text = "x".repeat(200);
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        set_hints(
+            &owner,
+            &mut visual,
+            [hint(1, Kind::Parameter, "an_extended_parameter_name:")],
+        );
+        draw(&mut visual);
+        visual.simulate_keystrokes("end");
+        draw(&mut visual);
+        assert_eq!(state(&owner, &visual).1, Selection::caret(text.len()));
+        let painted = caret(&mut visual).bounds;
+        visual.update(|window, app| {
+            let view = owner.read(app);
+            assert!(view.documents.active().unwrap().viewport.borrow().x > 0.);
+            let area = view.input.bounds.unwrap().1.scale(window.scale_factor());
+            assert!(
+                area.intersect(&painted) == painted,
+                "caret falls outside {area:?}: {painted:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_fold_header_text_end_ignores_hints_at_the_fold(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"header\nbody\nbelow");
+        owner.update(&mut visual, |view, cx| {
+            fold(view.documents.get_mut(1).unwrap(), 0, 1);
+            cx.notify();
+        });
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(3, Kind::Type, ": T"),
+                hint(6, Kind::Parameter, "hidden:"),
+            ],
+        );
+        draw(&mut visual);
+        let placeholder = quad_for(&mut visual, |c| c.editor_fold_placeholder).bounds;
+        let text_end = input_bounds(&owner, &mut visual, 6..6).origin.x;
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let gap = a.scales.metric.fold_placeholder_gap * super::fold_zoom(a);
+            let x = (f32::from(text_end) + gap) * window.scale_factor();
+            assert!((x - placeholder.origin.x.as_f32()).abs() <= 0.5);
+            let scale = window.scale_factor();
+            let at = placeholder
+                .center()
+                .map(|axis| (axis.as_f32() / scale).into());
+            assert_eq!(
+                owner.read(app).editor_hit_at(at, window, app),
+                Some((6, true))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_moves_keep_the_source_column_across_hinted_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"abcde\nx\nabcde");
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(1, Kind::Parameter, "first:"),
+                hint(6, Kind::Type, ": T"),
+                hint(9, Kind::Parameter, "last:"),
+            ],
+        );
+        select(&owner, &mut visual, Selection::caret(4));
+        draw(&mut visual);
+        for (key, byte) in [("down", 7), ("down", 12), ("up", 7), ("up", 4)] {
+            visual.simulate_keystrokes(key);
+            assert_eq!(state(&owner, &visual).1, Selection::caret(byte));
         }
     }
 }
