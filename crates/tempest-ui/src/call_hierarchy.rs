@@ -62,16 +62,63 @@ pub(crate) struct PreviewSource {
     pub(crate) ranges: Vec<Range<usize>>,
     pub(crate) lines: Range<usize>,
     pub(crate) current_line: usize,
+    primary: usize,
+    max_ends: Vec<usize>,
 }
 
 impl PreviewSource {
+    pub(crate) fn new(buffer: Buffer, mut ranges: Vec<Range<usize>>, context: usize) -> Self {
+        let primary_start = ranges.first().map_or(0, |range| range.start);
+        let current_line = buffer.byte_to_line(primary_start);
+        ranges.sort_by_key(|range| range.start);
+        let primary = ranges.partition_point(|range| range.start < primary_start);
+        let max_ends: Vec<_> = ranges
+            .iter()
+            .scan(0usize, |max_end, range| {
+                *max_end = (*max_end).max(range.end);
+                Some(*max_end)
+            })
+            .collect();
+        let first = ranges.first().map_or(0, |range| range.start);
+        let last = max_ends.last().copied().unwrap_or(0);
+        let lines = buffer.byte_to_line(first).saturating_sub(context)
+            ..(buffer.byte_to_line(last) + context + 1).min(buffer.line_count());
+        Self {
+            buffer,
+            ranges,
+            lines,
+            current_line,
+            primary,
+            max_ends,
+        }
+    }
+
+    fn column(&self, start: usize, end: usize) -> usize {
+        let first = self.ranges.partition_point(|range| range.start < start);
+        let primary = self
+            .ranges
+            .get(self.primary)
+            .filter(|range| (start..end).contains(&range.start));
+        primary
+            .or_else(|| self.ranges.get(first).filter(|range| range.start < end))
+            .map_or(0, |range| range.start - start)
+    }
+
     pub(crate) fn marks(&self, line: &code_preview::Line) -> code_preview::Marks {
+        let end = self
+            .ranges
+            .partition_point(|range| range.start <= line.range.end);
+        // A range starting on a previous line can still cross into this one.
+        let start = self.max_ends[..end].partition_point(|end| *end < line.range.start);
         code_preview::Marks {
-            highlights: self
-                .ranges
+            highlights: self.ranges[start..end]
                 .iter()
                 .enumerate()
-                .filter_map(|(index, range)| Some((line.display(range)?, index == 0)))
+                .filter_map(|(index, range)| {
+                    #[cfg(test)]
+                    MARK_RANGES_VISITED.set(MARK_RANGES_VISITED.get() + 1);
+                    Some((line.display(range)?, start + index == self.primary))
+                })
                 .collect(),
             runs: None,
             change: None,
@@ -797,23 +844,18 @@ impl Foundation {
             .to_string()
     }
 
-    fn call_hierarchy_preview_target(&self) -> Option<(PreviewTarget, Vec<sync::Range>, Encoding)> {
+    fn call_hierarchy_preview_target(&self) -> Option<PreviewTarget> {
         let session = self.call_hierarchy.session.as_ref()?;
         let node = session.tree().selected()?;
-        let selection = session.preview(node)?;
-        let file = selection.key;
-        let open = self.call_hierarchy_document(&file);
-        Some((
-            PreviewTarget {
-                stamp: (session.generation, session.mode),
-                node: node.clone(),
-                file,
-                open,
-                stale: open.map_or(0, |(_, version)| version) != selection.version,
-            },
-            selection.ranges,
-            session.encoding,
-        ))
+        let (file, version) = session.preview_location(node)?;
+        let open = self.call_hierarchy_document(file);
+        Some(PreviewTarget {
+            stamp: (session.generation, session.mode),
+            node: node.clone(),
+            file: file.clone(),
+            open,
+            stale: open.map_or(0, |(_, version)| version) != version,
+        })
     }
 
     fn call_hierarchy_document(&self, file: &DocumentKey) -> Option<(DocumentId, u64)> {
@@ -835,19 +877,22 @@ impl Foundation {
             .flatten();
         let preview = &mut self.call_hierarchy.preview;
         preview.split = split;
-        if preview.target.as_ref() == selected.as_ref().map(|(target, _, _)| target) {
+        if preview.target == selected {
             return;
         }
         preview.pending = None;
         let prior_target = preview.target.take();
         let prior_source = preview.source.take();
-        let Some((target, ranges, encoding)) = selected else {
+        let Some(target) = selected else {
             return;
         };
         preview.target = Some(target.clone());
         if target.stale {
             return;
         }
+        let session = self.call_hierarchy.session.as_ref().unwrap();
+        let ranges = session.preview(&target.node).unwrap().ranges;
+        let encoding = session.encoding;
         let path = target.file.path().to_owned();
         let snapshot = target
             .open
@@ -890,9 +935,7 @@ impl Foundation {
                 if this.dock.showing(WINDOW)
                     && this.call_hierarchy.server == this.call_hierarchy_server()
                     && preview.target.as_ref() == Some(&target)
-                    && this
-                        .call_hierarchy_preview_target()
-                        .is_some_and(|(current, _, _)| current == target)
+                    && this.call_hierarchy_preview_target().as_ref() == Some(&target)
                 {
                     this.adopt_call_hierarchy_preview(loaded, ranges, encoding, cx);
                     cx.notify();
@@ -925,19 +968,7 @@ impl Foundation {
                     start..end
                 })
                 .collect();
-            let current_line = ranges
-                .first()
-                .map_or(0, |range| buffer.byte_to_line(range.start));
-            let first = ranges.iter().map(|range| range.start).min().unwrap_or(0);
-            let last = ranges.iter().map(|range| range.end).max().unwrap_or(0);
-            let lines = buffer.byte_to_line(first).saturating_sub(context)
-                ..(buffer.byte_to_line(last) + context + 1).min(buffer.line_count());
-            PreviewSource {
-                buffer,
-                ranges,
-                lines,
-                current_line,
-            }
+            PreviewSource::new(buffer, ranges, context)
         }));
         if let Some(Ok(source)) = preview.source.as_ref() {
             preview.scroll.scroll_to_item_strict(
@@ -1023,11 +1054,7 @@ impl Foundation {
                                 let line = source.lines.start + row;
                                 let start = source.buffer.line_to_byte(line);
                                 let end = source.buffer.line_to_byte(line + 1);
-                                let column = source
-                                    .ranges
-                                    .iter()
-                                    .find(|range| range.start >= start && range.start < end)
-                                    .map_or(0, |range| range.start - start);
+                                let column = source.column(start, end);
                                 let style = code_preview::Style {
                                     a,
                                     line_height: length(code.line),
@@ -1085,6 +1112,7 @@ fn request_failure(answer: Result<Answer, Error>) -> Message {
 #[cfg(test)]
 thread_local! {
     pub(crate) static ROWS_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static MARK_RANGES_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl CallHierarchy {

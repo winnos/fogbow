@@ -30,7 +30,6 @@ pub struct Row {
 pub struct Preview {
     pub key: DocumentKey,
     pub ranges: Vec<Range>,
-    pub version: u64,
 }
 
 pub type Versions = HashMap<DocumentKey, u64>;
@@ -205,12 +204,18 @@ impl Session {
     }
 
     pub fn preview(&self, key: &Key) -> Option<Preview> {
-        let (key, ranges, version) = self.source(key)?;
+        let (key, ranges, _) = self.source(key)?;
+        #[cfg(test)]
+        PREVIEWS_CLONED.set(PREVIEWS_CLONED.get() + 1);
         Some(Preview {
             key: key.clone(),
             ranges: ranges.to_vec(),
-            version,
         })
+    }
+
+    pub fn preview_location(&self, key: &Key) -> Option<(&DocumentKey, u64)> {
+        let (file, _, version) = self.source(key)?;
+        Some((file, version))
     }
 
     pub fn target(&self, key: &Key) -> Option<(DocumentKey, Position, u64)> {
@@ -244,6 +249,11 @@ impl Session {
             Mode::Callees => &mut self.callees,
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PREVIEWS_CLONED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn identity(item: &CallItem) -> (&DocumentKey, Position, &str) {

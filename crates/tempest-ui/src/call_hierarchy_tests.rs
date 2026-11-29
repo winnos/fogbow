@@ -1,10 +1,10 @@
 use crate::{
     actions,
-    call_hierarchy::ROWS_RENDERED,
+    call_hierarchy::{MARK_RANGES_VISITED, PreviewSource, ROWS_RENDERED},
     foundation::Foundation,
     state::{
         actions::ActionId,
-        call_hierarchy::Mode,
+        call_hierarchy::{Mode, PREVIEWS_CLONED},
         dock::{Side, ToolWindowId},
         lsp::tests::{Fixture, process_group_alive, runtime},
         menus::{MENUS, Row},
@@ -275,6 +275,55 @@ fn caller_preview_fixture(h: &Harness) -> PathBuf {
 
 fn preview_source(view: &Foundation) -> Option<&crate::call_hierarchy::PreviewSource> {
     view.call_hierarchy.preview.source.as_ref()?.as_ref().ok()
+}
+
+#[gpui::test]
+fn unchanged_preview_sync_clones_the_selected_ranges_once(cx: &mut TestAppContext) {
+    let mut h = running(cx);
+    caller_preview_fixture(&h);
+    h.open();
+    h.settled();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.call_hierarchy
+                .session
+                .as_mut()
+                .unwrap()
+                .tree_mut()
+                .move_selection(1);
+            PREVIEWS_CLONED.set(0);
+            for _ in 0..3 {
+                view.sync_call_hierarchy_preview(window.viewport_size().width, cx);
+            }
+            assert_eq!(PREVIEWS_CLONED.get(), 1);
+        });
+    });
+    h.close();
+}
+
+#[test]
+fn preview_marks_only_visit_ranges_that_can_touch_the_line() {
+    let line = 5_000;
+    let start = line * 4;
+    let buffer = tempest_text::Buffer::new(&"abc\n".repeat(10_000));
+    let mut ranges: Vec<_> = (0..10_000).map(|line| line * 4 + 2..line * 4 + 3).collect();
+    ranges.swap(0, line);
+    ranges[line] = start..start + 1;
+    let source = PreviewSource::new(buffer, ranges, 2);
+    let adapter = ThemeAdapter::new(Appearance::Dark);
+    let style = crate::code_preview::Style {
+        a: &adapter,
+        line_height: crate::theme_adapter::length(adapter.scales.typography.code_md.line),
+        tab_width: 4,
+        skip: 0,
+        bytes: usize::MAX,
+    };
+    let slice = crate::code_preview::line(&source.buffer, line, &style);
+    MARK_RANGES_VISITED.set(0);
+    let mut highlights = source.marks(&slice).highlights;
+    highlights.sort_by_key(|(range, _)| range.start);
+    assert_eq!(highlights, [(0..1, false), (2..3, true)]);
+    assert_eq!(MARK_RANGES_VISITED.get(), 2);
 }
 
 #[gpui::test]
