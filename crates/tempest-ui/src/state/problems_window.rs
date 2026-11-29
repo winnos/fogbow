@@ -5,12 +5,16 @@ use std::{
 };
 
 use tempest_format::TscDiagnostic;
-use tempest_lsp::lifecycle::ServerId;
+use tempest_lsp::{
+    lifecycle::{Encoding, ServerId},
+    sync::Position,
+};
+use tempest_text::Buffer;
 
 use super::{
     diagnostics::{Diagnostic, Severity},
     documents::DocumentId,
-    project_problems::ProjectProblems,
+    project_problems::{ProjectProblems, Source},
     virtual_tree::{Node, VirtualTree},
 };
 
@@ -137,6 +141,7 @@ pub struct DocumentInput<'a> {
     pub version: u64,
     pub revision: u64,
     pub entries: &'a [Diagnostic],
+    pub buffer: Option<&'a Buffer>,
     pub typescript_published: bool,
 }
 
@@ -155,6 +160,7 @@ struct Stamp {
     root: Option<PathBuf>,
     documents: Vec<(DocumentId, Option<PathBuf>, u64, bool)>,
     project_revision: u64,
+    explicit_compile: bool,
 }
 
 pub(crate) type ServerGeneration = (u64, Option<ServerId>, Option<u64>);
@@ -227,12 +233,14 @@ impl Model {
             None
         };
         let project_revision = inputs.project.revision;
+        let explicit_compile = matches!(inputs.project.source, Source::Compile(_));
         if self.stamp.as_ref().is_some_and(|stamp| {
             stamp.tab == self.tab
                 && stamp.filters == self.filters
                 && stamp.active == active
                 && stamp.root.as_deref() == root
                 && stamp.project_revision == project_revision
+                && stamp.explicit_compile == explicit_compile
                 && stamp
                     .documents
                     .iter()
@@ -265,6 +273,7 @@ impl Model {
             active,
             root: root.map(Path::to_owned),
             project_revision,
+            explicit_compile,
             documents: inputs
                 .documents
                 .iter()
@@ -301,13 +310,32 @@ impl Model {
                 .min();
             if let Some(path) = doc.canonical_path {
                 open_paths.insert(path);
-                if !doc.typescript_published
+                if (explicit_compile || !doc.typescript_published)
                     && let Some(rows) = inputs.project.rows.get(&Some(path.to_owned()))
                 {
-                    worst = Some(Severity::Error);
-                    counts.add_errors(rows.len());
-                    file_counts.add_errors(rows.len());
-                    children.extend(compiler_rows(rows, self.filters));
+                    let live = if explicit_compile {
+                        live_compiler_positions(doc)
+                    } else {
+                        HashSet::new()
+                    };
+                    let rows = rows.iter().filter(|row| {
+                        !row.location.as_ref().is_some_and(|location| {
+                            live.contains(&(
+                                typescript_code(&row.code),
+                                Position {
+                                    line: location.line.saturating_sub(1),
+                                    character: location.column.saturating_sub(1),
+                                },
+                            ))
+                        })
+                    });
+                    let count = rows.clone().count();
+                    if count > 0 {
+                        worst = Some(Severity::Error);
+                        counts.add_errors(count);
+                        file_counts.add_errors(count);
+                        children.extend(compiler_rows(rows, self.filters));
+                    }
                 }
             }
             if self.tab == Tab::File {
@@ -337,7 +365,7 @@ impl Model {
                     continue;
                 }
                 counts.add_errors(rows.len());
-                let children = compiler_rows(rows, self.filters);
+                let children = compiler_rows(rows.iter(), self.filters);
                 if children.is_empty() {
                     continue;
                 }
@@ -399,29 +427,50 @@ fn problem_group(
     )
 }
 
-fn compiler_rows(rows: &[TscDiagnostic], filters: Filters) -> Vec<Node<ProblemNode>> {
+fn typescript_code(code: &str) -> &str {
+    code.strip_prefix("TS").unwrap_or(code)
+}
+
+fn live_compiler_positions<'a>(doc: &DocumentInput<'a>) -> HashSet<(&'a str, Position)> {
+    let Some(buffer) = doc.buffer else {
+        return HashSet::new();
+    };
+    doc.entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                typescript_code(entry.code.as_deref()?),
+                Encoding::Utf16.position(buffer, entry.range.start),
+            ))
+        })
+        .collect()
+}
+
+fn compiler_rows<'a>(
+    rows: impl Iterator<Item = &'a TscDiagnostic>,
+    filters: Filters,
+) -> Vec<Node<ProblemNode>> {
     if !filters.includes(Filter::Errors) {
         return Vec::new();
     }
     let mut occurrences = BTreeMap::new();
-    rows.iter()
-        .map(|row| {
-            let location = row
-                .location
-                .as_ref()
-                .map(|location| (location.path.as_path(), location.line, location.column));
-            let identity = (location, row.code.as_str(), row.message.as_str());
-            let occurrence = occurrences.entry(identity).or_insert(0);
-            let part = format!("tsc/{identity:?}/{occurrence}");
-            *occurrence += 1;
-            Node {
-                part,
-                value: ProblemNode::Compiler(row.clone()),
-                expandable: false,
-                children: None,
-            }
-        })
-        .collect()
+    rows.map(|row| {
+        let location = row
+            .location
+            .as_ref()
+            .map(|location| (location.path.as_path(), location.line, location.column));
+        let identity = (location, row.code.as_str(), row.message.as_str());
+        let occurrence = occurrences.entry(identity).or_insert(0);
+        let part = format!("tsc/{identity:?}/{occurrence}");
+        *occurrence += 1;
+        Node {
+            part,
+            value: ProblemNode::Compiler(row.clone()),
+            expandable: false,
+            children: None,
+        }
+    })
+    .collect()
 }
 
 fn problem_rows(doc: &DocumentInput<'_>, filters: Filters) -> Vec<Node<ProblemNode>> {

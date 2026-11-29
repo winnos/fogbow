@@ -190,6 +190,47 @@ fn completed_compile_shows_errors_and_project_problem_enter_navigates(cx: &mut T
 }
 
 #[gpui::test]
+fn compile_diagnostics_survive_an_empty_live_publish_and_navigate(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, ERRORS);
+    update(&f, cx, |view, _, cx| {
+        view.open_document(f.project.join("src/main.ts"), cx);
+    });
+    wait(cx, |cx| {
+        f.view(cx).read_with(cx, |view, _| view.documents_ready())
+    });
+    update(&f, cx, |view, _, _| {
+        let document = view.documents.active().unwrap();
+        assert!(document.diagnostics.entries.is_empty());
+        let server = tempest_lsp::lifecycle::ServerId(90);
+        view.lsp_status.server = Some(server);
+        view.note_problems_publish(document.id, server);
+    });
+    first_result(&f, cx);
+    update(&f, cx, |view, window, cx| {
+        view.show_tool_window(ToolWindowId::Problems, window, cx);
+        view.sync_problems_window();
+        let tree = view.problems_window.model.tree_mut();
+        assert_eq!(
+            tree.rows().len(),
+            3,
+            "missing explicit compiler diagnostics"
+        );
+        let row = tree.rows()[1].key.clone();
+        tree.select(Some(row));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(f.window.into(), "enter");
+    wait(cx, |cx| {
+        f.view(cx).read_with(cx, |view, _| {
+            view.documents.active().unwrap().selections.selections[0].head == "zero\nab".len()
+        })
+    });
+}
+
+#[gpui::test]
 fn compile_again_replaces_the_previous_rows(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     project(&f);

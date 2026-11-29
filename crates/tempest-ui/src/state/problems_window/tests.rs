@@ -22,6 +22,7 @@ fn document<'a>(id: DocumentId, path: &'a str, entries: &'a [Diagnostic]) -> Doc
         version: 0,
         revision: 0,
         entries,
+        buffer: None,
         typescript_published: false,
     }
 }
@@ -120,6 +121,7 @@ fn labels_are_project_relative_through_a_symlinked_root() {
         version: 0,
         revision: 0,
         entries: &entries,
+        buffer: None,
         typescript_published: false,
     }];
     let mut model = Model {
@@ -273,6 +275,42 @@ fn live_diagnostics_hide_tsc_rows_for_an_open_file() {
 }
 
 #[test]
+fn explicit_compile_deduplicates_only_matching_codes_and_utf16_positions() {
+    let path = Path::new("/project/a.ts");
+    let mut project = ProjectProblems {
+        source: Source::Compile("tsconfig.json".into()),
+        ..ProjectProblems::default()
+    };
+    project.replace(
+        [(3, "TS2322"), (4, "TS2322"), (3, "TS2304")]
+            .into_iter()
+            .map(|(column, code)| {
+                let mut row = compiler_row(Some(path));
+                row.location.as_mut().unwrap().column = column;
+                row.code = code.into();
+                row
+            })
+            .collect(),
+    );
+    let buffer = Buffer::new("😀ab");
+    let live = [Diagnostic {
+        code: Some("2322".into()),
+        ..diagnostic("😀".len(), Severity::Error)
+    }];
+    let mut doc = document(1, "/project/a.ts", &live);
+    doc.buffer = Some(&buffer);
+    doc.typescript_published = true;
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&[doc])
+    });
+    assert_eq!(project.rows[&Some(path.to_owned())].len(), 3);
+    assert_eq!(compiler_count(&model), 2);
+    assert_eq!(model.counts.get(Filter::Errors), 3);
+}
+
+#[test]
 fn unopened_files_keep_their_tsc_rows() {
     let mut project = ProjectProblems::default();
     project.replace(vec![
@@ -364,6 +402,7 @@ fn tsc_rows_overlay_open_files_when_the_root_was_opened_through_a_symlink() {
         version: 0,
         revision: 0,
         entries: &[],
+        buffer: None,
         typescript_published: false,
     }];
     let rebuild = |model: &mut Model, docs: &[DocumentInput<'_>]| {

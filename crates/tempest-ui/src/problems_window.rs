@@ -100,6 +100,7 @@ impl Foundation {
                 version: doc.version,
                 revision: doc.diagnostics.revision,
                 entries: &doc.diagnostics.entries,
+                buffer: doc.buffer.as_ref(),
                 typescript_published: self.problems_window.model.has_published(generation, doc.id),
             })
             .collect::<Vec<_>>();
