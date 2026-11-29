@@ -8,13 +8,16 @@ use crate::{
         anchored::{Side, room},
         hover::WordKey,
         lsp::{Command, Query},
-        markdown,
+        markdown::{self, Block},
         requests::Ticket,
         type_info::{Card, Content, first_code_block},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
-use gpui::{Context, Div, IntoElement, KeyDownEvent, Stateful, Task, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, Div, IntoElement, KeyDownEvent, Stateful, StyledText, Task, TextRun,
+    Window, div, prelude::*,
+};
 
 pub(crate) struct Pending {
     pub(crate) key: WordKey,
@@ -203,26 +206,34 @@ impl Foundation {
                 margin,
             )),
         );
-        let content = match &card.content {
-            Content::Type(block) => {
-                self.signature_markdown_block(block, a, cx, &mut 0, c.text_primary, "type-info")
+        let border = a.theme.shadow.popover.ring.width;
+        let (content, content_width) = match &card.content {
+            Content::Type(Block::Code { text, spans, .. }) => type_lines(text, spans, a, window),
+            _ => {
+                let font = a.font(false, &s.typography.ui_md, false);
+                let label = "No type information";
+                let width = text_width(label, &font, s.typography.ui_md.size, a, window);
+                (
+                    div()
+                        .debug_selector(|| "type-info-empty".into())
+                        .text_color(color(c.text_secondary))
+                        .child(label)
+                        .into_any_element(),
+                    width,
+                )
             }
-            Content::Empty => div()
-                .debug_selector(|| "type-info-empty".into())
-                .text_color(color(c.text_secondary))
-                .child("No type information")
-                .into_any_element(),
         };
+        let width = max_width.min(content_width.ceil() + (s.space.step_3 + border) * 2.);
         let panel = div()
             .id("type-info")
             .debug_selector(|| "type-info".into())
             .occlude()
-            .max_w(length(max_width))
+            .w(length(width))
             .max_h(length(max_height))
             .overflow_y_scroll()
             .bg(color(c.surface_raised))
             .rounded(length(s.radius.md))
-            .border(length(a.theme.shadow.popover.ring.width))
+            .border(length(border))
             .border_color(color(a.theme.shadow.popover.ring.color))
             .shadow(shadow(a.theme.shadow.popover))
             .py(length(s.space.step_2))
@@ -242,4 +253,85 @@ impl Foundation {
             child: panel.into_any_element(),
         })
     }
+}
+
+/// The type's lines, syntax coloured and set straight into the card, with the
+/// width of the widest one.
+fn type_lines(
+    text: &str,
+    spans: &[(std::ops::Range<usize>, tempest_syntax::Token)],
+    a: &ThemeAdapter,
+    window: &Window,
+) -> (AnyElement, f32) {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    let code = &s.typography.code_sm;
+    let font = a.font(true, code, false);
+    let mut lines = div()
+        .debug_selector(|| "type-info-code-0".into())
+        .flex()
+        .flex_col()
+        .min_w(length(0.))
+        .text_size(length(code.size))
+        .line_height(length(code.line));
+    let mut widest: f32 = 0.;
+    let mut offset = 0;
+    for line in text.trim_end_matches('\n').split('\n') {
+        let end = offset + line.len();
+        let mut runs = Vec::new();
+        let mut push = |len, ink| {
+            if len > 0 {
+                runs.push(TextRun {
+                    len,
+                    font: font.clone(),
+                    color: color(ink),
+                    ..Default::default()
+                });
+            }
+        };
+        let mut at = offset;
+        let first = spans.partition_point(|(range, _)| range.end <= offset);
+        for (range, token) in &spans[first..] {
+            if range.start >= end {
+                break;
+            }
+            let start = range.start.max(at);
+            let stop = range.end.min(end);
+            push(start - at, c.text_primary);
+            push(stop - start, a.theme.syntax.color_for(token.capture()));
+            at = stop;
+        }
+        push(end - at, c.text_primary);
+        if !line.is_empty() {
+            widest = widest.max(f32::from(
+                window
+                    .text_system()
+                    .shape_line(line.to_owned().into(), length(code.size), &runs, None)
+                    .width,
+            ));
+        }
+        lines = lines.child(
+            div()
+                .min_h(length(code.line))
+                .min_w(length(0.))
+                .child(StyledText::new(line.to_owned()).with_runs(runs)),
+        );
+        offset = end + 1;
+    }
+    (lines.into_any_element(), widest)
+}
+
+fn text_width(text: &str, font: &gpui::Font, size: f32, a: &ThemeAdapter, window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: color(a.theme.color.text_primary),
+        ..Default::default()
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), length(size), &[run], None)
+            .width,
+    )
 }

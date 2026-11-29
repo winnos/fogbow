@@ -7,11 +7,13 @@ use crate::{
         markdown::Block,
         requests::Ticket,
         scenes::InsightScene,
+        theme::Appearance,
+        tooltip::Rect,
         type_info::{Card, Content},
     },
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color, length},
 };
-use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext, point, size};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -656,4 +658,94 @@ fn an_answer_for_a_caret_that_has_since_moved_does_not_reach_the_next_card(
             _ => panic!("expected the type of the moved caret"),
         }
     });
+}
+
+fn caret_line(h: &mut Harness, byte: usize) -> (Rect, Rect) {
+    h.visual.update(|window, app| {
+        h.owner
+            .read_with(app, |view, cx| view.caret_anchor_rect(byte, window, cx))
+            .unwrap()
+    })
+}
+
+#[gpui::test]
+fn the_card_sizes_to_its_type_and_opens_below_the_caret_line(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let max_width = ThemeAdapter::new(Appearance::Dark)
+        .scales
+        .metric
+        .hovercard_max_width;
+    let start = SOURCE.find("item.size").unwrap();
+    for range in [7..7, start..start + "item.size".len()] {
+        h.press("escape");
+        h.select(range.clone());
+        h.show();
+        let (anchor, area) = caret_line(&mut h, range.start);
+        let card = h.visual.debug_bounds("type-info").unwrap();
+        let (left, top, width) = (
+            f32::from(card.origin.x),
+            f32::from(card.origin.y),
+            f32::from(card.size.width),
+        );
+        assert!(
+            (left - anchor.x).abs() < 1.,
+            "card {card:?} starts away from the anchor {anchor:?}"
+        );
+        assert!(
+            width <= max_width,
+            "card {card:?} is wider than {max_width}"
+        );
+        assert!(
+            width < area.width / 2.,
+            "a one-line type fills the editor: card {card:?}, area {area:?}"
+        );
+        assert!(
+            top >= anchor.y + anchor.height,
+            "card {card:?} covers the caret line {anchor:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_type_sits_directly_in_the_card_without_an_inner_box(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    let card = h.visual.debug_bounds("type-info").unwrap();
+    let code = h.visual.debug_bounds("type-info-code-0").unwrap();
+    h.visual.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        let scale = window.scale_factor();
+        let boxed = color(a.theme.color.hover_code_background);
+        let inner = window.painted_quads().into_iter().find(|quad| {
+            quad.background == boxed.into()
+                && card.contains(&point(
+                    length(quad.bounds.origin.x.as_f32() / scale + 1.),
+                    length(quad.bounds.origin.y.as_f32() / scale + 1.),
+                ))
+        });
+        assert!(inner.is_none(), "a boxed code block inside the card");
+        let inset = a.theme.shadow.popover.ring.width + a.scales.space.step_3;
+        assert!(
+            (f32::from(code.origin.x - card.origin.x) - inset).abs() < 1.,
+            "code {code:?} is not at the card padding of {card:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_card_flips_above_the_caret_line_near_the_bottom(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.visual.simulate_resize(size(length(850.), length(570.)));
+    h.select(0..0);
+    h.visual.simulate_input(&"\n".repeat(30));
+    h.draw();
+    let caret = h.read(|view| view.documents.active().unwrap().selections.selections[0].head);
+    h.show();
+    let (anchor, _) = caret_line(&mut h, caret);
+    let card = h.visual.debug_bounds("type-info").unwrap();
+    assert!(f32::from(card.bottom()) <= anchor.y, "{card:?}, {anchor:?}");
+    assert!(
+        (f32::from(card.origin.x) - anchor.x).abs() < 1.,
+        "{card:?}, {anchor:?}"
+    );
 }
