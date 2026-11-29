@@ -75,6 +75,12 @@ impl Foundation {
         if self.inlay.connection != connection {
             self.inlay.connection = connection;
             self.inlay.documents.clear();
+            if connection.is_some()
+                && let Some(wanted) = wanted.as_ref().filter(|p| **p != Preferences::default())
+                && let Some(session) = &self.lsp_session
+            {
+                session.send(Command::Configure(wanted.clone()));
+            }
         }
         if wanted.is_none()
             || self.lsp_shutdown_started

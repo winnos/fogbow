@@ -604,6 +604,51 @@ fn an_unanswered_request_does_not_block_an_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_ready_connection_gets_one_default_configuration_per_generation(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.settled(1);
+    fs::write(
+        h.fixture.log.with_extension("jsonl.exit-on"),
+        json!({"method": HINT, "count":1}).to_string(),
+    )
+    .unwrap();
+    h.insert("a");
+    h.advance(250);
+    h.settled(3);
+    assert_eq!(
+        h.read(|view| view.lsp_status.connection.as_ref().unwrap().generation),
+        2
+    );
+    h.release();
+    let configurations = h.messages(CONFIGURE);
+    assert_eq!(configurations.len(), 4);
+    for generation in configurations.chunks_exact(2) {
+        let handshake = &generation[0]["params"]["settings"];
+        let ready = &generation[1]["params"]["settings"];
+        assert_eq!(
+            handshake["typescript"]["inlayHints"]["includeInlayParameterNameHints"],
+            "none"
+        );
+        assert_eq!(ready["completions"]["completeFunctionCalls"], true);
+        assert_eq!(ready["typescript"], ready["javascript"]);
+        assert_eq!(
+            ready["typescript"]["inlayHints"],
+            json!({
+                "includeInlayParameterNameHints":"literals",
+                "includeInlayParameterNameHintsWhenArgumentMatchesName":false,
+                "includeInlayFunctionParameterTypeHints":false,
+                "includeInlayVariableTypeHints":false,
+                "includeInlayVariableTypeHintsWhenTypeMatchesName":false,
+                "includeInlayPropertyDeclarationTypeHints":false,
+                "includeInlayFunctionLikeReturnTypeHints":true,
+                "includeInlayEnumMemberValueHints":true
+            })
+        );
+    }
+    h.shutdown();
+}
+
+#[gpui::test]
 fn switching_projects_drops_the_timer_and_request(cx: &mut TestAppContext) {
     let mut h = Harness::capable(cx, "call(20)");
     h.mode("timeout");
