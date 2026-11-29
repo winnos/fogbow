@@ -175,6 +175,7 @@ pub struct ActionContext {
     pub save_actions_running: bool,
     pub history_target: bool,
     pub history_revision: bool,
+    pub history_list_focused: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

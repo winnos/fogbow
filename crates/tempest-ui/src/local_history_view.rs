@@ -802,6 +802,12 @@ impl Foundation {
             .documents
             .active
             .is_some_and(|id| self.can_revert_history(id));
+        context.history_list_focused = self.editor_focused()
+            && self
+                .documents
+                .active()
+                .and_then(|doc| doc.local_history())
+                .is_some_and(|tab| tab.status == Status::Ready);
     }
 
     fn history_open_file(&self, path: &Path) -> Option<&crate::state::documents::Document> {
@@ -1113,10 +1119,15 @@ pub(crate) fn register(
             }))
         },
     )
-    .on_action(cx.listener(|this, _: &actions::MoveUp, _, cx| {
-        this.move_local_history_selection(false, cx);
-    }))
-    .on_action(cx.listener(|this, _: &actions::MoveDown, _, cx| {
-        this.move_local_history_selection(true, cx);
-    }))
+    .when(
+        context.history_list_focused && !context.dialog_open && !context.popup_open,
+        |el| {
+            el.on_action(cx.listener(|this, _: &actions::MoveUp, _, cx| {
+                this.move_local_history_selection(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::MoveDown, _, cx| {
+                this.move_local_history_selection(true, cx);
+            }))
+        },
+    )
 }

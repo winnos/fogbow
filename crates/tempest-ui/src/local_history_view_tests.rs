@@ -994,3 +994,31 @@ fn revision_arrows_keep_working_after_a_click_in_the_list(cx: &mut TestAppContex
     work.keys("up");
     assert_eq!(comparison(&work).0, "middle");
 }
+
+#[gpui::test]
+fn move_up_requires_unobstructed_history_list_focus(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    seed(&work, EventKind::Baseline, "older", None);
+    seed(&work, EventKind::Save, "newer", None);
+    show(&mut work, None);
+    let move_up_available = |work: &mut Workbench| {
+        paint(work);
+        work.visual
+            .update(|window, cx| window.is_action_available(&crate::actions::MoveUp, cx))
+    };
+
+    assert!(move_up_available(&mut work));
+    work.update(|view, _, cx| view.request_about(cx));
+    assert!(work.read(|view, _| view.dialog.is_some()));
+    assert!(!move_up_available(&mut work), "About should block MoveUp");
+    work.keys("escape");
+    assert!(move_up_available(&mut work));
+
+    work.update(|view, window, cx| {
+        view.focus_region(crate::state::focus::FocusRegion::Tree, window, cx);
+    });
+    assert!(
+        !move_up_available(&mut work),
+        "Tree focus should block MoveUp"
+    );
+}
