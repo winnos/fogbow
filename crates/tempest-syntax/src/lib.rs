@@ -18,6 +18,8 @@ pub use usage::{UsageKind, usage_kind, usage_kinds};
 pub mod declaration;
 pub mod probe;
 
+pub mod members;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {
     pub id: &'static str,
