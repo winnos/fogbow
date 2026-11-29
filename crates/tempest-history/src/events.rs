@@ -1,10 +1,11 @@
 use crate::{
     HistoryError, HistoryStore, Retention, Revision,
     store::{Entry, MAX_FILE_BYTES, create_durable_dir, read_index, valid_hash, write_index},
+    worker::Observation,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, hash_map},
+    collections::{BTreeSet, HashMap, HashSet, hash_map},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -117,6 +118,15 @@ impl ProjectHistory {
     ) -> Result<Option<u64>, HistoryError> {
         let lock = self.store.lock_file()?;
         lock.lock()?;
+        self.record_locked(kind, label, captures)
+    }
+
+    fn record_locked(
+        &self,
+        kind: EventKind,
+        label: Option<&str>,
+        captures: &[Capture<'_>],
+    ) -> Result<Option<u64>, HistoryError> {
         let group = self.store.next_id(self.store.last_id()?)?;
         let at_ms = self.store.now_ms();
         let mut last = group;
@@ -202,6 +212,69 @@ impl ProjectHistory {
         self.append_locked(&events)?;
         self.store.prune_if_due_locked()?;
         Ok(Some(group))
+    }
+
+    pub(crate) fn record_observed(
+        &self,
+        observed: &[Observation<'_>],
+    ) -> Result<Option<u64>, HistoryError> {
+        if observed.is_empty() {
+            return Ok(None);
+        }
+        let lock = self.store.lock_file()?;
+        lock.lock()?;
+        let known_files: BTreeSet<_> = if observed
+            .iter()
+            .any(|item| matches!(item, Observation::Removed(_)))
+        {
+            self.events_locked()?
+                .into_iter()
+                .filter_map(|event| event.index.and(event.path))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
+        let mut captures = Vec::new();
+        let mut deletions = HashSet::new();
+        for observation in observed {
+            match observation {
+                Observation::Changed {
+                    path,
+                    before,
+                    bytes,
+                    object,
+                } => {
+                    let index = self.file_index(path)?;
+                    let entries = self.store.index_for_record(&index)?;
+                    if entries.first().is_some_and(|entry| entry.object == *object) {
+                        continue;
+                    }
+                    if entries.is_empty()
+                        && let Some(bytes) = before
+                    {
+                        captures.push(Capture::Baseline { path, bytes });
+                    }
+                    captures.push(Capture::Content { path, bytes });
+                }
+                Observation::Removed(path) => {
+                    let mut matching = known_files
+                        .range(path.to_path_buf()..)
+                        .map(PathBuf::as_path)
+                        .take_while(|file| file.starts_with(path))
+                        .peekable();
+                    if matching.peek().is_none() && deletions.insert(*path) {
+                        captures.push(Capture::Deleted { path });
+                    }
+                    for file in matching {
+                        if deletions.insert(file) {
+                            captures.push(Capture::Deleted { path: file });
+                        }
+                    }
+                }
+            }
+        }
+        self.record_locked(EventKind::External, None, &captures)
     }
 
     pub fn tag_newest(
@@ -476,7 +549,7 @@ fn relative(path: &Path) -> bool {
             .all(|component| matches!(component, Component::Normal(_)))
 }
 
-fn checked_path(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn checked_path(path: &Path) -> io::Result<PathBuf> {
     if relative(path) {
         Ok(path.components().collect())
     } else {

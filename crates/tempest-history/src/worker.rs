@@ -1,12 +1,14 @@
-use crate::ProjectHistory;
+use crate::{HistoryError, ProjectHistory, events::checked_path, store::MAX_FILE_BYTES};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread,
     time::Duration,
 };
+use tempest_project::read_bounded;
 
 const MAX_EXPECTED: usize = 256;
 
@@ -25,6 +27,16 @@ impl Expected {
         }
         self.writes
             .push_back((path.to_owned(), Sha256::digest(bytes).into()));
+    }
+
+    fn consume(&mut self, path: &Path, object: &[u8; 32]) -> bool {
+        let matching = self
+            .writes
+            .iter()
+            .position(|(pending, hash)| pending == path && hash == object);
+        matching
+            .and_then(|position| self.writes.remove(position))
+            .is_some()
     }
 }
 
@@ -125,5 +137,97 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+pub struct ExternalChange {
+    pub path: PathBuf,
+    pub removed: bool,
+    pub before: Option<Vec<u8>>,
+}
+
+pub(crate) enum Observation<'a> {
+    Changed {
+        path: &'a Path,
+        before: Option<&'a [u8]>,
+        bytes: Vec<u8>,
+        object: String,
+    },
+    Removed(&'a Path),
+}
+
+impl ProjectHistory {
+    pub fn record_external(
+        &self,
+        changes: &[ExternalChange],
+        expected: &mut Expected,
+    ) -> Result<Option<u64>, HistoryError> {
+        let mut observed = Vec::new();
+        for change in changes {
+            let path = change.path.as_path();
+            checked_path(path)?;
+            if change.removed {
+                observed.push(Observation::Removed(path));
+            } else if let Some(bytes) = read_external_file(self.root(), path, read_bounded) {
+                let object = Sha256::digest(&bytes);
+                if !expected.consume(path, &object.into()) {
+                    observed.push(Observation::Changed {
+                        path,
+                        before: change.before.as_deref(),
+                        bytes,
+                        object: format!("{object:x}"),
+                    });
+                }
+            }
+        }
+        self.record_observed(&observed)
+    }
+}
+
+fn read_external_file(
+    root: &Path,
+    relative: &Path,
+    read: impl FnOnce(&Path, u64) -> io::Result<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let parent = root.join(relative.parent()?).canonicalize().ok()?;
+    if !parent.starts_with(root) {
+        return None;
+    }
+    let path = parent.join(relative.file_name()?);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || !ProjectHistory::storable_len(metadata.len()) {
+        return None;
+    }
+    let bytes = read(&path, MAX_FILE_BYTES).ok()?;
+    ProjectHistory::storable(&bytes).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn an_oversized_sparse_file_never_reaches_the_reader() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::File::create(root.join("large.ts"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        fs::write(root.join("small.ts"), b"small").unwrap();
+        let reads = Cell::new(0);
+        let read = |path: &Path, limit| {
+            reads.set(reads.get() + 1);
+            read_bounded(path, limit)
+        };
+
+        assert_eq!(read_external_file(&root, Path::new("large.ts"), read), None);
+        assert_eq!(reads.get(), 0);
+        assert_eq!(
+            read_external_file(&root, Path::new("small.ts"), read).as_deref(),
+            Some(&b"small"[..]),
+        );
+        assert_eq!(reads.get(), 1);
     }
 }

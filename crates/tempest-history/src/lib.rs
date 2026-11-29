@@ -9,7 +9,7 @@ mod worker;
 pub use store::HistoryStore;
 
 pub use events::{Capture, Event, EventKind, FileRevision, ProjectHistory};
-pub use worker::{Expected, Worker};
+pub use worker::{Expected, ExternalChange, Worker};
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, io};
