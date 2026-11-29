@@ -1,5 +1,6 @@
 use crate::{
     actions,
+    breadcrumbs::Placement,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
@@ -903,6 +904,7 @@ impl Foundation {
             )
             .child(self.tabstrip(a, cx))
             .children(self.find_bar(a, cx))
+            .children(self.breadcrumbs(Placement::Top, a, cx))
             .child(
                 div()
                     .id("editor-region")
@@ -929,7 +931,8 @@ impl Foundation {
                     })
                     .children(self.render_intention_bulb(a, window, cx))
                     .children(self.problem_widget(a, cx)),
-            );
+            )
+            .children(self.breadcrumbs(Placement::Bottom, a, cx));
         if self.is_projectless_workbench() {
             return div()
                 .flex()

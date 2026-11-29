@@ -87,6 +87,8 @@ pub(crate) fn panel(
             .into_any_element(),
         ToolWindowId::RefactorPreview => view.refactor_preview_view(a, cx),
         ToolWindowId::Problems => view.problems_window_view(a, cx),
+        ToolWindowId::CallHierarchy => view.call_hierarchy_view(a, cx),
+        ToolWindowId::Structure => view.structure_view(a, cx),
     }
 }
 
@@ -106,6 +108,8 @@ pub(crate) fn deactivate(
         ToolWindowId::Project => {}
         ToolWindowId::RefactorPreview => {}
         ToolWindowId::Problems => {}
+        ToolWindowId::CallHierarchy => {}
+        ToolWindowId::Structure => {}
     }
 }
 
@@ -130,6 +134,8 @@ pub(crate) fn console_key(
             | ToolWindowId::Tests
             | ToolWindowId::Project
             | ToolWindowId::RefactorPreview
+            | ToolWindowId::Structure
+            | ToolWindowId::CallHierarchy
             | ToolWindowId::Problems,
         )
         | None => None,

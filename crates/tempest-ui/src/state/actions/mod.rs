@@ -174,6 +174,7 @@ pub struct ActionContext {
     pub can_reformat: bool,
     pub save_actions_running: bool,
     pub debug_attached: bool,
+    pub can_call_hierarchy: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -673,4 +674,8 @@ fn save_actions_running(c: &ActionContext) -> bool {
 
 fn debug_attached(c: &ActionContext) -> bool {
     c.debug_live && c.debug_attached
+}
+
+fn call_hierarchy(c: &ActionContext) -> bool {
+    c.can_call_hierarchy
 }

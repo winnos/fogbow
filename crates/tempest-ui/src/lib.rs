@@ -297,6 +297,29 @@ mod debug_console;
 #[cfg(test)]
 mod debug_console_tests;
 
+mod outline;
+#[cfg(test)]
+mod outline_tests;
+mod structure_window;
+#[cfg(test)]
+mod structure_window_tests;
+
+pub mod nav_scenes;
+
+mod breadcrumbs;
+#[cfg(test)]
+mod breadcrumbs_tests;
+
+mod code_preview;
+
+mod call_hierarchy;
+#[cfg(test)]
+mod call_hierarchy_tests;
+
+mod recent_locations;
+#[cfg(test)]
+mod recent_locations_tests;
+
 #[cfg(test)]
 #[path = "../tests/support/lsp_trace.rs"]
 mod lsp_trace;

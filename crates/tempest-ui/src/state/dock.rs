@@ -17,6 +17,8 @@ pub enum ToolWindowId {
     Project,
     RefactorPreview,
     Problems,
+    Structure,
+    CallHierarchy,
 }
 
 pub struct ToolWindowSpec {
@@ -104,6 +106,20 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Problems",
         target: "dock-tab-problems",
         empty: "No problems found",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Structure,
+        action: ActionId::Structure,
+        title: "Structure",
+        target: "dock-tab-structure",
+        empty: "No structure for this file",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::CallHierarchy,
+        action: ActionId::CallHierarchyWindow,
+        title: "Call Hierarchy",
+        target: "dock-tab-call-hierarchy",
+        empty: "Press ⌃⌥H on a symbol to see its callers",
     },
 ];
 
@@ -213,6 +229,7 @@ impl Side {
 const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::Project, Side::Left),
     (ToolWindowId::NpmScripts, Side::Right),
+    (ToolWindowId::Structure, Side::Left),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -675,7 +692,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 11);
+        assert_eq!(TOOL_WINDOWS.len(), 13);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -799,6 +816,7 @@ mod tests {
         let mut docks = Docks::new(248., 304.);
         let mut focus = FocusState::default();
         docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
+        docks.move_to(ToolWindowId::Structure, Side::Right, &mut focus, |_| true);
         assert!(!docks.visible_on(Side::Left));
         assert_eq!(docks.active_on(Side::Left), None);
     }

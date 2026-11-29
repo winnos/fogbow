@@ -21,6 +21,7 @@ pub struct ServerCapabilities {
     pub formatting: bool,
     pub range_formatting: bool,
     pub code_action_kinds: Vec<String>,
+    pub call_hierarchy: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionOptions {
@@ -106,6 +107,7 @@ impl ServerCapabilities {
                 .flatten()
                 .filter_map(|kind| kind.as_str().map(str::to_owned))
                 .collect(),
+            call_hierarchy: supported("callHierarchyProvider"),
         }
     }
 }
@@ -155,6 +157,7 @@ pub fn client() -> Value {
             },
             "rename":{"prepareSupport":true,"honorsChangeAnnotations":true},
             "formatting":{},
+            "callHierarchy":{},
             "rangeFormatting":{}
         },
         "workspace":{
@@ -370,6 +373,23 @@ mod tests {
             ServerCapabilities::parse(&json!({"codeActionProvider":true,"renameProvider":true}));
         assert_eq!(caps.code_action, Some(CodeActionOptions::default()));
         assert_eq!(caps.rename, Some(RenameOptions::default()));
+    }
+
+    #[test]
+    fn call_hierarchy_provider_reads_as_supported_for_true_and_for_an_object() {
+        for provider in [json!(true), json!({})] {
+            assert!(
+                ServerCapabilities::parse(&json!({"callHierarchyProvider":provider}))
+                    .call_hierarchy
+            );
+        }
+        for value in [
+            json!({}),
+            json!({"callHierarchyProvider":false}),
+            json!({"callHierarchyProvider":null}),
+        ] {
+            assert!(!ServerCapabilities::parse(&value).call_hierarchy);
+        }
     }
 
     #[test]

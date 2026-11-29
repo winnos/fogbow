@@ -2102,6 +2102,117 @@ class DebugAttachPickerTests(unittest.TestCase):
         ])
 
 
+class StructureNavTests(unittest.TestCase):
+    def record(self):
+        return {'structure_nav': {
+            'complete': True, 'symbol_count': 50000, 'apply_ms': 18,
+            'scroll_ms': [9] * 300, 'filter_ms': [151] * 100,
+            'baseline_ms': [8] * 100, 'typing_ms': [11] * 100, 'caret_ms': [7] * 100,
+            'call_hierarchy_count': 5000, 'call_hierarchy_adopt_ms': 17,
+            'call_hierarchy_scroll_ms': [8] * 285 + [11] * 15,
+            'recent_locations_count': 50, 'recent_locations_disk_count': 25,
+            'recent_locations_open_ms': 101,
+        }}
+
+    def test_structure_nav_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-structure-nav']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-structure-nav'])
+
+    def test_complete_record_reports_all_informational_rows(self):
+        values = perf.structure_nav_readings(self.record())
+        self.assertEqual(values, {
+            'structure_window_scroll_frame_p95': 9,
+            'structure_window_filter_results_p95': 151,
+            'structure_window_apply_ms': 18,
+            'structure_nav_keystroke_p95': 11,
+            'breadcrumbs_caret_p95': 7,
+            'structure_nav_keystroke_delta_p95': 3,
+            'call_hierarchy_scroll_frame_p95': 8,
+            'call_hierarchy_adopt_ms': 17,
+            'call_hierarchy_expand_ms': None,
+            'recent_locations_open_ms': 101,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('structure_nav_keystroke_delta_p95 | informational | 3.000 ms | informational; above report threshold 2 ms', rows)
+        rows, _ = perf.compare({}, perf.structure_nav_readings(None))
+        self.assertIn('breadcrumbs_caret_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_call_hierarchy_and_recent_locations_rows_are_informational(self):
+        values = perf.structure_nav_readings(self.record())
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('call_hierarchy_scroll_frame_p95 | informational | 8.000 ms | informational; report above 10 ms', rows)
+        self.assertIn('call_hierarchy_adopt_ms | informational | 17.000 ms | informational; above report threshold 16 ms', rows)
+        self.assertIn('recent_locations_open_ms | informational | 101.000 ms | informational; above report threshold 100 ms', rows)
+
+    def test_server_expansion_is_reported_as_unmeasured_with_its_reason(self):
+        for record in [self.record(), None]:
+            with self.subTest(measured=record is not None):
+                values = perf.structure_nav_readings(record)
+                self.assertIsNone(values['call_hierarchy_expand_ms'])
+                rows, _ = perf.compare({}, values)
+                self.assertIn('call_hierarchy_expand_ms | informational | n/a | NOT MEASURED (server-bound; in-memory workload)', rows)
+
+    def test_call_hierarchy_requires_full_tree_and_scroll_sample_count(self):
+        for field, value, message in [
+            ('call_hierarchy_count', 4999, '5000 caller rows'),
+            ('call_hierarchy_scroll_ms', [8] * 299, '300 valid samples'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.structure_nav_readings(record)
+
+    def test_recent_locations_requires_full_list_and_disk_snippets(self):
+        for field, value, message in [
+            ('recent_locations_count', 49, '50 recent locations'),
+            ('recent_locations_disk_count', 24, '25 snippets from disk'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.structure_nav_readings(record)
+
+    def test_each_phase_requires_its_sample_minimum(self):
+        for field in ['scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                record['structure_nav'][field].pop()
+                with self.assertRaisesRegex(RuntimeError, 'requires at least'):
+                    perf.structure_nav_readings(record)
+
+    def test_incomplete_workload_is_rejected(self):
+        record = self.record()
+        record['structure_nav']['complete'] = False
+        with self.assertRaisesRegex(RuntimeError, 'completed workload'):
+            perf.structure_nav_readings(record)
+
+    def test_fewer_than_fifty_thousand_symbols_is_rejected(self):
+        record = self.record()
+        record['structure_nav']['symbol_count'] = 49999
+        with self.assertRaisesRegex(RuntimeError, '50000 symbols'):
+            perf.structure_nav_readings(record)
+
+    def test_non_finite_timings_are_rejected(self):
+        for field in ['apply_ms', 'scroll_ms', 'filter_ms', 'baseline_ms', 'typing_ms', 'caret_ms',
+                      'call_hierarchy_adopt_ms', 'call_hierarchy_scroll_ms', 'recent_locations_open_ms']:
+            with self.subTest(field=field):
+                record = self.record()
+                value = record['structure_nav'][field]
+                if isinstance(value, list):
+                    value[0] = float('inf')
+                else:
+                    record['structure_nav'][field] = float('nan')
+                with self.assertRaisesRegex(RuntimeError, 'invalid timing'):
+                    perf.structure_nav_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

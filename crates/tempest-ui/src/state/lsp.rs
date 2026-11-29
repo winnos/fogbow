@@ -437,6 +437,13 @@ pub enum Query {
         range: Option<std::ops::Range<usize>>,
         options: tempest_lsp::formatting::FormattingOptions,
     },
+    PrepareCallHierarchy {
+        byte: usize,
+    },
+    CallHierarchyCalls {
+        item: Arc<Value>,
+        direction: CallDirection,
+    },
     InlayHints {
         range: std::ops::Range<usize>,
     },
@@ -463,6 +470,33 @@ pub struct SymbolTarget {
     pub container: Option<String>,
     pub target: DefinitionTarget,
 }
+pub const CALL_LIMIT: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallDirection {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Clone, Debug)]
+pub struct CallItem {
+    pub name: String,
+    pub detail: Option<String>,
+    pub kind: u32,
+    pub deprecated: bool,
+    pub key: DocumentKey,
+    pub range: Range,
+    pub selection: Range,
+    pub raw: Arc<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub item: CallItem,
+    /// Call sites are in the caller's file, which is the parent for outgoing calls.
+    pub from_ranges: Vec<Range>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct InlayHint {
     pub byte: usize,
@@ -501,6 +535,15 @@ pub enum Answer {
         encoding: Encoding,
     },
     TextEdits(Vec<tempest_text::Change>),
+    CallHierarchyItems {
+        items: Vec<CallItem>,
+        encoding: Encoding,
+    },
+    CallHierarchyCalls {
+        calls: Vec<Call>,
+        truncated: bool,
+        encoding: Encoding,
+    },
     InlayHints(Vec<InlayHint>),
 }
 pub enum Event {
@@ -858,7 +901,9 @@ async fn sync_documents(
                         });
                         let workspace = matches!(
                             query,
-                            Query::WorkspaceSymbols { .. } | Query::WillRenameFiles { .. }
+                            Query::WorkspaceSymbols { .. }
+                                | Query::WillRenameFiles { .. }
+                                | Query::CallHierarchyCalls { .. }
                         ) && key.is_none();
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
@@ -1247,6 +1292,24 @@ async fn request_at_version(
             encoding,
         });
     }
+    if let Query::CallHierarchyCalls { item, direction } = query {
+        return Ok(match direction {
+            CallDirection::Incoming => call_hierarchy_answer(
+                tempest_lsp::call_hierarchy::incoming(connection, &item)
+                    .await?
+                    .into_iter()
+                    .map(|call| (call.from, call.from_ranges)),
+                encoding,
+            ),
+            CallDirection::Outgoing => call_hierarchy_answer(
+                tempest_lsp::call_hierarchy::outgoing(connection, &item)
+                    .await?
+                    .into_iter()
+                    .map(|call| (call.to, call.from_ranges)),
+                encoding,
+            ),
+        });
+    }
     let (Some(key), Some(buffer)) = (key, buffer) else {
         return Ok(Answer::Stale);
     };
@@ -1430,6 +1493,15 @@ async fn request_at_version(
                     .collect(),
             )
         }
+        Query::PrepareCallHierarchy { byte } => Answer::CallHierarchyItems {
+            items: tempest_lsp::call_hierarchy::prepare(connection, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(CallItem::from_lsp)
+                .collect(),
+            encoding,
+        },
+        Query::CallHierarchyCalls { .. } => unreachable!(),
         Query::InlayHints { range } => {
             let range = Range {
                 start: position(range.start),
@@ -1915,5 +1987,41 @@ impl ApplyCommands {
         } else {
             result
         }
+    }
+}
+
+impl CallItem {
+    fn from_lsp(item: tempest_lsp::call_hierarchy::Item) -> Option<Self> {
+        Some(Self {
+            key: uri_to_key(&item.uri).ok()?,
+            name: item.name,
+            detail: item.detail,
+            kind: item.kind,
+            deprecated: item.deprecated,
+            range: item.range,
+            selection: item.selection_range,
+            raw: item.raw,
+        })
+    }
+}
+
+fn call_hierarchy_answer(
+    calls: impl ExactSizeIterator<Item = (tempest_lsp::call_hierarchy::Item, Vec<Range>)>,
+    encoding: Encoding,
+) -> Answer {
+    let truncated = calls.len() > CALL_LIMIT;
+    let calls = calls
+        .take(CALL_LIMIT)
+        .filter_map(|(item, from_ranges)| {
+            Some(Call {
+                item: CallItem::from_lsp(item)?,
+                from_ranges,
+            })
+        })
+        .collect();
+    Answer::CallHierarchyCalls {
+        calls,
+        truncated,
+        encoding,
     }
 }

@@ -389,6 +389,9 @@ fn enabled_rule_table() {
         Debug,
         Tests,
         Problems,
+        CallHierarchyWindow,
+        Structure,
+        RecentLocations,
     ]
     .into_iter()
     .collect();
@@ -430,6 +433,9 @@ fn enabled_rule_table() {
         Debug,
         Tests,
         Problems,
+        CallHierarchyWindow,
+        Structure,
+        RecentLocations,
     ]
     .into_iter()
     .collect();
@@ -1079,6 +1085,13 @@ fn enabled_rule_table() {
                 .chain([DebugRestart, DebugStop, DebugDetach])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_call_hierarchy: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ShowCallHierarchy]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1184,6 +1197,8 @@ fn enabled_rule_table() {
             ShowBreakpoints,
             DebugDetach,
             DebugAttach,
+            ShowCallHierarchy,
+            RecentLocations,
         ]))
         .copied()
         .collect()
@@ -1242,8 +1257,8 @@ fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
     assert_eq!(
-        ActionId::Structure.spec().tooltip_lines(),
-        ["Structure (⌘7)", "Coming in milestone 4"]
+        ActionId::Git.spec().tooltip_lines(),
+        ["Git (⌘9)", "Coming in milestone 4"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -1498,6 +1513,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowBreakpoints,
         DebugDetach,
         DebugAttach,
+        CallHierarchyWindow,
+        ShowCallHierarchy,
+        RecentLocations,
     ]
     .into_iter()
     .collect();

@@ -1784,6 +1784,209 @@ impl ReferencePeer {
     }
 }
 
+fn call_hierarchy_fixture(response: Value) -> Fixture {
+    let fixture = request_fixture(true, Some(response));
+    let source = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace(
+            r#"\"hoverProvider\":true"#,
+            r#"\"callHierarchyProvider\":true,\"hoverProvider\":true"#,
+        )
+        .replace(
+            "'textDocument/references'):",
+            "'textDocument/references','textDocument/prepareCallHierarchy','callHierarchy/incomingCalls','callHierarchy/outgoingCalls'):",
+        );
+    std::fs::write(&fixture.server, source).unwrap();
+    fixture
+}
+
+fn call_hierarchy_item(uri: &str) -> Value {
+    serde_json::json!({
+        "name":"probe","kind":12,"uri":uri,
+        "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":8}},
+        "selectionRange":{"start":{"line":0,"character":2},"end":{"line":0,"character":7}},
+        "data":{"handle":"probe"}
+    })
+}
+
+fn call_hierarchy_target() -> (tempfile::TempDir, DocumentKey, Value) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("target.ts");
+    std::fs::write(&path, "function probe() {}").unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    let uri = tempest_lsp::sync::key_to_uri(&key).unwrap();
+    (directory, key, call_hierarchy_item(&uri))
+}
+
+#[test]
+fn call_hierarchy_prepare_uses_the_negotiated_caret_encoding() {
+    runtime().block_on(async {
+        let (_directory, target, item) = call_hierarchy_target();
+        let fixture = call_hierarchy_fixture(serde_json::json!([item]));
+        let (session, key, generation) = open_request_session(&fixture, "😀probe").await;
+        assert!(matches!(
+            query(
+                &session,
+                Some(key.clone()),
+                6,
+                generation,
+                Query::PrepareCallHierarchy { byte: 4 }
+            )
+            .await
+            .unwrap(),
+            Answer::Stale
+        ));
+        let answer = query(
+            &session,
+            Some(key.clone()),
+            7,
+            generation,
+            Query::PrepareCallHierarchy { byte: 4 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::CallHierarchyItems { items, encoding } = answer else {
+            panic!("unexpected prepare response: {answer:?}");
+        };
+        assert_eq!(encoding, Encoding::Utf16);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key, target);
+        assert_eq!(*items[0].raw, item);
+        let messages = fixture.messages();
+        let requests = messages
+            .iter()
+            .filter(|message| message["method"] == "textDocument/prepareCallHierarchy")
+            .collect::<Vec<_>>();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]["params"],
+            serde_json::json!({
+                "textDocument":{"uri":tempest_lsp::sync::key_to_uri(&key).unwrap()},
+                "position":{"line":0,"character":2}
+            })
+        );
+    });
+}
+
+#[test]
+fn call_hierarchy_calls_work_without_a_document_key_and_reject_an_old_generation() {
+    runtime().block_on(async {
+        let (_directory, target, item) = call_hierarchy_target();
+        let range = &item["selectionRange"];
+        let fixture =
+            call_hierarchy_fixture(serde_json::json!([{"from":item,"fromRanges":[range]}]));
+        let (session, _, generation) = open_request_session(&fixture, "").await;
+        let calls_query = || Query::CallHierarchyCalls {
+            item: Arc::new(item.clone()),
+            direction: CallDirection::Incoming,
+        };
+        assert!(matches!(
+            query(&session, None, 0, generation + 1, calls_query())
+                .await
+                .unwrap(),
+            Answer::Stale
+        ));
+        let answer = query(&session, None, 0, generation, calls_query())
+            .await
+            .unwrap();
+        session.shutdown().await;
+        let Answer::CallHierarchyCalls {
+            calls,
+            truncated,
+            encoding,
+        } = answer
+        else {
+            panic!("unexpected incoming response: {answer:?}");
+        };
+        assert_eq!(encoding, Encoding::Utf16);
+        assert!(!truncated);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].item.key, target);
+        assert_eq!(
+            serde_json::json!(calls[0].from_ranges),
+            serde_json::json!([range])
+        );
+        let messages = fixture.messages();
+        let requests = messages
+            .iter()
+            .filter(|message| message["method"] == "callHierarchy/incomingCalls")
+            .collect::<Vec<_>>();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["params"], serde_json::json!({"item":item}));
+    });
+}
+
+#[test]
+fn call_hierarchy_drops_non_file_uris() {
+    runtime().block_on(async {
+        let (_directory, target, item) = call_hierarchy_target();
+        let fixture = call_hierarchy_fixture(serde_json::json!([
+            {"to":call_hierarchy_item("untitled:unsaved"),"fromRanges":[]},
+            {"to":item,"fromRanges":[]}
+        ]));
+        let (session, _, generation) = open_request_session(&fixture, "").await;
+        let answer = query(
+            &session,
+            None,
+            0,
+            generation,
+            Query::CallHierarchyCalls {
+                item: Arc::new(item),
+                direction: CallDirection::Outgoing,
+            },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::CallHierarchyCalls {
+            calls, truncated, ..
+        } = answer
+        else {
+            panic!("unexpected outgoing response: {answer:?}");
+        };
+        assert!(!truncated);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].item.key, target);
+    });
+}
+
+#[test]
+fn call_hierarchy_truncates_calls_over_the_limit() {
+    runtime().block_on(async {
+        let (_directory, _, item) = call_hierarchy_target();
+        let mut excess = item.clone();
+        excess["name"] = serde_json::json!("over the limit");
+        let mut calls = vec![serde_json::json!({"to":item,"fromRanges":[]}); CALL_LIMIT];
+        calls.push(serde_json::json!({"to":excess,"fromRanges":[]}));
+        let mut fixture = call_hierarchy_fixture(serde_json::json!(calls));
+        fixture.environment.request_timeout = Duration::from_secs(10);
+        let (session, _, generation) = open_request_session(&fixture, "").await;
+        let answer = query(
+            &session,
+            None,
+            0,
+            generation,
+            Query::CallHierarchyCalls {
+                item: Arc::new(item),
+                direction: CallDirection::Outgoing,
+            },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let Answer::CallHierarchyCalls {
+            calls, truncated, ..
+        } = answer
+        else {
+            panic!("unexpected outgoing response: {answer:?}");
+        };
+        assert!(truncated);
+        assert_eq!(calls.len(), CALL_LIMIT);
+        assert!(calls.iter().all(|call| call.item.name == "probe"));
+    });
+}
+
 fn inlay_fixture(encoding: &str, response: serde_json::Value) -> Fixture {
     let fixture = request_fixture(false, Some(response));
     let source = std::fs::read_to_string(&fixture.server)

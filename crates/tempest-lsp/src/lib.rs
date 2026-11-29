@@ -27,4 +27,5 @@ pub mod references;
 
 pub mod formatting;
 
+pub mod call_hierarchy;
 pub mod inlay_hints;
