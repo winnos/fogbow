@@ -13,6 +13,11 @@ pub(crate) fn editor_extra(context: &ActionContext, file_name: Option<&str>) -> 
     submenu.label = Some("Local History".into());
     submenu.enabled = true;
     submenu.children.push(show);
+    submenu.children.push(Row::action(
+        ActionId::ShowHistoryForSelection,
+        context,
+        true,
+    ));
     vec![Row::separator(), submenu]
 }
 

@@ -444,6 +444,7 @@ expanded when recent projects are available.
 | `ShowBreakpoints` | View Breakpoints | `shift-cmd-f8` | Built |
 | `ShowHistory` | Show History | Unbound | Built |
 | `RevertToRevision` | Revert to This Revision | Unbound | Built |
+| `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
 
 <!-- /actions -->
 
@@ -665,3 +666,8 @@ Select **Revert to This Revision** to replace the file's text, or click a
 chevron in the diff to revert just that change. A revert leaves an open file
 unsaved and writes a closed file to disk. Undo restores the previous text in
 one step. Local History records the text before the revert.
+
+Select text in one range and open **Local History** → **Show History for
+Selection**, or use the Command Palette. Tempest tracks the selected lines
+back through consecutive revisions and lists the stored edits that touched
+them. **Revert Selection** and the diff chevrons edit only the tracked lines.

@@ -176,6 +176,7 @@ pub struct ActionContext {
     pub history_target: bool,
     pub history_revision: bool,
     pub history_list_focused: bool,
+    pub history_selection: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -679,4 +680,8 @@ fn history_target(c: &ActionContext) -> bool {
 
 fn history_revision(c: &ActionContext) -> bool {
     c.history_revision
+}
+
+fn history_selection(c: &ActionContext) -> bool {
+    c.history_selection
 }

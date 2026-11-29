@@ -1172,6 +1172,7 @@ fn enabled_rule_table() {
             ShowBreakpoints,
             ShowHistory,
             RevertToRevision,
+            ShowHistoryForSelection,
         ]))
         .copied()
         .collect()
@@ -1486,6 +1487,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowBreakpoints,
         ShowHistory,
         RevertToRevision,
+        ShowHistoryForSelection,
     ]
     .into_iter()
     .collect();
@@ -1692,4 +1694,16 @@ fn reverting_a_revision_uses_its_target_instead_of_the_tabs_read_only_flag() {
     context.history_revision = true;
     assert!(id.spec().enabled(&context, true));
     assert!(!id.spec().enabled(&context, false));
+}
+
+#[test]
+fn show_history_for_selection_requires_a_selection_target() {
+    let spec = ActionId::ShowHistoryForSelection.spec();
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.history_selection = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    assert!(spec.shortcut.is_none());
+    assert!(spec.palette_listable);
 }

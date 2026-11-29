@@ -1396,3 +1396,266 @@ fn move_up_requires_unobstructed_history_list_focus(cx: &mut TestAppContext) {
         "Tree focus should block MoveUp"
     );
 }
+
+fn select_bytes(view: &mut Foundation, file: DocumentId, start: usize, end: usize) {
+    let doc = view.documents.get_mut(file).unwrap();
+    doc.selections.selections = vec![tempest_text::Selection {
+        anchor: end,
+        head: start,
+    }];
+}
+
+fn selection_fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench, DocumentId, u64) {
+    let (temp, mut work) = fixture(cx);
+    let path = work.root.join(FILE);
+    fs::write(&path, "outside-new\ncurrent\ntail\n").unwrap();
+    seed(
+        &work,
+        EventKind::Baseline,
+        "outside-old\nfirst\ntail\n",
+        None,
+    );
+    let changed = seed(&work, EventKind::Save, "outside-old\nstored\ntail\n", None);
+    seed(&work, EventKind::Save, "outside-new\nstored\ntail\n", None);
+    let file = work.open(&path);
+    work.update(|view, _, cx| {
+        select_bytes(
+            view,
+            file,
+            "outside-new\n".len(),
+            "outside-new\ncurrent\n".len(),
+        );
+        cx.notify();
+    });
+    work.settle();
+    (temp, work, file, changed)
+}
+
+fn show_selection(work: &mut Workbench) -> DocumentId {
+    work.visual
+        .dispatch_action(actions::ShowHistoryForSelection);
+    work.settle();
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.local_history().unwrap().scope,
+            Scope::Selection {
+                path: FILE.into(),
+                lines: 1..2
+            }
+        );
+        doc.id
+    })
+}
+
+#[gpui::test]
+fn selection_history_lists_the_changed_revision_and_omits_an_unrelated_edit(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, mut work, _, changed) = selection_fixture(cx);
+    show_selection(&mut work);
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        let [Row::Revision { revision }] = tab.rows.as_slice() else {
+            panic!("expected only the edit to the selected line");
+        };
+        assert_eq!(revision.revision.id, changed);
+    });
+}
+
+#[gpui::test]
+fn selection_history_compares_only_the_tracked_lines(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = selection_fixture(cx);
+    show_selection(&mut work);
+    assert_eq!(comparison(&work), ("stored".into(), "current".into()));
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_eq!(
+            tab.diff
+                .content
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .line_count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+fn selection_hunk_revert_offsets_both_sides_without_editing_surrounding_lines(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.root.join(FILE);
+    fs::write(&path, "inserted\nheader\ncurrent\ntail\n").unwrap();
+    seed(&work, EventKind::Baseline, "header\nfirst\ntail\n", None);
+    seed(&work, EventKind::Save, "header\nstored\ntail\n", None);
+    let file = work.open(&path);
+    work.update(|view, _, cx| {
+        select_bytes(
+            view,
+            file,
+            "inserted\nheader\n".len(),
+            "inserted\nheader\ncurrent\n".len(),
+        );
+        cx.notify();
+    });
+    work.settle();
+    work.visual
+        .dispatch_action(actions::ShowHistoryForSelection);
+    work.settle();
+    paint(&mut work);
+    work.click("history-revert-change-0");
+    assert_eq!(work.text(file), "inserted\nheader\nstored\ntail\n");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "inserted\nheader\ncurrent\ntail\n"
+    );
+    undo_folder_operation(&mut work);
+    assert_eq!(work.text(file), "inserted\nheader\ncurrent\ntail\n");
+}
+
+#[gpui::test]
+fn selection_header_revert_is_also_limited_to_the_tracked_lines(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = selection_fixture(cx);
+    show_selection(&mut work);
+    paint(&mut work);
+    work.click("history-revert-revision");
+    assert_eq!(work.text(file), "outside-new\nstored\ntail\n");
+}
+
+#[gpui::test]
+fn selection_revert_preserves_crlf_and_keeps_the_next_line_separate(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let path = work.root.join(FILE);
+    fs::write(&path, "header\r\ncurrent\r\ntail\r\n").unwrap();
+    seed(&work, EventKind::Baseline, "header\nbefore", None);
+    seed(&work, EventKind::Save, "header\nstored", None);
+    let file = work.open(&path);
+    work.update(|view, _, cx| {
+        edit_revert_target(view, file, "header\nunsaved\ntail\n");
+        select_bytes(view, file, "header\n".len(), "header\nunsaved\n".len());
+        cx.notify();
+    });
+    work.settle();
+    show_selection(&mut work);
+    assert_eq!(comparison(&work), ("stored".into(), "unsaved".into()));
+    paint(&mut work);
+    work.click("history-revert-revision");
+    assert_eq!(work.text(file), "header\r\nstored\r\ntail\r\n");
+}
+
+#[gpui::test]
+fn selection_history_action_is_disabled_for_an_empty_selection(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = selection_fixture(cx);
+    work.update(|view, _, _| select_bytes(view, file, 0, 0));
+    assert!(work.read(|view, _| {
+        !ActionId::ShowHistoryForSelection
+            .spec()
+            .enabled(&view.action_context(), true)
+    }));
+}
+
+#[gpui::test]
+fn selection_history_action_is_disabled_for_multiple_selections(cx: &mut TestAppContext) {
+    let (_temp, mut work, file, _) = selection_fixture(cx);
+    work.update(|view, _, _| {
+        view.documents
+            .get_mut(file)
+            .unwrap()
+            .selections
+            .selections
+            .push(tempest_text::Selection::caret(0));
+    });
+    assert!(work.read(|view, _| {
+        !ActionId::ShowHistoryForSelection
+            .spec()
+            .enabled(&view.action_context(), true)
+    }));
+}
+
+#[gpui::test]
+fn opening_another_selection_cancels_pending_background_tracking(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = selection_fixture(cx);
+    let (first, second, cancelled) = work.update(|view, _, cx| {
+        let first = view
+            .open_local_history_tab(
+                Scope::Selection {
+                    path: FILE.into(),
+                    lines: 0..1,
+                },
+                None,
+                cx,
+            )
+            .unwrap();
+        let cancelled = view
+            .diff_ui(first)
+            .unwrap()
+            .history
+            .selection_cancel_flag()
+            .unwrap();
+        let second = view
+            .open_local_history_tab(
+                Scope::Selection {
+                    path: FILE.into(),
+                    lines: 1..2,
+                },
+                None,
+                cx,
+            )
+            .unwrap();
+        let first_doc = view.documents.get(first).unwrap().local_history().unwrap();
+        let second_doc = view.documents.get(second).unwrap().local_history().unwrap();
+        assert_eq!(first_doc.status, Status::Loading);
+        assert_eq!(second_doc.status, Status::Loading);
+        assert!(second_doc.rows.is_empty());
+        (first, second, cancelled)
+    });
+    assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+    work.settle();
+    work.read(|view, _| {
+        assert!(
+            view.documents
+                .get(first)
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert_eq!(
+            view.documents
+                .get(second)
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .status,
+            Status::Ready
+        );
+    });
+}
+
+#[gpui::test]
+fn selection_history_is_reachable_from_the_editor_submenu(cx: &mut TestAppContext) {
+    let (_temp, mut work, _, _) = selection_fixture(cx);
+    let effect = work.update(|view, _, cx| {
+        view.request_editor_menu("outside-new\n".len(), point(length(100.), length(100.)), cx);
+        let state = &mut view.menu.as_mut().unwrap().state;
+        let index = state.levels[0]
+            .rows
+            .iter()
+            .position(|row| row.title() == "Local History")
+            .unwrap();
+        state.activate(0, index);
+        let row = &state.levels[1].rows[1];
+        assert_eq!(row.action, Some(ActionId::ShowHistoryForSelection));
+        assert!(row.enabled);
+        state.activate(1, 1)
+    });
+    work.settle();
+    work.update(|view, window, cx| view.menu_effect(effect, window, cx));
+    work.settle();
+    assert_eq!(comparison(&work), ("stored".into(), "current".into()));
+}

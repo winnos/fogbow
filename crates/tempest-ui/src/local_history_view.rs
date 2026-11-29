@@ -1,10 +1,13 @@
 //! Local History in the editor area, backed by the shared diff pane.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io,
     ops::Range,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -31,7 +34,7 @@ use crate::{
         git_view::{DiffRows, GitView},
         local_history::{
             Block, FolderFile, HistoryTab, Row, Scope, Select, Status, change_block, file_rows,
-            folder_rows, time_label,
+            folder_rows, time_label, track,
         },
         refactor::{EditPlan, PlanError, Sources, resolve_bytes},
         tooltip::Content,
@@ -83,10 +86,38 @@ impl Address {
 struct DiffRequest {
     path: PathBuf,
     revision: u64,
-    source: Option<(DocumentId, u64)>,
+    source: HistorySource,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HistorySource {
+    open: Option<(DocumentId, u64)>,
     saved: u64,
     worktree: u64,
     workspace: u64,
+}
+
+struct SelectionHistory {
+    current: Arc<str>,
+    lines: Range<u32>,
+    revisions: HashMap<u64, Range<u32>>,
+}
+
+impl SelectionHistory {
+    fn block(&self, revision: u64) -> Block {
+        Block {
+            left: self.revisions[&revision].clone(),
+            right: self.lines.clone(),
+        }
+    }
+}
+
+struct SelectionTracking(Arc<AtomicBool>);
+
+impl Drop for SelectionTracking {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone)]
@@ -112,6 +143,9 @@ pub(crate) struct HistoryUi {
     operation: Option<Task<()>>,
     request: Option<DiffRequest>,
     comparison: Option<ComparedText>,
+    selection_source: Option<HistorySource>,
+    selection_history: Option<SelectionHistory>,
+    selection_tracking: Option<SelectionTracking>,
     pub(crate) stamp: u64,
     child: Option<usize>,
     expanded: BTreeSet<usize>,
@@ -122,6 +156,11 @@ pub(crate) struct HistoryUi {
 }
 
 impl HistoryUi {
+    #[cfg(test)]
+    pub(crate) fn selection_cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.selection_tracking.as_ref()?.0.clone())
+    }
+
     fn selection(&self, tab: &HistoryTab) -> Option<Address> {
         Some(Address {
             row: tab.selected?,
@@ -161,16 +200,26 @@ impl Foundation {
         }
         let relative = match &scope {
             Scope::Folder(path) if path.as_os_str().is_empty() || file_relative(path) => path,
-            Scope::File(path) if file_relative(path) => path,
+            Scope::File(path) | Scope::Selection { path, .. } if file_relative(path) => path,
             _ => return None,
         };
         let path = root.join(relative);
         self.commit_composition();
         self.flush_pending_command(cx);
         self.break_edit_run();
+        let selection = matches!(scope, Scope::Selection { .. });
         let id = self
             .documents
             .open_view(path.clone(), GitView::History(HistoryTab::new(scope, path)));
+        if selection {
+            for (&other, ui) in &mut self.diff.tabs {
+                if other != id && ui.history.selection_tracking.take().is_some() {
+                    ui.history.task = None;
+                    ui.history.activation = 0;
+                    ui.history.stamp += 1;
+                }
+            }
+        }
         if let Some(select) = select {
             self.diff.tabs.entry(id).or_default().history.preferred = Some(select);
         }
@@ -199,9 +248,12 @@ impl Foundation {
         }
         let id = doc.id;
         let activation = doc.last_activation;
+        let selection_source = matches!(tab.scope, Scope::Selection { .. })
+            .then(|| self.history_source(&tab.diff.path));
         let ui = &mut self.diff.tabs.entry(id).or_default().history;
         if ui.preferred.is_some()
             || ui.activation != activation
+            || ui.selection_source != selection_source
             || ui
                 .store
                 .as_ref()
@@ -242,11 +294,19 @@ impl Foundation {
         preferred: Option<RowSelection>,
         cx: &mut Context<Self>,
     ) {
+        let selection_source = matches!(scope, Scope::Selection { .. })
+            .then(|| self.history_source(&self.documents.get(id).unwrap().path));
+        let selection_buffer =
+            selection_source.and_then(|source| self.history_dirty_buffer(source));
         let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
         ui.activation = activation;
         ui.store = Some(store.clone());
         ui.request = None;
         ui.comparison = None;
+        ui.selection_source = selection_source;
+        ui.selection_history = None;
+        let cancelled = selection_source.map(|_| Arc::new(AtomicBool::new(false)));
+        ui.selection_tracking = cancelled.clone().map(SelectionTracking);
         ui.stamp += 1;
         let stamp = ui.stamp;
         let tab = self
@@ -257,17 +317,26 @@ impl Foundation {
             .unwrap();
         tab.status = Status::Loading;
         tab.diff.content = None;
-        let work = cx.background_executor().spawn(async move {
+        let executor = cx.background_executor().clone();
+        let work = executor.clone().spawn(async move {
             match scope {
                 Scope::File(path) => {
-                    let revisions = store.revisions(&path)?;
+                    let revisions = store.revisions(&path).map_err(|error| error.to_string())?;
                     if revisions.is_empty() {
-                        return Ok(Vec::new());
+                        return Ok(Some((Vec::new(), None)));
                     }
-                    Ok::<_, tempest_history::HistoryError>(file_rows(&revisions, &store.events()?))
+                    let events = store.events().map_err(|error| error.to_string())?;
+                    Ok(Some((file_rows(&revisions, &events), None)))
                 }
-                Scope::Folder(path) => Ok(folder_rows(&store.events()?, &path)),
-                Scope::Selection { .. } => Ok(Vec::new()),
+                Scope::Folder(path) => store
+                    .events()
+                    .map(|events| Some((folder_rows(&events, &path), None)))
+                    .map_err(|error| error.to_string()),
+                Scope::Selection { path, lines } => {
+                    debug_assert!(!executor.is_main_thread());
+                    track_history(&store, &path, selection_buffer, lines, &cancelled.unwrap())
+                        .map(|result| result.map(|(rows, tracked)| (rows, Some(tracked))))
+                }
             }
         });
         ui.task = Some(cx.spawn(async move |this, cx| {
@@ -281,6 +350,7 @@ impl Foundation {
                     return;
                 }
                 ui.task = None;
+                ui.selection_tracking = None;
                 let Some(tab) = this
                     .documents
                     .get_mut(id)
@@ -292,7 +362,8 @@ impl Foundation {
                 tab.selected = None;
                 ui.child = None;
                 tab.status = match result {
-                    Ok(rows) => {
+                    Ok(Some((rows, tracked))) => {
+                        ui.selection_history = tracked;
                         tab.rows = rows;
                         if let Some(address) = initial_selection(&tab.rows, preferred.as_ref()) {
                             tab.selected = Some(address.row);
@@ -305,6 +376,7 @@ impl Foundation {
                             Status::Empty
                         }
                     }
+                    Ok(None) => return,
                     Err(error) => Status::Failed(format!("Could not read history: {error}")),
                 };
                 ui.rebuild_visible_rows(&tab.rows);
@@ -351,24 +423,25 @@ impl Foundation {
             Scope::Folder(_) => store.root().join(&revision.path),
             _ => tab.diff.path.clone(),
         };
-        let source = self.history_open_file(&path);
+        let source = self.history_source(&path);
         let request = DiffRequest {
             path: path.clone(),
             revision: revision.revision.id,
-            source: source.map(|doc| (doc.id, doc.version)),
-            saved: self.documents.successful_save_revision(),
-            worktree: self.git.marker_epoch,
-            workspace: self.workspace_history.revision(),
+            source,
         };
         if ui.request.as_ref() == Some(&request) {
             return;
         }
         let store = store.clone();
         let revision = revision.clone();
-        let buffer = source
-            .filter(|doc| doc.dirty)
-            .and_then(|doc| doc.buffer.as_ref())
-            .map(Buffer::snapshot);
+        let selection = ui
+            .selection_history
+            .as_ref()
+            .map(|tracked| (tracked.current.clone(), tracked.block(revision.revision.id)));
+        let buffer = selection
+            .is_none()
+            .then(|| self.history_dirty_buffer(source))
+            .flatten();
         let ui = self.diff.tabs.get_mut(&id).unwrap();
         ui.change = None;
         let ui = &mut ui.history;
@@ -381,7 +454,7 @@ impl Foundation {
         diff.content = None;
         let work = cx
             .background_executor()
-            .spawn(async move { compare(&store, &path, &revision, buffer) });
+            .spawn(async move { compare(&store, &path, &revision, buffer, selection) });
         ui.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -552,20 +625,21 @@ impl Foundation {
         let ui = self.diff_ui(doc.id)?;
         let address = ui.history.selection(tab);
         let (path, folder) = match &tab.scope {
-            Scope::File(path) => (path.as_path(), false),
+            Scope::File(path) | Scope::Selection { path, .. } => (path.as_path(), false),
             Scope::Folder(path) => (
                 address
                     .and_then(|address| address.file(&tab.rows))
                     .map_or(path.as_path(), |file| &file.path),
                 true,
             ),
-            Scope::Selection { .. } => return None,
         };
+        let selection = matches!(tab.scope, Scope::Selection { .. });
         let s = &a.scales;
         let c = &a.theme.color;
         let message = match &tab.status {
             Status::Loading => Some("Loading history…"),
             Status::Empty if folder => Some("No history for this folder yet"),
+            Status::Empty if selection => Some("No changes in the selected lines yet"),
             Status::Empty => Some("No history for this file yet"),
             Status::Failed(error) => Some(error.as_str()),
             Status::Ready => None,
@@ -639,7 +713,11 @@ impl Foundation {
                             el.child(
                                 super::diff_button(
                                     "history-revert-revision",
-                                    "Revert to This Revision",
+                                    if selection {
+                                        "Revert Selection"
+                                    } else {
+                                        "Revert to This Revision"
+                                    },
                                     can_revert,
                                     a,
                                 )
@@ -799,10 +877,76 @@ fn compare(
     path: &Path,
     revision: &FileRevision,
     buffer: Option<Buffer>,
+    selection: Option<(Arc<str>, Block)>,
 ) -> Result<(Arc<DiffRows>, ComparedText), String> {
+    if let Some((current, block)) = selection {
+        let revision = revision_text(store, revision)?;
+        let left = line_bytes(revision.as_bytes(), &block.left);
+        let right = line_bytes(current.as_bytes(), &block.right);
+        let rows = DiffRows::build(&revision.as_bytes()[left], &current.as_bytes()[right])?;
+        return Ok((
+            rows,
+            ComparedText {
+                revision,
+                current,
+                missing: false,
+            },
+        ));
+    }
     let text = compared_text(store, path, revision, buffer)?;
     let rows = DiffRows::build(text.revision.as_bytes(), text.current.as_bytes())?;
     Ok((rows, text))
+}
+
+fn track_history(
+    store: &ProjectHistory,
+    path: &Path,
+    buffer: Option<Buffer>,
+    mut lines: Range<u32>,
+    cancelled: &AtomicBool,
+) -> Result<Option<(Vec<Row>, SelectionHistory)>, String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let Some(current) = current_text(store, &store.root().join(path), buffer)? else {
+        return Err("The selected file is missing.".into());
+    };
+    if current.contains('\0') {
+        return Err("Binary files cannot be displayed as text.".into());
+    }
+    let mut newer = normalize_crlf(current.as_bytes()).into_owned();
+    let line_count = newer.split_inclusive(|&byte| byte == b'\n').count() as u32;
+    lines = lines.start.min(line_count)..lines.end.min(line_count);
+    let current_lines = lines.clone();
+    let mut revisions = HashMap::new();
+    let mut rows = Vec::new();
+    let mut revision: Option<FileRevision> = None;
+    // The first comparison locates the selection in the newest stored revision.
+    // Only a stored newer side has a row to add on subsequent comparisons.
+    for older in store.revisions(path).map_err(|error| error.to_string())? {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let text = revision_text(store, &older)?;
+        let previous = normalize_crlf(text.as_bytes()).into_owned();
+        let (touched, older_lines) =
+            track(lines.clone(), &tempest_diff::diff_lines(&previous, &newer));
+        if touched && let Some(revision) = revision.take() {
+            revisions.insert(revision.revision.id, lines);
+            rows.push(Row::Revision { revision });
+        }
+        lines = older_lines;
+        newer = previous;
+        revision = Some(older);
+    }
+    Ok((!cancelled.load(Ordering::Relaxed)).then_some((
+        rows,
+        SelectionHistory {
+            current,
+            lines: current_lines,
+            revisions,
+        },
+    )))
 }
 
 fn compared_text(
@@ -811,24 +955,41 @@ fn compared_text(
     revision: &FileRevision,
     buffer: Option<Buffer>,
 ) -> Result<ComparedText, String> {
-    let before = store
+    let revision = revision_text(store, revision)?;
+    let current = current_text(store, path, buffer)?;
+    Ok(ComparedText {
+        revision,
+        missing: current.is_none(),
+        current: current.unwrap_or_default(),
+    })
+}
+
+fn revision_text(store: &ProjectHistory, revision: &FileRevision) -> Result<Arc<str>, String> {
+    let bytes = store
         .content(&revision.object, revision.revision.len)
         .map_err(|error| format!("Could not read revision: {error}"))?;
-    let after = match buffer {
-        Some(buffer) => Some(buffer.serialize().into_bytes()),
-        None => current_file(store.root(), path)
-            .map_err(|error| format!("Could not read current file: {error}"))?,
-    };
-    let text = |bytes| {
-        String::from_utf8(bytes)
-            .map(Arc::from)
-            .map_err(|error| error.to_string())
-    };
-    Ok(ComparedText {
-        revision: text(before)?,
-        missing: after.is_none(),
-        current: text(after.unwrap_or_default())?,
-    })
+    String::from_utf8(bytes)
+        .map(Arc::from)
+        .map_err(|error| error.to_string())
+}
+
+fn current_text(
+    store: &ProjectHistory,
+    path: &Path,
+    buffer: Option<Buffer>,
+) -> Result<Option<Arc<str>>, String> {
+    if let Some(buffer) = buffer {
+        return Ok(Some(Arc::from(buffer.serialize())));
+    }
+    let bytes = current_file(store.root(), path)
+        .map_err(|error| format!("Could not read current file: {error}"))?;
+    bytes
+        .map(|bytes| {
+            String::from_utf8(bytes)
+                .map(Arc::from)
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
 }
 
 fn current_file(root: &Path, path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -982,6 +1143,27 @@ impl Foundation {
             .map(Scope::File)
     }
 
+    fn local_history_selection(&self) -> Option<Scope> {
+        if self.menu_target.is_some() {
+            return None;
+        }
+        let doc = self.documents.active()?;
+        let [selection] = doc.selections.selections.as_slice() else {
+            return None;
+        };
+        let range = selection.range();
+        if range.is_empty() {
+            return None;
+        }
+        let buffer = doc.buffer.as_ref()?;
+        let start = buffer.byte_to_line(range.start) as u32;
+        let end = buffer.byte_to_line(range.end - 1) as u32 + 1;
+        Some(Scope::Selection {
+            path: self.local_history_relative(doc.key()?.path())?,
+            lines: start..end,
+        })
+    }
+
     pub(crate) fn history_tree_target(
         &self,
         target: &crate::tree::ContextMenuRequest,
@@ -1022,6 +1204,25 @@ impl Foundation {
                 .active()
                 .and_then(|doc| doc.local_history())
                 .is_some_and(|tab| tab.status == Status::Ready);
+        context.history_selection = self.local_history_selection().is_some();
+    }
+
+    fn history_source(&self, path: &Path) -> HistorySource {
+        HistorySource {
+            open: self
+                .history_open_file(path)
+                .map(|doc| (doc.id, doc.version)),
+            saved: self.documents.successful_save_revision(),
+            worktree: self.git.marker_epoch,
+            workspace: self.workspace_history.revision(),
+        }
+    }
+
+    fn history_dirty_buffer(&self, source: HistorySource) -> Option<Buffer> {
+        let doc = self.documents.get(source.open?.0)?;
+        doc.dirty
+            .then_some(doc.buffer.as_ref()?)
+            .map(Buffer::snapshot)
     }
 
     fn history_open_file(&self, path: &Path) -> Option<&crate::state::documents::Document> {
@@ -1135,7 +1336,7 @@ impl Foundation {
                 revision.revision.saved_at_ms,
                 Some(RevertTarget {
                     path: request.path.clone(),
-                    source: request.source,
+                    source: request.source.open,
                     text,
                     block: None,
                 }),
@@ -1243,11 +1444,24 @@ impl Foundation {
             .as_ref()
             .unwrap()
             .layout(tab.diff.mode);
+        let mut block = change.map(|change| change_block(rows, change));
+        if let Some(tracked) = &ui.selection_history {
+            let scope = tracked.block(revision.revision.id);
+            block = Some(match block {
+                Some(block) => Block {
+                    left: (scope.left.start + block.left.start)
+                        ..(scope.left.start + block.left.end),
+                    right: (scope.right.start + block.right.start)
+                        ..(scope.right.start + block.right.end),
+                },
+                None => scope,
+            });
+        }
         let target = RevertTarget {
             path: tab.diff.path.clone(),
-            source: ui.request.as_ref().unwrap().source,
+            source: ui.request.as_ref().unwrap().source.open,
             text: ui.comparison.clone().unwrap(),
-            block: change.map(|change| change_block(rows, change)),
+            block,
         };
         let label = format!(
             "Revert to {}",
@@ -1413,10 +1627,17 @@ impl RevertTarget {
             ),
             None => (0..current.len(), 0..revision.len()),
         };
-        Change::new(
-            right,
-            std::str::from_utf8(&revision[left]).expect("revision is UTF-8"),
-        )
+        let replacement = std::str::from_utf8(&revision[left]).expect("revision is UTF-8");
+        if self.block.is_some() && !replacement.is_empty() {
+            // A scoped slice can put a former last line next to untouched lines.
+            if right.end < current.len() && !replacement.ends_with('\n') {
+                return Change::new(right, format!("{replacement}\n"));
+            }
+            if right.start == current.len() && current.last().is_some_and(|&b| b != b'\n') {
+                return Change::new(right, format!("\n{replacement}"));
+            }
+        }
+        Change::new(right, replacement)
     }
 }
 
@@ -1522,6 +1743,24 @@ pub(crate) fn register(
             }
         }))
     })
+    .when(
+        ActionId::ShowHistoryForSelection
+            .spec()
+            .enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ShowHistoryForSelection, window, cx| {
+                    let target = this.local_history_selection();
+                    this.clear_menu(cx);
+                    if let Some(scope) = target
+                        && this.open_local_history_tab(scope, None, cx).is_some()
+                    {
+                        this.focus_editor(window, cx);
+                    }
+                }),
+            )
+        },
+    )
     .when(
         ActionId::RevertToRevision.spec().enabled(context, true),
         |el| {
