@@ -830,6 +830,46 @@ fn tab_while_composing_leaves_the_mark_and_focus_in_the_filter(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn toolbar_toggles_paint_shared_checkboxes_and_change_state_on_click(cx: &mut TestAppContext) {
+    use crate::theme_adapter::{ThemeAdapter, color, length};
+    use gpui::{Bounds, size};
+
+    let mut h = open_structure(cx);
+    let check = |h: &mut Harness, selector, checked| {
+        let bounds = h
+            .visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing checkbox {selector}"));
+        h.visual.update(|window, app| {
+            let adapter = app.global::<ThemeAdapter>();
+            let edge = length(adapter.scales.metric.commit_checkbox_size);
+            assert_eq!(bounds.size, size(edge, edge), "{selector}");
+            let bounds = Bounds::from_corners(
+                window.pixel_snap_point(bounds.origin),
+                window.pixel_snap_point(bounds.bottom_right()),
+            )
+            .scale(window.scale_factor());
+            let fill = color(adapter.theme.color.checkbox_fill_checked).into();
+            let shows_checked_fill = window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == bounds && quad.background == fill);
+            assert_eq!(shows_checked_fill, checked, "{selector}");
+        });
+    };
+    for (row, checkbox, checked) in [
+        ("structure-sort", "structure-sort-check", false),
+        ("structure-autoscroll", "structure-autoscroll-check", true),
+        ("structure-fields", "structure-fields-check", true),
+    ] {
+        check(&mut h, checkbox, checked);
+        click(&mut h, row);
+        check(&mut h, checkbox, !checked);
+    }
+    h.close();
+}
+
+#[gpui::test]
 fn sorting_reorders_siblings_and_preserves_the_selected_symbol(cx: &mut TestAppContext) {
     let mut h = open_filter_fixture(cx);
     h.press("down");

@@ -1,5 +1,6 @@
 use crate::{
     actions,
+    commit_panel::{self, Check},
     foundation::Foundation,
     popup::{QueryPaint, paint_query},
     state::{
@@ -451,25 +452,33 @@ impl Foundation {
     fn structure_toolbar(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
         let c = &a.theme.color;
         let s = &a.scales;
-        let button = |id: &'static str, label, pressed, toggle: fn(&mut StructureWindow)| {
+        let checkbox = |id: &'static str,
+                        check_id: &'static str,
+                        label,
+                        checked,
+                        toggle: fn(&mut StructureWindow)| {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
                 .flex()
                 .items_center()
                 .flex_shrink_0()
+                .gap(length(s.space.step_1))
                 .h(length(s.metric.toolbar_button_height))
                 .px(length(s.space.step_2))
                 .rounded(length(s.radius.sm))
                 .cursor_pointer()
-                .when(pressed, |el| {
-                    el.bg(color(c.fill_active))
-                        .text_color(color(c.text_primary))
-                })
-                .when(!pressed, |el| {
-                    el.text_color(color(c.text_muted))
-                        .hover(|el| el.bg(color(c.fill_hover)))
-                })
+                .text_color(color(c.text_primary))
+                .hover(|el| el.bg(color(c.fill_hover)))
+                .child(
+                    commit_panel::checkbox(
+                        check_id,
+                        if checked { Check::On } else { Check::Off },
+                        true,
+                        a,
+                    )
+                    .debug_selector(move || check_id.into()),
+                )
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.focus_tool_window(ToolWindowId::Structure, window, cx);
@@ -482,8 +491,9 @@ impl Foundation {
             .flex()
             .flex_wrap()
             .px(length(s.metric.dock_tab_padding_x))
-            .child(button(
+            .child(checkbox(
                 "structure-autoscroll",
+                "structure-autoscroll-check",
                 "Autoscroll",
                 model.autoscroll,
                 |structure| {
@@ -491,8 +501,9 @@ impl Foundation {
                     structure.followed_caret = None;
                 },
             ))
-            .child(button(
+            .child(checkbox(
                 "structure-sort",
+                "structure-sort-check",
                 "Sort A–Z",
                 model.options.sort_alphabetically,
                 |structure| {
@@ -500,8 +511,9 @@ impl Foundation {
                     options.sort_alphabetically = !options.sort_alphabetically;
                 },
             ))
-            .child(button(
+            .child(checkbox(
                 "structure-fields",
+                "structure-fields-check",
                 "Fields",
                 model.options.show_fields,
                 |structure| {
