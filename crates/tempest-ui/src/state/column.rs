@@ -161,6 +161,8 @@ pub struct ColumnState {
     pub mode: bool,
     pub block: Option<ColumnBlock>,
     pub composition_group: Option<UndoGroupToken>,
+    /// Document version after padding and the block to restore on cancellation.
+    pub composition_before_padding: Option<(u64, ColumnBlock)>,
 }
 
 impl ColumnState {

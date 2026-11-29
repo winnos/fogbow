@@ -268,6 +268,9 @@ impl Foundation {
         if self.completion_action(id, window, cx) {
             return;
         }
+        if self.column_composition_escape(id, window, cx) {
+            return;
+        }
         if matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection) {
             self.flush_pending_command(cx);
         } else {

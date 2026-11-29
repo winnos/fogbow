@@ -45,6 +45,7 @@ impl Foundation {
             guides: None,
             pane: group,
             primary: false,
+            marked_more: Vec::new(),
         })
     }
 

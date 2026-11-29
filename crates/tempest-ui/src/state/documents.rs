@@ -30,6 +30,9 @@ pub enum DocumentEdit<'a> {
     ),
     /// A block edit can append to a visible fold header without opening its body.
     Column(&'a Transaction),
+    ColumnJoined(&'a Transaction, &'a mut Option<UndoGroupToken>),
+    ColumnPadding(&'a Transaction, &'a mut Option<UndoGroupToken>),
+    CancelColumnPadding(UndoGroupToken),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -174,7 +177,10 @@ impl Document {
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
         let mut edit = edit.into();
-        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
+        let replay = matches!(
+            edit,
+            DocumentEdit::Undo | DocumentEdit::Redo | DocumentEdit::CancelColumnPadding(_)
+        );
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
             return Err("The merge result is being refreshed".into());
@@ -222,6 +228,24 @@ impl Document {
                     **group = token;
                     vec![record]
                 }),
+            DocumentEdit::ColumnJoined(tx, ref mut group) => self
+                .history
+                .apply_joined(**group, tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
+            DocumentEdit::ColumnPadding(tx, ref mut group) => self
+                .history
+                .apply_provisional(tx, buffer, &mut self.selections)
+                .map(|(record, token)| {
+                    **group = token;
+                    vec![record]
+                }),
+            DocumentEdit::CancelColumnPadding(token) => {
+                self.history
+                    .cancel_joined(token, buffer, &mut self.selections)
+            }
         }
         .map_err(|e| e.to_string())?;
         self.pairs.edited(&records);
@@ -239,8 +263,15 @@ impl Document {
             self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            let preserve_headers = matches!(
+                edit,
+                DocumentEdit::Column(_)
+                    | DocumentEdit::ColumnJoined(..)
+                    | DocumentEdit::ColumnPadding(..)
+                    | DocumentEdit::CancelColumnPadding(_)
+            );
             self.folds
-                .edited_with_header_policy(&records, matches!(edit, DocumentEdit::Column(_)));
+                .edited_with_header_policy(&records, preserve_headers);
             self.find.edited(&records);
             self.changes.edited(&records);
             self.breakpoints.edited(&records);

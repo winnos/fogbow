@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::column::{self, ColumnBlock, LineCells, corner};
+use crate::state::input::Composition;
 use tempest_text::{Movement, Selection};
 
 pub(crate) struct ColumnDrag {
@@ -357,5 +358,95 @@ impl<'a> VirtualCarets<'a> {
             1 + secondary.partition_point(|s| s.range().start < selection.range().start)
         };
         self.block.virtual_cells[index] as f32 * self.cell
+    }
+}
+
+fn primary_mark_index(composition: &Composition, record: &AppliedTransaction) -> Option<usize> {
+    let primary = record.selections_after.selections[0];
+    let start = primary.head.checked_sub(composition.selected.end)?;
+    record
+        .edits
+        .iter()
+        .position(|edit| edit.new_range.start == start)
+}
+
+pub(super) fn marked_ranges(
+    composition: Option<&Composition>,
+    preview: Option<&AppliedTransaction>,
+) -> (Option<Range<usize>>, Vec<Range<usize>>) {
+    let (Some(composition), Some(record)) = (composition, preview) else {
+        return (None, Vec::new());
+    };
+    let primary = primary_mark_index(composition, record);
+    let mut marked = None;
+    let mut more = Vec::new();
+    for (index, edit) in record.edits.iter().enumerate() {
+        if Some(index) == primary {
+            marked = Some(edit.new_range.clone());
+        } else if !edit.new_range.is_empty() {
+            more.push(edit.new_range.clone());
+        }
+    }
+    (marked, more)
+}
+
+pub(super) struct ImeCoordinates {
+    os: Buffer,
+    secondary: Vec<(usize, isize)>,
+}
+
+impl ImeCoordinates {
+    pub(super) fn paint_byte(&self, utf16: usize) -> usize {
+        column::os_to_paint(self.os.utf16_offset_to_byte(utf16), &self.secondary)
+    }
+
+    pub(super) fn os_utf16(&self, painted_byte: usize) -> usize {
+        self.os
+            .byte_to_utf16_offset(column::paint_to_os(painted_byte, &self.secondary))
+    }
+}
+
+impl Foundation {
+    pub(super) fn column_ime_coordinates(
+        &self,
+        preview: Option<&AppliedTransaction>,
+    ) -> Option<ImeCoordinates> {
+        let doc = self.documents.active()?;
+        doc.views.extras.column.block_for(&doc.selections)?;
+        let composition = self.composition()?;
+        let record = preview?;
+        let primary = primary_mark_index(composition, record);
+        let primary_delta = composition.text.len() as isize - composition.range.len() as isize;
+        let mut secondary = Vec::new();
+        let mut shift = 0;
+        for (index, edit) in record.edits.iter().enumerate() {
+            // Applied ranges are sequential. The OS has applied only the primary edit.
+            let start = edit.old_range.start.saturating_add_signed(-shift);
+            let end = edit.old_range.end.saturating_add_signed(-shift);
+            let delta = edit.new_range.len() as isize - edit.old_range.len() as isize;
+            if Some(index) == primary {
+                // An overlapping secondary can extend a coalesced primary edit.
+                let before = composition.range.start.saturating_sub(start);
+                let after = end.saturating_sub(composition.range.end);
+                if before != 0 {
+                    secondary.push((composition.range.start, -(before as isize)));
+                }
+                if after != 0 {
+                    secondary.push((end.saturating_add_signed(primary_delta), -(after as isize)));
+                }
+            } else if delta != 0 {
+                let os_end = if primary.is_some_and(|primary| index > primary) {
+                    end.saturating_add_signed(primary_delta)
+                } else {
+                    end
+                };
+                secondary.push((os_end, delta));
+            }
+            shift += delta;
+        }
+        Some(ImeCoordinates {
+            os: composition.preview(&record.before).0,
+            secondary,
+        })
     }
 }

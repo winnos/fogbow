@@ -700,3 +700,326 @@ fn extending_after_typing_uses_the_edited_caret_column(cx: &mut TestAppContext) 
     assert_eq!((block.anchor, block.head), ((0, 3), (2, 3)));
     assert_eq!(block.set.selections, [15, 3, 9].map(Selection::caret));
 }
+
+fn mark_block(owner: &Entity<Foundation>, v: &mut VisualTestContext, text: &str) {
+    use gpui::EntityInputHandler;
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    });
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn marked_text_previews_on_every_block_caret(cx: &mut TestAppContext) {
+    use crate::theme_adapter::length;
+    let original = "abcd\nwxyz\npqrs";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    let rows = [2, 7, 12].map(|byte| at(&owner, &mut v, byte));
+    vertical_block(&owner, &mut v, 2, 12);
+    mark_block(&owner, &mut v, "tiế");
+    assert_eq!(state(&owner, &v).0, original);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.editor_snapshot().unwrap().0.serialize(),
+            "abtiếcd\nwxtiếyz\npqtiếrs"
+        );
+    });
+    v.update(|window, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        let scale = window.scale_factor();
+        let ink = color(a.theme.color.text_primary).into();
+        let hairline = length(a.scales.border.hairline);
+        let pixels = gpui::Bounds::new(point(hairline, hairline), gpui::size(hairline, hairline))
+            .scale(scale)
+            .size
+            .height;
+        let underlines: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == ink && quad.bounds.size.height == pixels)
+            .collect();
+        assert_eq!(underlines.len(), rows.len());
+        for row in rows {
+            let y = row.y + length(a.scales.typography.code_md.line) / 2. - hairline;
+            let expected = window
+                .pixel_snap_bounds(gpui::Bounds::new(
+                    point(row.x, y),
+                    gpui::size(hairline, hairline),
+                ))
+                .scale(scale);
+            assert!(
+                underlines
+                    .iter()
+                    .any(|quad| quad.bounds.origin == expected.origin)
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn the_os_sees_the_primary_only_snapshot_while_a_block_previews(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz\npqrs");
+    vertical_block(&owner, &mut v, 2, 12);
+    mark_block(&owner, &mut v, "tiế");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            assert_eq!(view.marked_text_range(window, cx), Some(12..15));
+            let mut actual = None;
+            assert_eq!(
+                view.text_for_range(0..17, &mut actual, window, cx)
+                    .as_deref(),
+                Some("abcd\nwxyz\npqtiếrs")
+            );
+            assert_eq!(actual, Some(0..17));
+            assert_eq!(view.text_length_utf16(window, cx), Some(17));
+        });
+    });
+}
+
+#[gpui::test]
+fn candidate_bounds_follow_the_primary_when_carets_above_insert_text(cx: &mut TestAppContext) {
+    use crate::theme_adapter::length;
+    use gpui::EntityInputHandler;
+    let (_t, owner, mut v) = setup(cx, b"abcd\nwxyz\npqrs");
+    let primary = at(&owner, &mut v, 12);
+    let secondary = at(&owner, &mut v, 2);
+    let following = at(&owner, &mut v, 3);
+    vertical_block(&owner, &mut v, 2, 12);
+    mark_block(&owner, &mut v, "tiế");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let editor = view.input.bounds.unwrap().1;
+            let rect = view.bounds_for_range(12..15, editor, window, cx).unwrap();
+            assert_eq!(point(rect.left(), rect.center().y), primary);
+            let end = view.bounds_for_range(15..15, editor, window, cx).unwrap();
+            assert_eq!(rect.right(), end.left());
+            assert_eq!(
+                view.character_index_for_point(point(end.left(), end.center().y), window, cx),
+                Some(15)
+            );
+            assert_eq!(
+                view.character_index_for_point(
+                    point(secondary.x + rect.size.width, secondary.y),
+                    window,
+                    cx
+                ),
+                Some(2)
+            );
+            let next = view.bounds_for_range(3..3, editor, window, cx).unwrap();
+            let tolerance = length(cx.global::<ThemeAdapter>().scales.border.hairline) / 2.;
+            assert!(
+                f32::from(next.left() - following.x - rect.size.width).abs() < f32::from(tolerance)
+            );
+            assert_eq!(
+                view.character_index_for_point(
+                    point(next.left() - tolerance, next.center().y),
+                    window,
+                    cx
+                ),
+                Some(3)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn a_block_commit_reaches_every_caret_as_one_undo_step(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "abcd\nwxyz\npqrs";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 12);
+    mark_block(&owner, &mut v, "tie");
+    mark_block(&owner, &mut v, "tiế");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(Some(12..15), "tiếng", window, cx)
+        });
+    });
+    assert_eq!(state(&owner, &v).0, "abtiếngcd\nwxtiếngyz\npqtiếngrs");
+    assert_eq!(active_block(&owner, &v).set.selections.len(), 3);
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+}
+
+#[gpui::test]
+fn composing_on_virtual_carets_pads_first_and_undoes_with_the_commit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 9);
+    mark_block(&owner, &mut v, "tiế");
+    assert_eq!(state(&owner, &v).0, "abcd\nx \nabcd");
+    assert!(!active_block(&owner, &v).has_virtual_carets());
+    mark_block(&owner, &mut v, "tiếng");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| view.unmark_text(window, cx));
+    });
+    assert_eq!(state(&owner, &v).0, "abtiếngcd\nx tiếng\nabtiếngcd");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+    v.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, "abtiếngcd\nx tiếng\nabtiếngcd");
+}
+
+#[gpui::test]
+fn a_cancelled_block_composition_reverts_the_padding(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 9);
+    let before = active_block(&owner, &v);
+    for escape in [true, false] {
+        mark_block(&owner, &mut v, "tiế");
+        assert_eq!(state(&owner, &v).0, "abcd\nx \nabcd");
+        if escape {
+            v.simulate_keystrokes("escape");
+        } else {
+            mark_block(&owner, &mut v, "");
+            v.update(|window, app| {
+                owner.update(app, |view, cx| view.unmark_text(window, cx));
+            });
+        }
+        assert_eq!(state(&owner, &v).0, original);
+        let block = active_block(&owner, &v);
+        assert_eq!(block.set, before.set);
+        assert_eq!(block.virtual_cells, before.virtual_cells);
+        owner.read_with(&v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert!(view.composition().is_none());
+            assert!(!doc.dirty);
+            assert!(!doc.history.can_undo());
+            assert!(!doc.history.can_redo());
+        });
+    }
+}
+
+#[gpui::test]
+fn undo_during_a_block_composition_reverts_the_padding(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 9);
+    let before = active_block(&owner, &v);
+    mark_block(&owner, &mut v, "tiế");
+    assert_eq!(state(&owner, &v).0, "abcd\nx \nabcd");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+    let block = active_block(&owner, &v);
+    assert_eq!(block.set, before.set);
+    assert_eq!(block.virtual_cells, before.virtual_cells);
+    owner.read_with(&v, |view, _| assert!(view.composition().is_none()));
+}
+
+#[gpui::test]
+fn enter_escape_and_tab_while_composing_on_a_block_touch_only_the_composition(
+    cx: &mut TestAppContext,
+) {
+    let original = "abcd\nwxyz\npqrs";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 12);
+    let before = active_block(&owner, &v);
+    mark_block(&owner, &mut v, "tiế");
+    v.simulate_keystrokes("enter tab");
+    assert_eq!(state(&owner, &v).0, original);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.composition().unwrap().text, "tiế")
+    });
+    v.simulate_keystrokes("escape");
+    assert_eq!(state(&owner, &v).0, original);
+    assert_eq!(active_block(&owner, &v).set, before.set);
+    owner.read_with(&v, |view, _| assert!(view.composition().is_none()));
+}
+
+#[gpui::test]
+fn an_explicit_replacement_on_a_virtual_fold_header_keeps_the_body_hidden(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let original = "//#region z\nbody();\n//#endregion\n01234567890123456";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.simulate_keystrokes("alt-cmd-[");
+    v.run_until_parked();
+    let start = at(&owner, &mut v, original.find("0123").unwrap() + 14);
+    let header = at(&owner, &mut v, 0);
+    drag(&mut v, start, point(start.x, header.y), Modifiers::alt());
+    assert_eq!(active_block(&owner, &v).virtual_cells, [3, 0]);
+    v.update(|w, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(Some(10..11), "tiếng", w, cx);
+        });
+    });
+    v.run_until_parked();
+    assert_eq!(
+        state(&owner, &v).0,
+        "//#region tiếng\nbody();\n//#endregion\n0123456789tiếng456"
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.map().is_hidden(1));
+        assert!(doc.folds.map().is_hidden(2));
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, original);
+}
+
+#[gpui::test]
+fn ordinary_multi_caret_preview_is_still_primary_only(cx: &mut TestAppContext) {
+    let original = "abcd\nwxyz\npqrs";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    vertical_block(&owner, &mut v, 2, 12);
+    crate::caret_tests::set_selections(
+        &owner,
+        &mut v,
+        &[
+            Selection::caret(11),
+            Selection::caret(2),
+            Selection::caret(7),
+        ],
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.views.extras.column.block.is_some());
+        assert!(doc.views.extras.column.block_for(&doc.selections).is_none());
+    });
+    mark_block(&owner, &mut v, "tiế");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.editor_snapshot().unwrap().0.serialize(),
+            "abcd\nwxyz\nptiếqrs"
+        );
+    });
+}
+
+#[gpui::test]
+fn an_explicit_marked_range_starts_at_the_padded_primary_caret(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (_t, owner, mut v) = setup(cx, b"tie\nti");
+    let start = at(&owner, &mut v, 3);
+    let end = at(&owner, &mut v, 6);
+    drag(&mut v, start, point(start.x, end.y), Modifiers::alt());
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(Some(4..6), "tiế", None, window, cx);
+            assert_eq!(view.visible_snapshot().unwrap().0.serialize(), "tie\ntiế");
+            assert_eq!(view.editor_snapshot().unwrap().0.serialize(), "tiế\ntiế");
+            view.replace_text_in_range(None, "tiếng", window, cx);
+        });
+    });
+    assert_eq!(state(&owner, &v).0, "tiếng\ntiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "tie\nti");
+}
+
+#[gpui::test]
+fn cancelling_padding_preserves_the_previous_redo(cx: &mut TestAppContext) {
+    let original = "abcd\nx\nabcd";
+    let (_t, owner, mut v) = setup(cx, original.as_bytes());
+    v.simulate_input("Z");
+    v.simulate_keystrokes("cmd-z");
+    vertical_block(&owner, &mut v, 2, 9);
+    mark_block(&owner, &mut v, "tiế");
+    v.simulate_keystrokes("escape");
+    assert_eq!(state(&owner, &v).0, original);
+    v.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, format!("Z{original}"));
+}

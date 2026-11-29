@@ -47,6 +47,7 @@ pub(crate) struct EditorElement {
     guides: Option<guides::Snapshot>,
     pane: crate::state::editor_groups::GroupId,
     primary: bool,
+    marked_more: Vec<Range<usize>>,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -433,8 +434,9 @@ impl Foundation {
         let mut buffer = doc.buffer.as_ref()?.snapshot();
         let mut selections = doc.selections.clone();
         let preview = self.composition().map(|composition| {
+            let block = doc.views.extras.column.block_for(&selections).is_some();
             composition
-                .transaction()
+                .paint_transaction(&buffer, block)
                 .apply(&mut buffer, &mut selections)
                 .expect("validated composition preview")
         });
@@ -488,6 +490,7 @@ impl Foundation {
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
         let (buffer, selections, preview) = self.editor_snapshot()?;
+        let (marked, marked_more) = column::marked_ranges(self.composition(), preview.as_ref());
         let mut syntax = doc.syntax.spans.clone();
         let mut diagnostics = Diagnostics {
             entries: doc.diagnostics.entries.clone(),
@@ -511,9 +514,7 @@ impl Foundation {
             caret_visible: self.caret_visible(cx),
             version: (doc.version, self.input.composition_generation),
             tab_width: doc.indentation(&self.settings).tab_width,
-            marked: self
-                .composition()
-                .map(|c| c.range.start..c.range.start + c.text.len()),
+            marked,
             syntax,
             diagnostics,
             usages: UsagePaint {
@@ -533,6 +534,7 @@ impl Foundation {
             guides: None,
             pane: self.documents.groups.focused(),
             primary: true,
+            marked_more,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -1265,6 +1267,11 @@ impl Foundation {
     ) -> Option<Bounds<Pixels>> {
         let doc = self.documents.active()?;
         let (buffer, selections, preview) = self.editor_snapshot()?;
+        let caret = range.is_empty();
+        let range = self.column_ime_coordinates(preview.as_ref()).map_or_else(
+            || buffer.utf16_offset_to_byte(range.start)..buffer.utf16_offset_to_byte(range.end),
+            |coordinates| coordinates.paint_byte(range.start)..coordinates.paint_byte(range.end),
+        );
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
@@ -1273,7 +1280,7 @@ impl Foundation {
         let gutter = self
             .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
             .width;
-        let start = buffer.utf16_offset_to_byte(range.start);
+        let start = range.start;
         let buffer_row = buffer.byte_to_line(start);
         let display = map.to_display(buffer_row);
         let row = map.outer_header(buffer_row).unwrap_or(buffer_row);
@@ -1295,7 +1302,7 @@ impl Foundation {
             a,
             window,
         );
-        if range.is_empty() && row != buffer_row {
+        if caret && row != buffer_row {
             return None;
         }
         let (left, right) = if row != buffer_row {
@@ -1305,10 +1312,7 @@ impl Foundation {
             let placeholder_start = f32::from(header.placeholder.origin.x);
             (placeholder_start, placeholder_start)
         } else {
-            let end = buffer
-                .utf16_offset_to_byte(range.end)
-                .min(row_end)
-                .max(start);
+            let end = range.end.min(row_end).max(start);
             (
                 position_x(&buffer, start, cell, &mut v, a, window),
                 position_x(&buffer, end, cell, &mut v, a, window),
@@ -1348,6 +1352,13 @@ impl Foundation {
             return None;
         }
         let (buffer, selections, preview) = self.editor_snapshot()?;
+        let coordinates = self.column_ime_coordinates(preview.as_ref());
+        let ime_index = |byte| {
+            coordinates.as_ref().map_or_else(
+                || buffer.byte_to_utf16_offset(byte),
+                |coordinates| coordinates.os_utf16(byte),
+            )
+        };
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
@@ -1384,7 +1395,7 @@ impl Foundation {
                 let on_placeholder = header
                     .placeholder
                     .contains(&gpui::point(length(x), length(y)));
-                return Some((buffer.byte_to_utf16_offset(fold.start), on_placeholder));
+                return Some((ime_index(fold.start), on_placeholder));
             }
         }
         let start = buffer.line_to_byte(row);
@@ -1408,7 +1419,7 @@ impl Foundation {
                 }
                 .hit_test(x)
         };
-        Some((buffer.byte_to_utf16_offset(byte), false))
+        Some((ime_index(byte), false))
     }
 }
 fn shape_part(
@@ -2197,7 +2208,7 @@ impl Element for EditorElement {
                                 a,
                                 window,
                             ));
-                            if let Some(mark) = &self.marked {
+                            for mark in self.marked.iter().chain(&self.marked_more) {
                                 let start = mark.start.max(row.start);
                                 let end = mark.end.min(row.start + row.len);
                                 if start < end {

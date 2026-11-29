@@ -10,16 +10,28 @@ use crate::{
         input::{Composition, InputIdentity},
     },
 };
-use gpui::{Context, Div, Stateful, div, prelude::*};
+use gpui::{Context, Div, KeyDownEvent, Stateful, Window, div, prelude::*};
 use std::{ops::Range, time::Duration};
-use tempest_text::{EditCommand, EditKind, Selection, SelectionSet, Transaction};
+use tempest_text::{
+    AppliedTransaction, Buffer, EditCommand, EditKind, Selection, SelectionSet, Transaction,
+};
 
 pub(crate) fn register(
     el: Stateful<Div>,
     context: &ActionContext,
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
-    el.when(
+    el.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+        // Native text services get composing keystrokes first. Consume an
+        // unhandled Enter or Tab before the editor's literal-input fallback.
+        if matches!(event.keystroke.key.as_str(), "enter" | "tab")
+            && this.editor_focused()
+            && this.column_composing()
+        {
+            cx.stop_propagation();
+        }
+    }))
+    .when(
         ActionId::ColumnSelectionMode.spec().enabled(context, true),
         |el| {
             el.on_action(
@@ -151,14 +163,13 @@ impl Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))?;
         let block = doc.views.extras.column.block_for(&doc.selections)?;
-        if !block.has_virtual_carets() {
-            return None;
-        }
         let changed = if let Some(range) = range.filter(|_| explicit_range) {
             replace_padded_range(doc, block.clone(), range, text, now)
-        } else {
+        } else if block.has_virtual_carets() {
             let (tx, after) = column::insert(doc.buffer.as_ref()?, block, text);
             apply_column(doc, &tx, after, EditKind::Typing, now)
+        } else {
+            return None;
         };
         if changed {
             self.signature.note(text, doc.selections.selections[0].head);
@@ -167,9 +178,139 @@ impl Foundation {
         }
         Some(changed)
     }
+
+    pub(crate) fn column_begin_composition(
+        &mut self,
+        range: Option<Range<usize>>,
+    ) -> Option<Range<usize>> {
+        if self.text_target().is_some() || self.composition().is_some() {
+            return range;
+        }
+        let now = self.input_now();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return range;
+        };
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return range;
+        };
+        let Some(block) = doc.views.extras.column.block_for(&doc.selections) else {
+            return range;
+        };
+        let Some((padding, after)) = column::pad(buffer, block) else {
+            return range;
+        };
+        let original = block.clone();
+        let padded_range = range
+            .clone()
+            .map(|range| range_after_padding(buffer, Some(&padding), range));
+        let mut group = None;
+        if doc
+            .apply(
+                DocumentEdit::ColumnPadding(&padding, &mut group),
+                EditKind::Isolated,
+                now,
+            )
+            .is_err()
+        {
+            return range;
+        }
+        let state = &mut doc.views.extras.column;
+        state.block = Some(after);
+        state.composition_group = group;
+        state.composition_before_padding = Some((doc.version, original));
+        padded_range
+    }
+
+    fn column_composing(&self) -> bool {
+        self.composition().is_some()
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| doc.views.extras.column.block_for(&doc.selections).is_some())
+    }
+
+    pub(crate) fn column_cancel_composition(&mut self) -> bool {
+        if !self.column_composing() {
+            return false;
+        }
+        self.clear_composition();
+        true
+    }
+
+    pub(crate) fn column_composition_escape(
+        &mut self,
+        id: ActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if id != ActionId::CollapseSelections || !self.column_cancel_composition() {
+            return false;
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        true
+    }
+
+    pub(crate) fn column_rollback_padding(&mut self) {
+        let Some(InputIdentity::Document(id)) = self.input.composition.as_ref().map(|c| c.identity)
+        else {
+            return;
+        };
+        let now = self.input_now();
+        let Some(doc) = self.documents.get_mut(id) else {
+            return;
+        };
+        let state = &mut doc.views.extras.column;
+        let (Some(group), Some((version, original))) = (
+            state.composition_group.take(),
+            state.composition_before_padding.take(),
+        ) else {
+            return;
+        };
+        if doc.version == version
+            && doc
+                .apply(
+                    DocumentEdit::CancelColumnPadding(group),
+                    EditKind::Isolated,
+                    now,
+                )
+                .is_ok_and(|records| !records.is_empty())
+        {
+            doc.views.extras.column.block = Some(original);
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+    }
 }
 
 impl Document {
+    pub(crate) fn apply_composition_commit(
+        &mut self,
+        transaction: &Transaction,
+        kind: EditKind,
+        now: Duration,
+    ) -> Result<Vec<AppliedTransaction>, String> {
+        let state = &mut self.views.extras.column;
+        let mut group = state.composition_group.take();
+        let padding = state.composition_before_padding.take();
+        let block = state.block_for(&transaction.selections_before).is_some();
+        let edit = if group.is_some() && padding.is_some_and(|(version, _)| version == self.version)
+        {
+            DocumentEdit::ColumnJoined(transaction, &mut group)
+        } else if block {
+            DocumentEdit::Column(transaction)
+        } else {
+            DocumentEdit::Transaction(transaction)
+        };
+        let records = self.apply(edit, kind, now)?;
+        self.rewrap_column(&transaction.selections_before);
+        Ok(records)
+    }
+
     pub(crate) fn rewrap_column(&mut self, before: &SelectionSet) {
         if let Some(block) = self.views.extras.column.block.as_mut()
             && block.set == *before
@@ -201,6 +342,23 @@ fn apply_column(
     changed
 }
 
+fn range_after_padding(
+    buffer: &Buffer,
+    padding: Option<&Transaction>,
+    range: Range<usize>,
+) -> Range<usize> {
+    let shift = |offset: usize| {
+        let inserted: usize = padding
+            .iter()
+            .flat_map(|tx| &tx.changes)
+            .take_while(|change| buffer.byte_to_utf16_offset(change.range.start) <= offset)
+            .map(|change| change.text().len())
+            .sum();
+        offset.saturating_add(inserted)
+    };
+    shift(range.start)..shift(range.end)
+}
+
 fn replace_padded_range(
     doc: &mut Document,
     block: ColumnBlock,
@@ -218,21 +376,12 @@ fn replace_padded_range(
                 .expect("valid column padding");
             tx
         });
-        let after_padding = |offset: usize| {
-            let shift: usize = padding
-                .iter()
-                .flat_map(|tx| &tx.changes)
-                .take_while(|change| buffer.byte_to_utf16_offset(change.range.start) <= offset)
-                .map(|change| change.text().len())
-                .sum();
-            offset.saturating_add(shift)
-        };
         let replacement = Composition::replace(
             &padded,
             &selections,
             identity,
             None,
-            Some(after_padding(range.start)..after_padding(range.end)),
+            Some(range_after_padding(buffer, padding.as_ref(), range.clone())),
             text,
             None,
         );
@@ -277,11 +426,17 @@ fn replace_padded_range(
 
     let mut group = None;
     let edit = if let Some(padding) = padding {
-        let Ok(token) = doc.apply_joined(&padding, None, None) else {
+        if doc
+            .apply(
+                DocumentEdit::ColumnJoined(&padding, &mut group),
+                EditKind::Typing,
+                now,
+            )
+            .is_err()
+        {
             return false;
-        };
-        group = token;
-        DocumentEdit::Joined(&changes, &mut group, None)
+        }
+        DocumentEdit::ColumnJoined(&changes, &mut group)
     } else {
         DocumentEdit::Column(&changes)
     };
