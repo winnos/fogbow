@@ -10,13 +10,13 @@ use crate::{
         file_policy::FILE_THRESHOLDS,
         lsp::{Answer, Command, Query},
         navigation::Navigation,
-        quick_definition::{Loaded, Session},
+        quick_definition::{Loaded, Scroll, Session},
         symbols::relative_line,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 use gpui::{
-    Context, Div, IntoElement, ScrollStrategy, Stateful, Task,
+    Context, Div, IntoElement, KeyDownEvent, ScrollStrategy, Stateful, Task,
     UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use std::{cell::Cell, ops::Range, path::Path};
@@ -263,6 +263,64 @@ impl Foundation {
         }
     }
 
+    fn scroll_quick_definition(&mut self, by: Scroll, cx: &mut Context<Self>) {
+        let popup = self.quick_definition.as_mut().unwrap();
+        let visible = popup.visible_rows.get();
+        if visible == 0 {
+            return;
+        }
+        let offset = -f32::from(popup.scroll.0.borrow().base_handle.offset().y);
+        let top = (offset / popup.line_height.get()).round() as isize;
+        popup.session.scroll(Scroll::Home, visible);
+        popup.session.scroll(Scroll::Rows(top), visible);
+        popup.session.scroll(by, visible);
+        popup
+            .scroll
+            .scroll_to_item_strict(popup.session.top_row(visible), ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub(crate) fn quick_definition_action(
+        &mut self,
+        id: ActionId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quick_definition.is_none() || self.composition().is_some() {
+            return false;
+        }
+        let by = match id {
+            ActionId::MoveUp => Scroll::Rows(-1),
+            ActionId::MoveDown => Scroll::Rows(1),
+            ActionId::MoveToLineStart => Scroll::Home,
+            ActionId::MoveToLineEnd => Scroll::End,
+            _ => return false,
+        };
+        self.scroll_quick_definition(by, cx);
+        true
+    }
+
+    pub(crate) fn quick_definition_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quick_definition.is_none() || !self.editor_focused() || self.composition().is_some()
+        {
+            return false;
+        }
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        let by = match key.key.as_str() {
+            "pageup" if !mods.modified() => Scroll::Pages(-1),
+            "pagedown" if !mods.modified() => Scroll::Pages(1),
+            _ => return false,
+        };
+        self.scroll_quick_definition(by, cx);
+        true
+    }
+
     pub(crate) fn render_quick_definition(
         &self,
         a: &ThemeAdapter,
@@ -369,6 +427,7 @@ impl Foundation {
             .overflow_hidden()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .bg(color(c.surface_raised))
             .rounded(length(s.radius.md))
             .border(length(border))

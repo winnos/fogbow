@@ -265,6 +265,9 @@ impl Foundation {
         if !id.spec().enabled(&self.action_context(), true) {
             return;
         }
+        if self.quick_definition_action(id, window, cx) {
+            return;
+        }
         if self.completion_action(id, window, cx) {
             return;
         }
