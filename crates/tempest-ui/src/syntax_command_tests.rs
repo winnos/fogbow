@@ -2553,3 +2553,63 @@ fn outward_block_start_skips_an_adjacent_sibling(cx: &mut TestAppContext) {
         ],
     );
 }
+
+#[gpui::test]
+fn outward_block_start_selection_keeps_its_anchor(cx: &mut TestAppContext) {
+    let source = "function f() { if (ok) { call(); } }";
+    let anchor = source.find("call").unwrap() + 4;
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        Selection {
+            anchor,
+            head: anchor - 4,
+        },
+        &[
+            (
+                "ctrl-alt-{",
+                Selection {
+                    anchor,
+                    head: source.rfind('{').unwrap(),
+                },
+            ),
+            (
+                "ctrl-alt-{",
+                Selection {
+                    anchor,
+                    head: source.find('{').unwrap(),
+                },
+            ),
+        ],
+    );
+}
+
+#[gpui::test]
+fn outward_block_end_selection_keeps_its_anchor(cx: &mut TestAppContext) {
+    let source = "function f() { if (ok) { call(); } }";
+    let anchor = source.find("call").unwrap();
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        Selection {
+            anchor,
+            head: anchor + 4,
+        },
+        &[
+            (
+                "ctrl-alt-}",
+                Selection {
+                    anchor,
+                    head: source.find('}').unwrap(),
+                },
+            ),
+            (
+                "ctrl-alt-}",
+                Selection {
+                    anchor,
+                    head: source.rfind('}').unwrap(),
+                },
+            ),
+        ],
+    );
+}

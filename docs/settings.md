@@ -459,6 +459,8 @@ expanded when recent projects are available.
 | `NextMember` | Next Member | `ctrl-shift-down` | Built |
 | `SelectToPreviousMember` | Select to Previous Member | Unbound | Built |
 | `SelectToNextMember` | Select to Next Member | Unbound | Built |
+| `SelectToBlockStart` | Select to Block Start | `ctrl-alt-{` | Built |
+| `SelectToBlockEnd` | Select to Block End | `ctrl-alt-}` | Built |
 
 <!-- /actions -->
 
@@ -479,6 +481,7 @@ With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘�
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
+Select to Block Start and End use ⌃⌥⇧[ and ⌃⌥⇧], written as `ctrl-alt-{` and `ctrl-alt-}`.
 
 With no selection, ⌘C copies the whole line and ⌘X cuts it; at multiple carets,
 each distinct line is taken once. Cutting an unterminated last line also removes

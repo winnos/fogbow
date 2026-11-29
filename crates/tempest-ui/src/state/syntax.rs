@@ -50,6 +50,8 @@ syntax_commands! {
     NextMember,
     SelectToPreviousMember,
     SelectToNextMember,
+    SelectToBlockStart,
+    SelectToBlockEnd,
 }
 impl SyntaxCommand {
     pub(crate) fn waits_for_tree(self) -> bool {
@@ -687,12 +689,21 @@ impl super::documents::Document {
             }
             SyntaxCommand::MoveToMatchingBracket
             | SyntaxCommand::MoveToBlockStart
-            | SyntaxCommand::MoveToBlockEnd => {
+            | SyntaxCommand::MoveToBlockEnd
+            | SyntaxCommand::SelectToBlockStart
+            | SyntaxCommand::SelectToBlockEnd => {
                 let doc = &mut *self;
                 if let Some(buffer) = &doc.buffer {
                     let tree = doc.syntax.tree(doc.version);
                     let braces_only = id != SyntaxCommand::MoveToMatchingBracket;
-                    let to_start = id == SyntaxCommand::MoveToBlockStart;
+                    let to_start = matches!(
+                        id,
+                        SyntaxCommand::MoveToBlockStart | SyntaxCommand::SelectToBlockStart
+                    );
+                    let extend = matches!(
+                        id,
+                        SyntaxCommand::SelectToBlockStart | SyntaxCommand::SelectToBlockEnd
+                    );
                     for selection in &mut doc.selections.selections {
                         let pair = if let Some(tree) = tree {
                             tempest_syntax::structure::bracket_pair(
@@ -728,7 +739,11 @@ impl super::documents::Document {
                             } else {
                                 pair.end - 1
                             };
-                            *selection = tempest_text::Selection::caret(target);
+                            if extend {
+                                selection.head = target;
+                            } else {
+                                *selection = tempest_text::Selection::caret(target);
+                            }
                         }
                     }
                     doc.selections.normalize();

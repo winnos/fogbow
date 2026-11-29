@@ -361,3 +361,6 @@ Command Palette to extend each selection from its original anchor.
 Press **Ctrl+Option+[** or **Ctrl+Option+]** to move to the start or end of
 the enclosing brace pair. Repeat the shortcut to move to the next enclosing
 pair. Movement stops at the outermost pair.
+
+Add **Shift** to either shortcut to extend each selection from its original
+anchor.

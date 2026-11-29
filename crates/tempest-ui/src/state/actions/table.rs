@@ -242,6 +242,8 @@ macro_rules! action_table {
             NextMember, "NextMember", "Next Member", None, key("down", CTRL | SHIFT), 3, Some(caret_command), true;
             SelectToPreviousMember, "SelectToPreviousMember", "Select to Previous Member", None, None, 3, Some(caret_command), true;
             SelectToNextMember, "SelectToNextMember", "Select to Next Member", None, None, 3, Some(caret_command), true;
+            SelectToBlockStart, "SelectToBlockStart", "Select to Block Start", None, key("{", CTRL | ALT), 3, Some(caret_command), true;
+            SelectToBlockEnd, "SelectToBlockEnd", "Select to Block End", None, key("}", CTRL | ALT), 3, Some(caret_command), true;
         }
     };
 }

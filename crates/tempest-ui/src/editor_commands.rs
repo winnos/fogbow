@@ -201,6 +201,8 @@ commands! {
     NextMember => Command::Syntax(SyntaxCommand::NextMember),
     SelectToPreviousMember => Command::Syntax(SyntaxCommand::SelectToPreviousMember),
     SelectToNextMember => Command::Syntax(SyntaxCommand::SelectToNextMember),
+    SelectToBlockStart => Command::Syntax(SyntaxCommand::SelectToBlockStart),
+    SelectToBlockEnd => Command::Syntax(SyntaxCommand::SelectToBlockEnd),
 }
 impl Foundation {
     pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {
