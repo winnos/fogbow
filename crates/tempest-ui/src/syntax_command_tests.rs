@@ -2467,3 +2467,89 @@ fn member_navigation_leaves_caret_at_last_member(cx: &mut TestAppContext) {
     v.simulate_keystrokes("ctrl-shift-down");
     assert_eq!(state(&o, &v).1, Selection::caret(third));
 }
+
+fn assert_outward_block_keystrokes(
+    cx: &mut TestAppContext,
+    source: &str,
+    initial: Selection,
+    steps: &[(&str, Selection)],
+) {
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    for plain in [false, true] {
+        if plain {
+            file_type(&t, &o, &mut v, "a.txt");
+        }
+        select(&o, &mut v, &[(initial.anchor, initial.head)]);
+        o.read_with(&v, |s, _| {
+            let doc = s.documents.active().unwrap();
+            assert_eq!(doc.syntax.tree(doc.version).is_none(), plain);
+        });
+        for &(key, expected) in steps {
+            v.simulate_keystrokes(key);
+            assert_eq!(
+                state(&o, &v),
+                (source.into(), expected),
+                "{key}, plain={plain}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn outward_block_start_repeats_to_the_outer_opener(cx: &mut TestAppContext) {
+    let source = "function f() { if (ok) { call(); } }";
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        Selection::caret(source.find("call").unwrap()),
+        &[
+            ("ctrl-alt-[", Selection::caret(source.rfind('{').unwrap())),
+            ("ctrl-alt-[", Selection::caret(source.find('{').unwrap())),
+        ],
+    );
+}
+
+#[gpui::test]
+fn outward_block_end_repeats_to_the_outer_closer(cx: &mut TestAppContext) {
+    let source = "function f() { if (ok) { call(); } }";
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        Selection::caret(source.find("call").unwrap()),
+        &[
+            ("ctrl-alt-]", Selection::caret(source.find('}').unwrap())),
+            ("ctrl-alt-]", Selection::caret(source.rfind('}').unwrap())),
+        ],
+    );
+}
+
+#[gpui::test]
+fn outward_block_movement_stops_at_the_outermost_pair(cx: &mut TestAppContext) {
+    let source = "function f() { call(); }";
+    let start = Selection::caret(source.find('{').unwrap());
+    let end = Selection::caret(source.find('}').unwrap());
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        start,
+        &[
+            ("ctrl-alt-[", start),
+            ("ctrl-alt-]", end),
+            ("ctrl-alt-]", end),
+        ],
+    );
+}
+
+#[gpui::test]
+fn outward_block_start_skips_an_adjacent_sibling(cx: &mut TestAppContext) {
+    let source = "function f() {{a()}{b()}}";
+    assert_outward_block_keystrokes(
+        cx,
+        source,
+        Selection::caret(source.find("b()").unwrap()),
+        &[
+            ("ctrl-alt-[", Selection::caret(source.rfind('{').unwrap())),
+            ("ctrl-alt-[", Selection::caret(source.find('{').unwrap())),
+        ],
+    );
+}

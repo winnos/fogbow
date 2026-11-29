@@ -355,3 +355,9 @@ and last members. Member navigation works without a language server.
 
 Choose **Select to Previous Member** or **Select to Next Member** from the
 Command Palette to extend each selection from its original anchor.
+
+## Block and bracket navigation
+
+Press **Ctrl+Option+[** or **Ctrl+Option+]** to move to the start or end of
+the enclosing brace pair. Repeat the shortcut to move to the next enclosing
+pair. Movement stops at the outermost pair.

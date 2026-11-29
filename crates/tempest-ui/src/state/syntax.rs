@@ -692,6 +692,7 @@ impl super::documents::Document {
                 if let Some(buffer) = &doc.buffer {
                     let tree = doc.syntax.tree(doc.version);
                     let braces_only = id != SyntaxCommand::MoveToMatchingBracket;
+                    let to_start = id == SyntaxCommand::MoveToBlockStart;
                     for selection in &mut doc.selections.selections {
                         let pair = if let Some(tree) = tree {
                             tempest_syntax::structure::bracket_pair(
@@ -703,11 +704,29 @@ impl super::documents::Document {
                             crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
                         };
                         if let Some(pair) = pair {
-                            let target = match id {
-                                SyntaxCommand::MoveToBlockStart => pair.start,
-                                SyntaxCommand::MoveToBlockEnd => pair.end - 1,
-                                _ if selection.head >= pair.end - 1 => pair.start,
-                                _ => pair.end - 1,
+                            let target = if braces_only {
+                                let edge = |pair: &Range<usize>| {
+                                    if to_start { pair.start } else { pair.end - 1 }
+                                };
+                                let target = edge(&pair);
+                                if target == selection.head {
+                                    let enclosing = if let Some(tree) = tree {
+                                        tempest_syntax::structure::enclosing_bracket_pair(
+                                            tree, pair, true,
+                                        )
+                                    } else {
+                                        crate::state::brackets::scan_enclosing_pair(
+                                            buffer, pair, true,
+                                        )
+                                    };
+                                    enclosing.as_ref().map_or(target, edge)
+                                } else {
+                                    target
+                                }
+                            } else if selection.head >= pair.end - 1 {
+                                pair.start
+                            } else {
+                                pair.end - 1
                             };
                             *selection = tempest_text::Selection::caret(target);
                         }
