@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tempest_diff::{Hunk, LineKind};
 use tempest_history::{Event, EventKind, FileRevision, Revision};
 
 use super::git_view::{DiffBase, DiffTab, Rows};
@@ -288,6 +289,43 @@ pub(crate) fn change_block(rows: &Rows, change: usize) -> Block {
     }
 }
 
+/// Map a zero-based, half-open range in the newer text into the older text.
+pub fn track(mut range: Range<u32>, hunks: &[Hunk]) -> (bool, Range<u32>) {
+    let mut touched = false;
+    for hunk in hunks {
+        let mut old = hunk.old_start - u32::from(hunk.old_lines != 0);
+        let mut lines = hunk.lines.iter().peekable();
+        while let Some(line) = lines.peek() {
+            if line.kind == LineKind::Context {
+                old += 1;
+                lines.next();
+                continue;
+            }
+            let start = old;
+            let mut added = 0;
+            while let Some(line) = lines.next_if(|line| line.kind != LineKind::Context) {
+                old += u32::from(line.kind == LineKind::Removed);
+                added += u32::from(line.kind == LineKind::Added);
+            }
+            // The range is already mapped past all preceding changes.
+            let end = start + added;
+            if range.is_empty()
+                && start <= range.start
+                && (range.start < end || range.start == start)
+            {
+                range = start..old;
+                touched = true;
+            } else if end <= range.start {
+                range = (range.start - end + old)..(range.end - end + old);
+            } else if start < range.end {
+                range = range.start.min(start)..(old + range.end.saturating_sub(end));
+                touched = true;
+            }
+        }
+    }
+    (touched, range)
+}
+
 pub fn time_label(at_ms: u64, now_ms: u64) -> String {
     let Some(at) = local_time(at_ms) else {
         return "Unknown time".into();
@@ -317,6 +355,68 @@ fn local_time(at_ms: u64) -> Option<libc::tm> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn track_pair(old: &str, new: &str, range: Range<u32>) -> (bool, Range<u32>) {
+        track(
+            range,
+            &tempest_diff::diff_lines(old.as_bytes(), new.as_bytes()),
+        )
+    }
+
+    #[test]
+    fn track_shifts_for_a_change_above_the_range() {
+        assert_eq!(track_pair("a\nb\nc\n", "a\nx\nb\nc\n", 2..3), (false, 1..2));
+    }
+
+    #[test]
+    fn track_ignores_a_change_below_the_range_even_with_shared_context() {
+        assert_eq!(track_pair("a\nb\nc\n", "a\nb\nC\n", 0..1), (false, 0..1));
+    }
+
+    #[test]
+    fn track_widens_a_selection_to_the_old_changed_block() {
+        assert_eq!(
+            track_pair("a\nb\nc\nz\n", "a\nB\nC\nD\nz\n", 2..3),
+            (true, 1..3)
+        );
+    }
+
+    #[test]
+    fn track_touches_an_insertion_inside_the_range() {
+        assert_eq!(track_pair("a\nb\nz\n", "a\nx\nb\nz\n", 0..3), (true, 0..2));
+    }
+
+    #[test]
+    fn track_does_not_touch_an_insertion_just_above_the_range() {
+        assert_eq!(track_pair("a\nb\n", "a\nx\nb\n", 2..3), (false, 1..2));
+    }
+
+    #[test]
+    fn track_keeps_an_empty_anchor_when_the_selected_lines_disappear() {
+        let (touched, anchor) = track_pair("a\nz\n", "a\nx\nz\n", 1..2);
+        assert!(touched);
+        assert_eq!(anchor, 1..1);
+        assert_eq!(track_pair("a\ny\nz\n", "a\nz\n", anchor), (true, 1..2));
+    }
+
+    #[test]
+    fn track_composes_runs_within_and_across_hunks() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nold\nz\n";
+        let new = "x\na\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nnew\nz\n";
+        assert_eq!(
+            tempest_diff::diff_lines(old.as_bytes(), new.as_bytes()).len(),
+            2
+        );
+        assert_eq!(track_pair(old, new, 3..13), (true, 2..12));
+    }
+
+    #[test]
+    fn track_preserves_the_length_of_an_untouched_range() {
+        assert_eq!(
+            track_pair("x\na\nb\nc\nz\n", "a\nb\nc\nZ\n", 0..3),
+            (false, 1..4)
+        );
+    }
 
     fn revision(id: u64, at_ms: u64, kind: Option<EventKind>) -> FileRevision {
         FileRevision {
