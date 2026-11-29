@@ -60,6 +60,7 @@ pub enum Command {
     Save(DocumentKey),
     Close(DocumentKey),
     Trace(String),
+    Configure(tempest_lsp::inlay_hints::Preferences),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -436,6 +437,9 @@ pub enum Query {
         range: Option<std::ops::Range<usize>>,
         options: tempest_lsp::formatting::FormattingOptions,
     },
+    InlayHints {
+        range: std::ops::Range<usize>,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -458,6 +462,14 @@ pub struct SymbolTarget {
     pub kind: u32,
     pub container: Option<String>,
     pub target: DefinitionTarget,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub byte: usize,
+    pub label: String,
+    pub kind: tempest_lsp::inlay_hints::Kind,
+    pub padding_left: bool,
+    pub padding_right: bool,
 }
 #[derive(Debug)]
 pub enum Answer {
@@ -489,6 +501,7 @@ pub enum Answer {
         encoding: Encoding,
     },
     TextEdits(Vec<tempest_text::Change>),
+    InlayHints(Vec<InlayHint>),
 }
 pub enum Event {
     State {
@@ -541,6 +554,10 @@ pub enum Event {
         uri: String,
         position: Position,
         responder: Responder,
+    },
+    InlayHintRefresh {
+        server: ServerId,
+        generation: u64,
     },
 }
 
@@ -933,6 +950,13 @@ async fn sync_documents(
                         }
                         Ok(())
                     }
+                    Command::Configure(preferences) => {
+                        if let Some(connection) = current_connection(&documents, server) {
+                            tempest_lsp::inlay_hints::configure(&connection, &preferences).await
+                        } else {
+                            Ok(())
+                        }
+                    }
                 };
                 if let Err(error) = result {
                     let _ = events.send(Event::Error(error.to_string()));
@@ -1066,6 +1090,16 @@ async fn sync_documents(
                             local,
                             buffer: buffer.snapshot(),
                             encoding: connection.encoding,
+                        });
+                    }
+                }
+                ServerEvent::InlayHintRefresh { server: id } => {
+                    if id == server.id()
+                        && let Some(connection) = current_connection(&documents, server)
+                    {
+                        let _ = events.send(Event::InlayHintRefresh {
+                            server: id,
+                            generation: connection.generation,
                         });
                     }
                 }
@@ -1395,6 +1429,25 @@ async fn request_at_version(
                     .map(|(range, edit)| tempest_text::Change::new(range, edit.new_text))
                     .collect(),
             )
+        }
+        Query::InlayHints { range } => {
+            let range = Range {
+                start: position(range.start),
+                end: position(range.end),
+            };
+            let mut hints: Vec<_> = tempest_lsp::inlay_hints::request(connection, uri, range)
+                .await?
+                .into_iter()
+                .map(|hint| InlayHint {
+                    byte: encoding.byte(&buffer, hint.position),
+                    label: hint.label,
+                    kind: hint.kind,
+                    padding_left: hint.padding_left,
+                    padding_right: hint.padding_right,
+                })
+                .collect();
+            hints.sort_by_key(|hint| hint.byte);
+            Answer::InlayHints(hints)
         }
     })
 }

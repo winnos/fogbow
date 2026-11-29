@@ -1783,3 +1783,181 @@ impl ReferencePeer {
         )
     }
 }
+
+fn inlay_fixture(encoding: &str, response: serde_json::Value) -> Fixture {
+    let fixture = request_fixture(false, Some(response));
+    let source = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace(
+            r#"capabilities=json.loads("{}")"#,
+            &format!("capabilities=dict(inlayHintProvider=True, positionEncoding={encoding:?})"),
+        )
+        .replace(
+            "'textDocument/references'):",
+            "'textDocument/references','textDocument/inlayHint'):",
+        );
+    std::fs::write(&fixture.server, source).unwrap();
+    fixture
+}
+
+#[test]
+fn inlay_positions_use_the_negotiated_encoding_and_arrive_in_byte_order() {
+    runtime().block_on(async {
+        let text = "Việt😀 Nam";
+        let start = "Việt".len();
+        let end = "Việt😀 ".len();
+        for (encoding, start_column, end_column) in [("utf-16", 4, 7), ("utf-8", start, end)] {
+            let fixture = inlay_fixture(
+                encoding,
+                serde_json::json!([
+                    {"position":{"line":0,"character":end_column},"label":"name:","kind":2,"paddingRight":true},
+                    {"position":{"line":0,"character":start_column},"label":": string","kind":1,"paddingLeft":true}
+                ]),
+            );
+            let (session, key, generation) = open_request_session(&fixture, text).await;
+            let answer = query(
+                &session,
+                Some(key),
+                7,
+                generation,
+                Query::InlayHints { range: start..end },
+            )
+            .await
+            .unwrap();
+            session.shutdown().await;
+            let Answer::InlayHints(hints) = answer else {
+                panic!("expected inlay hints: {answer:?}");
+            };
+            assert_eq!(
+                hints,
+                [
+                    InlayHint {
+                        byte: start,
+                        label: ": string".into(),
+                        kind: tempest_lsp::inlay_hints::Kind::Type,
+                        padding_left: true,
+                        padding_right: false,
+                    },
+                    InlayHint {
+                        byte: end,
+                        label: "name:".into(),
+                        kind: tempest_lsp::inlay_hints::Kind::Parameter,
+                        padding_left: false,
+                        padding_right: true,
+                    },
+                ]
+            );
+            let messages = fixture.messages();
+            let request = messages.iter().find(|msg| msg["method"] == "textDocument/inlayHint").unwrap();
+            assert_eq!(request["params"]["range"], serde_json::json!({
+                "start":{"line":0,"character":start_column},
+                "end":{"line":0,"character":end_column}
+            }));
+        }
+    });
+}
+
+#[test]
+fn inlay_request_for_a_stale_version_sends_nothing() {
+    runtime().block_on(async {
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let (session, key, generation) = open_request_session(&fixture, "const x = 1;").await;
+        let answer = query(
+            &session,
+            Some(key),
+            6,
+            generation,
+            Query::InlayHints { range: 0..12 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        assert!(matches!(answer, Answer::Stale), "{answer:?}");
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|msg| msg["method"] == "textDocument/inlayHint")
+        );
+    });
+}
+
+#[test]
+fn inlay_configure_sends_one_full_settings_notification() {
+    runtime().block_on(async {
+        use tempest_lsp::inlay_hints::{Preferences, configuration};
+
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let (session, key, generation) = open_request_session(&fixture, "const x = 1;").await;
+        let preferences = Preferences {
+            return_types: true,
+            ..Default::default()
+        };
+        session.send(Command::Configure(preferences.clone()));
+        let answer = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::InlayHints { range: 0..12 },
+        )
+        .await
+        .unwrap();
+        session.shutdown().await;
+        assert!(matches!(answer, Answer::InlayHints(hints) if hints.is_empty()));
+        let configurations: Vec<_> = fixture
+            .messages()
+            .into_iter()
+            .filter(|msg| msg["method"] == "workspace/didChangeConfiguration")
+            .collect();
+        assert_eq!(configurations.len(), 2, "{configurations:?}");
+        assert_eq!(
+            configurations[1],
+            serde_json::json!({
+                "jsonrpc":"2.0","method":"workspace/didChangeConfiguration",
+                "params":configuration(&preferences)
+            })
+        );
+    });
+}
+
+#[test]
+fn inlay_refresh_reaches_the_session_with_the_current_generation() {
+    runtime().block_on(async {
+        let fixture = inlay_fixture("utf-16", serde_json::json!([]));
+        let source = std::fs::read_to_string(&fixture.server).unwrap().replace(
+            "    if method == 'shutdown':",
+            r#"    if method == 'textDocument/didOpen':
+        send(dict(id='refresh', method='workspace/inlayHint/refresh'))
+    if method == 'shutdown':"#,
+        );
+        std::fs::write(&fixture.server, source).unwrap();
+        let path = fixture.root.join("refresh.ts");
+        std::fs::write(&path, "").unwrap();
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        session.send(Command::Open {
+            key: DocumentKey::new(path).unwrap(),
+            language: "typescript".into(),
+            buffer: Buffer::new(""),
+            version: 7,
+        });
+        let (expected_server, expected_generation) = loop {
+            if let Event::State {
+                server,
+                connection: Some(connection),
+                ..
+            } = next(&mut events).await
+            {
+                break (server, connection.generation);
+            }
+        };
+        let (server, generation) = loop {
+            if let Event::InlayHintRefresh { server, generation } = next(&mut events).await {
+                break (server, generation);
+            }
+        };
+        session.shutdown().await;
+        assert_eq!((server, generation), (expected_server, expected_generation));
+    });
+}
