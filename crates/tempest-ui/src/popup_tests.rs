@@ -121,7 +121,8 @@ fn palette_opens_filters_and_runs_toggle_project(cx: &mut TestAppContext) {
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
     v.simulate_keystrokes("enter");
@@ -149,7 +150,8 @@ fn typing_into_palette_with_no_tab_open_filters(cx: &mut TestAppContext) {
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
     owner.read_with(&v, |view, _| {
@@ -178,7 +180,8 @@ fn palette_backspace_reconstruction_filters_on_the_final_word(cx: &mut TestAppCo
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
 }
@@ -201,7 +204,8 @@ fn palette_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
     owner.read_with(&v, |view, _| {
@@ -340,7 +344,8 @@ fn paste_into_palette_with_no_tab_open(cx: &mut TestAppContext) {
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
 }
@@ -601,7 +606,8 @@ fn cmd_shift_p_in_quick_open_switches_to_the_palette(cx: &mut TestAppContext) {
             "Project",
             "Reveal in Project Tree",
             "Update Project",
-            "Close Project"
+            "Close Project",
+            "Refresh Project Errors"
         ]
     );
     v.simulate_keystrokes("cmd-p");

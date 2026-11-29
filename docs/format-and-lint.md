@@ -46,7 +46,9 @@ until you reopen the project or turn `problems.projectErrors` off and back on.
 
 Power Save Mode pauses automatic project checks and keeps the last report
 visible. When a save completes while paused, Tempest queues one check for
-when Power Save ends.
+when Power Save ends. Choose **Refresh Project Errors** from the Command
+Palette or click **Refresh** in the Project Errors header to check on demand,
+including during Power Save.
 
 The check covers the root config and its project references. TypeScript reads
 referenced source directly, so this check needs no build outputs and writes no

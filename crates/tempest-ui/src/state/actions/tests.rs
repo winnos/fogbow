@@ -1123,6 +1123,18 @@ fn enabled_rule_table() {
                 .chain([HighlightAllProblems, HighlightSyntaxOnly, HighlightNone])
                 .collect(),
         ),
+        (
+            ActionContext {
+                has_project: true,
+                project_errors_available: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
+                .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1244,6 +1256,7 @@ fn enabled_rule_table() {
             HighlightAllProblems,
             HighlightSyntaxOnly,
             HighlightNone,
+            RefreshProjectErrors,
         ]))
         .copied()
         .collect()
@@ -1575,6 +1588,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         HighlightAllProblems,
         HighlightSyntaxOnly,
         HighlightNone,
+        RefreshProjectErrors,
     ]
     .into_iter()
     .collect();

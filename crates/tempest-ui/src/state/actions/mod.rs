@@ -176,6 +176,7 @@ pub struct ActionContext {
     pub debug_attached: bool,
     pub can_call_hierarchy: bool,
     pub highlight_covered: bool,
+    pub project_errors_available: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -695,4 +696,8 @@ fn power_save(c: &ActionContext) -> bool {
 
 fn highlight_level(c: &ActionContext) -> bool {
     active(c) && c.highlight_covered && !c.dialog_open
+}
+
+fn refresh_project_errors(c: &ActionContext) -> bool {
+    c.has_project && c.project_errors_available
 }

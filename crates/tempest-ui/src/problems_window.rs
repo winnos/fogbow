@@ -30,14 +30,25 @@ pub(crate) fn register(
     context: &ActionContext,
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
-    element.when(
-        ActionId::Problems.spec().enabled(context, true),
-        |element| {
-            element.on_action(cx.listener(|this, _: &actions::Problems, window, cx| {
-                this.toggle_tool_window(ToolWindowId::Problems, window, cx);
-            }))
-        },
-    )
+    element
+        .when(
+            ActionId::Problems.spec().enabled(context, true),
+            |element| {
+                element.on_action(cx.listener(|this, _: &actions::Problems, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Problems, window, cx);
+                }))
+            },
+        )
+        .when(
+            ActionId::RefreshProjectErrors.spec().enabled(context, true),
+            |element| {
+                element.on_action(
+                    cx.listener(|this, _: &actions::RefreshProjectErrors, _, cx| {
+                        this.refresh_project_errors(cx);
+                    }),
+                )
+            },
+        )
 }
 
 impl Foundation {
@@ -47,6 +58,7 @@ impl Foundation {
 
     pub(crate) fn problems_window_action_context(&self, context: &mut ActionContext) {
         context.problems_window_focused = self.tool_window_focused(ToolWindowId::Problems);
+        context.project_errors_available = self.project_errors_available();
     }
 
     fn problems_server_generation(&self) -> ServerGeneration {
@@ -252,6 +264,19 @@ impl Foundation {
                                 }
                             }))
                     }))
+                    .when(
+                        model.tab == Tab::Project && self.project_errors_available(),
+                        |header| {
+                            header.child(
+                                header_button("refresh-project-errors", false, a)
+                                    .child("Refresh")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_problems_window(window, cx);
+                                        this.refresh_project_errors(cx);
+                                    })),
+                            )
+                        },
+                    )
                     .child(div().flex_1())
                     .children(
                         paused

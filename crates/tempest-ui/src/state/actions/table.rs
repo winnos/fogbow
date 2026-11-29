@@ -249,6 +249,7 @@ macro_rules! action_table {
             HighlightAllProblems, "HighlightAllProblems", "Highlighting: All Problems", None, None, 3, Some(highlight_level), true;
             HighlightSyntaxOnly, "HighlightSyntaxOnly", "Highlighting: Syntax Only", None, None, 3, Some(highlight_level), true;
             HighlightNone, "HighlightNone", "Highlighting: None", None, None, 3, Some(highlight_level), true;
+            RefreshProjectErrors, "RefreshProjectErrors", "Refresh Project Errors", None, None, 3, Some(refresh_project_errors), true;
         }
     };
 }

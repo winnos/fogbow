@@ -466,6 +466,7 @@ expanded when recent projects are available.
 | `HighlightAllProblems` | Highlighting: All Problems | Unbound | Built |
 | `HighlightSyntaxOnly` | Highlighting: Syntax Only | Unbound | Built |
 | `HighlightNone` | Highlighting: None | Unbound | Built |
+| `RefreshProjectErrors` | Refresh Project Errors | Unbound | Built |
 
 <!-- /actions -->
 

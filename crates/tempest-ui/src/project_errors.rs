@@ -46,11 +46,13 @@ pub(crate) struct ProjectCheck {
     #[cfg(test)]
     pub(crate) timeout: Option<Duration>,
     pub(crate) raw_problems: Vec<TscDiagnostic>,
+    refresh_pending: bool,
 }
 
 impl ProjectCheck {
     pub(crate) fn stop(&mut self) {
         self.pending = false;
+        self.refresh_pending = false;
         self.debounce = None;
         if let Some(cancel) = &self.running {
             cancel.store(true, Ordering::Relaxed);
@@ -75,6 +77,10 @@ impl Foundation {
     }
 
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
+        self.update_project_errors(false, cx);
+    }
+
+    fn update_project_errors(&mut self, refresh: bool, cx: &mut Context<Self>) {
         if self.code_quality.is_shutting_down() {
             return;
         }
@@ -119,6 +125,15 @@ impl Foundation {
         else {
             return;
         };
+        check.refresh_pending |= refresh;
+        if check.refresh_pending && check.running.is_none() {
+            let root = root.clone();
+            check.refresh_pending = false;
+            check.debounce = None;
+            check.observed_save = save;
+            self.start_project_check(root, cx);
+            return;
+        }
         if check.timed_out {
             return;
         }
@@ -146,6 +161,14 @@ impl Foundation {
             let root = root.clone();
             self.start_project_check(root, cx);
         }
+    }
+
+    pub(crate) fn refresh_project_errors(&mut self, cx: &mut Context<Self>) {
+        if !self.project_errors_available() {
+            return;
+        }
+        self.update_project_errors(true, cx);
+        cx.notify();
     }
 
     fn start_project_check(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -226,7 +249,8 @@ impl Foundation {
                 ) => Status::Unavailable(error.to_string()),
                 Err(error) => {
                     if error == TscError::TimedOut {
-                        check.stop();
+                        check.pending = false;
+                        check.debounce = None;
                         check.timed_out = true;
                     }
                     eprintln!("tempest-tsc-failed: {error}");

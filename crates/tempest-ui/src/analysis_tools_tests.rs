@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, TestAppContext};
 
 use crate::{
     eslint::ESLINT_SERVER,
@@ -8,7 +8,7 @@ use crate::{
     input::tests::setup,
     json_tests::{open_json, settle},
     project_errors_tests::{Project, save, show_project_tab, wait as wait_project, workbench},
-    state::{analysis::Level, json::JSON_SERVER, project_problems::Status},
+    state::{actions::ActionId, analysis::Level, json::JSON_SERVER, project_problems::Status},
 };
 
 fn set_level(work: &Workbench, level: Level, cx: &mut TestAppContext) {
@@ -305,4 +305,44 @@ fn leaving_power_save_reruns_project_errors_after_a_save(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(project.launches().len(), 2);
+}
+
+#[gpui::test]
+fn refresh_project_errors_runs_in_power_save(cx: &mut TestAppContext) {
+    let project = Project::new(COMPILER, true);
+    let (window, owner) = workbench(cx, &project, None);
+    wait_project(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.code_quality.project.problems.rows.len() == 1
+        })
+    });
+    owner.update(cx, |view, cx| view.set_power_save(true, cx));
+    let mut visual = show_project_tab(&owner, window, cx);
+    let id = ActionId::from_identifier("RefreshProjectErrors").expect("registered action");
+    owner.read_with(&visual, |view, _| {
+        assert!(id.spec().palette_listable && id.spec().enabled(&view.action_context(), true));
+    });
+    visual.simulate_keystrokes("cmd-shift-p");
+    visual.simulate_input("Refresh Project Errors");
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, app| window.simulate_next_frame(app));
+    visual.run_until_parked();
+    wait_project(cx, |cx| {
+        project.launches().len() == 2
+            && owner.read_with(cx, |view, _| {
+                view.code_quality.project.problems.status == Status::Done
+            })
+    });
+
+    let bounds = visual
+        .debug_bounds("refresh-project-errors")
+        .expect("refresh button");
+    visual.simulate_click(bounds.center(), Modifiers::default());
+    wait_project(cx, |cx| {
+        project.launches().len() == 3
+            && owner.read_with(cx, |view, _| {
+                view.code_quality.project.problems.status == Status::Done
+            })
+    });
+    assert!(owner.read_with(cx, |view, _| view.power_save()));
 }
