@@ -122,16 +122,15 @@ impl Document {
         self.tab_label(&name)
     }
     pub(crate) fn tab_label(&self, label: &str) -> String {
-        if self.is_diff() {
-            format!("{label} (Diff)")
-        } else if self.merge().is_some() {
-            format!("{label} (Merge)")
-        } else {
-            label.to_owned()
+        match &self.view {
+            Some(super::git_view::GitView::Diff(_)) => format!("{label} (Diff)"),
+            Some(super::git_view::GitView::Merge(_)) => format!("{label} (Merge)"),
+            Some(super::git_view::GitView::History(_)) => format!("{label} (History)"),
+            None => label.to_owned(),
         }
     }
     pub(crate) fn is_diff(&self) -> bool {
-        matches!(self.view, Some(super::git_view::GitView::Diff(_)))
+        self.diff().is_some()
     }
     pub(crate) fn supports_breakpoints(&self) -> bool {
         self.key().is_some() && self.buffer.is_some() && !self.is_diff()
@@ -139,12 +138,26 @@ impl Document {
     pub(crate) fn diff(&self) -> Option<&super::git_view::DiffTab> {
         match &self.view {
             Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            Some(super::git_view::GitView::History(tab)) => Some(&tab.diff),
             _ => None,
         }
     }
     pub(crate) fn diff_mut(&mut self) -> Option<&mut super::git_view::DiffTab> {
         match &mut self.view {
             Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            Some(super::git_view::GitView::History(tab)) => Some(&mut tab.diff),
+            _ => None,
+        }
+    }
+    pub fn local_history(&self) -> Option<&super::local_history::HistoryTab> {
+        match &self.view {
+            Some(super::git_view::GitView::History(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub fn local_history_mut(&mut self) -> Option<&mut super::local_history::HistoryTab> {
+        match &mut self.view {
+            Some(super::git_view::GitView::History(tab)) => Some(tab),
             _ => None,
         }
     }
@@ -471,6 +484,20 @@ impl Documents {
             return id;
         }
         self.push_tab(path, None, Some(view))
+    }
+    /// File writability for reverting a revision while the History tab is read-only.
+    pub fn history_target_is_writable(&self, id: DocumentId) -> bool {
+        let Some(tab) = self.get(id).and_then(Document::local_history) else {
+            return false;
+        };
+        let path = &tab.diff.path;
+        match self.tabs.iter().find(|doc| doc.matches_file_path(path)) {
+            Some(doc) => {
+                doc.view.is_none() && doc.buffer.is_some() && doc.read_only_reason.is_none()
+            }
+            None => std::fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && !metadata.permissions().readonly()),
+        }
     }
     fn push_tab(
         &mut self,

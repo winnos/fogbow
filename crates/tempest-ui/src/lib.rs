@@ -293,3 +293,6 @@ mod local_history;
 mod local_history_tests;
 
 mod local_history_vcs;
+
+#[cfg(test)]
+mod local_history_view_tests;

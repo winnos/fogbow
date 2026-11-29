@@ -251,7 +251,9 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return;
         };
-        let Some(tab) = doc.diff() else { return };
+        let Some(GitView::Diff(tab)) = &doc.view else {
+            return;
+        };
         let id = doc.id;
         let request = self.diff_request(tab);
         let ui = self.diff.tabs.entry(id).or_default();

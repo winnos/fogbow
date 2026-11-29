@@ -137,3 +137,5 @@ pub(crate) mod quality_edit;
 pub(crate) mod reformat;
 
 pub(crate) mod save_actions;
+
+pub mod local_history;
