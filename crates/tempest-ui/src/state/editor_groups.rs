@@ -487,9 +487,11 @@ impl Document {
         for viewport in std::iter::once(&self.viewport)
             .chain(self.views.parked.iter().map(|(_, view)| &view.viewport))
         {
-            if let Some(map) = &mut viewport.borrow_mut().wrap {
+            let mut viewport = viewport.borrow_mut();
+            if let Some(map) = &mut viewport.wrap {
                 Rc::make_mut(map).edited(records);
             }
+            viewport.sticky.edited(records);
         }
         for (_, view) in &mut self.views.parked {
             let mut viewport = view.viewport.borrow_mut();
@@ -552,7 +554,7 @@ impl Document {
     }
 }
 
-fn shift_anchor(byte: usize, edit: &AppliedEdit) -> usize {
+pub(crate) fn shift_anchor(byte: usize, edit: &AppliedEdit) -> usize {
     if byte < edit.old_range.start {
         byte
     } else {

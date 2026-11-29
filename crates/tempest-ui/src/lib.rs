@@ -339,3 +339,6 @@ mod column_tests;
 mod soft_wrap_tests;
 
 mod soft_wrap;
+
+#[cfg(test)]
+mod sticky_lines_tests;

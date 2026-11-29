@@ -1,0 +1,374 @@
+use crate::{
+    foundation::Foundation,
+    input::tests::setup,
+    state::{
+        editor_groups::{Axis, GroupId},
+        folds::Fold,
+    },
+    theme_adapter::{ThemeAdapter, length},
+};
+use gpui::{
+    Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, size,
+};
+use std::{cell::RefCell, ops::Range};
+use tempest_text::{Change, EditKind, Transaction};
+
+pub(crate) struct PaintedHeader {
+    pub line: usize,
+    pub number: String,
+    pub bytes: Vec<Range<usize>>,
+}
+
+type Panes = Vec<(GroupId, Vec<PaintedHeader>)>;
+thread_local! {
+    static PAINT: RefCell<Option<Panes>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn observe_rows(pane: GroupId, rows: impl FnOnce() -> Vec<PaintedHeader>) {
+    PAINT.with_borrow_mut(|paint| {
+        if let Some(panes) = paint {
+            panes.push((pane, rows()));
+        }
+    });
+}
+
+fn paint(visual: &mut VisualTestContext) -> Panes {
+    PAINT.replace(Some(Vec::new()));
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    PAINT.take().unwrap()
+}
+
+fn source() -> String {
+    format!(
+        "class Receiver {{\n  read() {{\n    if (ready) {{\n{}    }}\n  }}\n}}\n{}",
+        "      take();\n".repeat(30),
+        "tick();\n".repeat(80),
+    )
+}
+
+fn opened(
+    cx: &mut TestAppContext,
+    source: &str,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut visual) = setup(cx, source.as_bytes());
+    visual.simulate_resize(size(length(780.), length(460.)));
+    paint(&mut visual);
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+    });
+    (temp, owner, visual)
+}
+
+fn scroll(owner: &Entity<Foundation>, visual: &mut VisualTestContext, row: usize) {
+    owner.update(visual, |view, cx| {
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        view.scroll_editor(0., row as f32 * line, cx);
+    });
+}
+
+fn lines(panes: &Panes) -> Vec<usize> {
+    assert_eq!(panes.len(), 1);
+    panes[0].1.iter().map(|row| row.line).collect()
+}
+
+fn position(
+    owner: &Entity<Foundation>,
+    visual: &VisualTestContext,
+    x: f32,
+    row: usize,
+) -> Point<Pixels> {
+    owner.read_with(visual, |view, cx| {
+        let scales = &cx.global::<ThemeAdapter>().scales;
+        let origin = view.input.bounds.unwrap().1.origin;
+        point(
+            origin.x + length(x),
+            origin.y
+                + length(scales.space.step_1 + (row as f32 + 0.5) * scales.typography.code_md.line),
+        )
+    })
+}
+
+fn click(visual: &mut VisualTestContext, position: Point<Pixels>, modifiers: Modifiers) {
+    visual.simulate_mouse_down(position, MouseButton::Left, modifiers);
+    visual.simulate_mouse_up(position, MouseButton::Left, modifiers);
+}
+
+#[gpui::test]
+fn three_nested_headers_pin_while_scrolling(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    assert!(lines(&paint(&mut visual)).is_empty());
+    scroll(&owner, &mut visual, 8);
+    let panes = paint(&mut visual);
+    assert_eq!(lines(&panes), [0, 1, 2]);
+    assert_eq!(
+        panes[0]
+            .1
+            .iter()
+            .map(|row| row.number.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+    scroll(&owner, &mut visual, 45);
+    assert!(lines(&paint(&mut visual)).is_empty());
+}
+
+#[gpui::test]
+fn clicking_a_sticky_line_scrolls_to_it(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    let at = position(&owner, &visual, 120., 1);
+    click(&mut visual, at, Modifiers::default());
+    assert!(lines(&paint(&mut visual)).is_empty());
+    owner.read_with(&visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let start = doc.buffer.as_ref().unwrap().line_to_byte(1);
+        assert_eq!(
+            doc.selections.selections[0],
+            tempest_text::Selection::caret(start)
+        );
+        assert_eq!(
+            doc.viewport.borrow().y,
+            cx.global::<ThemeAdapter>().scales.typography.code_md.line
+        );
+    });
+}
+
+#[gpui::test]
+fn a_click_on_a_sticky_line_does_not_move_the_caret_underneath(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    let at = position(&owner, &visual, 120., 2);
+    click(&mut visual, at, Modifiers::shift());
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let header = doc.buffer.as_ref().unwrap().line_to_byte(2);
+        assert_eq!(
+            doc.selections.selections[0],
+            tempest_text::Selection::caret(header)
+        );
+    });
+}
+
+#[gpui::test]
+fn a_gutter_press_on_a_sticky_row_does_not_toggle_a_breakpoint(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    owner.read_with(&visual, |view, _| assert!(view.can_toggle_breakpoint()));
+    let gutter = owner.read_with(&visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let a = cx.global::<ThemeAdapter>();
+        let lanes = view.gutter_lanes(Some(doc), doc.buffer.as_ref().unwrap().line_count(), 8., a);
+        let gutter = lanes.hits(false).breakpoint;
+        (gutter.start + gutter.end) / 2.
+    });
+    // Prove this x hits the breakpoint lane on the first uncovered row.
+    let at = position(&owner, &visual, gutter, 3);
+    click(&mut visual, at, Modifiers::default());
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.breakpoints.rows()[0].row, 11);
+    });
+    let at = position(&owner, &visual, gutter, 1);
+    click(&mut visual, at, Modifiers::default());
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.breakpoints.rows().len(), 1);
+        assert_eq!(doc.breakpoints.rows()[0].row, 11);
+        assert_eq!(
+            doc.selections.selections[0].head,
+            doc.buffer.as_ref().unwrap().line_to_byte(1)
+        );
+    });
+}
+
+#[gpui::test]
+fn sticky_headers_are_highlighted(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    let panes = paint(&mut visual);
+    assert_eq!(lines(&panes), [0, 1, 2]);
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let desired = doc.syntax.desired();
+        assert!(doc.syntax.ready(doc.version, &desired));
+        let buffer = doc.buffer.as_ref().unwrap();
+        for row in &panes[0].1 {
+            assert_eq!(row.bytes.len(), 1);
+            let bytes = &row.bytes[0];
+            assert!(
+                desired
+                    .iter()
+                    .any(|range| range.start <= bytes.start && range.end >= bytes.end)
+            );
+            assert!(
+                doc.syntax
+                    .spans
+                    .iter()
+                    .any(|span| bytes.contains(&span.range.start))
+            );
+        }
+        assert!(
+            !desired
+                .iter()
+                .any(|range| range.contains(&buffer.line_to_byte(4)))
+        );
+    });
+}
+
+#[gpui::test]
+fn typing_keeps_the_sticky_stack(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let transaction = Transaction::new(
+            vec![Change::new(0..0, "\n")],
+            doc.selections.clone(),
+            doc.selections.clone(),
+        );
+        doc.apply(&transaction, EditKind::Isolated, Default::default())
+            .unwrap();
+        assert!(doc.syntax.tree(doc.version).is_none());
+        assert_eq!(doc.viewport.borrow().sticky.bytes[0], 1);
+        cx.notify();
+    });
+    assert_eq!(lines(&paint(&mut visual)), [1, 2, 3]);
+    visual.run_until_parked();
+    assert_eq!(lines(&paint(&mut visual)), [1, 2, 3]);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+    });
+}
+
+#[gpui::test]
+fn upward_reveal_keeps_the_caret_below_pinned_headers(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    owner.update(&mut visual, |view, cx| {
+        let buffer = view.documents.active().unwrap().buffer.as_ref().unwrap();
+        view.select_at(buffer.line_to_byte(11), false, false, cx);
+    });
+    paint(&mut visual);
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    visual.simulate_keystrokes("up");
+    paint(&mut visual);
+    owner.read_with(&visual, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert_eq!(buffer.byte_to_line(doc.selections.selections[0].head), 10);
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        let viewport = doc.viewport.borrow();
+        assert!(viewport.y + viewport.top_inset <= 10. * line);
+    });
+}
+
+#[gpui::test]
+fn a_folded_header_stays_pinned(cx: &mut TestAppContext) {
+    let source = source().replacen(
+        "    if (ready) {\n",
+        "    if (ready) { const pending = [\n      1,\n      2,\n    ];\n",
+        1,
+    );
+    let (_temp, owner, mut visual) = opened(cx, &source);
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert!(doc.folds.insert(
+            buffer,
+            Fold {
+                start: buffer.line_to_byte(3) - 1,
+                end: buffer.line_to_byte(6) - 1,
+                closer: None,
+            }
+        ));
+        cx.notify();
+    });
+    scroll(&owner, &mut visual, 8);
+    assert_eq!(lines(&paint(&mut visual)), [0, 1, 2]);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.folds.map().is_hidden(3));
+        assert!(doc.folds.header(2).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_wrapped_header_shows_its_first_row_only(cx: &mut TestAppContext) {
+    let source = source().replace(
+        "  read()",
+        &format!("  read({}last = 0)", "argument = 0, ".repeat(20)),
+    );
+    let (_temp, owner, mut visual) = opened(cx, &source);
+    owner.update(&mut visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.views.extras.wrap.override_on = Some(true);
+        cx.notify();
+    });
+    paint(&mut visual);
+    let (display, first) = owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let viewport = doc.viewport.borrow();
+        let wrap = viewport.wrap.as_ref().unwrap();
+        let first = wrap.row_at(buffer, wrap.first_display(1));
+        assert!(first.first && !first.last);
+        (wrap.first_display(8), first.bytes)
+    });
+    scroll(&owner, &mut visual, display);
+    let panes = paint(&mut visual);
+    assert_eq!(lines(&panes), [0, 1, 2]);
+    assert_eq!(panes[0].1[1].bytes, [first]);
+}
+
+#[gpui::test]
+fn each_split_pane_has_its_own_stack(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = opened(cx, &source());
+    scroll(&owner, &mut visual, 8);
+    let original = paint(&mut visual)[0].0;
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.split_editor_group(Axis::Horizontal, window, cx)
+        })
+    });
+    paint(&mut visual);
+    scroll(&owner, &mut visual, 45);
+    let panes = paint(&mut visual);
+    assert_eq!(panes.len(), 2);
+    assert_eq!(
+        panes
+            .iter()
+            .find(|(pane, _)| *pane == original)
+            .unwrap()
+            .1
+            .len(),
+        3
+    );
+    assert!(
+        panes
+            .iter()
+            .find(|(pane, _)| *pane != original)
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}

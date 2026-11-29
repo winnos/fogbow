@@ -155,3 +155,5 @@ pub mod editor_groups;
 pub mod column;
 
 pub mod wrap;
+
+pub mod sticky;

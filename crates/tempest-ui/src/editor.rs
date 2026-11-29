@@ -2,6 +2,7 @@
 pub(crate) mod column;
 mod guides;
 mod pane;
+mod sticky;
 mod wrap;
 
 mod breakpoints;
@@ -285,6 +286,7 @@ pub(crate) struct Layout {
     coloured: bool,
     match_min_width: f32,
     navigation: Option<crate::state::wrap::Navigation>,
+    sticky: Vec<sticky::Header>,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -1671,7 +1673,13 @@ impl Element for EditorElement {
             .and_then(|find| find.current.clone())
             .map(|range| find_reveal_byte(primary, range))
             .filter(|&byte| resized || Some(byte) != input_find);
-        settle_viewport(
+        let sticky_doc = doc
+            .filter(|doc| owner.editor_aids_enabled && doc.mode.language_features_enabled());
+        if sticky_doc.is_none() {
+            v.sticky = Default::default();
+            v.top_inset = 0.;
+        }
+        let revealed_head = settle_viewport(
             &mut v,
             &self.buffer,
             display_map,
@@ -1682,6 +1690,20 @@ impl Element for EditorElement {
             window,
             wrap.as_deref().map(|map| (map, affinity)),
         );
+        let sticky = sticky_doc.map_or_else(Vec::new, |doc| {
+            let view = sticky::View {
+                editor: self,
+                doc,
+                folds: display_map,
+                wrap: wrap.as_deref(),
+                max: 5,
+            };
+            let reveal = find_reveal
+                .map(|byte| (byte, Default::default()))
+                .or_else(|| revealed_head.map(|byte| (byte, affinity)));
+            view.layout(&mut v, cell, reveal, a, window)
+        });
+        v.top_inset = sticky.len() as f32 * line_height;
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
         let buffer_runs = wrap.as_ref().map_or_else(
             || display_map.runs(v.visible.clone()).collect(),
@@ -1925,25 +1947,7 @@ impl Element for EditorElement {
                 }),
             })
         });
-        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-        for range in rows
-            .iter()
-            .flat_map(|row| {
-                row.parts
-                    .iter()
-                    .map(|part| row.start + part.source.start..row.start + part.source.end)
-            })
-            .filter(|range| !range.is_empty())
-        {
-            if let Some(previous) = ranges
-                .last_mut()
-                .filter(|previous| previous.end + 1 >= range.start)
-            {
-                previous.end = range.end;
-            } else {
-                ranges.push(range);
-            }
-        }
+        let ranges = sticky::syntax_ranges(&rows, &sticky);
         let mark_height = s.metric.scrollbar_mark_height;
         let lane_height = (v.height - s.metric.scrollbar_inset * 2.).max(0.);
         let marks = if let Some(wrap) = &wrap {
@@ -2101,6 +2105,7 @@ impl Element for EditorElement {
             coloured,
             match_min_width,
             navigation,
+            sticky,
         }
     }
     fn paint(
@@ -2692,6 +2697,16 @@ impl Element for EditorElement {
                         ));
                     }
                 }
+                sticky::paint(
+                    layout,
+                    bounds,
+                    scroll_x,
+                    a,
+                    window,
+                    cx,
+                    #[cfg(test)]
+                    self.pane,
+                );
             });
             drop(v);
         });
@@ -2772,11 +2787,61 @@ impl Element for EditorElement {
         let pane = self.pane;
         let version = self.version.0;
         let painted_buffer = self.buffer.clone();
+        let sticky_targets = layout
+            .sticky
+            .iter()
+            .map(|row| (row.byte, row.display))
+            .collect::<Vec<_>>();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || !matches!(event.button, MouseButton::Left | MouseButton::Right)
                 || !hitbox.is_hovered(window)
             {
+                return;
+            }
+            if event.button == MouseButton::Left
+                && let Some(index) = sticky::hit(
+                    bounds,
+                    top,
+                    line_height,
+                    sticky_targets.len(),
+                    event.position,
+                )
+            {
+                let (byte, display) = sticky_targets[index];
+                owner.update(cx, |this, cx| {
+                    this.focus_editor_group(pane, window, cx);
+                    if this.dialog.is_some()
+                        || this.menu.is_some()
+                        || this.documents.active != Some(document)
+                        || this.documents.groups.focused() != pane
+                    {
+                        return;
+                    }
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    let doc = this.documents.active().unwrap();
+                    let buffer = doc.buffer.as_ref().unwrap();
+                    let byte = if version == doc.version {
+                        byte
+                    } else if let Some(byte) = doc.completion.log.map_anchor(byte, version) {
+                        byte
+                    } else {
+                        return;
+                    };
+                    let byte = buffer.line_to_byte(buffer.byte_to_line(byte));
+                    this.focus_editor(window, cx);
+                    this.select_at(byte, false, false, cx);
+                    let mut v = viewport.borrow_mut();
+                    let x = v.x;
+                    v.scroll_to(x, display as f32 * line_height);
+                    v.last_head = Some(byte);
+                    v.reveal_caret = false;
+                    v.top_inset = 0.;
+                    v.sticky.jump = Some(byte);
+                    window.notify_text_input_changed(&this.focus_handle);
+                });
+                cx.stop_propagation();
                 return;
             }
             let v = viewport.borrow();
@@ -2974,6 +3039,15 @@ impl Element for EditorElement {
         let viewport = self.viewport.clone();
         let hitbox = layout.hitbox.clone();
         let rows = layout.rows.clone();
+        let sticky_count = layout.sticky.len();
+        let mut sticky_hover = sticky::hit(
+            bounds,
+            top,
+            line_height,
+            sticky_count,
+            window.mouse_position(),
+        )
+        .filter(|_| hitbox.is_hovered(window));
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
                 let dragging = owner.read(cx).input.drag == Some(document)
@@ -3001,6 +3075,13 @@ impl Element for EditorElement {
                     });
                 }
                 let hovered = hitbox.is_hovered(window);
+                let next_hover =
+                    sticky::hit(bounds, top, line_height, sticky_count, event.position)
+                        .filter(|_| hovered);
+                if sticky_hover != next_hover {
+                    sticky_hover = next_hover;
+                    owner.update(cx, |_, cx| cx.notify());
+                }
                 if viewport.borrow().hovered != hovered {
                     viewport.borrow_mut().hovered = hovered;
                     viewport.borrow_mut().scrolling = false;
