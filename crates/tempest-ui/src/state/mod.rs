@@ -152,6 +152,16 @@ pub mod inlay_hints;
 pub mod quick_definition;
 pub mod type_info;
 
+pub mod indent_guides;
+
+pub mod editor_groups;
+
+pub mod column;
+
+pub mod wrap;
+
+pub mod sticky;
+
 pub mod local_history;
 
 pub(crate) mod history_run_menu;

@@ -77,6 +77,17 @@ impl Composition {
     pub fn transaction(&self) -> tempest_text::Transaction {
         self.transaction_at(vec![(0, self.range.clone())], false)
     }
+    pub fn paint_transaction(
+        &self,
+        buffer: &tempest_text::Buffer,
+        all_carets: bool,
+    ) -> tempest_text::Transaction {
+        if all_carets {
+            self.committed_transaction(buffer, false)
+        } else {
+            self.transaction()
+        }
+    }
     /// Commit at all selections. Explicit replacement ranges are UTF-16 deltas
     /// from the primary head; composition over a selection replaces each own range.
     pub fn committed_transaction(

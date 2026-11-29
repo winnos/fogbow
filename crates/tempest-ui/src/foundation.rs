@@ -156,8 +156,10 @@ pub struct Foundation {
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
     pub(crate) problems: std::rc::Rc<std::cell::RefCell<crate::state::problems::Cache>>,
-    pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
-    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) hovered_tab: Option<(
+        crate::state::editor_groups::GroupId,
+        crate::state::documents::DocumentId,
+    )>,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) canonical_file_operation_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
@@ -244,6 +246,8 @@ pub struct Foundation {
     pub(crate) type_info_request: Option<crate::type_info::Pending>,
     pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
+    pub(crate) editor_aids_enabled: bool,
+    pub(crate) editor_panes: crate::editor_groups::Panes,
 }
 
 impl Foundation {
@@ -368,7 +372,6 @@ impl Foundation {
             lsp_versions: Default::default(),
             documents: Default::default(),
             hovered_tab: None,
-            tab_scroll: ScrollHandle::new(),
             project_root: None,
             canonical_file_operation_root: None,
             project: None,
@@ -449,6 +452,8 @@ impl Foundation {
             type_info_request: None,
             quick_definition: None,
             complete_after_accept: None,
+            editor_aids_enabled: true,
+            editor_panes: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1755,6 +1760,11 @@ impl Foundation {
             context.has_active_tab = self.text_target().is_some();
         }
         self.call_hierarchy_action_context(&mut context);
+        self.editor_view_action_context(&mut context);
+        context.can_soft_wrap = self
+            .documents
+            .active()
+            .is_some_and(crate::soft_wrap::can_wrap);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2015,6 +2025,9 @@ impl Render for Foundation {
             .map(|el| crate::inlay_hints::register(el, &context, cx))
             .map(|el| crate::type_info::register(el, &context, cx))
             .map(|el| crate::quick_definition::register(el, &context, cx))
+            .map(|el| crate::editor_groups::register(el, &context, cx))
+            .map(|el| crate::column::register(el, &context, cx))
+            .map(|el| crate::soft_wrap::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2161,19 +2174,19 @@ impl Render for Foundation {
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_tab_action(cx);
+                    this.close_editor_tab(cx);
                 }))
             })
             .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(true, cx)
+                    this.close_editor_group_tabs(true, cx)
                 }))
             })
             .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(false, cx)
+                    this.close_editor_group_tabs(false, cx)
                 }))
             })
             .when(ActionId::Back.spec().enabled(&context, true), |el| {
@@ -2911,6 +2924,7 @@ impl Render for Foundation {
                                 )
                             }))
                             .children(self.file_status_elements(a))
+                            .children(self.column_status())
                             .children(
                                 self.documents
                                     .active()
@@ -3408,5 +3422,15 @@ pub(crate) fn config_identity_poll(
     move |directory| {
         let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
         publish(paths);
+    }
+}
+
+impl Foundation {
+    /// Controls optional editor aids for a scripted session, independently of settings reloads.
+    pub fn set_editor_aids_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.editor_aids_enabled != enabled {
+            self.editor_aids_enabled = enabled;
+            cx.notify();
+        }
     }
 }

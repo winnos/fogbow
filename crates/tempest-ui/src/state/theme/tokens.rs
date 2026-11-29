@@ -129,6 +129,13 @@ tokens!(Colors {
     debug_console_error: Color => "debug.console-error",
     editor_inlay_hint: Color => "editor.inlay-hint",
     editor_inlay_hint_background: Color => "editor.inlay-hint-background",
+    editor_indent_guide: Color => "editor.indent-guide",
+    editor_indent_guide_active: Color => "editor.indent-guide-active",
+    editor_group_splitter: Color => "editor-group.splitter",
+    editor_group_splitter_hover: Color => "editor-group.splitter-hover",
+    editor_sticky_background: Color => "editor.sticky-background",
+    editor_sticky_hover: Color => "editor.sticky-hover",
+    editor_sticky_separator: Color => "editor.sticky-separator",
 });
 
 tokens!(Syntax {

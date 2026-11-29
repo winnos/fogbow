@@ -29,6 +29,9 @@ pub fn start(
     if insight_scene.is_none() {
         view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
     }
+    view.update(cx, |view, cx| {
+        view.set_editor_aids_enabled(view_kind(scene).is_some(), cx);
+    });
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -209,6 +212,13 @@ pub fn start(
         });
         let mut nav_ready_frame = None;
         let mut insight_ready_frame = None;
+        let view_scene = view_kind(scene);
+        let view_root = view_scene.map(|_| {
+            PathBuf::from(std::env::args_os().nth(1).expect("editor view scene fixture root"))
+                .canonicalize()
+                .expect("existing editor view scene fixture root")
+        });
+        let mut view_ready_frame = None;
         let history_run_scene = history_run_kind(scene);
         let mut history_run_ready_frame = None;
         let history_run_root = if let Some(kind) = history_run_scene {
@@ -703,6 +713,28 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && insight_ready;
+            let view_ready = view_scene.zip(view_root.as_ref()).is_none_or(|(kind, root)| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.view_scene_ready(kind) {
+                        view.arrange_view_scene(kind, root, window, cx);
+                    }
+                    view.view_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    view_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *view_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && view_ready;
             let history_run_ready = history_run_scene.zip(history_run_root.as_deref()).is_none_or(|(kind, root)| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -908,6 +940,7 @@ fn arrange(
             Step::Json(_) => {}
             Step::Nav(_) => {}
             Step::Insight(_) => {}
+            Step::View(_) => {}
             Step::HistoryRun(_) => {}
         }
     }
@@ -1212,6 +1245,13 @@ fn nav_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavScene> {
 fn insight_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::InsightScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Insight(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn view_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::ViewScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::View(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2444,6 +2484,47 @@ mod tests {
                 assert!(!view.insight_scene_ready(kind));
             })
             .unwrap();
+    }
+
+    #[test]
+    fn view_scenes_use_the_main_fixture() {
+        use tempest_ui::{
+            state::scenes::{SCENES, ViewScene},
+            view_scenes,
+        };
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let mut kinds = Vec::new();
+        for scene in SCENES {
+            let Some(kind) = view_kind(scene) else {
+                continue;
+            };
+            let path = root.join(view_scenes::fixture(kind));
+            assert!(path.is_file(), "{}: {}", scene.name, path.display());
+            assert!(
+                path.canonicalize().unwrap().starts_with(&root),
+                "{}",
+                scene.name
+            );
+            assert!(
+                !features_main(scene),
+                "{} should use an untrusted folder",
+                scene.name
+            );
+            kinds.push(kind);
+        }
+        assert!(kinds.contains(&ViewScene::RegionsFolded));
+        assert!(kinds.contains(&ViewScene::RegionsUnfolded));
+        assert!(kinds.contains(&ViewScene::IndentGuides));
+        assert!(kinds.contains(&ViewScene::SplitRight));
+        assert!(kinds.contains(&ViewScene::SplitDown));
+        assert!(kinds.contains(&ViewScene::ColumnBlock));
+        assert!(kinds.contains(&ViewScene::ColumnBlockTelex));
+        assert!(kinds.contains(&ViewScene::SoftWrap));
+        assert!(kinds.contains(&ViewScene::SoftWrapMarkdown));
+        assert!(kinds.contains(&ViewScene::StickyLines));
     }
 
     #[test]

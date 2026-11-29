@@ -84,6 +84,7 @@ pub enum Step {
     DockTerminalDebuggerOffer,
     Nav(NavScene),
     Insight(InsightScene),
+    View(ViewScene),
     HistoryRun(super::history_run_scenes::HistoryRunScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +279,20 @@ pub enum InsightScene {
     QuickDefinition,
     QuickDefinitionMulti,
     QuickDefinitionEmpty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewScene {
+    RegionsFolded,
+    RegionsUnfolded,
+    IndentGuides,
+    SplitRight,
+    SplitDown,
+    ColumnBlock,
+    ColumnBlockTelex,
+    SoftWrap,
+    SoftWrapMarkdown,
+    StickyLines,
 }
 
 #[derive(Debug)]
@@ -2643,6 +2658,122 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell],
     },
     Scene {
+        name: "regions-folded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsFolded),
+        ],
+    },
+    Scene {
+        name: "regions-unfolded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsUnfolded),
+        ],
+    },
+    Scene {
+        name: "indent-guides",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::IndentGuides),
+        ],
+    },
+    Scene {
+        name: "split-right",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SplitRight),
+        ],
+    },
+    Scene {
+        name: "split-down",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SplitDown),
+        ],
+    },
+    Scene {
+        name: "column-block",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlock),
+        ],
+    },
+    Scene {
+        name: "column-block-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlockTelex),
+        ],
+    },
+    Scene {
+        name: "soft-wrap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SoftWrap),
+        ],
+    },
+    Scene {
+        name: "soft-wrap-markdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SoftWrapMarkdown),
+        ],
+    },
+    Scene {
+        name: "sticky-lines",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::StickyLines),
+        ],
+    },
+    Scene {
+        name: "perf-editor-view",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "history-file",
         tree_required: true,
         tooltip_required: false,
@@ -3371,6 +3502,55 @@ mod tests {
     #[test]
     fn perf_inlay_is_registered() {
         let scene = find("perf-inlay").expect("inlay hints perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn view_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("regions-folded", ViewScene::RegionsFolded),
+            ("regions-unfolded", ViewScene::RegionsUnfolded),
+            ("indent-guides", ViewScene::IndentGuides),
+            ("split-right", ViewScene::SplitRight),
+            ("split-down", ViewScene::SplitDown),
+            ("column-block", ViewScene::ColumnBlock),
+            ("column-block-telex", ViewScene::ColumnBlockTelex),
+            ("soft-wrap", ViewScene::SoftWrap),
+            ("soft-wrap-markdown", ViewScene::SoftWrapMarkdown),
+            ("sticky-lines", ViewScene::StickyLines),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");
+        }
+        for scene in SCENES
+            .iter()
+            .filter(|scene| scene.steps.iter().any(|step| matches!(step, Step::View(_))))
+        {
+            assert!(
+                matches!(
+                    scene.steps,
+                    [
+                        Step::ShowShell,
+                        Step::MainTree,
+                        Step::FocusEditor,
+                        Step::View(_)
+                    ]
+                ),
+                "{}",
+                scene.name
+            );
+            assert!(
+                scene.tree_required && !scene.tooltip_required,
+                "{}",
+                scene.name
+            );
+        }
+    }
+
+    #[test]
+    fn perf_editor_view_is_registered() {
+        let scene = find("perf-editor-view").expect("editor view perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }

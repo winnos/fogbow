@@ -121,6 +121,7 @@ pub const MENUS: &[Menu] = &[
             A(Copy),
             A(Paste),
             A(SelectAll),
+            A(ColumnSelectionMode),
             S,
             Submenu {
                 title: Heading::Action(Find),
@@ -168,6 +169,7 @@ pub const MENUS: &[Menu] = &[
             A(ZoomIn),
             A(ZoomOut),
             A(ActualSize),
+            A(ToggleSoftWrap),
             S,
             System(SystemItem::FullScreen),
         ],
@@ -259,8 +261,9 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(MENUS[2].rows[7], A(ColumnSelectionMode)));
         assert!(matches!(
-            MENUS[2].rows[8],
+            MENUS[2].rows[9],
             Submenu {
                 title: Heading::Action(Find),
                 ..
@@ -319,6 +322,7 @@ mod tests {
                 Copy,
                 Paste,
                 SelectAll,
+                ColumnSelectionMode,
                 Find,
                 FindNext,
                 Replace,
@@ -345,6 +349,7 @@ mod tests {
                 ZoomIn,
                 ZoomOut,
                 ActualSize,
+                ToggleSoftWrap,
                 Back,
                 Forward,
                 GoToDefinition,

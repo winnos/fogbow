@@ -118,7 +118,14 @@
     "debug.console-stderr": "#82510B",
     "editor.inlay-hint": "#5D6578",
     "editor.inlay-hint-background": "#FCFDFE",
-    "debug.console-error": "#A52638"
+    "debug.console-error": "#A52638",
+    "editor.indent-guide": "#E1E5EC",
+    "editor.indent-guide-active": "#AEB7C6",
+    "editor-group.splitter": "#E1E5EC",
+    "editor-group.splitter-hover": "#AEB7C6",
+    "editor.sticky-background": "#FCFDFE",
+    "editor.sticky-hover": "#E2E6ED",
+    "editor.sticky-separator": "#AEB7C6"
   },
   "syntax": {
     "keyword": {

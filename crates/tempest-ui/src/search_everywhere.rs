@@ -517,6 +517,9 @@ impl Foundation {
                     .next(event.keystroke.modifiers.shift),
                 cx,
             ),
+            "enter" if event.keystroke.modifiers.shift => {
+                self.accept_everywhere_in_other_split(window, cx);
+            }
             "enter" => {
                 self.sync_search_everywhere(cx);
                 if let Some(row) = self.everywhere().unwrap().model.selected_row() {
@@ -556,11 +559,7 @@ impl Foundation {
                 source: Tab::Files,
                 index,
             } => {
-                let files = model.file_rows().unwrap();
-                let path = files
-                    .index
-                    .root
-                    .join(&files.index.paths[files.ranked.filtered[index].index]);
+                let path = everywhere_file_path(model.file_rows().unwrap(), index);
                 self.close_popup(window, cx);
                 self.open_document(path, cx);
             }
@@ -604,6 +603,52 @@ impl Foundation {
             }
             _ => {}
         }
+    }
+
+    fn accept_everywhere_in_other_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_search_everywhere(cx);
+        let Some(session) = self.everywhere() else {
+            return;
+        };
+        let model = &session.model;
+        let Some(row) = model.selected_row() else {
+            return;
+        };
+        let path = match row {
+            Row::Result {
+                source: Tab::Files,
+                index,
+            } => everywhere_file_path(model.file_rows().unwrap(), index),
+            Row::Result {
+                source: Tab::Text,
+                index,
+            } => {
+                let Some(root) = &self.project_root else {
+                    return;
+                };
+                root.join(model.text.ready().unwrap().rows[index].path.as_ref())
+            }
+            Row::Result {
+                source: Tab::Classes | Tab::Symbols,
+                index,
+            } => {
+                let current = self.symbol_current(SymbolList::Workspace);
+                if session.symbol_connection != Some((current.session, current.generation)) {
+                    return;
+                }
+                model.symbols.ready().unwrap()[index]
+                    .target
+                    .key
+                    .path()
+                    .to_owned()
+            }
+            _ => {
+                self.accept_everywhere(row, window, cx);
+                return;
+            }
+        };
+        self.close_popup(window, cx);
+        self.open_document_in_other_split(path, window, cx);
     }
 
     pub(crate) fn search_everywhere_tabs(
@@ -825,6 +870,13 @@ impl Foundation {
             })
             .into_any_element()
     }
+}
+
+fn everywhere_file_path(files: &FileRows, index: usize) -> PathBuf {
+    files
+        .index
+        .root
+        .join(&files.index.paths[files.ranked.filtered[index].index])
 }
 
 fn text_rows(

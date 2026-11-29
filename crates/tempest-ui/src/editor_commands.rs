@@ -278,6 +278,9 @@ impl Foundation {
         if self.completion_action(id, window, cx) {
             return;
         }
+        if self.column_composition_escape(id, window, cx) {
+            return;
+        }
         if matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection) {
             self.flush_pending_command(cx);
         } else {
@@ -293,7 +296,37 @@ impl Foundation {
         if !SyntaxCommand::try_from(id).is_ok_and(SyntaxCommand::waits_for_tree)
             || !self.defer_syntax_command(id, cx)
         {
-            self.run_editor_command(id, cx);
+            let start = crate::measurement::now();
+            if let Some(Command::Move(movement, extend)) = command(id)
+                && let Some((block, capped)) = self.column_move(movement, extend, window, cx)
+            {
+                self.input.key_started = Some(start);
+                crate::measurement::record(|m| m.input(start));
+                self.tooltips.hide_on_input();
+                self.diagnostic_hover.hide();
+                self.input.wrap_navigation = None;
+                self.set_column_block(block, capped, cx);
+            } else if let Some(Command::Move(movement, extend)) = command(id)
+                && let Some(navigation) = self.wrap_move(movement, extend, window, cx)
+            {
+                self.input.key_started = Some(start);
+                crate::measurement::record(|m| m.input(start));
+                self.tooltips.hide_on_input();
+                self.diagnostic_hover.hide();
+                let doc = self
+                    .documents
+                    .get_mut(self.documents.active.unwrap())
+                    .unwrap();
+                doc.selections = navigation.selections().clone();
+                doc.history.break_group();
+                doc.viewport.borrow_mut().reveal_caret = true;
+                self.input.wrap_navigation =
+                    Some((doc.id, doc.views.live, doc.version, navigation));
+                self.input.goal = None;
+                self.reset_caret(cx);
+            } else {
+                self.run_editor_command(id, cx);
+            }
         }
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -462,6 +495,7 @@ impl Foundation {
                 }
                 self.reset_caret(cx);
             }
+            Command::Edit(command) if self.column_edit(command, cx) => {}
             Command::Edit(command) => {
                 let command = if self.settings.camel_humps && command == EditCommand::DeleteWordLeft
                 {

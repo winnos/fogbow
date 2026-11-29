@@ -241,6 +241,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ConvertParametersToObject,
         MoveFile,
         CopyFile,
+        OpenInOtherSplit,
     ]
     .into_iter()
     .collect();
@@ -401,6 +402,7 @@ fn enabled_rule_table() {
         SelectToBlockStart,
         SelectToBlockEnd,
         CompleteStatement,
+        ColumnSelectionMode,
     ]
     .into_iter()
     .collect();
@@ -450,6 +452,44 @@ fn enabled_rule_table() {
     .collect();
     let cases: Vec<(ActionContext, HashSet<ActionId>)> = vec![
         (ready(), live.clone()),
+        (
+            ActionContext {
+                can_soft_wrap: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ToggleSoftWrap]).collect(),
+        ),
+        (
+            ActionContext {
+                can_split: true,
+                editor_group_count: 2,
+                editor_group_tab_count: Some(2),
+                ..Default::default()
+            },
+            always
+                .iter()
+                .copied()
+                .chain([
+                    SplitRight,
+                    SplitDown,
+                    FocusNextSplit,
+                    FocusPreviousSplit,
+                    SplitAndMoveRight,
+                    SplitAndMoveDown,
+                    MoveTabToOtherSplit,
+                    Unsplit,
+                    UnsplitAll,
+                ])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                editor_group_count: 2,
+                composing: true,
+                ..Default::default()
+            },
+            always.clone(),
+        ),
         (
             ActionContext {
                 can_complete: false,
@@ -603,6 +643,7 @@ fn enabled_rule_table() {
                     SelectToBlockStart,
                     SelectToBlockEnd,
                     CompleteStatement,
+                    ColumnSelectionMode,
                 ]
                 .into_iter()
                 .collect(),
@@ -1065,7 +1106,10 @@ fn enabled_rule_table() {
                 tree_item_selected: true,
                 ..ready()
             },
-            live.iter().copied().chain([MoveFile, CopyFile]).collect(),
+            live.iter()
+                .copied()
+                .chain([MoveFile, CopyFile, OpenInOtherSplit])
+                .collect(),
         ),
         (
             ActionContext {
@@ -1229,6 +1273,18 @@ fn enabled_rule_table() {
             SelectToBlockStart,
             SelectToBlockEnd,
             CompleteStatement,
+            SplitRight,
+            SplitDown,
+            FocusNextSplit,
+            FocusPreviousSplit,
+            SplitAndMoveRight,
+            SplitAndMoveDown,
+            MoveTabToOtherSplit,
+            Unsplit,
+            UnsplitAll,
+            OpenInOtherSplit,
+            ColumnSelectionMode,
+            ToggleSoftWrap,
             ShowHistory,
             RevertToRevision,
             ShowHistoryForSelection,
@@ -1566,6 +1622,18 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SelectToBlockStart,
         SelectToBlockEnd,
         CompleteStatement,
+        SplitRight,
+        SplitDown,
+        FocusNextSplit,
+        FocusPreviousSplit,
+        SplitAndMoveRight,
+        SplitAndMoveDown,
+        MoveTabToOtherSplit,
+        Unsplit,
+        UnsplitAll,
+        OpenInOtherSplit,
+        ColumnSelectionMode,
+        ToggleSoftWrap,
         ShowHistory,
         RevertToRevision,
         ShowHistoryForSelection,

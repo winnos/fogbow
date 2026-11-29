@@ -3,6 +3,7 @@ use super::{
     diagnostics::{Diagnostic, Diagnostics, Severity},
     documents::DocumentId,
     folds::DisplayMap,
+    wrap::{Affinity, WrapKey, WrapMap},
 };
 use tempest_text::Buffer;
 
@@ -18,13 +19,14 @@ pub struct Counts {
     pub warnings: usize,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct MarksKey {
     document: DocumentId,
     diagnostics: u64,
     frame: (u64, u64, u64),
     lines: usize,
     height: u32,
+    wrap: Option<(super::editor_groups::GroupId, WrapKey)>,
 }
 
 #[derive(Default)]
@@ -72,12 +74,68 @@ impl Cache {
         mark_height: f32,
     ) -> &[Mark] {
         let lines = map.display_rows(buffer.line_count());
+        self.projected_marks(
+            document,
+            diagnostics,
+            frame,
+            lines,
+            height,
+            mark_height,
+            None,
+            |byte| map.to_display(buffer.byte_to_line(byte)),
+        )
+    }
+
+    pub(crate) fn wrap_marks(
+        &mut self,
+        document: DocumentId,
+        diagnostics: &Diagnostics,
+        buffer: &Buffer,
+        map: &WrapMap,
+        frame: (u64, u64, u64),
+        pane: super::editor_groups::GroupId,
+        height: f32,
+        mark_height: f32,
+    ) -> &[Mark] {
+        self.projected_marks(
+            document,
+            diagnostics,
+            frame,
+            map.display_rows(),
+            height,
+            mark_height,
+            Some((pane, map.key())),
+            |byte| {
+                let row = map.locate(buffer, byte, Affinity::Downstream);
+                if row.line == buffer.byte_to_line(byte) {
+                    row.display
+                } else {
+                    // Hidden diagnostics share the last row of the header's pill.
+                    let header_end = buffer.line_to_byte(row.line + 1) - 1;
+                    map.locate(buffer, header_end, Affinity::Downstream).display
+                }
+            },
+        )
+    }
+
+    fn projected_marks(
+        &mut self,
+        document: DocumentId,
+        diagnostics: &Diagnostics,
+        frame: (u64, u64, u64),
+        lines: usize,
+        height: f32,
+        mark_height: f32,
+        wrap: Option<(super::editor_groups::GroupId, WrapKey)>,
+        display: impl Fn(usize) -> usize,
+    ) -> &[Mark] {
         let key = MarksKey {
             document,
             diagnostics: diagnostics.revision,
             frame,
             lines,
             height: height.to_bits(),
+            wrap,
         };
         if self.marks_key.as_ref() != Some(&key) {
             #[cfg(test)]
@@ -92,10 +150,8 @@ impl Cache {
                     .iter()
                     .filter(|d| d.severity != Severity::Hint)
                 {
-                    let start = map.to_display(buffer.byte_to_line(d.range.start));
-                    let end = map.to_display(
-                        buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start)),
-                    );
+                    let start = display(d.range.start);
+                    let end = display(d.range.end.saturating_sub(1).max(d.range.start));
                     let row = |line: usize| {
                         ((line as f32 / lines as f32 * height).floor() as usize).min(last_row)
                     };

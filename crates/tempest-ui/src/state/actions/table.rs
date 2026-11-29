@@ -245,6 +245,18 @@ macro_rules! action_table {
             SelectToBlockStart, "SelectToBlockStart", "Select to Block Start", None, key("{", CTRL | ALT), 3, Some(caret_command), true;
             SelectToBlockEnd, "SelectToBlockEnd", "Select to Block End", None, key("}", CTRL | ALT), 3, Some(caret_command), true;
             CompleteStatement, "CompleteStatement", "Complete Current Statement", None, key("enter", SHIFT | CMD), 3, Some(text_command), true;
+            SplitRight, "SplitRight", "Split Right", None, key("\\", CMD), 3, Some(can_split), true;
+            SplitDown, "SplitDown", "Split Down", None, None, 3, Some(can_split), true;
+            FocusNextSplit, "FocusNextSplit", "Focus Next Split", None, key("tab", ALT), 3, Some(multiple_groups), true;
+            FocusPreviousSplit, "FocusPreviousSplit", "Focus Previous Split", None, key("tab", ALT | SHIFT), 3, Some(multiple_groups), true;
+            SplitAndMoveRight, "SplitAndMoveRight", "Split and Move Right", None, None, 3, Some(can_split_move), true;
+            SplitAndMoveDown, "SplitAndMoveDown", "Split and Move Down", None, None, 3, Some(can_split_move), true;
+            MoveTabToOtherSplit, "MoveTabToOtherSplit", "Move Tab to Other Split", None, None, 3, Some(can_move_tab), true;
+            Unsplit, "Unsplit", "Unsplit", None, None, 3, Some(multiple_groups), true;
+            UnsplitAll, "UnsplitAll", "Unsplit All", None, None, 3, Some(multiple_groups), true;
+            OpenInOtherSplit, "OpenInOtherSplit", "Open in Other Split", None, None, 3, Some(tree_item_selected), false;
+            ColumnSelectionMode, "ColumnSelectionMode", "Column Selection Mode", None, key("*", CMD), 3, Some(caret_command), true;
+            ToggleSoftWrap, "ToggleSoftWrap", "Soft Wrap", None, None, 3, Some(soft_wrap), true;
             ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
             RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
             ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;
