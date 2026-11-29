@@ -344,6 +344,26 @@ impl Foundation {
         self.inlay.session_disabled = !self.inlay.session_disabled;
         cx.notify();
     }
+
+    pub(crate) fn inlay_refresh_requested(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let connection = Some((self.lsp_epoch, generation));
+        if self.inlay.connection != connection || self.inlay_connection() != connection {
+            return;
+        }
+        let active = self.documents.active;
+        self.inlay.documents.retain(|id, _| Some(*id) == active);
+        let Some(document) = active else { return };
+        let Some(pending) = self.inlay.documents.get_mut(&document) else {
+            return;
+        };
+        if matches!(pending.timer, Some((Delay::Edit, _))) {
+            return;
+        }
+        pending.slot.cancel();
+        pending.request = None;
+        pending.requested = None;
+        self.start_inlay_request(document, cx);
+    }
 }
 
 pub(crate) fn register(

@@ -3,7 +3,7 @@ use crate::{
     state::{
         folds::Fold,
         lsp::{
-            Command,
+            Command, Event,
             tests::{Fixture, runtime},
         },
         settings::Settings,
@@ -51,6 +51,9 @@ impl Harness {
         else:
             send(dict(id=message['id'], result=result))
     if method == 'textDocument/didSave':
+        if os.path.exists(log + '.refresh'):
+            os.unlink(log + '.refresh')
+            send(dict(id='refresh-hints', method='workspace/inlayHint/refresh'))
         for request_id, result in held:
             send(dict(id=request_id, result=result))
         held.clear()
@@ -743,6 +746,20 @@ impl Harness {
             .dispatch_action(crate::actions::ToggleInlayHints);
         self.draw();
     }
+
+    fn refresh_event(&mut self, current: bool) {
+        self.owner.update(&mut self.visual, |view, cx| {
+            let server = view.lsp_status.server.unwrap();
+            let generation = view.lsp_status.connection.as_ref().unwrap().generation;
+            let generation = if current { generation } else { generation - 1 };
+            view.receive_language_event(
+                view.lsp_epoch,
+                Event::InlayHintRefresh { server, generation },
+                cx,
+            );
+        });
+        self.draw();
+    }
 }
 
 #[gpui::test]
@@ -884,4 +901,56 @@ fn a_new_foundation_starts_with_hints_on_after_a_toggle(cx: &mut TestAppContext)
     next.settled(1);
     assert_eq!(next.hints(), [(5, "timeout:".into())]);
     next.shutdown();
+}
+
+#[gpui::test]
+fn a_server_refresh_refetches_immediately_and_keeps_hints_until_the_answer(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "old:");
+    h.settled(1);
+    h.mode("timeout");
+    h.hint(0, 5, "new:");
+    fs::write(h.fixture.log.with_extension("jsonl.refresh"), "").unwrap();
+    h.release();
+    h.wait_for_requests(2);
+    assert_eq!(h.hints(), [(5, "old:".into())]);
+    h.release();
+    h.settled(2);
+    assert_eq!(h.hints(), [(5, "new:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_refresh_from_an_old_generation_is_ignored(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "old:");
+    h.settled(1);
+    h.hint(0, 5, "unexpected:");
+    h.refresh_event(false);
+    h.advance(1000);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    assert_eq!(h.hints(), [(5, "old:".into())]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_server_refresh_uses_the_pending_edit_deadline(cx: &mut TestAppContext) {
+    let mut h = Harness::capable(cx, "call(20)");
+    h.hint(0, 5, "old:");
+    h.settled(1);
+    h.insert(" ");
+    h.hint(0, 6, "new:");
+    h.advance(100);
+    h.refresh_event(true);
+    h.advance(149);
+    h.release();
+    assert_eq!(h.messages(HINT).len(), 1);
+    assert_eq!(h.hints(), [(6, "old:".into())]);
+    h.advance(1);
+    h.settled(2);
+    assert_eq!(h.hints(), [(6, "new:".into())]);
+    h.shutdown();
 }
