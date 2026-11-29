@@ -160,12 +160,7 @@ fn requests(messages: &[Value]) -> Vec<&Value> {
 }
 
 fn trace_records(trace: &Path) -> Vec<Value> {
-    fs::read_to_string(trace)
-        .unwrap()
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    crate::lsp_trace::complete_records(&fs::read(trace).unwrap()).collect()
 }
 
 fn wait_for_request(work: &mut Workbench, fixture: &Fixture, filter: &str) {

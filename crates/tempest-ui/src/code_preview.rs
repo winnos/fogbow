@@ -84,6 +84,41 @@ pub(crate) fn row(
     marks: Marks,
     style: &Style<'_>,
 ) -> Stateful<Div> {
+    row_with_current_colors(id, selector, number, line, marks, style, None)
+}
+
+pub(crate) fn occurrence_row(
+    id: ElementId,
+    selector: String,
+    number: Option<(usize, usize)>,
+    line: Line,
+    marks: Marks,
+    style: &Style<'_>,
+) -> Stateful<Div> {
+    let colors = &style.a.theme.color;
+    row_with_current_colors(
+        id,
+        selector,
+        number,
+        line,
+        marks,
+        style,
+        Some((
+            color(colors.editor_occurrence),
+            color(colors.editor_occurrence_border),
+        )),
+    )
+}
+
+fn row_with_current_colors(
+    id: ElementId,
+    selector: String,
+    number: Option<(usize, usize)>,
+    line: Line,
+    marks: Marks,
+    style: &Style<'_>,
+    current: Option<(Hsla, Hsla)>,
+) -> Stateful<Div> {
     let a = style.a;
     let s = &a.scales;
     let c = &a.theme.color;
@@ -99,6 +134,7 @@ pub(crate) fn row(
     let matched = color(c.editor_find_match);
     let selected = color(c.editor_find_match_current);
     let border = color(c.editor_find_match_current_border);
+    let (selected, border) = current.unwrap_or((selected, border));
     let hairline = length(s.border.hairline);
     let removed = color(c.diff_removed_background);
     let added = color(c.diff_added_background);

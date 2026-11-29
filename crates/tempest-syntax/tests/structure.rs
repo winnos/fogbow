@@ -109,3 +109,61 @@ fn json_dialects_fold_objects_and_arrays() {
         );
     }
 }
+
+#[test]
+fn the_enclosing_pair_skips_an_adjacent_sibling_and_stops_at_the_outermost() {
+    use tempest_syntax::structure::enclosing_bracket_pair;
+
+    for (source, inner, outer, braces_only) in [
+        ("{ {a}{b} }", "{b}", "{ {a}{b} }", true),
+        (
+            "function f(){ function g(){ } }",
+            "{ }",
+            "{ function g(){ } }",
+            true,
+        ),
+        ("const v = `${g((a))}`;", "(a)", "((a))", false),
+        ("{ f([{a: 1}]); }", "{a: 1}", "{ f([{a: 1}]); }", true),
+        ("{ f([{a: 1}]); }", "{a: 1}", "[{a: 1}]", false),
+    ] {
+        let inner_start = source.find(inner).unwrap();
+        let outer_start = source.find(outer).unwrap();
+        assert_eq!(
+            enclosing_bracket_pair(
+                &tree(source),
+                inner_start..inner_start + inner.len(),
+                braces_only,
+            ),
+            Some(outer_start..outer_start + outer.len()),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        enclosing_bracket_pair(&tree("{ {a}{b} }"), 0..10, true),
+        None
+    );
+}
+
+#[test]
+fn bracket_search_from_inside_literals_and_comments_finds_the_real_pair() {
+    use tempest_syntax::structure::bracket_pair;
+
+    for value in ["\"a[b]c\"", "`a[b]c`", "/* a[b]c */ 1", "// a[b]c\n1"] {
+        let source = format!("function f() {{ call({value}); }}");
+        let snapshot = tree(&source);
+        let caret = source.find("[b]").unwrap() + 1;
+        let brace = source.find('{').unwrap();
+        let call = source.find("call(").unwrap() + "call".len();
+        let end = source.rfind(')').unwrap() + 1;
+        assert_eq!(
+            bracket_pair(&snapshot, caret, true),
+            Some(brace..source.len()),
+            "{value}"
+        );
+        assert_eq!(
+            bracket_pair(&snapshot, caret, false),
+            Some(call..end),
+            "{value}"
+        );
+    }
+}

@@ -46,6 +46,13 @@ syntax_commands! {
     ExpandSelection,
     ShrinkSelection,
     DuplicateLine,
+    PreviousMember,
+    NextMember,
+    SelectToPreviousMember,
+    SelectToNextMember,
+    SelectToBlockStart,
+    SelectToBlockEnd,
+    CompleteStatement,
 }
 impl SyntaxCommand {
     pub(crate) fn waits_for_tree(self) -> bool {
@@ -102,6 +109,8 @@ pub struct DocumentSyntax {
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,
     pub error: Option<String>,
+    /// The accept a deferred Complete Current Statement joins for one undo step.
+    pub(crate) statement_group: Option<tempest_text::UndoGroupToken>,
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -683,11 +692,21 @@ impl super::documents::Document {
             }
             SyntaxCommand::MoveToMatchingBracket
             | SyntaxCommand::MoveToBlockStart
-            | SyntaxCommand::MoveToBlockEnd => {
+            | SyntaxCommand::MoveToBlockEnd
+            | SyntaxCommand::SelectToBlockStart
+            | SyntaxCommand::SelectToBlockEnd => {
                 let doc = &mut *self;
                 if let Some(buffer) = &doc.buffer {
                     let tree = doc.syntax.tree(doc.version);
                     let braces_only = id != SyntaxCommand::MoveToMatchingBracket;
+                    let to_start = matches!(
+                        id,
+                        SyntaxCommand::MoveToBlockStart | SyntaxCommand::SelectToBlockStart
+                    );
+                    let extend = matches!(
+                        id,
+                        SyntaxCommand::SelectToBlockStart | SyntaxCommand::SelectToBlockEnd
+                    );
                     for selection in &mut doc.selections.selections {
                         let pair = if let Some(tree) = tree {
                             tempest_syntax::structure::bracket_pair(
@@ -699,13 +718,35 @@ impl super::documents::Document {
                             crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
                         };
                         if let Some(pair) = pair {
-                            let target = match id {
-                                SyntaxCommand::MoveToBlockStart => pair.start,
-                                SyntaxCommand::MoveToBlockEnd => pair.end - 1,
-                                _ if selection.head >= pair.end - 1 => pair.start,
-                                _ => pair.end - 1,
+                            let target = if braces_only {
+                                let edge = |pair: &Range<usize>| {
+                                    if to_start { pair.start } else { pair.end - 1 }
+                                };
+                                let target = edge(&pair);
+                                if target == selection.head {
+                                    let enclosing = if let Some(tree) = tree {
+                                        tempest_syntax::structure::enclosing_bracket_pair(
+                                            tree, pair, true,
+                                        )
+                                    } else {
+                                        crate::state::brackets::scan_enclosing_pair(
+                                            buffer, pair, true,
+                                        )
+                                    };
+                                    enclosing.as_ref().map_or(target, edge)
+                                } else {
+                                    target
+                                }
+                            } else if selection.head >= pair.end - 1 {
+                                pair.start
+                            } else {
+                                pair.end - 1
                             };
-                            *selection = tempest_text::Selection::caret(target);
+                            if extend {
+                                selection.head = target;
+                            } else {
+                                *selection = tempest_text::Selection::caret(target);
+                            }
                         }
                     }
                     doc.selections.normalize();
@@ -746,6 +787,51 @@ impl super::documents::Document {
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 }
             }
+            SyntaxCommand::PreviousMember
+            | SyntaxCommand::NextMember
+            | SyntaxCommand::SelectToPreviousMember
+            | SyntaxCommand::SelectToNextMember => {
+                let doc = &mut *self;
+                if let Some(tree) = doc.syntax.tree(doc.version) {
+                    let search = match id {
+                        SyntaxCommand::PreviousMember | SyntaxCommand::SelectToPreviousMember => {
+                            tempest_syntax::members::previous_member
+                        }
+                        _ => tempest_syntax::members::next_member,
+                    };
+                    let extend = matches!(
+                        id,
+                        SyntaxCommand::SelectToPreviousMember | SyntaxCommand::SelectToNextMember
+                    );
+                    for selection in &mut doc.selections.selections {
+                        if let Some(target) = search(tree, selection.head) {
+                            if extend {
+                                selection.head = target;
+                            } else {
+                                *selection = tempest_text::Selection::caret(target);
+                            }
+                        }
+                    }
+                    doc.selections.normalize();
+                    doc.history.break_group();
+                }
+            }
+            SyntaxCommand::CompleteStatement => {
+                let group = self.syntax.statement_group.take();
+                if let Some(tx) =
+                    self.statement_transaction(self.syntax.tree(self.version), settings)
+                {
+                    if group.is_some() {
+                        let version = self.version;
+                        changed =
+                            self.apply_joined(&tx, group, None).is_ok() && self.version != version;
+                    } else {
+                        changed = self
+                            .apply(&tx, tempest_text::EditKind::Isolated, now)
+                            .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                    }
+                }
+            }
         }
         self.pairs.observe(&self.selections);
         if self.selections != before
@@ -758,6 +844,38 @@ impl super::documents::Document {
         }
         changed
     }
+
+    pub(crate) fn statement_transaction(
+        &self,
+        tree: Option<&TreeSnapshot>,
+        settings: &super::settings::Settings,
+    ) -> Option<tempest_text::Transaction> {
+        let buffer = self.buffer.as_ref()?;
+        let Some(language) = statement_language(&self.path) else {
+            return tempest_text::lines::line_transaction(
+                buffer,
+                &self.selections,
+                tempest_text::lines::LineCommand::NewBelow,
+            )
+            .ok();
+        };
+        let indentation = self.indentation(settings);
+        tempest_syntax::statement::complete_statements(
+            tree?,
+            buffer,
+            &self.selections,
+            language.id,
+            tempest_syntax::statement::Indent {
+                size: indentation.size,
+                insert_spaces: indentation.insert_spaces,
+            },
+        )
+    }
+}
+
+pub(crate) fn statement_language(path: &std::path::Path) -> Option<&'static LanguageConfig> {
+    tempest_syntax::language_for_path(path)
+        .filter(|language| matches!(language.id, "javascript" | "typescript" | "tsx"))
 }
 
 /// Select editor syntax using both the path and the content of ambiguous configs.

@@ -11,6 +11,7 @@ fn trust_folder_for_scene(scene: &str) -> bool {
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+    view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
     window
         .spawn(cx, async move |cx| {
             let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
@@ -3495,6 +3496,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-debug-console" => Some(run_debug_console),
         "perf-debug-attach-picker" => Some(run_debug_attach_picker),
         "perf-structure-nav" => Some(run_structure_nav),
+        "perf-inlay" => Some(run_inlay),
         _ => None,
     }
 }
@@ -4533,4 +4535,114 @@ fn scroll_call_hierarchy(window: &mut Window, view: Entity<Foundation>, step: us
         scroll_call_hierarchy(window, view, step + 1);
         window.refresh();
     });
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_inlay_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-inlay").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory inlay hints driver");
+    assert!(std::ptr::fn_addr_eq(run, run_inlay as InMemoryWorkload));
+}
+
+fn run_inlay<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::InlayReadings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.begin_perf_inlay(window, cx)
+                    .unwrap_or_else(|error| fail(error));
+            });
+        })
+        .expect("the inlay hints perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| inlay_measured(InlayReadings::ready),
+            "a submitted editor frame with visible inlay hints",
+        )
+        .await;
+
+        cx.update(|window, _| scroll_inlay(window, view.clone()))
+            .expect("the inlay hints scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| inlay_scroll_complete(),
+            "300 submitted inlay scroll frames",
+        )
+        .await;
+
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                view.prepare_perf_inlay_typing(window, cx)
+                    .unwrap_or_else(|| fail("the inlay hint typing pin"));
+            });
+        })
+        .expect("the inlay hint editor");
+
+        for index in 0..InlayReadings::KEY_SAMPLES {
+            let owner = view.clone();
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    owner
+                        .read(cx)
+                        .type_perf_inlay()
+                        .unwrap_or_else(|| fail("inlay hint input preparation"));
+                    let key = if index % 2 == 0 { "9" } else { "backspace" };
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                });
+                window.refresh();
+            })
+            .expect("the inlay hint input window");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(2),
+                |_| inlay_measured(|run| run.keystrokes.len() > index),
+                "a submitted inlay hint keystroke",
+            )
+            .await;
+        }
+
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_inlay()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("inlay hint perf shutdown");
+    })
+}
+
+fn inlay_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::InlayReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.inlay.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+fn inlay_scroll_complete() -> bool {
+    use tempest_ui::state::measurement::InlayReadings;
+    inlay_measured(|run| run.scroll.len() >= InlayReadings::SCROLL_SAMPLES)
+}
+
+fn scroll_inlay(window: &mut Window, view: Entity<Foundation>) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if inlay_scroll_complete() {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_inlay(cx));
+        scroll_inlay(window, view);
+    });
+    window.refresh();
 }

@@ -83,6 +83,7 @@ pub enum Step {
     Json(JsonScene),
     DockTerminalDebuggerOffer,
     Nav(NavScene),
+    Insight(InsightScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -263,6 +264,19 @@ pub enum NavScene {
     RecentLocationsTelex,
     RecentLocationsEmpty,
     RecentLocationsChanged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsightScene {
+    Hints,
+    HintsDefaults,
+    HintsTelex,
+    TypeInfo,
+    TypeInfoSelection,
+    TypeInfoEmpty,
+    QuickDefinition,
+    QuickDefinitionMulti,
+    QuickDefinitionEmpty,
 }
 
 #[derive(Debug)]
@@ -2531,6 +2545,102 @@ pub const SCENES: &[Scene] = &[
             Step::Nav(NavScene::RecentLocationsChanged),
         ],
     },
+    Scene {
+        name: "inlay-hints",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::Hints),
+        ],
+    },
+    Scene {
+        name: "inlay-hints-defaults",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::HintsDefaults),
+        ],
+    },
+    Scene {
+        name: "inlay-hints-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::HintsTelex),
+        ],
+    },
+    Scene {
+        name: "type-info",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfo),
+        ],
+    },
+    Scene {
+        name: "type-info-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfoSelection),
+        ],
+    },
+    Scene {
+        name: "type-info-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfoEmpty),
+        ],
+    },
+    Scene {
+        name: "quick-definition",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinition),
+        ],
+    },
+    Scene {
+        name: "quick-definition-multi",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinitionMulti),
+        ],
+    },
+    Scene {
+        name: "quick-definition-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::QuickDefinitionEmpty),
+        ],
+    },
+    Scene {
+        name: "perf-inlay",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3049,6 +3159,61 @@ mod tests {
     #[test]
     fn perf_debug_attach_picker_is_registered() {
         let scene = find("perf-debug-attach-picker").expect("attach picker perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn the_inlay_scenes_are_registered() {
+        for (name, kind) in [
+            ("inlay-hints", InsightScene::Hints),
+            ("inlay-hints-defaults", InsightScene::HintsDefaults),
+            ("inlay-hints-telex", InsightScene::HintsTelex),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_type_info_scenes_are_registered() {
+        for (name, kind) in [
+            ("type-info", InsightScene::TypeInfo),
+            ("type-info-selection", InsightScene::TypeInfoSelection),
+            ("type-info-empty", InsightScene::TypeInfoEmpty),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_quick_definition_scenes_are_registered() {
+        for (name, kind) in [
+            ("quick-definition", InsightScene::QuickDefinition),
+            ("quick-definition-multi", InsightScene::QuickDefinitionMulti),
+            ("quick-definition-empty", InsightScene::QuickDefinitionEmpty),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn perf_inlay_is_registered() {
+        let scene = find("perf-inlay").expect("inlay hints perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }

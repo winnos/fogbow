@@ -1,7 +1,7 @@
 //! Toolkit identities and bindings generated from the shared action table.
 //! Behavior handlers are registered only by the item owning that behavior.
 use crate::state::actions::{ActionContext, ActionId, action_table};
-use crate::state::keymap::{CONTEXT_DEFAULTS, Keymap};
+use crate::state::keymap::Keymap;
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction};
 use std::rc::Rc;
 use tempest_project::jsonc::ConfigError;
@@ -114,7 +114,7 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
             cx,
         )?);
     }
-    for &(id, stroke, context) in CONTEXT_DEFAULTS {
+    for (id, stroke, context) in keymap.context_defaults() {
         if matches!(
             id,
             ActionId::NewTerminalSession | ActionId::CloseTerminalSession

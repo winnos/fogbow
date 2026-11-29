@@ -174,6 +174,9 @@ impl Foundation {
             Event::ApplyEdit { .. } | Event::HeldApplyEdit { .. } => {
                 self.receive_apply_edit(event, cx)
             }
+            Event::InlayHintRefresh { generation, .. } => {
+                self.inlay_refresh_requested(generation, cx)
+            }
             _ => (),
         }
         self.restart_for_pending_tsdk(cx);

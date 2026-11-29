@@ -147,3 +147,7 @@ pub mod structure;
 pub mod call_hierarchy;
 
 pub mod recent_locations;
+
+pub mod inlay_hints;
+pub mod quick_definition;
+pub mod type_info;

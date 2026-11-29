@@ -116,6 +116,8 @@
     "checkbox.glyph-checked": "#101319",
     "debug.console-input": "#82BDF7",
     "debug.console-stderr": "#F4B970",
+    "editor.inlay-hint": "#8790A3",
+    "editor.inlay-hint-background": "#1C212A",
     "debug.console-error": "#FF9B9B"
   },
   "syntax": {

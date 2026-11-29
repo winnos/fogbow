@@ -127,6 +127,8 @@ tokens!(Colors {
     debug_console_input: Color => "debug.console-input",
     debug_console_stderr: Color => "debug.console-stderr",
     debug_console_error: Color => "debug.console-error",
+    editor_inlay_hint: Color => "editor.inlay-hint",
+    editor_inlay_hint_background: Color => "editor.inlay-hint-background",
 });
 
 tokens!(Syntax {
@@ -239,6 +241,8 @@ tokens!(Motion {
     spinner_period_ms: f32 => "spinner.period.ms",
     find_window_search_delay_ms: f32 => "find-window.search.delay.ms",
     find_window_drain_ms: f32 => "find-window.drain.ms",
+    inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
+    inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
 });
 
 tokens!(Metric {
@@ -394,6 +398,10 @@ tokens!(Metric {
     breadcrumbs_crumb_max_width: f32 => "breadcrumbs.crumb.max-width",
     recent_locations_width: f32 => "recent-locations.width",
     recent_locations_snippet_lines: f32 => "recent-locations.snippet.lines",
+    inlay_hint_pad_x: f32 => "inlay-hint.pad-x",
+    inlay_hint_gap: f32 => "inlay-hint.gap",
+    quick_definition_width: f32 => "quick-definition.width",
+    quick_definition_max_rows: f32 => "quick-definition.max-rows",
 
 });
 
@@ -475,7 +483,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 83] {
+    pub fn entries(&self) -> [(&'static str, Color); 85] {
         [
             (
                 "editor.snippet-placeholder",
@@ -590,6 +598,11 @@ impl Colors {
             ("debug.console-input", self.debug_console_input),
             ("debug.console-stderr", self.debug_console_stderr),
             ("debug.console-error", self.debug_console_error),
+            ("editor.inlay-hint", self.editor_inlay_hint),
+            (
+                "editor.inlay-hint-background",
+                self.editor_inlay_hint_background,
+            ),
         ]
     }
 }
@@ -605,7 +618,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                83,
+                85,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(
