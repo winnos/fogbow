@@ -1,0 +1,321 @@
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        file_policy::FileMode,
+        lsp::tests::{Fixture, runtime},
+        markdown::Block,
+        type_info::Content,
+    },
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+const SOURCE: &str = "const item = { size: 5 };\nconst total = item.size + 1;\n";
+const TYPE: &str = "const item: { size: number }";
+
+struct Harness {
+    fixture: Fixture,
+    owner: Entity<Foundation>,
+    visual: VisualTestContext,
+}
+
+impl Harness {
+    fn new(cx: &mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let fixture = Fixture::new(false);
+        let script = fs::read_to_string(&fixture.server).unwrap()
+            .replace("capabilities={}", "capabilities=dict(hoverProvider=True)")
+            .replace("while True:\n    length = None", "held = []\nwhile True:\n    length = None")
+            .replace("    if method == 'textDocument/didSave':", r#"    if method == 'textDocument/hover':
+        with open(log + '.hover') as answer: result = json.load(answer)
+        reply = dict(id=message['id'], result=result)
+        if os.path.exists(log + '.hold'): held.append(reply)
+        else: send(reply)
+    if method == 'textDocument/didSave':
+        for reply in held: send(reply)
+        held.clear()
+    if method == 'unused-save':"#);
+        fs::write(&fixture.server, script).unwrap();
+        let path = fixture.root.join("a.ts");
+        fs::write(&path, SOURCE).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(crate::state::theme::Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.lsp_environment = fixture.environment.clone();
+            view.open_project(fixture.root.clone(), cx);
+            view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let mut h = Self {
+            fixture,
+            owner: window.root(cx).unwrap(),
+            visual: VisualTestContext::from_window(window.into(), cx),
+        };
+        h.answer(json!({"contents":{"kind":"markdown","value":format!(
+            "Documentation\n\n```typescript\n{TYPE}\n```\n\n```typescript\nconst later = 1\n```"
+        )}}));
+        h.until(|h| h.read(Foundation::trust_dialog_visible));
+        h.owner
+            .update(&mut h.visual, |view, cx| view.answer_folder_trust(true, cx));
+        h.visual.update(|window, _| window.activate_window());
+        h.until(|h| {
+            h.read(|view| {
+                view.language_server_ready()
+                    && view.documents.active().is_some_and(|doc| {
+                        doc.syntax.tree(doc.version).is_some()
+                            && !doc.diagnostics.entries.is_empty()
+                    })
+            })
+        });
+        h.select(7..7);
+        h
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Foundation) -> T) -> T {
+        self.owner.read_with(&self.visual, |view, _| f(view))
+    }
+
+    fn draw(&mut self) {
+        self.visual.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        self.visual.run_until_parked();
+    }
+
+    #[track_caller]
+    fn until(&mut self, ready: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.draw();
+            if ready(self) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Type Info wait timed out (server ready {}, hover requests {}, card {})",
+                self.read(Foundation::language_server_ready),
+                self.requests().len(),
+                self.shown()
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn select(&mut self, range: Range<usize>) {
+        self.owner.update(&mut self.visual, |view, cx| {
+            view.select_at(range.start, false, false, cx);
+            if !range.is_empty() {
+                view.select_at(range.end, true, false, cx);
+            }
+        });
+        self.draw();
+    }
+
+    fn answer(&self, value: Value) {
+        fs::write(
+            self.fixture.log.with_extension("jsonl.hover"),
+            value.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.visual.simulate_keystrokes(keys);
+        self.draw();
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.fixture
+            .messages()
+            .into_iter()
+            .filter(|message| message["method"] == "textDocument/hover")
+            .collect()
+    }
+
+    fn request_held(&mut self) {
+        fs::write(self.fixture.log.with_extension("jsonl.hold"), "").unwrap();
+        self.press("ctrl-shift-p");
+        self.until(|h| h.requests().len() == 1);
+    }
+
+    fn release(&mut self) {
+        fs::remove_file(self.fixture.log.with_extension("jsonl.hold")).unwrap();
+        self.owner.update(&mut self.visual, |view, cx| {
+            view.language_server_saved(view.documents.active.unwrap(), cx);
+        });
+    }
+
+    fn shown(&self) -> bool {
+        self.read(|view| view.type_info.card.is_some())
+    }
+
+    fn wait_for_card(&mut self) {
+        self.until(Harness::shown);
+        self.draw();
+        assert!(self.visual.debug_bounds("type-info").is_some());
+    }
+
+    fn show(&mut self) {
+        self.press("ctrl-shift-p");
+        self.wait_for_card();
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(session) = self.owner.update(&mut self.visual, |view, _| {
+            view.take_language_server_for_shutdown()
+        }) {
+            runtime().block_on(session.shutdown());
+        }
+        self.visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn shortcut_shows_a_syntax_colored_identifier_type(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.read(
+        |view| match &view.type_info.card.as_ref().unwrap().content {
+            Content::Type(Block::Code { text, spans, .. }) => {
+                assert_eq!(text.trim_end(), TYPE);
+                assert!(!spans.is_empty());
+            }
+            _ => panic!("expected colored TypeScript"),
+        },
+    );
+    assert_eq!(
+        h.requests()[0]["params"]["position"],
+        json!({"line":0,"character":6})
+    );
+}
+
+#[gpui::test]
+fn a_selected_member_queries_at_its_property(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let start = SOURCE.find("item.size").unwrap();
+    h.select(start..start + "item.size".len());
+    h.show();
+    assert_eq!(
+        h.requests()[0]["params"]["position"],
+        json!({"line":1,"character":19})
+    );
+}
+
+#[gpui::test]
+fn only_the_first_hover_code_block_is_painted(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    assert!(h.visual.debug_bounds("type-info-code-0").is_some());
+    assert!(h.visual.debug_bounds("type-info-code-1").is_none());
+}
+
+#[gpui::test]
+fn the_card_is_hidden_until_the_hover_answer_arrives(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.request_held();
+    assert!(!h.shown());
+    assert!(h.visual.debug_bounds("type-info").is_none());
+    h.release();
+    h.wait_for_card();
+    assert!(h.visual.debug_bounds("type-info-code-0").is_some());
+}
+
+#[gpui::test]
+fn the_card_is_anchored_at_the_selection_start(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let start = SOURCE.find("item.size").unwrap();
+    h.select(start..start + "item.size".len());
+    h.show();
+    let (anchor, area, gap, margin) = h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let (anchor, area) = view.caret_anchor_rect(start, window, cx).unwrap();
+            let layer = view
+                .render_type_info(cx.global::<ThemeAdapter>(), window, cx)
+                .unwrap();
+            assert_eq!(layer.anchor, anchor);
+            (anchor, area, layer.gap, layer.margin)
+        })
+    });
+    assert_eq!(
+        h.read(|view| view.type_info.card.as_ref().unwrap().anchor),
+        start
+    );
+    let panel = h.visual.debug_bounds("type-info").unwrap();
+    let ([x, y], _) = crate::state::anchored::place(
+        anchor,
+        [panel.size.width.into(), panel.size.height.into()],
+        area,
+        crate::state::anchored::Side::Below,
+        gap,
+        margin,
+    )
+    .unwrap();
+    assert!(
+        (f32::from(panel.origin.x) - x).abs() < 1. && (f32::from(panel.origin.y) - y).abs() < 1.,
+        "panel {panel:?}, anchor {anchor:?}, area {area:?}, expected ({x}, {y})"
+    );
+}
+
+#[gpui::test]
+fn the_action_is_disabled_with_two_carets_and_for_large_files(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.owner.update(&mut h.visual, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.selections
+            .selections
+            .push(tempest_text::Selection::caret(10));
+        cx.notify();
+    });
+    assert!(!h.read(|view| {
+        ActionId::TypeInfo
+            .spec()
+            .enabled(&view.action_context(), true)
+    }));
+    h.press("ctrl-shift-p");
+    h.select(7..7);
+    h.owner.update(&mut h.visual, |view, cx| {
+        let mut context = view.action_context();
+        let spec = ActionId::TypeInfo.spec();
+        assert!(spec.enabled(&context, true));
+        context.large_file = true;
+        assert!(!spec.enabled(&context, true));
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .mode = FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        cx.notify();
+    });
+    assert!(!h.read(|view| {
+        ActionId::TypeInfo
+            .spec()
+            .enabled(&view.action_context(), true)
+    }));
+    h.press("ctrl-shift-p");
+    assert!(h.requests().is_empty());
+    assert!(!h.shown());
+}

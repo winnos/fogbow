@@ -453,6 +453,7 @@ expanded when recent projects are available.
 | `ShowCallHierarchy` | Call Hierarchy | `ctrl-alt-h` | Built |
 | `RecentLocations` | Recent Locations | `shift-cmd-e` | Built |
 | `ToggleInlayHints` | Toggle Inlay Hints | Unbound | Built |
+| `TypeInfo` | Type Info | `ctrl-shift-p` | Built |
 
 <!-- /actions -->
 

@@ -1074,6 +1074,7 @@ fn enabled_rule_table() {
                 .copied()
                 .filter(|id| !matches!(id, CollapseSelections | UnselectLastOccurrence))
                 .chain([ShowHover, SignatureHelp, CancelActionsOnSave])
+                .chain([TypeInfo])
                 .collect(),
         ),
         (
@@ -1202,6 +1203,7 @@ fn enabled_rule_table() {
             ShowCallHierarchy,
             RecentLocations,
             ToggleInlayHints,
+            TypeInfo,
         ]))
         .copied()
         .collect()
@@ -1520,6 +1522,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowCallHierarchy,
         RecentLocations,
         ToggleInlayHints,
+        TypeInfo,
     ]
     .into_iter()
     .collect();

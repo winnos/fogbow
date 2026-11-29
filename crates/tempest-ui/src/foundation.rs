@@ -240,6 +240,8 @@ pub struct Foundation {
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
     pub(crate) recent_locations: Option<crate::recent_locations::Session>,
     pub(crate) inlay: crate::inlay_hints::Host,
+    pub(crate) type_info: crate::state::type_info::TypeInfo,
+    pub(crate) type_info_request: Option<gpui::Task<()>>,
 }
 
 impl Foundation {
@@ -441,6 +443,8 @@ impl Foundation {
             call_hierarchy: Default::default(),
             recent_locations: None,
             inlay: Default::default(),
+            type_info: Default::default(),
+            type_info_request: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -2002,6 +2006,7 @@ impl Render for Foundation {
             .map(|el| crate::call_hierarchy::register(el, &context, cx))
             .map(|el| crate::recent_locations::register(el, &context, cx))
             .map(|el| crate::inlay_hints::register(el, &context, cx))
+            .map(|el| crate::type_info::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2925,6 +2930,7 @@ impl Render for Foundation {
                 breakpoint_popover.and_then(|anchor| self.render_breakpoint_popover(anchor, a, cx)),
             )
             .children(hover_panel)
+            .children(self.render_type_info(a, window, cx))
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))

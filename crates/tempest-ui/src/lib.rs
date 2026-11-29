@@ -330,3 +330,6 @@ mod inlay_hints;
 mod inlay_hints_tests;
 
 pub mod insight_scenes;
+mod type_info;
+#[cfg(test)]
+mod type_info_tests;

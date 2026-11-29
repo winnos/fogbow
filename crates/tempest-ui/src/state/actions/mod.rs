@@ -679,3 +679,7 @@ fn debug_attached(c: &ActionContext) -> bool {
 fn call_hierarchy(c: &ActionContext) -> bool {
     c.can_call_hierarchy
 }
+
+fn type_info(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
+}

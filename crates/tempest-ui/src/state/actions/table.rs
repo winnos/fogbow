@@ -236,6 +236,7 @@ macro_rules! action_table {
             ShowCallHierarchy, "ShowCallHierarchy", "Call Hierarchy", None, key("h", CTRL | ALT), 4, Some(call_hierarchy), true;
             RecentLocations, "RecentLocations", "Recent Locations", None, key("e", SHIFT | CMD), 4, Some(always), true;
             ToggleInlayHints, "ToggleInlayHints", "Toggle Inlay Hints", None, None, 3, Some(active), true;
+            TypeInfo, "TypeInfo", "Type Info", None, key("p", CTRL | SHIFT), 3, Some(type_info), true;
         }
     };
 }
