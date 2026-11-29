@@ -7,14 +7,14 @@ use crate::{
         actions::{ActionContext, ActionId},
         fuzzy::{Match, RankedMatch},
         measurement::Target,
-        navigation::{Location, Recent},
+        navigation::{History, Location, Recent},
         popup::{Effect, Item},
         recent_locations::shown,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 use gpui::{prelude::*, *};
-use std::{collections::HashMap, ops::Range, path::Path};
+use std::{cell::RefCell, collections::HashMap, ops::Range, path::Path, rc::Rc};
 use tempest_text::Buffer;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub shown: Vec<usize>,
     generation: u64,
     load: Option<Task<()>>,
+    pending_deletions: Rc<RefCell<HashMap<usize, Location>>>,
     perf_disk_count: Option<usize>,
 }
 
@@ -227,6 +228,7 @@ impl Foundation {
             applied_changed_only: Some(false),
             generation: self.popup_generation,
             load: None,
+            pending_deletions: Rc::default(),
             perf_disk_count: None,
         };
         popup.state.set_items(session.items());
@@ -252,6 +254,8 @@ impl Foundation {
             .clone()
             .unwrap_or_default();
         let generation = session.generation;
+        let project = self.project.as_ref().map(Entity::entity_id);
+        let pending_deletions = session.pending_deletions.clone();
         #[cfg(test)]
         let gate = READ_GATE.with(|gate| gate.borrow_mut().take());
         session.load = Some(cx.spawn(async move |this, cx| {
@@ -264,21 +268,30 @@ impl Foundation {
                 .spawn(async move { read_snippets(&root, pending, lines) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.popup_generation != generation || this.recent_locations().is_none() {
+                if this.project.as_ref().map(Entity::entity_id) != project {
                     return;
                 }
-                let session = this.recent_locations.as_mut().unwrap();
+                let mut session = this
+                    .recent_locations
+                    .as_mut()
+                    .filter(|session| this.popup.is_some() && session.matches(generation));
                 for (index, snippet) in snippets {
-                    if let Some(entry) = session
-                        .entries
-                        .iter_mut()
-                        .find(|entry| entry.index == index)
-                    {
+                    let target = pending_deletions.borrow_mut().remove(&index);
+                    if let Some(target) = target {
+                        remove_recent_history(&mut this.history, &target, &snippet);
+                    } else if let Some(entry) = session.as_mut().and_then(|session| {
+                        session
+                            .entries
+                            .iter_mut()
+                            .find(|entry| entry.index == index)
+                    }) {
                         entry.snippet = snippet;
                     }
                 }
-                session.applied_changed_only = None;
-                this.sync_recent_locations(cx);
+                if let Some(session) = session {
+                    session.applied_changed_only = None;
+                    this.sync_recent_locations(cx);
+                }
                 cx.notify();
             });
         }));
@@ -442,22 +455,22 @@ impl Foundation {
         };
         let session = self.recent_locations.as_mut().unwrap();
         let entry = session.entries.remove(session.shown[row]);
-        let target = &entry.recent.location;
-        if let Some(index) = self
-            .history
-            .recent()
-            .iter()
-            .position(|recent| &recent.location == target)
-        {
-            self.history.remove_recent(index, |location| {
-                location.key == target.key
-                    && (location.byte == target.byte
-                        || matches!(&entry.snippet, Snippet::Lines { buffer, caret_line, .. }
-                            if buffer.byte_to_line(location.byte) == *caret_line))
-            });
+        let pending = matches!(entry.snippet, Snippet::Pending);
+        if pending {
+            session
+                .pending_deletions
+                .borrow_mut()
+                .insert(entry.index, entry.recent.location.clone());
+            if let Some(load) = session.load.take() {
+                // A deletion still needs the line after the picker closes.
+                load.detach();
+            }
         }
         popup.state.set_items(session.items());
         session.applied_changed_only = None;
+        if !pending {
+            remove_recent_history(&mut self.history, &entry.recent.location, &entry.snippet);
+        }
         self.sync_recent_locations(cx);
 
         let popup = self.popup.as_mut().unwrap();
@@ -851,5 +864,20 @@ impl Session {
             .count();
         self.perf_disk_count = Some(count);
         count
+    }
+}
+
+fn remove_recent_history(history: &mut History, target: &Location, snippet: &Snippet) {
+    if let Some(index) = history
+        .recent()
+        .iter()
+        .position(|recent| &recent.location == target)
+    {
+        history.remove_recent(index, |location| {
+            location.key == target.key
+                && (location.byte == target.byte
+                    || matches!(snippet, Snippet::Lines { buffer, caret_line, .. }
+                        if buffer.byte_to_line(location.byte) == *caret_line))
+        });
     }
 }

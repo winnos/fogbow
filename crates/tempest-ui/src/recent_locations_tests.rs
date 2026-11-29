@@ -807,6 +807,72 @@ fn deleting_the_last_place_replaces_the_row_with_the_empty_message(cx: &mut Test
 }
 
 #[gpui::test]
+fn deleting_a_pending_place_skips_its_line_in_back_history(cx: &mut TestAppContext) {
+    delete_pending_place(cx, false);
+}
+
+#[gpui::test]
+fn deleting_a_pending_place_finishes_after_the_popup_closes(cx: &mut TestAppContext) {
+    delete_pending_place(cx, true);
+}
+
+fn delete_pending_place(cx: &mut TestAppContext, close_while_pending: bool) {
+    let mut work = Work::new(cx, "current");
+    let current = work.active();
+    let place = work.file("place.ts", "place\nsecond line", 0);
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.navigate_to_location(place.clone(), cx);
+    });
+    work.visual.run_until_parked();
+    work.visual.update(|window, app| {
+        work.owner.update(app, |view, cx| {
+            view.navigate_outline_byte(2, true, window, cx);
+            view.navigate_outline_byte(4, true, window, cx);
+        });
+    });
+    work.visual.run_until_parked();
+    work.press("cmd-w");
+    assert_eq!(work.active(), current);
+
+    let (release, wait) = tokio::sync::oneshot::channel();
+    READ_GATE.with(|gate| *gate.borrow_mut() = Some(wait));
+    work.open();
+    work.session(|session| {
+        assert_eq!(
+            session.entries[0].recent.location,
+            Location {
+                byte: 4,
+                ..place.clone()
+            }
+        );
+        assert!(matches!(session.entries[0].snippet, Snippet::Pending));
+    });
+    work.press("backspace");
+    work.session(|session| {
+        assert!(
+            session
+                .entries
+                .iter()
+                .all(|entry| entry.recent.location.key != place.key)
+        );
+    });
+    if close_while_pending {
+        work.press("escape");
+    }
+    release.send(()).unwrap();
+    work.visual.run_until_parked();
+    if !close_while_pending {
+        work.press("escape");
+    }
+    work.press("cmd-[");
+    assert_eq!(
+        work.active(),
+        current,
+        "Back must skip all columns on the deleted line"
+    );
+}
+
+#[gpui::test]
 fn deleting_a_pending_place_keeps_snippets_with_their_own_rows(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "active");
     let older = work.file("older.ts", "older", 0);
