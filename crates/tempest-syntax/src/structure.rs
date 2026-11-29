@@ -467,6 +467,38 @@ pub fn bracket_pair(tree: &TreeSnapshot, byte: usize, braces_only: bool) -> Opti
     None
 }
 
+/// Finds the closest bracket pair that strictly contains an already matched pair.
+pub fn enclosing_bracket_pair(
+    tree: &TreeSnapshot,
+    inner: Range<usize>,
+    braces_only: bool,
+) -> Option<Range<usize>> {
+    let mut node = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(inner.start, inner.end);
+    while let Some(current) = node {
+        for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
+            if braces_only && open != "{" {
+                continue;
+            }
+            let mut cursor = current.walk();
+            let opener = current.children(&mut cursor).find(|child| {
+                child.kind() == open && !child.is_missing() && child.start_byte() < inner.start
+            });
+            let mut cursor = current.walk();
+            let closer = current.children(&mut cursor).find(|child| {
+                child.kind() == close && !child.is_missing() && child.end_byte() > inner.end
+            });
+            if let (Some(opener), Some(closer)) = (opener, closer) {
+                return Some(opener.start_byte()..closer.end_byte());
+            }
+        }
+        node = current.parent();
+    }
+    None
+}
+
 /// True at text or a child element/expression boundary, not within attributes
 /// or JavaScript embedded in an expression container.
 pub fn among_jsx_children(tree: &TreeSnapshot, byte: usize) -> bool {

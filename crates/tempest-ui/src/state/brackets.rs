@@ -84,3 +84,95 @@ pub fn scan_pair(buffer: &Buffer, byte: usize, braces_only: bool) -> Option<Rang
     }
     None
 }
+
+/// Walk past balanced siblings before the known opener, then verify the enclosing pair.
+pub fn scan_enclosing_pair(
+    buffer: &Buffer,
+    inner: Range<usize>,
+    braces_only: bool,
+) -> Option<Range<usize>> {
+    if inner.is_empty() || inner.end > buffer.len_bytes() {
+        return None;
+    }
+    let mut start = inner.start.saturating_sub(SCAN_LIMIT);
+    while !buffer.is_char_boundary(start) {
+        start += 1;
+    }
+    let text = buffer.slice(start..inner.start).ok()?.to_string();
+    let mut stack = Vec::new();
+    for (offset, ch) in text.bytes().enumerate().rev() {
+        if !relevant(ch, braces_only) {
+            continue;
+        }
+        if matches!(ch, b')' | b']' | b'}') {
+            stack.push(ch);
+        } else if let Some(close) = opener(ch) {
+            match stack.pop() {
+                None => {
+                    return scan_pair(buffer, start + offset, braces_only)
+                        .filter(|pair| inner.end < pair.end);
+                }
+                Some(found) if found != close => return None,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enclosing_pair_skips_siblings_and_respects_braces_only() {
+        for (source, inner, outer, braces_only) in [
+            ("{ {a}{b} }", "{b}", "{ {a}{b} }", true),
+            ("f(){ g(){ } }", "{ }", "{ g(){ } }", true),
+            ("const v = `${g((a))}`;", "(a)", "((a))", false),
+            ("{ f([{a: 1}]); }", "{a: 1}", "{ f([{a: 1}]); }", true),
+            ("{ f([{a: 1}]); }", "{a: 1}", "[{a: 1}]", false),
+        ] {
+            let inner_start = source.find(inner).unwrap();
+            let outer_start = source.find(outer).unwrap();
+            assert_eq!(
+                scan_enclosing_pair(
+                    &Buffer::new(source),
+                    inner_start..inner_start + inner.len(),
+                    braces_only,
+                ),
+                Some(outer_start..outer_start + outer.len()),
+                "{source}"
+            );
+        }
+        let outermost = "{ {a}{b} }";
+        assert_eq!(
+            scan_enclosing_pair(&Buffer::new(outermost), 0..outermost.len(), true),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unbalanced_outer_pair_is_not_a_target() {
+        for source in ["{[a]", "[a]}", "{([a]}"] {
+            let start = source.find('[').unwrap();
+            assert_eq!(
+                scan_enclosing_pair(&Buffer::new(source), start..start + 3, false),
+                None,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn enclosing_pairs_outside_the_scan_limit_are_not_targets() {
+        let padding = "é".repeat(SCAN_LIMIT / 2 + 1);
+        for source in [format!("{{{padding}{{x}}}}"), format!("{{{{x}}{padding}}}")] {
+            let start = source.find("{x}").unwrap();
+            assert_eq!(
+                scan_enclosing_pair(&Buffer::new(&source), start..start + 3, true),
+                None
+            );
+        }
+    }
+}
