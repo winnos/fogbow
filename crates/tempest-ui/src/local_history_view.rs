@@ -1,4 +1,4 @@
-//! File history in the editor area, backed by the shared diff pane.
+//! Local History in the editor area, backed by the shared diff pane.
 use std::{
     collections::{BTreeSet, HashSet},
     io,
@@ -30,7 +30,8 @@ use crate::{
         git_markers::normalize_crlf,
         git_view::{DiffRows, GitView},
         local_history::{
-            Block, HistoryTab, Row, Scope, Select, Status, change_block, file_rows, time_label,
+            Block, FolderFile, HistoryTab, Row, Scope, Select, Status, change_block, file_rows,
+            folder_rows, time_label,
         },
         refactor::{EditPlan, PlanError, Sources, resolve_bytes},
         tooltip::Content,
@@ -44,6 +45,11 @@ struct Address {
     child: Option<usize>,
 }
 
+enum RowSelection {
+    Preferred(Select),
+    GroupFile { group: u64, path: PathBuf },
+}
+
 impl Address {
     fn parent(row: usize) -> Self {
         Self { row, child: None }
@@ -53,13 +59,29 @@ impl Address {
         match rows.get(self.row)? {
             Row::Revision { revision } => Some(revision),
             Row::Saves { revisions, .. } => revisions.get(self.child.unwrap_or(0)),
+            Row::Group { files, .. } => files.get(self.child?)?.revision.as_ref(),
             Row::Label { .. } => None,
         }
     }
+
+    fn file(self, rows: &[Row]) -> Option<&FolderFile> {
+        match rows.get(self.row)? {
+            Row::Group { files, .. } => files.get(self.child?),
+            _ => None,
+        }
+    }
+
+    fn selectable(self, rows: &[Row]) -> bool {
+        rows.get(self.row).is_some_and(|row| match row {
+            Row::Group { .. } => self.child.is_none() || self.file(rows).is_some(),
+            _ => self.revision(rows).is_some(),
+        })
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DiffRequest {
+    path: PathBuf,
     revision: u64,
     source: Option<(DocumentId, u64)>,
     saved: u64,
@@ -112,13 +134,12 @@ impl HistoryUi {
         }
         for (row, item) in rows.iter().enumerate() {
             self.visible.push(Address::parent(row));
-            if let Row::Saves { count, .. } = item
-                && self.expanded.contains(&row)
-            {
-                self.visible.extend((0..*count).map(|child| Address {
-                    row,
-                    child: Some(child),
-                }));
+            if self.expanded.contains(&row) {
+                self.visible
+                    .extend((0..item.child_count()).map(|child| Address {
+                        row,
+                        child: Some(child),
+                    }));
             }
         }
     }
@@ -136,12 +157,11 @@ impl Foundation {
         if recorder.history().root() != root {
             return None;
         }
-        let Scope::File(relative) = &scope else {
-            return None;
+        let relative = match &scope {
+            Scope::Folder(path) if path.as_os_str().is_empty() || file_relative(path) => path,
+            Scope::File(path) if file_relative(path) => path,
+            _ => return None,
         };
-        if !file_relative(relative) {
-            return None;
-        }
         let path = root.join(relative);
         self.commit_composition();
         self.flush_pending_command(cx);
@@ -168,7 +188,7 @@ impl Foundation {
         if self.refactor.applying {
             return;
         }
-        let (Scope::File(path), Some(recorder)) = (&tab.scope, self.history_recorder()) else {
+        let Some(recorder) = self.history_recorder() else {
             return;
         };
         let store = recorder.history();
@@ -178,17 +198,34 @@ impl Foundation {
         let id = doc.id;
         let activation = doc.last_activation;
         let ui = &mut self.diff.tabs.entry(id).or_default().history;
-        if ui.activation != activation
+        if ui.preferred.is_some()
+            || ui.activation != activation
             || ui
                 .store
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &store))
         {
-            let preferred = ui.preferred.take().or_else(|| {
-                let revision = ui.selection(tab)?.revision(&tab.rows)?;
-                Some(Select::Revision(revision.revision.id))
-            });
-            self.load_local_history_rows(id, activation, path.clone(), store, preferred, cx);
+            let preferred = ui
+                .preferred
+                .take()
+                .map(RowSelection::Preferred)
+                .or_else(|| {
+                    let address = ui.selection(tab)?;
+                    let select = match &tab.rows[address.row] {
+                        Row::Group { group, .. } => {
+                            if let Some(file) = address.file(&tab.rows) {
+                                return Some(RowSelection::GroupFile {
+                                    group: *group,
+                                    path: file.path.clone(),
+                                });
+                            }
+                            Select::Group(*group)
+                        }
+                        _ => Select::Revision(address.revision(&tab.rows)?.revision.id),
+                    };
+                    Some(RowSelection::Preferred(select))
+                });
+            self.load_local_history_rows(id, activation, tab.scope.clone(), store, preferred, cx);
         } else {
             self.sync_local_history_diff(id, cx);
         }
@@ -198,9 +235,9 @@ impl Foundation {
         &mut self,
         id: DocumentId,
         activation: u64,
-        path: PathBuf,
+        scope: Scope,
         store: Arc<ProjectHistory>,
-        preferred: Option<Select>,
+        preferred: Option<RowSelection>,
         cx: &mut Context<Self>,
     ) {
         let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
@@ -219,11 +256,17 @@ impl Foundation {
         tab.status = Status::Loading;
         tab.diff.content = None;
         let work = cx.background_executor().spawn(async move {
-            let revisions = store.revisions(&path)?;
-            if revisions.is_empty() {
-                return Ok(Vec::new());
+            match scope {
+                Scope::File(path) => {
+                    let revisions = store.revisions(&path)?;
+                    if revisions.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    Ok::<_, tempest_history::HistoryError>(file_rows(&revisions, &store.events()?))
+                }
+                Scope::Folder(path) => Ok(folder_rows(&store.events()?, &path)),
+                Scope::Selection { .. } => Ok(Vec::new()),
             }
-            Ok::<_, tempest_history::HistoryError>(file_rows(&revisions, &store.events()?))
         });
         ui.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -249,7 +292,7 @@ impl Foundation {
                 tab.status = match result {
                     Ok(rows) => {
                         tab.rows = rows;
-                        if let Some(address) = initial_selection(&tab.rows, preferred) {
+                        if let Some(address) = initial_selection(&tab.rows, preferred.as_ref()) {
                             tab.selected = Some(address.row);
                             ui.child = address.child;
                             if address.child.is_some() {
@@ -286,25 +329,42 @@ impl Foundation {
         }
         let ui = &self.diff.tabs[&id].history;
         let Some(revision) = ui.selection(tab).and_then(|row| row.revision(&tab.rows)) else {
+            let ui = self.diff.tabs.get_mut(&id).unwrap();
+            if ui.history.request.take().is_some() {
+                ui.history.stamp += 1;
+                ui.history.task = None;
+                ui.history.comparison = None;
+                ui.change = None;
+                self.documents
+                    .get_mut(id)
+                    .unwrap()
+                    .diff_mut()
+                    .unwrap()
+                    .content = None;
+            }
             return;
         };
-        let source = self.diff_source(&tab.diff);
+        let store = ui.store.as_ref().unwrap();
+        let path = match &tab.scope {
+            Scope::Folder(_) => store.root().join(&revision.path),
+            _ => tab.diff.path.clone(),
+        };
+        let source = self.history_open_file(&path);
         let request = DiffRequest {
+            path: path.clone(),
             revision: revision.revision.id,
-            source: self
-                .history_open_file(&tab.diff.path)
-                .map(|doc| (doc.id, doc.version)),
+            source: source.map(|doc| (doc.id, doc.version)),
             saved: self.documents.successful_save_revision(),
             worktree: self.git.marker_epoch,
             workspace: self.workspace_history.revision(),
         };
-        if ui.request == Some(request) {
+        if ui.request.as_ref() == Some(&request) {
             return;
         }
-        let store = ui.store.as_ref().unwrap().clone();
-        let path = tab.diff.path.clone();
+        let store = store.clone();
         let revision = revision.clone();
         let buffer = source
+            .filter(|doc| doc.dirty)
             .and_then(|doc| doc.buffer.as_ref())
             .map(Buffer::snapshot);
         let ui = self.diff.tabs.get_mut(&id).unwrap();
@@ -314,12 +374,9 @@ impl Foundation {
         ui.comparison = None;
         ui.stamp += 1;
         let stamp = ui.stamp;
-        self.documents
-            .get_mut(id)
-            .unwrap()
-            .diff_mut()
-            .unwrap()
-            .content = None;
+        let diff = self.documents.get_mut(id).unwrap().diff_mut().unwrap();
+        diff.path = path.clone();
+        diff.content = None;
         let work = cx
             .background_executor()
             .spawn(async move { compare(&store, &path, &revision, buffer) });
@@ -367,11 +424,15 @@ impl Foundation {
         else {
             return;
         };
-        if tab.status != Status::Ready || address.revision(&tab.rows).is_none() {
+        if tab.status != Status::Ready || !address.selectable(&tab.rows) {
             return;
         }
         tab.selected = Some(address.row);
-        self.diff.tabs.get_mut(&id).unwrap().history.child = address.child;
+        let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
+        ui.child = address.child;
+        if ui.request.is_none() && matches!(tab.rows[address.row], Row::Group { .. }) {
+            ui.stamp += 1;
+        }
         self.sync_local_history_diff(id, cx);
         cx.notify();
     }
@@ -416,7 +477,7 @@ impl Foundation {
                 .get(index)
                 .copied()
                 .unwrap_or_else(|| Address::parent(index));
-            address.revision(&tab.rows).map(|_| (index, address))
+            address.selectable(&tab.rows).then_some((index, address))
         };
         let next = if down {
             (current + 1..count).find_map(selectable)
@@ -430,13 +491,17 @@ impl Foundation {
         }
     }
 
-    fn toggle_history_saves(&mut self, id: DocumentId, row: usize, cx: &mut Context<Self>) {
+    fn toggle_history_group(&mut self, id: DocumentId, row: usize, cx: &mut Context<Self>) {
         let tab = self.documents.get(id).unwrap().local_history().unwrap();
         let ui = &mut self.diff.tabs.get_mut(&id).unwrap().history;
-        if !ui.expanded.remove(&row) {
+        let collapsed = ui.expanded.remove(&row);
+        if !collapsed {
             ui.expanded.insert(row);
         }
         ui.rebuild_visible_rows(&tab.rows);
+        if collapsed && tab.selected == Some(row) && matches!(tab.rows[row], Row::Group { .. }) {
+            self.pick_local_history_row(id, Address::parent(row), cx);
+        }
         cx.notify();
     }
 
@@ -448,13 +513,22 @@ impl Foundation {
         let doc = self.documents.active()?;
         let tab = doc.local_history()?;
         let ui = self.diff_ui(doc.id)?;
-        let Scope::File(path) = &tab.scope else {
-            return None;
+        let address = ui.history.selection(tab);
+        let (path, folder) = match &tab.scope {
+            Scope::File(path) => (path.as_path(), false),
+            Scope::Folder(path) => (
+                address
+                    .and_then(|address| address.file(&tab.rows))
+                    .map_or(path.as_path(), |file| &file.path),
+                true,
+            ),
+            Scope::Selection { .. } => return None,
         };
         let s = &a.scales;
         let c = &a.theme.color;
         let message = match &tab.status {
             Status::Loading => Some("Loading history…"),
+            Status::Empty if folder => Some("No history for this folder yet"),
             Status::Empty => Some("No history for this file yet"),
             Status::Failed(error) => Some(error.as_str()),
             Status::Ready => None,
@@ -489,20 +563,25 @@ impl Foundation {
                     .flex_shrink_0()
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
-                    .child("Revisions")
-                    .child(
-                        super::diff_button(
-                            "history-revert-revision",
-                            "Revert to This Revision",
-                            can_revert,
-                            a,
-                        )
-                        .when(can_revert, |el| {
-                            el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.revert_history_revision(id, stamp, None, cx);
-                                cx.stop_propagation();
-                            }))
-                        }),
+                    .child(if folder { "Change Groups" } else { "Revisions" })
+                    .when(
+                        !folder || address.is_some_and(|address| address.child.is_some()),
+                        |el| {
+                            el.child(
+                                super::diff_button(
+                                    "history-revert-revision",
+                                    "Revert to This Revision",
+                                    can_revert,
+                                    a,
+                                )
+                                .when(can_revert, |el| {
+                                    el.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.revert_history_revision(id, stamp, None, cx);
+                                        cx.stop_propagation();
+                                    }))
+                                }),
+                            )
+                        },
                     ),
             )
             .when_some(message, |el, message| {
@@ -572,6 +651,13 @@ impl Foundation {
                         path,
                         if message.is_some() {
                             ""
+                        } else if folder && address.is_some_and(|a| a.revision(&tab.rows).is_none())
+                        {
+                            if address.is_some_and(|a| a.child.is_none()) {
+                                "Select a file to see its changes"
+                            } else {
+                                "No stored content for this change"
+                            }
                         } else {
                             "Loading diff…"
                         },
@@ -590,11 +676,11 @@ fn file_relative(path: &Path) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn initial_selection(rows: &[Row], preferred: Option<Select>) -> Option<Address> {
+fn initial_selection(rows: &[Row], preferred: Option<&RowSelection>) -> Option<Address> {
     let matches = |revision: &FileRevision| match preferred {
-        Some(Select::Revision(id)) => revision.revision.id == id,
-        Some(Select::Group(group)) => revision.group == Some(group),
-        None => false,
+        Some(RowSelection::Preferred(Select::Revision(id))) => revision.revision.id == *id,
+        Some(RowSelection::Preferred(Select::Group(group))) => revision.group == Some(*group),
+        _ => false,
     };
     if preferred.is_some() {
         for (row, item) in rows.iter().enumerate() {
@@ -610,13 +696,33 @@ fn initial_selection(rows: &[Row], preferred: Option<Select>) -> Option<Address>
                         });
                     }
                 }
+                Row::Group { group, files, .. } => {
+                    let child = match preferred {
+                        Some(RowSelection::Preferred(Select::Group(id))) if group == id => {
+                            return Some(Address::parent(row));
+                        }
+                        Some(RowSelection::GroupFile { group: id, path }) if group == id => {
+                            files.iter().position(|file| &file.path == path)
+                        }
+                        Some(RowSelection::Preferred(Select::Revision(_))) => files
+                            .iter()
+                            .position(|file| file.revision.as_ref().is_some_and(matches)),
+                        _ => None,
+                    };
+                    if let Some(child) = child {
+                        return Some(Address {
+                            row,
+                            child: Some(child),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
     }
     (0..rows.len())
         .map(Address::parent)
-        .find(|address| address.revision(rows).is_some())
+        .find(|address| address.selectable(rows))
 }
 
 fn compare(
@@ -673,8 +779,24 @@ fn history_row(
     let c = &a.theme.color;
     let row = &tab.rows[address.row];
     let revision = address.revision(&tab.rows);
+    let file = address.file(&tab.rows);
     let (at_ms, kind, label) = match row {
-        Row::Label { at_ms, text, .. } => (*at_ms, row.kind_label().into(), Some(text.as_str())),
+        Row::Group { at_ms, .. } if address.child.is_none() => {
+            (Some(*at_ms), None, row.group_summary())
+        }
+        Row::Group { .. } => {
+            let file = file.unwrap();
+            (
+                None,
+                file.deleted.then(|| "Deleted".to_owned()),
+                Some(file.path.to_string_lossy().into_owned()),
+            )
+        }
+        Row::Label { at_ms, text, .. } => (
+            Some(*at_ms),
+            Some(row.kind_label().into()),
+            Some(text.clone()),
+        ),
         _ => {
             let revision = revision.unwrap();
             let kind = match (row, address.child) {
@@ -683,16 +805,17 @@ fn history_row(
                 _ => row.kind_label().into(),
             };
             (
-                revision.revision.saved_at_ms,
-                kind,
-                revision.label.as_deref(),
+                Some(revision.revision.saved_at_ms),
+                Some(kind),
+                revision.label.clone(),
             )
         }
     };
+    let selectable = address.selectable(&tab.rows);
     let expanded = ui.expanded.contains(&address.row);
     let selected = tab.selected == Some(address.row)
         && (address.child == ui.child || (!expanded && address.child.is_none()));
-    let disclosure = matches!(row, Row::Saves { .. }) && address.child.is_none();
+    let disclosure = row.child_count() > 0 && address.child.is_none();
     let chevron = length(s.metric.tree_chevron_box);
     div()
         .id(("history-row", index))
@@ -712,7 +835,7 @@ fn history_row(
         ))
         .gap(length(s.space.step_1))
         .when(selected, |el| el.bg(color(c.fill_selected)))
-        .when(!selected && revision.is_some(), |el| {
+        .when(!selected && selectable, |el| {
             el.hover(|el| el.bg(color(c.fill_hover)))
         })
         .child(
@@ -739,18 +862,20 @@ fn history_row(
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.focus_editor(window, cx);
-                            this.toggle_history_saves(id, address.row, cx);
+                            this.toggle_history_group(id, address.row, cx);
                             cx.stop_propagation();
                         }))
                 }),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(color(c.text_secondary))
-                .child(time_label(at_ms, now)),
-        )
-        .child(div().flex_shrink_0().child(kind))
+        .when_some(at_ms, |el, at_ms| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(color(c.text_secondary))
+                    .child(time_label(at_ms, now)),
+            )
+        })
+        .when_some(kind, |el, kind| el.child(div().flex_shrink_0().child(kind)))
         .when_some(label, |el, label| {
             el.child(
                 div()
@@ -758,10 +883,10 @@ fn history_row(
                     .min_w(length(s.space.step_0))
                     .truncate()
                     .text_color(color(c.text_secondary))
-                    .child(label.to_owned()),
+                    .child(label),
             )
         })
-        .when(revision.is_some(), |el| {
+        .when(selectable, |el| {
             el.cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -772,28 +897,40 @@ fn history_row(
 }
 
 impl Foundation {
-    fn local_history_target(&self) -> Option<PathBuf> {
-        let path = if let Some(target) = &self.menu_target {
-            if target.folder {
-                return None;
-            }
-            target.path.as_path()
+    fn local_history_target(&self) -> Option<Scope> {
+        if let Some(target) = &self.menu_target {
+            return self.history_tree_target(target);
+        }
+        self.local_history_relative(self.documents.active()?.key()?.path())
+            .map(Scope::File)
+    }
+
+    pub(crate) fn history_tree_target(
+        &self,
+        target: &crate::tree::ContextMenuRequest,
+    ) -> Option<Scope> {
+        if target.folder {
+            self.history_relative(&target.path)
+                .filter(|path| path.as_os_str().is_empty() || file_relative(path))
+                .map(|path| Scope::Folder(path.to_owned()))
         } else {
-            self.documents.active()?.key()?.path()
-        };
-        self.local_history_relative(path)
+            self.local_history_relative(&target.path).map(Scope::File)
+        }
     }
 
     pub(crate) fn local_history_relative(&self, path: &Path) -> Option<PathBuf> {
+        let relative = self.history_relative(path)?;
+        file_relative(relative).then(|| relative.to_owned())
+    }
+
+    fn history_relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
         let root = self.canonical_file_operation_root.as_deref()?;
         if self.history_recorder()?.history().root() != root {
             return None;
         }
-        let relative = path
-            .strip_prefix(root)
+        path.strip_prefix(root)
             .ok()
-            .or_else(|| path.strip_prefix(self.project_root.as_deref()?).ok())?;
-        file_relative(relative).then(|| relative.to_owned())
+            .or_else(|| path.strip_prefix(self.project_root.as_deref()?).ok())
     }
 
     pub(crate) fn local_history_action_context(&self, context: &mut ActionContext) {
@@ -863,7 +1000,7 @@ impl Foundation {
             .layout(tab.diff.mode);
         let target = RevertTarget {
             path: tab.diff.path.clone(),
-            source: ui.request.unwrap().source,
+            source: ui.request.as_ref().unwrap().source,
             text: ui.comparison.clone().unwrap(),
             block: change.map(|change| change_block(rows, change)),
         };
@@ -1097,10 +1234,8 @@ pub(crate) fn register(
         el.on_action(cx.listener(|this, _: &actions::ShowHistory, window, cx| {
             let target = this.local_history_target();
             this.clear_menu(cx);
-            if let Some(path) = target
-                && this
-                    .open_local_history_tab(Scope::File(path), None, cx)
-                    .is_some()
+            if let Some(scope) = target
+                && this.open_local_history_tab(scope, None, cx).is_some()
             {
                 this.focus_editor(window, cx);
             }

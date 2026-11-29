@@ -16,8 +16,9 @@ pub(crate) fn editor_extra(context: &ActionContext, file_name: Option<&str>) -> 
     vec![Row::separator(), submenu]
 }
 
-pub(crate) fn tree_extra(context: &ActionContext, _file_name: &str, folder: bool) -> Vec<Row> {
-    let mut show = Row::action(ActionId::ShowHistory, context, true);
-    show.enabled &= !folder;
-    vec![Row::separator(), show]
+pub(crate) fn tree_extra(context: &ActionContext, _file_name: &str, _folder: bool) -> Vec<Row> {
+    vec![
+        Row::separator(),
+        Row::action(ActionId::ShowHistory, context, true),
+    ]
 }

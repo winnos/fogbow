@@ -187,6 +187,131 @@ use tempest_history::{Capture, EventKind};
 use tempest_text::{Change, SelectionSet, Transaction};
 
 const FILE: &str = "src/a.ts";
+const OTHER: &str = "src/nested/b.ts";
+
+fn record_files(work: &Workbench, kind: EventKind, files: &[(&str, &str)]) -> u64 {
+    let history = work.read(|view, _| view.history_recorder().unwrap().history());
+    let captures: Vec<_> = files
+        .iter()
+        .map(|(path, text)| Capture::Content {
+            path: Path::new(path),
+            bytes: text.as_bytes(),
+        })
+        .collect();
+    history.record(kind, None, &captures).unwrap().unwrap()
+}
+
+fn show_folder(work: &mut Workbench, path: &str, preferred: Option<Select>) -> DocumentId {
+    let id = work.update(|view, window, cx| {
+        let id = view
+            .open_local_history_tab(Scope::Folder(path.into()), preferred, cx)
+            .unwrap();
+        view.focus_editor(window, cx);
+        id
+    });
+    work.settle();
+    paint(work);
+    id
+}
+
+fn select_first_file(work: &mut Workbench) {
+    work.click("history-disclosure-0");
+    work.click("history-row-1");
+    paint(work);
+}
+
+#[gpui::test]
+fn project_history_lists_every_group_and_subfolder_history_filters_them(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[(FILE, "first")]);
+    let outside = record_files(&work, EventKind::Save, &[("outside.ts", "elsewhere")]);
+    let history = work.read(|view, _| view.history_recorder().unwrap().history());
+    let label = history
+        .record(EventKind::Label, Some("Checkpoint"), &[])
+        .unwrap()
+        .unwrap();
+    let group_ids = |work: &Workbench| {
+        work.read(|view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .local_history()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|row| {
+                    let Row::Group { group, .. } = row else {
+                        panic!("expected a group");
+                    };
+                    *group
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let project = show_folder(&mut work, "", None);
+    let ids = group_ids(&work);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[..2], [label, outside]);
+    assert_ne!(show_folder(&mut work, "src", None), project);
+    assert_eq!(group_ids(&work), [ids[2]]);
+}
+
+#[gpui::test]
+fn expanding_a_group_exposes_its_files_and_selecting_one_loads_its_diff(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    fs::create_dir(work.root.join("src/nested")).unwrap();
+    fs::write(work.root.join(OTHER), "another current\n").unwrap();
+    record_files(
+        &work,
+        EventKind::Refactor,
+        &[(FILE, "first revision"), (OTHER, "second revision")],
+    );
+    show_folder(&mut work, "src", None);
+    assert!(work.bounds("history-row-1").is_none());
+    select_first_file(&mut work);
+    assert!(work.bounds("history-row-2").is_some());
+    assert_eq!(
+        comparison(&work),
+        ("first revision".into(), "current".into())
+    );
+    work.click("history-row-2");
+    assert_eq!(
+        comparison(&work),
+        ("second revision".into(), "another current".into())
+    );
+    work.click("history-disclosure-0");
+    paint(&mut work);
+    assert!(work.bounds("history-row-1").is_none());
+}
+
+#[gpui::test]
+fn selecting_a_group_by_id_in_project_history_keeps_its_scope(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    let older = record_files(&work, EventKind::Refactor, &[(FILE, "first")]);
+    record_files(&work, EventKind::External, &[(FILE, "newest")]);
+    show_folder(&mut work, "", Some(Select::Group(older)));
+    work.read(|view, _| {
+        let tab = view.documents.active().unwrap().local_history().unwrap();
+        assert_eq!(tab.selected, Some(1));
+    });
+}
+
+#[gpui::test]
+fn folder_history_shows_project_relative_file_paths_through_a_symlink(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[(FILE, "before")]);
+    show_folder(&mut work, "src", None);
+    select_first_file(&mut work);
+    assert!(work.bounds("diff-path:src/a.ts").is_some());
+}
+
+#[gpui::test]
+fn a_folder_without_events_shows_its_empty_state(cx: &mut TestAppContext) {
+    let (_temp, mut work) = fixture(cx);
+    record_files(&work, EventKind::Save, &[("elsewhere.ts", "outside")]);
+    show_folder(&mut work, "src", None);
+    assert!(work.bounds("No history for this folder yet").is_some());
+}
 
 fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Workbench) {
     cx.executor().allow_parking();
@@ -815,18 +940,19 @@ fn the_editor_menu_opens_history_through_the_local_history_submenu(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_tree_menu_opens_its_file_and_disables_show_history_for_folders(cx: &mut TestAppContext) {
+fn the_tree_menu_opens_both_files_and_folders(cx: &mut TestAppContext) {
     let (temp, mut work) = fixture(cx);
     let other = work.root.join("other.ts");
     fs::write(&other, "other").unwrap();
     work.open(&other);
     let path = temp.path().join("linked").join("project").join(FILE);
-    for folder in [true, false] {
-        let target = if folder {
-            path.parent().unwrap()
-        } else {
-            &path
-        };
+    let folder = path.parent().unwrap();
+    for (target, expected) in [
+        (folder.parent().unwrap(), Scope::Folder("".into())),
+        (folder, Scope::Folder("src".into())),
+        (&path, Scope::File(FILE.into())),
+    ] {
+        let folder = matches!(expected, Scope::Folder(_));
         let effect = work.update(|view, _, cx| {
             view.open_tree_menu(
                 ContextMenuRequest {
@@ -845,26 +971,26 @@ fn the_tree_menu_opens_its_file_and_disables_show_history_for_folders(cx: &mut T
                 .iter()
                 .position(|row| row.action == Some(ActionId::ShowHistory))
                 .unwrap();
-            assert_eq!(state.levels[0].rows[index].enabled, !folder);
-            assert_eq!(view.action_context().history_target, !folder);
+            assert!(state.levels[0].rows[index].enabled);
+            assert!(view.action_context().history_target);
             view.menu.as_mut().unwrap().state.activate(0, index)
         });
         work.settle();
         work.update(|view, window, cx| view.menu_effect(effect, window, cx));
         work.settle();
+        work.read(|view, _| {
+            assert!(view.menu_target.is_none());
+            assert_eq!(
+                view.documents
+                    .active()
+                    .unwrap()
+                    .local_history()
+                    .unwrap()
+                    .scope,
+                expected
+            );
+        });
     }
-    work.read(|view, _| {
-        assert!(view.menu_target.is_none());
-        assert_eq!(
-            view.documents
-                .active()
-                .unwrap()
-                .local_history()
-                .unwrap()
-                .scope,
-            Scope::File(FILE.into())
-        );
-    });
 }
 
 #[gpui::test]

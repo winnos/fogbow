@@ -1,7 +1,13 @@
-//! Model for a read-only Local History tab and its file revision rows.
-use std::{cmp::Reverse, mem::MaybeUninit, ops::Range, path::PathBuf};
+//! Model for a read-only Local History tab and its revision rows.
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    mem::MaybeUninit,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
-use tempest_history::{Event, EventKind, FileRevision};
+use tempest_history::{Event, EventKind, FileRevision, Revision};
 
 use super::git_view::{DiffBase, DiffTab, Rows};
 
@@ -64,6 +70,20 @@ pub enum Row {
         group: u64,
         text: String,
     },
+    Group {
+        at_ms: u64,
+        group: u64,
+        kind: EventKind,
+        label: Option<String>,
+        files: Vec<FolderFile>,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct FolderFile {
+    pub path: PathBuf,
+    pub revision: Option<FileRevision>,
+    pub deleted: bool,
 }
 
 impl Row {
@@ -72,6 +92,7 @@ impl Row {
             Self::Revision { revision } => revision.kind,
             Self::Saves { .. } => return "Saves",
             Self::Label { .. } => return "Label",
+            Self::Group { kind, .. } => Some(*kind),
         };
         match kind {
             Some(EventKind::Save) => "Save",
@@ -86,6 +107,91 @@ impl Row {
             None => "Stored",
         }
     }
+
+    pub(crate) fn child_count(&self) -> usize {
+        match self {
+            Self::Saves { count, .. } => *count,
+            Self::Group { files, .. } => files.len(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn group_summary(&self) -> Option<String> {
+        let Self::Group { label, files, .. } = self else {
+            return None;
+        };
+        let count = files.len();
+        let unit = if count == 1 { "file" } else { "files" };
+        let title = label.as_deref().unwrap_or_else(|| self.kind_label());
+        Some(format!("{title} · {count} {unit}"))
+    }
+}
+
+pub fn folder_rows(events: &[Event], folder: &Path) -> Vec<Row> {
+    let mut groups = BTreeMap::new();
+    for event in events {
+        let path = event.path.as_deref();
+        if !path.map_or(folder.as_os_str().is_empty(), |path| {
+            path.starts_with(folder)
+        }) {
+            continue;
+        }
+        let (representative, files) = groups
+            .entry(event.group)
+            .or_insert_with(|| (event, BTreeMap::new()));
+        if let Some(path) = path {
+            // Keep one child per path and prefer the last event in the group with content.
+            let file = files.entry(path).or_insert(event);
+            if event.object.is_some() || file.object.is_none() {
+                *file = event;
+            }
+        }
+        if (event.at_ms, event.kind != EventKind::Baseline)
+            > (
+                representative.at_ms,
+                representative.kind != EventKind::Baseline,
+            )
+        {
+            *representative = event;
+        }
+    }
+
+    let mut rows: Vec<_> = groups
+        .into_iter()
+        .map(|(group, (event, files))| {
+            let files = files
+                .into_iter()
+                .map(|(path, event)| FolderFile {
+                    path: path.to_owned(),
+                    revision: event.object.as_ref().map(|object| FileRevision {
+                        revision: Revision {
+                            id: event.id,
+                            saved_at_ms: event.at_ms,
+                            len: event.len,
+                        },
+                        object: object.clone(),
+                        path: path.to_owned(),
+                        kind: Some(event.kind),
+                        label: None,
+                        group: Some(group),
+                    }),
+                    deleted: event.kind == EventKind::Delete,
+                })
+                .collect();
+            Row::Group {
+                at_ms: event.at_ms,
+                group,
+                kind: event.kind,
+                label: event.label.clone(),
+                files,
+            }
+        })
+        .collect();
+    rows.sort_unstable_by_key(|row| match row {
+        Row::Group { at_ms, group, .. } => Reverse((*at_ms, *group)),
+        _ => unreachable!("only groups are collected"),
+    });
+    rows
 }
 
 fn unlabelled_save(revision: &FileRevision) -> bool {
@@ -113,7 +219,9 @@ pub fn file_rows(revisions: &[FileRevision], labels: &[Event]) -> Vec<Row> {
         Reverse(match row {
             Row::Revision { revision } => (revision.revision.saved_at_ms, revision.revision.id),
             Row::Label { at_ms, group, .. } => (*at_ms, *group),
-            Row::Saves { .. } => unreachable!("save rows are grouped after sorting"),
+            Row::Saves { .. } | Row::Group { .. } => {
+                unreachable!("only revisions and labels are collected")
+            }
         })
     });
 
@@ -209,7 +317,6 @@ fn local_time(at_ms: u64) -> Option<libc::tm> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempest_history::Revision;
 
     fn revision(id: u64, at_ms: u64, kind: Option<EventKind>) -> FileRevision {
         FileRevision {
@@ -345,6 +452,83 @@ mod tests {
     #[test]
     fn empty_history_has_no_rows() {
         assert!(file_rows(&[], &[]).is_empty());
+    }
+
+    fn folder_event(group: u64, path: &str, kind: EventKind) -> Event {
+        Event {
+            id: group + 1,
+            kind,
+            label: None,
+            path: Some(path.into()),
+            object: Some(format!("object-{}", group + 1)),
+            ..marker(group, 100, "")
+        }
+    }
+
+    #[test]
+    fn folder_groups_are_newest_first_even_at_the_same_time() {
+        let a = folder_event(1, "src/a.ts", EventKind::Save);
+        let b = folder_event(3, "src/b.ts", EventKind::External);
+        let mut newer = folder_event(2, "src/c.ts", EventKind::Save);
+        newer.at_ms += 1;
+        let rows = folder_rows(&[a, b, newer], Path::new("src"));
+        assert!(matches!(
+            rows.as_slice(),
+            [
+                Row::Group { group: 2, .. },
+                Row::Group { group: 3, .. },
+                Row::Group { group: 1, .. },
+            ]
+        ));
+    }
+
+    #[test]
+    fn folder_scope_filters_at_path_component_boundaries() {
+        let inside = folder_event(1, "src/nested/a.ts", EventKind::Save);
+        let outside = folder_event(1, "src-old/a.ts", EventKind::Save);
+        let rows = folder_rows(&[inside, outside], Path::new("src"));
+        let [Row::Group { files, .. }] = rows.as_slice() else {
+            panic!("expected one group");
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, Path::new("src/nested/a.ts"));
+    }
+
+    #[test]
+    fn group_rows_show_the_label_or_kind_and_file_count() {
+        let mut a = folder_event(1, "src/a.ts", EventKind::Refactor);
+        a.label = Some("Rename symbol".into());
+        let b = folder_event(1, "src/b.ts", EventKind::Refactor);
+        let before = folder_event(4, "src/c.ts", EventKind::Baseline);
+        let c = folder_event(4, "src/c.ts", EventKind::External);
+        let rows = folder_rows(&[a, b, before, c], Path::new(""));
+        assert_eq!(
+            rows[0].group_summary().as_deref(),
+            Some("External change · 1 file")
+        );
+        assert_eq!(
+            rows[1].group_summary().as_deref(),
+            Some("Rename symbol · 2 files")
+        );
+    }
+
+    #[test]
+    fn folder_groups_expose_one_child_per_changed_file() {
+        let a = folder_event(1, "src/a.ts", EventKind::Save);
+        let b = folder_event(1, "src/b.ts", EventKind::Save);
+        let rows = folder_rows(&[a.clone(), b, a], Path::new("src"));
+        assert_eq!(rows[0].child_count(), 2);
+    }
+
+    #[test]
+    fn a_delete_event_marks_its_file_row_and_keeps_the_revision() {
+        let event = folder_event(1, "a.ts", EventKind::Delete);
+        let rows = folder_rows(std::slice::from_ref(&event), Path::new(""));
+        let [Row::Group { files, .. }] = rows.as_slice() else {
+            panic!("expected one group");
+        };
+        assert!(files[0].deleted);
+        assert_eq!(files[0].revision.as_ref().unwrap().revision.id, event.id);
     }
 
     fn assert_blocks(left: &[u8], right: &[u8], expected: &[(Range<u32>, Range<u32>)]) {

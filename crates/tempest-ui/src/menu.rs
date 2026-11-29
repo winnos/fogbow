@@ -250,7 +250,7 @@ impl Foundation {
         }
         self.menu_generation += 1;
         let context = crate::state::actions::ActionContext {
-            history_target: !request.folder && self.local_history_relative(&request.path).is_some(),
+            history_target: self.history_tree_target(&request).is_some(),
             ..self.action_context()
         };
         let file_name = request
