@@ -6,6 +6,7 @@ use crate::{
         lsp::tests::{Fixture, runtime},
         markdown::Block,
         requests::Ticket,
+        scenes::InsightScene,
         type_info::{Card, Content},
     },
     theme_adapter::ThemeAdapter,
@@ -33,6 +34,8 @@ impl Harness {
         let fixture = Fixture::new(false);
         let script = fs::read_to_string(&fixture.server).unwrap()
             .replace("capabilities={}", "capabilities=dict(hoverProvider=True)")
+            .replace("    if method in ('textDocument/didOpen',", r#"        send(dict(method='$/progress', params=dict(token='load', value=dict(kind='end'))))
+    if method in ('textDocument/didOpen',"#)
             .replace("while True:\n    length = None", "held = []\nwhile True:\n    length = None")
             .replace("    if method == 'textDocument/didSave':", r#"    if method == 'textDocument/hover':
         with open(log + '.hover') as answer: result = json.load(answer)
@@ -471,4 +474,71 @@ fn the_action_is_disabled_with_two_carets_and_for_large_files(cx: &mut TestAppCo
     h.press("ctrl-shift-p");
     assert!(h.requests().is_empty());
     assert!(!h.shown());
+}
+
+#[gpui::test]
+fn the_type_info_scenes_wait_for_their_card_and_visible_hint_coverage(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("src/insight/peek.ts");
+    let source = include_str!("../../../fixtures/ts-sample/src/insight/peek.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, source).unwrap();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.arrange_insight_scene(InsightScene::TypeInfo, window, cx);
+            view.focus_editor(window, cx);
+        });
+    });
+    h.until(|h| {
+        h.read(|view| {
+            view.language_server_settled()
+                && ActionId::TypeInfo
+                    .spec()
+                    .enabled(&view.action_context(), true)
+                && view.documents.active().is_some_and(|doc| {
+                    doc.path.ends_with("peek.ts")
+                        && doc.syntax.tree(doc.version).is_some()
+                        && !doc.viewport.borrow().visible.is_empty()
+                })
+        })
+    });
+    for (scene, selector) in [
+        (InsightScene::TypeInfo, "type-info-code-0"),
+        (InsightScene::TypeInfoSelection, "type-info-code-0"),
+        (InsightScene::TypeInfoEmpty, "type-info-empty"),
+    ] {
+        h.visual.update(|window, app| {
+            h.owner.update(app, |view, cx| {
+                view.document_scene_ready = false;
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                doc.inlay_hints.clear();
+                view.arrange_insight_scene(scene, window, cx);
+                assert!(!view.document_scene_ready);
+                assert!(!view.insight_scene_ready(scene));
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                doc.inlay_hints.replace(0..source.len(), Vec::new());
+                view.arrange_insight_scene(scene, window, cx);
+            });
+        });
+        assert!(h.read(|view| view.document_scene_ready), "{scene:?}");
+        h.wait_for_card();
+        assert!(h.visual.debug_bounds(selector).is_some());
+        h.owner.update(&mut h.visual, |view, _| {
+            assert!(view.inlay_hints_settled());
+            assert!(view.insight_scene_ready(scene));
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.inlay_hints.replace(0..1, Vec::new());
+            assert!(!view.insight_scene_ready(scene));
+        });
+    }
+    assert_eq!(h.requests().len(), 2);
 }

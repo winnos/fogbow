@@ -9,6 +9,7 @@ use tempest_text::{Selection, SelectionSet};
 
 const INLAY_FILE: &str = "src/insight/inlay.ts";
 const TELEX_MARK: &str = "tiế";
+const PEEK_FILE: &str = "src/insight/peek.ts";
 
 struct InlayAnchors {
     first_argument: usize,
@@ -35,6 +36,10 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         use InsightScene::*;
+        if matches!(scene, TypeInfo | TypeInfoSelection | TypeInfoEmpty) {
+            self.arrange_type_info_scene(scene, window, cx);
+            return;
+        }
         if !matches!(scene, Hints | HintsDefaults | HintsTelex) {
             return;
         }
@@ -86,6 +91,9 @@ impl Foundation {
 
     pub fn insight_scene_ready(&self, scene: InsightScene) -> bool {
         use InsightScene::*;
+        if matches!(scene, TypeInfo | TypeInfoSelection | TypeInfoEmpty) {
+            return self.type_info_scene_ready(scene);
+        }
         if !matches!(scene, Hints | HintsDefaults | HintsTelex)
             || !self.document_scene_ready
             || !self.editor_focused()
@@ -158,5 +166,110 @@ impl Foundation {
                 second_argument,
             },
         ))
+    }
+
+    fn arrange_type_info_scene(
+        &mut self,
+        scene: InsightScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document_scene_ready {
+            return;
+        }
+        let Some(path) = self.type_info_scene_path() else {
+            return;
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            self.open_document(path, cx);
+            return;
+        };
+        if !self.editor_focused() {
+            self.focus_editor(window, cx);
+            return;
+        }
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        // A cold server can answer hover before it resolves imports. The first
+        // visible inlay response waits for the configured project to load.
+        if doc.syntax.tree(doc.version).is_none() || !self.type_info_scene_hints_ready(doc) {
+            return;
+        }
+        let text = buffer.to_string();
+        let range = match scene {
+            InsightScene::TypeInfo => text.find("formatSize(5)").map(|start| start + 1..start + 1),
+            InsightScene::TypeInfoSelection => text
+                .find("parcel.size")
+                .map(|start| start..start + "parcel.size".len()),
+            InsightScene::TypeInfoEmpty => text.find(" + ").map(|start| start + 1..start + 1),
+            _ => None,
+        };
+        let Some(range) = range else {
+            return;
+        };
+        self.select_at(range.start, false, false, cx);
+        if !range.is_empty() {
+            self.select_at(range.end, true, false, cx);
+        }
+        if self.show_type_info(cx) {
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn type_info_scene_ready(&self, scene: InsightScene) -> bool {
+        use crate::state::type_info::Content;
+
+        if !self.document_scene_ready || !self.editor_focused() {
+            return false;
+        }
+        let Some(path) = self.type_info_scene_path() else {
+            return false;
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            return false;
+        };
+        let Some(card) = &self.type_info.card else {
+            return false;
+        };
+        self.type_info_scene_hints_ready(doc)
+            && matches!(
+                (scene, &card.content),
+                (
+                    InsightScene::TypeInfo | InsightScene::TypeInfoSelection,
+                    Content::Type(_)
+                ) | (InsightScene::TypeInfoEmpty, Content::Empty)
+            )
+    }
+
+    fn type_info_scene_path(&self) -> Option<std::path::PathBuf> {
+        self.canonical_file_operation_root
+            .as_ref()
+            .or(self.project_root.as_ref())
+            .map(|root| root.join(PEEK_FILE))
+    }
+
+    fn type_info_scene_hints_ready(&self, doc: &Document) -> bool {
+        if !self.language_server_settled() || !self.inlay_hints_settled() {
+            return false;
+        }
+        let (Some(buffer), Some(covered)) = (doc.buffer.as_ref(), doc.inlay_hints.covered()) else {
+            return false;
+        };
+        let visible = doc.viewport.borrow().visible.clone();
+        !visible.is_empty()
+            && doc.folds.map().runs(visible).all(|run| {
+                covered.start <= buffer.line_to_byte(run.start)
+                    && buffer.line_to_byte(run.end) <= covered.end
+            })
     }
 }

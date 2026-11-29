@@ -1515,3 +1515,14 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `inlay-hints-defaults` | Squall Light | Parameter names, return types, and enum values are visible. Variable names have no type pills. | pending-manager |
 | `inlay-hints-telex` | Squall Dark | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
 | `inlay-hints-telex` | Squall Light | The underlined `tiế` composition begins immediately after the `timeoutMs:` pill at `500`. Default hints remain visible. | pending-manager |
+
+## Type Info
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `type-info` | Squall Dark | A syntax-coloured function type appears below the caret in `formatSize`. | pending-manager |
+| `type-info` | Squall Light | A syntax-coloured function type appears below the caret in `formatSize`. | pending-manager |
+| `type-info-selection` | Squall Dark | The card shows the property type and anchors at the start of the selected `parcel.size` expression. | pending-manager |
+| `type-info-selection` | Squall Light | The card shows the property type and anchors at the start of the selected `parcel.size` expression. | pending-manager |
+| `type-info-empty` | Squall Dark | The card at the `+` operator reads **No type information**. | pending-manager |
+| `type-info-empty` | Squall Light | The card at the `+` operator reads **No type information**. | pending-manager |

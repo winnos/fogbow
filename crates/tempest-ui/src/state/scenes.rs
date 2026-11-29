@@ -2575,6 +2575,36 @@ pub const SCENES: &[Scene] = &[
             Step::Insight(InsightScene::HintsTelex),
         ],
     },
+    Scene {
+        name: "type-info",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfo),
+        ],
+    },
+    Scene {
+        name: "type-info-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfoSelection),
+        ],
+    },
+    Scene {
+        name: "type-info-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Insight(InsightScene::TypeInfoEmpty),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3103,6 +3133,22 @@ mod tests {
             ("inlay-hints", InsightScene::Hints),
             ("inlay-hints-defaults", InsightScene::HintsDefaults),
             ("inlay-hints-telex", InsightScene::HintsTelex),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Insight(kind)]
+            );
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_type_info_scenes_are_registered() {
+        for (name, kind) in [
+            ("type-info", InsightScene::TypeInfo),
+            ("type-info-selection", InsightScene::TypeInfoSelection),
+            ("type-info-empty", InsightScene::TypeInfoEmpty),
         ] {
             let scene = find(name).expect(name);
             assert_eq!(
