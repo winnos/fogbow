@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use tempest_text::{Buffer, Change, Selection, SelectionSet, Transaction};
 use tree_sitter::{Node, TreeCursor};
 
-use crate::TreeSnapshot;
+use crate::{TreeSnapshot, structure::indentation_level};
 
 #[derive(Clone, Copy)]
 pub struct Indent {
@@ -82,7 +82,7 @@ pub fn complete_statements(
     buffer: &Buffer,
     selections: &SelectionSet,
     language: &str,
-    _indent: Indent,
+    indent: Indent,
 ) -> Option<Transaction> {
     if !matches!(language, "javascript" | "typescript" | "tsx") || selections.selections.is_empty()
     {
@@ -111,7 +111,7 @@ pub fn complete_statements(
         let first = line.start + leading(&line.text).len();
         let statement = if first < line.code_end && !line.comment_only {
             let probe = head.clamp(first, line.code_end - 1);
-            Some(statement_at(root, probe)?)
+            Some(statement_at(root, probe, line.row)?)
         } else {
             None
         };
@@ -122,7 +122,7 @@ pub fn complete_statements(
             continue;
         }
         let completion = if let Some(node) = statement {
-            complete_line(buffer, node, &line, semicolons)?
+            complete_line(tree, buffer, node, &line, language, indent, semicolons)?
         } else {
             Completion::below(line.end(), leading(&line.text))
         };
@@ -157,6 +157,7 @@ pub fn complete_statements(
 }
 
 struct Line {
+    row: usize,
     start: usize,
     text: String,
     code_end: usize,
@@ -197,6 +198,7 @@ fn current_line(root: Node<'_>, buffer: &Buffer, byte: usize) -> Option<Line> {
     }
     let code_end = start + code.len();
     Some(Line {
+        row,
         start,
         text,
         code_end,
@@ -204,13 +206,36 @@ fn current_line(root: Node<'_>, buffer: &Buffer, byte: usize) -> Option<Line> {
     })
 }
 
-fn statement_at(root: Node<'_>, byte: usize) -> Option<Node<'_>> {
+fn statement_at(root: Node<'_>, byte: usize, row: usize) -> Option<Node<'_>> {
     let mut node = root.descendant_for_byte_range(byte, byte + 1)?;
+    let mut header = None;
     loop {
-        if takes_semicolon(node) || (node.is_error() && recovery_statement(node)) {
-            return Some(node);
+        if (takes_semicolon(node) && recovered_block(node).is_none())
+            || (node.is_error() && recovery_statement(node))
+        {
+            return header.or(Some(node));
         }
-        node = node.parent()?;
+        if is_header(node) {
+            if let Some(body) = body(node)
+                && byte >= body.start_byte()
+                && body.start_position().row != row
+            {
+                return None;
+            }
+            if !matches!(
+                node.kind(),
+                "arrow_function" | "function_expression" | "generator_function" | "class"
+            ) {
+                return Some(node);
+            }
+            if body(node).is_none_or(is_block) {
+                header.get_or_insert(node);
+            }
+        }
+        let Some(parent) = node.parent() else {
+            return header;
+        };
+        node = parent;
     }
 }
 
@@ -239,32 +264,202 @@ impl Completion {
             caret: indent.len() + 1,
         }
     }
+
+    fn add_body(&mut self, outer: &str, inner: &str, semicolon: bool) {
+        let terminator = if semicolon { ";" } else { "" };
+        self.text = format!("\n{inner}\n{outer}}}{terminator}");
+        self.caret = inner.len() + 1;
+    }
 }
 
 fn complete_line(
+    tree: &TreeSnapshot,
     buffer: &Buffer,
     node: Node<'_>,
     line: &Line,
+    language: &str,
+    indent: Indent,
     semicolons: bool,
 ) -> Option<Completion> {
-    let statement_line = buffer.line(node.start_position().row)?.to_string();
-    let mut completion = Completion::below(line.end(), leading(&statement_line));
+    let row = node.start_position().row;
+    let statement_line = buffer.line(row)?.to_string();
+    let base = leading(&statement_line);
+    let mut completion = Completion::below(line.end(), base);
     let end = line.code_end.min(node.end_byte());
     let scan = scan_tokens(node, end);
+
     if scan.open_literal {
         return Some(completion);
     }
-    if !takes_semicolon(node) && !(node.is_error() && recovered_statement(&scan)) {
-        return None;
+    let recovery = node
+        .is_error()
+        .then(|| recovered_header(node, &scan))
+        .flatten();
+    let declaration_value = semicolons
+        && (recovery == Some(true)
+            || node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "variable_declarator"));
+    if let Some(block) = body(node).filter(|block| is_block(*block)) {
+        let open = block
+            .child(0)
+            .filter(|open| open.kind() == "{" && !open.is_missing())?;
+        let close = block.child(block.child_count().checked_sub(1)?);
+        if close.is_some_and(|close| {
+            close.kind() == "}" && !close.is_missing() && close.start_position().row > line.row
+        }) && line.row <= open.start_position().row
+        {
+            let opener_line = current_line(tree.0.root_node(), buffer, open.start_byte())?;
+            let (_, inner) = block_indents(tree, buffer, row, language, indent)?;
+            let mut inside = Completion::below(opener_line.end(), &inner);
+            if opener_line.code_end > open.end_byte() {
+                inside.at = open.end_byte();
+                inside.text.push('\n');
+                inside.text.push_str(&inner);
+            }
+            return Some(inside);
+        }
+        if scan.last == "{"
+            && node.end_byte() <= line.end()
+            && close.is_some_and(|close| close.is_missing())
+        {
+            let (outer, inner) = block_indents(tree, buffer, row, language, indent)?;
+            completion.add_body(&outer, &inner, declaration_value);
+        }
+        return Some(completion);
     }
     let mut suffix: String = scan.closers.iter().rev().copied().collect();
-    if semicolons && (!suffix.is_empty() || node.end_byte() <= line.end()) && scan.last != ";" {
-        suffix.push(';');
+    let header = recovery.is_some()
+        || (is_header(node)
+            && body(node).is_none()
+            && !semicolon(node)
+            && !(node.kind() == "method_signature"
+                && node.next_sibling().is_some_and(|next| next.kind() == ";")));
+    if header && node.end_byte() <= line.end() {
+        let (outer, inner) = block_indents(tree, buffer, row, language, indent)?;
+        if scan.last == "{" && suffix == "}" {
+            suffix.clear();
+        } else if scan.last == "{" {
+            return None;
+        } else {
+            suffix.push_str(" {");
+        }
+        completion.add_body(&outer, &inner, declaration_value);
+    } else if takes_semicolon(node) || (node.is_error() && recovered_statement(&scan)) {
+        if semicolons && (!suffix.is_empty() || node.end_byte() <= line.end()) && scan.last != ";" {
+            suffix.push(';');
+        }
+    } else if !is_header(node) {
+        return None;
     }
     if !suffix.is_empty() {
         completion.suffix = Some((end, suffix));
     }
     Some(completion)
+}
+
+fn block_indents(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    row: usize,
+    language: &str,
+    indent: Indent,
+) -> Option<(String, String)> {
+    let level = indentation_level(tree, buffer, row, language)?;
+    let unit = if indent.insert_spaces {
+        " ".repeat(indent.size)
+    } else {
+        "\t".to_owned()
+    };
+    let outer = unit.repeat(level);
+    let inner = outer.clone() + &unit;
+    Some((outer, inner))
+}
+
+fn is_header(node: Node<'_>) -> bool {
+    if node.kind() == "method_signature" {
+        return node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "class_body");
+    }
+    matches!(
+        node.kind(),
+        "if_statement"
+            | "else_clause"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "function_signature"
+            | "function_expression"
+            | "generator_function"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "class"
+            | "method_definition"
+            | "arrow_function"
+    )
+}
+
+fn body(node: Node<'_>) -> Option<Node<'_>> {
+    let body = match node.kind() {
+        "if_statement" => node.child_by_field_name("consequence"),
+        "else_clause" => node
+            .named_children(&mut node.walk())
+            .find(|child| !child.is_extra()),
+        _ => node.child_by_field_name("body"),
+    };
+    let body = body.filter(|body| !body.is_missing() && body.start_byte() < body.end_byte())?;
+    Some(recovered_block(body).unwrap_or(body))
+}
+
+fn is_block(node: Node<'_>) -> bool {
+    matches!(node.kind(), "statement_block" | "class_body" | "object")
+}
+
+fn recovered_block(node: Node<'_>) -> Option<Node<'_>> {
+    // Recovery can parse a lone consequence brace as an unfinished object.
+    if node.kind() == "expression_statement"
+        && node.has_error()
+        && node.parent().is_some_and(is_header)
+    {
+        node.named_child(0).filter(|child| child.kind() == "object")
+    } else {
+        None
+    }
+}
+
+// A recovered header also records whether its body is a declaration's value.
+fn recovered_header(node: Node<'_>, scan: &Scan<'_>) -> Option<bool> {
+    let mut cursor = node.walk();
+    let mut tokens = node.children(&mut cursor).filter(|child| !child.is_extra());
+    let first = tokens
+        .by_ref()
+        .find(|child| !matches!(child.kind(), "export" | "default" | "async" | "abstract"))?;
+    let declaration = matches!(first.kind(), "const" | "let" | "var");
+    let arrow = scan.last == "=>" || (scan.last == "{" && tokens.any(|child| child.kind() == "=>"));
+    let function_value = declaration
+        && node
+            .children(&mut node.walk())
+            .any(|child| matches!(child.kind(), "function" | "class"));
+    let method = node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "class_body")
+        && node
+            .children(&mut node.walk())
+            .any(|child| child.kind() == "property_identifier")
+        && (scan.closers.contains(&")")
+            || node
+                .children(&mut node.walk())
+                .any(|child| child.kind() == "formal_parameters"));
+    (matches!(
+        first.kind(),
+        "if" | "else" | "for" | "while" | "function" | "class"
+    ) || arrow
+        || function_value
+        || method)
+        .then_some(declaration)
 }
 
 fn recovered_statement(scan: &Scan<'_>) -> bool {
@@ -401,6 +596,27 @@ mod tests {
             ("open call", "foo(a, b|", "foo(a, b);\n|"),
             ("open array", "const x = [1, 2|", "const x = [1, 2];\n|"),
             ("open object", "const o = {a: 1|", "const o = {a: 1};\n|"),
+            ("open if", "if (x > 1|", "if (x > 1) {\n  |\n}"),
+            ("closed if", "if (x > 1)|", "if (x > 1) {\n  |\n}"),
+            (
+                "open for",
+                "for (let i = 0; i < n; i++|",
+                "for (let i = 0; i < n; i++) {\n  |\n}",
+            ),
+            ("open while", "while (ok|", "while (ok) {\n  |\n}"),
+            ("function", "function f(a|", "function f(a) {\n  |\n}"),
+            ("class", "class A extends B|", "class A extends B {\n  |\n}"),
+            ("else", "if (x) {\n} else|", "if (x) {\n} else {\n  |\n}"),
+            (
+                "else if",
+                "if (x) {\n} else if (y|",
+                "if (x) {\n} else if (y) {\n  |\n}",
+            ),
+            (
+                "arrow value",
+                "const f = (a) =>|",
+                "const f = (a) => {\n  |\n};",
+            ),
             (
                 "return",
                 "function f() {\n  start();\n  return a + b|\n}",
@@ -418,6 +634,11 @@ mod tests {
                 "line comment",
                 "start();\ncall(x) // note|",
                 "start();\ncall(x); // note\n|",
+            ),
+            (
+                "existing block",
+                "if (a|) {\n  work();\n}",
+                "if (a) {\n  |\n  work();\n}",
             ),
             (
                 "another call on the next line",
@@ -483,6 +704,35 @@ mod tests {
     }
 
     #[test]
+    fn block_indentation_uses_the_document_style() {
+        for (indent, inner) in [
+            (SPACES, "  "),
+            (
+                Indent {
+                    size: 4,
+                    insert_spaces: true,
+                },
+                "    ",
+            ),
+            (
+                Indent {
+                    size: 4,
+                    insert_spaces: false,
+                },
+                "\t",
+            ),
+        ] {
+            check(
+                "configured indent",
+                "example.ts",
+                "if (a)|",
+                &format!("if (a) {{\n{inner}|\n}}"),
+                indent,
+            );
+        }
+    }
+
+    #[test]
     fn brackets_in_regex_and_template_literals_are_ignored() {
         check(
             "regex and template",
@@ -544,4 +794,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_open_method_header_gets_a_body() {
+        check(
+            "method",
+            "example.ts",
+            "class A {\n  method(x: T|\n}",
+            "class A {\n  method(x: T) {\n    |\n  }\n}",
+            SPACES,
+        );
+        check(
+            "static async method",
+            "example.ts",
+            "class A {\n  static async method(x|\n}",
+            "class A {\n  static async method(x) {\n    |\n  }\n}",
+            SPACES,
+        );
+        check(
+            "exported async function",
+            "example.ts",
+            "export async function f(a|",
+            "export async function f(a) {\n  |\n}",
+            SPACES,
+        );
+        check(
+            "exported arrow",
+            "example.ts",
+            "export const f = (a) =>|",
+            "export const f = (a) => {\n  |\n};",
+            SPACES,
+        );
+    }
+
+    #[test]
+    fn a_header_with_an_unclosed_body_reuses_its_opening_brace() {
+        for (before, after) in [
+            ("if (ok) {|", "if (ok) {\n  |\n}"),
+            ("class A {|", "class A {\n  |\n}"),
+            ("const f = (a) => {|", "const f = (a) => {\n  |\n};"),
+        ] {
+            check(before, "example.ts", before, after, SPACES);
+        }
+    }
 }
