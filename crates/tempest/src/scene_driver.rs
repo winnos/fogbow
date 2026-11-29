@@ -25,6 +25,7 @@ pub fn start(
     trust_directory: std::path::PathBuf,
     cx: &mut App,
 ) {
+    view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();

@@ -239,6 +239,7 @@ pub struct Foundation {
     pub(crate) structure: crate::structure_window::StructureWindow,
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
     pub(crate) recent_locations: Option<crate::recent_locations::Session>,
+    pub(crate) inlay: crate::inlay_hints::Host,
 }
 
 impl Foundation {
@@ -439,6 +440,7 @@ impl Foundation {
             structure: crate::structure_window::StructureWindow::new(cx),
             call_hierarchy: Default::default(),
             recent_locations: None,
+            inlay: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1883,6 +1885,7 @@ impl Render for Foundation {
         self.sync_structure_window(cx);
         self.sync_breadcrumbs();
         self.sync_call_hierarchy(window.viewport_size().width, cx);
+        self.sync_inlay_hints(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);

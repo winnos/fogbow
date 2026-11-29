@@ -1938,6 +1938,13 @@ impl Element for EditorElement {
                     doc.syntax.set_header_windows(header_windows);
                 }
                 this.request_syntax(self.document, ranges, cx);
+                this.inlay_viewport(
+                    self.document,
+                    rows.first()
+                        .map(|row| row.index)
+                        .zip(rows.last().map(|row| row.index)),
+                    cx,
+                );
             });
         }
         #[cfg(test)]
