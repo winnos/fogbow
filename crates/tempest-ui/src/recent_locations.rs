@@ -337,6 +337,16 @@ impl Foundation {
         if !query_changed && session.shown == matches {
             return;
         }
+        let selected_index = if query_changed {
+            None
+        } else {
+            popup
+                .state
+                .selected
+                .and_then(|row| popup.state.filtered.get(row))
+                .and_then(|matched| session.entries.get(matched.index))
+                .map(|entry| entry.index)
+        };
         session.shown = matches;
         popup.state.set_ranked(
             &query,
@@ -352,7 +362,15 @@ impl Foundation {
                 })
                 .collect(),
         );
-        if !session.shown.is_empty() {
+        if let Some(index) = selected_index
+            && let Some(row) = session
+                .shown
+                .iter()
+                .position(|&entry| session.entries[entry].index == index)
+        {
+            popup.state.select(row);
+        }
+        if query_changed && !session.shown.is_empty() {
             popup.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         cx.notify();

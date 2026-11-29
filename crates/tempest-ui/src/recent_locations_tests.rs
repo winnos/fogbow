@@ -460,6 +460,47 @@ fn a_filtered_out_pending_file_is_reconsidered_when_its_code_loads(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_loaded_snippet_preserves_the_selected_match(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "const credit = 1;");
+    let first = work.active();
+    let second = work.file("second.ts", "const credit = 2;", 0);
+    let closed = work.file("closed.ts", "const credit = 3;", 0);
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.navigate_to_location(second.clone(), cx);
+    });
+    work.visual.run_until_parked();
+    assert_eq!(work.active(), second);
+    work.seed(&[first.clone(), second, closed]);
+
+    let (release, wait) = tokio::sync::oneshot::channel();
+    READ_GATE.with(|gate| *gate.borrow_mut() = Some(wait));
+    work.open();
+    work.visual.simulate_input("credit");
+    work.press("down");
+
+    let selected = |work: &Work| {
+        work.owner.read_with(&work.visual, |view, _| {
+            let state = &view.popup.as_ref().unwrap().state;
+            let index = state.filtered[state.selected.unwrap()].index;
+            view.recent_locations().unwrap().entries[index]
+                .recent
+                .location
+                .clone()
+        })
+    };
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+    assert_eq!(selected(&work), first);
+    release.send(()).unwrap();
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 3));
+    assert_eq!(
+        selected(&work),
+        first,
+        "a newly matched row must preserve the selection"
+    );
+}
+
+#[gpui::test]
 fn the_recent_location_scenes_wait_for_the_server_and_visible_snippets(cx: &mut TestAppContext) {
     use crate::state::lsp::Event;
     use tempest_lsp::progress::{Progress, Token};
