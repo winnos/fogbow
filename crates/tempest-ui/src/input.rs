@@ -389,10 +389,15 @@ impl Foundation {
                     crate::state::clipboard::copy_with(buffer, &doc.selections, Some(&unit)).ok()
                 });
                 if let Some((text, metadata, tx)) = copied {
-                    cx.write_to_clipboard(match metadata {
-                        Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
-                        None => ClipboardItem::new_string(text),
-                    });
+                    crate::clipboard_history::write(
+                        match metadata {
+                            Some(metadata) => {
+                                ClipboardItem::new_string_with_metadata(text, metadata)
+                            }
+                            None => ClipboardItem::new_string(text),
+                        },
+                        cx,
+                    );
                     if id == ActionId::Cut {
                         self.apply_editor_transaction(tx, EditKind::Isolated, cx);
                     }
@@ -493,7 +498,7 @@ impl Foundation {
                     .slice(input.selections.selections[0].range())
                     .unwrap()
                     .to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::clipboard_history::write(ClipboardItem::new_string(text), cx);
                 if id == ActionId::Cut {
                     self.edit(EditCommand::Insert(""), EditKind::Isolated, cx);
                 }

@@ -151,7 +151,7 @@ pub(crate) fn console_key(
             })
     {
         if let Some(text) = console.grid.emulator.lock().selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::clipboard_history::write(ClipboardItem::new_string(text), cx);
         }
         return true;
     }

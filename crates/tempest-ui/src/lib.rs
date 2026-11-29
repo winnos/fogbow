@@ -370,3 +370,7 @@ mod paste_simple;
 mod word_expansion;
 #[cfg(test)]
 mod word_expansion_tests;
+
+pub mod clipboard_history;
+#[cfg(test)]
+mod clipboard_history_tests;

@@ -643,6 +643,7 @@ impl Foundation {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
+                crate::clipboard_history::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {

@@ -528,6 +528,7 @@ impl Foundation {
                     });
                 }))
                 .on_action(cx.listener(|this, _: &actions::TerminalPaste, window, cx| {
+                    crate::clipboard_history::sync(cx);
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         this.paste_terminal(&text, window, cx);
                     }
@@ -548,7 +549,7 @@ impl Foundation {
                     .active_terminal(cx)
                     .and_then(|session| session.grid.emulator.lock().selected_text());
                 if let Some(text) = text {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    crate::clipboard_history::write(ClipboardItem::new_string(text), cx);
                 }
             }))
         })

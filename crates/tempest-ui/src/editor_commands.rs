@@ -441,7 +441,10 @@ impl Foundation {
                             references.push(reference);
                         }
                     }
-                    cx.write_to_clipboard(ClipboardItem::new_string(references.join("\n")));
+                    crate::clipboard_history::write(
+                        ClipboardItem::new_string(references.join("\n")),
+                        cx,
+                    );
                 }
             }
             Command::Occurrences(id) => self.select_occurrences(id, cx),

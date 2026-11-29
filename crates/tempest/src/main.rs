@@ -155,6 +155,12 @@ fn main() {
         }
         tempest_ui::measurement::mark("menus installed");
         tempest_ui::actions::install_keymap(keymap, menus::refresh, cx);
+        tempest_ui::clipboard_history::install(
+            Box::new(tempest_ui::clipboard_history::FixedProbe),
+            trust_directory.clone(),
+            settings.as_ref().ok(),
+            cx,
+        );
         theme_adapter::register_fonts(cx);
         tempest_ui::measurement::mark("fonts registered");
         cx.on_window_closed(|cx, _| {
