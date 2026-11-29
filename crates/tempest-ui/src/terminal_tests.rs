@@ -853,6 +853,62 @@ fn the_offer_clears_when_the_foreground_job_returns_to_the_shell(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_background_inspector_offer_survives_foreground_output(cx: &mut TestAppContext) {
+    use tempest_process::pty::Event;
+
+    let f = Fixture::new(cx, true);
+    synthetic_terminal(&f, &[b""], cx);
+    let view = f.view(cx);
+    let shell_group = 7100;
+    view.update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            let shell = &panel.sessions[panel.active];
+            shell.set_shell_group(shell_group);
+            shell
+                .inject_pty_event_with_foreground(Event::Output(INSPECTOR_BANNER.to_vec()), || {
+                    Some(shell_group)
+                });
+            cx.notify();
+        });
+    });
+    assert!(has_terminal_selector(&f, OFFER_STRIP, cx));
+
+    let window = f.window.into();
+    cx.dispatch_action(window, actions::DebugAttach);
+    cx.run_until_parked();
+    let offer_in_picker = |cx: &TestAppContext| {
+        view.read_with(cx, |view, _| {
+            view.popup
+                .as_ref()
+                .unwrap()
+                .state
+                .items
+                .iter()
+                .any(|row| row.text == "zsh 1 · 127.0.0.1:9333")
+        })
+    };
+    assert!(offer_in_picker(cx));
+    view.update(cx, |view, cx| {
+        view.terminal_panel(cx).update(cx, |panel, cx| {
+            let shell = &panel.sessions[panel.active];
+            shell.inject_pty_event_with_foreground(
+                Event::Output(b"output of an unrelated foreground job\r\n".to_vec()),
+                || Some(7102),
+            );
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let offer_listed = offer_in_picker(cx);
+    cx.simulate_keystrokes(window, "escape");
+    assert_eq!(
+        (has_terminal_selector(&f, OFFER_STRIP, cx), offer_listed),
+        (true, true),
+        "background inspector offer cleared by unrelated foreground output"
+    );
+}
+
+#[gpui::test]
 fn a_failed_attach_clears_its_offer(cx: &mut TestAppContext) {
     use crate::state::debug::DebugReply;
     use tempest_dap::{EndReason, SessionEvent};

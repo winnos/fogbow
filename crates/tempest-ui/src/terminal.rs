@@ -149,6 +149,7 @@ struct OfferState {
     matcher: Matcher,
     offer: Option<InspectorOffer>,
     foreground_group: Option<libc::pid_t>,
+    shell_group: Option<libc::pid_t>,
     dismissed: bool,
 }
 
@@ -168,10 +169,13 @@ impl OfferState {
             return false;
         }
         let group = foreground();
+        // Background inspectors can print while the shell owns the foreground.
         let expired = self
             .foreground_group
             .zip(group)
-            .is_some_and(|(previous, current)| previous != current);
+            .is_some_and(|(previous, current)| {
+                previous != current && Some(previous) != self.shell_group
+            });
         if expired {
             self.clear();
         }
@@ -231,6 +235,11 @@ impl Session {
             process: None,
             offer: Arc::new(Mutex::new(offer)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_shell_group(&self, group: libc::pid_t) {
+        self.offer.lock().unwrap().shell_group = Some(group);
     }
 
     #[cfg(test)]
@@ -327,7 +336,10 @@ impl TerminalPanel {
         let drain_display = display.clone();
         let drain_killed = killed.clone();
         let drain_handle = handle.clone();
-        let offer = Arc::new(Mutex::new(OfferState::default()));
+        let offer = Arc::new(Mutex::new(OfferState {
+            shell_group: Some(handle.child_group()),
+            ..OfferState::default()
+        }));
         let drain_offer = offer.clone();
         thread::spawn(move || {
             terminal::drain(

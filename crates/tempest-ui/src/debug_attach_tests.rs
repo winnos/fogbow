@@ -770,7 +770,9 @@ fn attach_eof_before_the_reply_reaps_the_adapter_before_quit(cx: &mut TestAppCon
     Foundation::debug_wait_for(
         &view,
         cx,
-        |debug| debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::ConnectionClosed),
+        |debug| {
+            debug.phase == Phase::Idle && debug.state.ended == Some(EndReason::ConnectionClosed)
+        },
         READY_TIMEOUT,
     );
     let mut adapter = Adapter::pid(&fixture.project);

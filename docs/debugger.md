@@ -401,4 +401,6 @@ in the attach picker.
 
 Dismiss an offer with ×. A fresh banner in that terminal brings it back.
 An offer disappears when its terminal session exits or an attach to its
-address fails.
+address fails. A foreground job's offer also clears when new output
+arrives after the job gives up the foreground. Background inspector
+offers stay visible while other commands run.

@@ -123,6 +123,11 @@ impl Session {
 }
 
 impl Handle {
+    /// Return the PTY child's process group. The child is the session leader.
+    pub fn child_group(&self) -> libc::pid_t {
+        self.pid as libc::pid_t
+    }
+
     /// Read the PTY's foreground process group while the terminal is open.
     pub fn foreground_group(&self) -> Option<libc::pid_t> {
         let control = self.control.lock().unwrap();
