@@ -194,8 +194,17 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.clear_menu(cx);
         self.menu_generation += 1;
+        let context = self.action_context();
+        let file_name = self
+            .documents
+            .active()
+            .and_then(|doc| doc.key()?.path().file_name()?.to_str());
+        let mut rows = crate::state::menu::editor_rows(&context);
+        rows.extend(crate::state::history_run_menu::editor_extra(
+            &context, file_name,
+        ));
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::menu::editor_rows(&self.action_context())),
+            state: MenuState::new(rows),
             anchor: Rect {
                 x: pointer.x.into(),
                 y: pointer.y.into(),
@@ -249,11 +258,29 @@ impl Foundation {
             });
         }
         self.menu_generation += 1;
+        let context = crate::state::actions::ActionContext {
+            history_target: self.history_tree_target(&request).is_some(),
+            ..self.action_context()
+        };
+        let file_name = request
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let mut rows = crate::state::menu::tree_rows(request.folder, request.expanded);
+        rows.extend(crate::state::history_run_menu::tree_extra(
+            &context,
+            file_name,
+            request.folder,
+        ));
+        rows.extend(crate::state::history_run_menu::install_tree_row(
+            &context,
+            &request.path,
+            self.project_root.as_deref(),
+            request.folder,
+        ));
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::menu::tree_rows(
-                request.folder,
-                request.expanded,
-            )),
+            state: MenuState::new(rows),
             anchor: request.pointer,
             protected: Some(request.label),
             widget: false,

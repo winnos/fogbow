@@ -1,13 +1,15 @@
 use crate::{
-    HistoryError, HistoryStore,
+    Event, HistoryError, HistoryStore,
     store::{Entry, corrupt, read_index, write_index},
 };
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
+    ops::Range,
     path::PathBuf,
     time::{Duration, Instant},
 };
+use tempest_project::atomic;
 
 const DAY_MS: u64 = 86_400_000;
 const PRUNE_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -17,6 +19,12 @@ struct Index {
     entries: Vec<Entry>,
     original_len: usize,
     quarantined: bool,
+}
+
+struct Log {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    lines: Vec<(u64, Range<usize>)>,
 }
 
 impl HistoryStore {
@@ -84,8 +92,14 @@ impl HistoryStore {
             }
         }
 
-        let referenced = self.retain_revisions(&mut indexes)?;
-        for index in indexes {
+        let cutoff = if self.retention.max_age_days == 0 {
+            0
+        } else {
+            self.now_ms()
+                .saturating_sub(u64::from(self.retention.max_age_days) * DAY_MS)
+        };
+        let (referenced, object_bytes) = self.retain_revisions(&mut indexes, cutoff)?;
+        for index in &indexes {
             if index.entries.len() != index.original_len {
                 write_index(&index.path, &index.entries)?;
             }
@@ -93,21 +107,21 @@ impl HistoryStore {
         if let Some(error) = unreadable {
             return Err(error);
         }
+        self.prune_logs(&indexes, cutoff, object_bytes)?;
         self.sweep_objects(referenced)?;
         Ok(())
     }
 
-    fn retain_revisions(&self, indexes: &mut [Index]) -> Result<HashSet<PathBuf>, HistoryError> {
-        if self.retention.max_age_days != 0 {
-            let cutoff = self
-                .now_ms()
-                .saturating_sub(u64::from(self.retention.max_age_days) * DAY_MS);
+    fn retain_revisions(
+        &self,
+        indexes: &mut [Index],
+        cutoff: u64,
+    ) -> Result<(HashSet<PathBuf>, u64), HistoryError> {
+        if cutoff != 0 {
             for index in indexes.iter_mut().filter(|index| !index.quarantined) {
-                if let Some(newest) = index.entries.first().map(|entry| entry.revision.id) {
-                    index.entries.retain(|entry| {
-                        entry.revision.id == newest || entry.revision.saved_at_ms >= cutoff
-                    });
-                }
+                index
+                    .entries
+                    .retain(|entry| entry.revision.saved_at_ms >= cutoff);
             }
         }
 
@@ -128,7 +142,7 @@ impl HistoryStore {
                     ));
                 }
                 *count += 1;
-                if cap != 0 && position != 0 && !index.quarantined {
+                if cap != 0 && !index.quarantined {
                     candidates.push((
                         entry.revision.saved_at_ms,
                         entry.revision.id,
@@ -160,10 +174,92 @@ impl HistoryStore {
                     .retain(|entry| !evicted.contains(&(file, entry.revision.id)));
             }
         }
-        Ok(referenced
+        let objects = referenced
             .into_keys()
             .map(|hash| self.object_path(&hash))
-            .collect())
+            .collect();
+        Ok((objects, total))
+    }
+
+    fn prune_logs(&self, indexes: &[Index], cutoff: u64, object_bytes: u64) -> io::Result<()> {
+        let projects = match fs::read_dir(self.root.join("projects")) {
+            Ok(projects) => projects,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let active: HashMap<_, _> = indexes
+            .iter()
+            .filter(|index| !index.quarantined)
+            .filter_map(|index| Some((index.path.file_stem()?.to_str()?, index.entries.as_slice())))
+            .collect();
+        let mut logs = Vec::new();
+        let mut log_bytes = 0;
+        for project in projects {
+            let project = project?;
+            if !project.file_type()?.is_dir() {
+                continue;
+            }
+            let path = project.path().join("events.jsonl");
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let mut offset = 0;
+            let mut lines = Vec::new();
+            for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+                let range = offset..offset + line.len();
+                offset = range.end;
+                if let Some(event) = Event::parse_line(line)
+                    && event.at_ms >= cutoff
+                    && event.index.as_deref().is_none_or(|key| {
+                        active
+                            .get(key)
+                            .is_some_and(|entries| event.references(entries))
+                    })
+                {
+                    log_bytes += range.len() as u64;
+                    lines.push((event.group, range));
+                }
+            }
+            logs.push(Log { path, bytes, lines });
+        }
+
+        let cap = self.retention.max_total_bytes;
+        let available = cap.saturating_sub(object_bytes);
+        if cap != 0 && log_bytes > available {
+            // Revisions keep their existing retention priority. Spend the remaining
+            // budget on event lines, evicting the oldest groups across projects first.
+            let mut oldest = Vec::new();
+            for (project, log) in logs.iter().enumerate() {
+                oldest.extend(
+                    log.lines
+                        .iter()
+                        .enumerate()
+                        .map(|(line, (group, _))| (*group, project, line)),
+                );
+            }
+            oldest.sort_unstable();
+            for (_, project, line) in oldest {
+                let range = &mut logs[project].lines[line].1;
+                log_bytes -= std::mem::take(range).len() as u64;
+                if log_bytes <= available {
+                    break;
+                }
+            }
+        }
+
+        for log in logs {
+            let retained_len: usize = log.lines.iter().map(|(_, range)| range.len()).sum();
+            if retained_len != log.bytes.len() {
+                let mut retained = Vec::with_capacity(retained_len);
+                for (_, range) in log.lines {
+                    retained.extend_from_slice(&log.bytes[range]);
+                }
+                atomic::write(&log.path, &retained)?;
+            }
+        }
+        Ok(())
     }
 
     fn sweep_objects(&self, keep: HashSet<PathBuf>) -> io::Result<()> {
@@ -194,6 +290,60 @@ mod tests {
     }
 
     #[test]
+    fn project_retention_evicts_single_revisions_by_size_and_age() {
+        use crate::{Capture, EventKind, ProjectHistory};
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static DAY: AtomicU64 = AtomicU64::new(1);
+        let clock = || UNIX_EPOCH + Duration::from_millis(DAY.load(Ordering::Relaxed) * DAY_MS);
+        let support = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let history = ProjectHistory::open_with_clock(
+            support.path(),
+            root.path(),
+            Retention {
+                max_age_days: 7,
+                max_total_bytes: 16 * 1024 * 1024,
+            },
+            clock,
+        )
+        .unwrap();
+        let paths = ["oldest.txt", "middle.txt", "latest.txt"].map(Path::new);
+        for (index, path) in paths.iter().enumerate() {
+            DAY.store(index as u64 + 1, Ordering::Relaxed);
+            let bytes = vec![b'a' + index as u8; 7 * 1024 * 1024];
+            history
+                .record(
+                    EventKind::Save,
+                    None,
+                    &[Capture::Content {
+                        path,
+                        bytes: &bytes,
+                    }],
+                )
+                .unwrap();
+        }
+
+        history.prune().unwrap();
+        assert!(
+            history.revisions(paths[0]).unwrap().is_empty(),
+            "size cap must evict the oldest file's only revision"
+        );
+        assert_eq!(history.revisions(paths[1]).unwrap().len(), 1);
+        assert_eq!(history.revisions(paths[2]).unwrap().len(), 1);
+        DAY.store(11, Ordering::Relaxed);
+        history.prune().unwrap();
+        for path in paths {
+            assert!(
+                history.revisions(path).unwrap().is_empty(),
+                "age cap must evict {path:?}"
+            );
+        }
+        assert!(history.events().unwrap().is_empty());
+    }
+
+    #[test]
     fn expires_only_old_revisions_when_size_limit_is_disabled() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("file.txt");
@@ -207,7 +357,10 @@ mod tests {
         )
         .unwrap();
         store.clock = day::<0>;
-        let only = store.record(&other_path, b"permanent").unwrap().unwrap();
+        store
+            .record(&other_path, b"old only revision")
+            .unwrap()
+            .unwrap();
         store.clock = day::<22>;
         let old = store.record(&path, b"eight days back").unwrap().unwrap();
         store.clock = day::<24>;
@@ -218,7 +371,7 @@ mod tests {
         store.prune().unwrap();
 
         assert_eq!(store.revisions(&path).unwrap(), [latest, recent]);
-        assert_eq!(store.revisions(&other_path).unwrap(), [only]);
+        assert!(store.revisions(&other_path).unwrap().is_empty());
         assert!(matches!(
             store.content(&path, old.id),
             Err(HistoryError::NoSuchRevision)

@@ -115,6 +115,12 @@ pub(crate) struct Origin {
     held: Option<HeldEdit>,
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
     pub(crate) warn_copy_imports: bool,
+    pub(crate) history: HistoryMark,
+}
+
+pub(crate) enum HistoryMark {
+    Refactor,
+    Revert,
 }
 
 struct HeldEdit {
@@ -149,6 +155,7 @@ impl Origin {
             held: None,
             tree_rename: None,
             warn_copy_imports: false,
+            history: HistoryMark::Refactor,
         }
     }
 
@@ -597,9 +604,16 @@ impl Foundation {
         self.refresh_refactor(&before, &[], false, cx);
         let executor = cx.background_executor().clone();
         let tree_rename = origin.tree_rename.is_some();
+        let recorder = self.history_recorder();
+        let history = self.begin_refactor_history(application.plan(), &origin);
+        let disk_history = history.clone();
         let disk = executor.spawn(async move {
             let mut application = application;
-            let result = application.write_disk().map_err(|error| error.to_string());
+            let result = application
+                .write_disk_with(|path, bytes| {
+                    disk_history.as_ref()?.prepare_write(path, None, bytes)
+                })
+                .map_err(|error| error.to_string());
             (application, result)
         });
         cx.spawn(async move |this, cx| {
@@ -644,14 +658,27 @@ impl Foundation {
                     }
                     result = renamed;
                 } else {
+                    let ops_history = history.clone();
                     (application, result) = executor
                         .spawn(async move {
-                            let result = application.apply_ops().map_err(|error| error.to_string());
+                            let result = application
+                                .apply_ops_with(
+                                    |path, bytes| {
+                                        ops_history.as_ref()?.prepare_write(path, None, bytes)
+                                    },
+                                    |from, to| {
+                                        let receipt =
+                                            recorder.as_ref()?.expect_rename(from, to, false)?;
+                                        Some(move || receipt.saved())
+                                    },
+                                )
+                                .map_err(|error| error.to_string());
                             (application, result)
                         })
                         .await;
                 }
             }
+            drop(history);
             let _ = this.update(cx, |this, cx| {
                 let result = result.and_then(|()| {
                     if tree_rename {

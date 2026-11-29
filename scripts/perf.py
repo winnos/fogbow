@@ -795,6 +795,13 @@ PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'pro
 DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
     'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
 }
+HISTORY_INFORMATIONAL_ROWS = {
+    'history_list_rebuild_ms': 16,
+    'history_list_scroll_frame_p95': 10,
+    'recent_changes_filter_ms': 16,
+    'history_external_snapshot_ui_ms': 4,
+    'history_vcs_snapshot_ms': None,
+}
 JSON_VALIDATE_INFORMATIONAL_ROWS = {
     'json_validate_p95': 50, 'json_validate_large_p95': 50,
     'json_validate_ui_p95': None, 'json_validate_large_ui_p95': None,
@@ -1176,6 +1183,35 @@ def editor_view_readings(record):
         if not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def history_readings(record):
+    if record is None:
+        return dict.fromkeys(HISTORY_INFORMATIONAL_ROWS)
+    workload = record.get('history') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-history requires a completed workload record')
+    for field, count in [('revision_count', 5000), ('event_count', 10000),
+                         ('external_change_count', 5000), ('vcs_file_count', 1000)]:
+        actual = workload.get(field)
+        if type(actual) is not int or actual != count:
+            raise RuntimeError(f'perf-history requires {field} of {count}')
+    values = {}
+    for name, field, minimum in [('history_list_rebuild_ms', 'rebuild_ms', 20),
+                                 ('history_list_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('recent_changes_filter_ms', 'filter_ms', 20),
+                                 ('history_external_snapshot_ui_ms', 'external_ui_ms', 20)]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    vcs = workload.get('vcs_ms')
+    if not search_timing(vcs):
+        raise RuntimeError('history_vcs_snapshot_ms requires a valid timing')
+    values['history_vcs_snapshot_ms'] = vcs
     return values
 
 
@@ -1588,7 +1624,8 @@ def compare(limits, values, snippet=None):
                             *DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS.items(),
                             *STRUCTURE_NAV_INFORMATIONAL_ROWS.items(),
                             *INLAY_INFORMATIONAL_ROWS.items(),
-                            *EDITOR_VIEW_INFORMATIONAL_ROWS.items()]:
+                            *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
+                            *HISTORY_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1609,7 +1646,8 @@ def compare(limits, values, snippet=None):
               or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
               or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
               or name in INLAY_INFORMATIONAL_ROWS
-              or name in EDITOR_VIEW_INFORMATIONAL_ROWS) and name in values:
+              or name in EDITOR_VIEW_INFORMATIONAL_ROWS
+              or name in HISTORY_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1672,7 +1710,7 @@ def arguments():
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
-                                      'perf-editor-view'}:
+                                      'perf-editor-view', 'perf-history'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1818,6 +1856,7 @@ def run_set(destination, scenarios, identity, window, options):
     structure_nav = None
     inlay = None
     editor_view = None
+    history = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1875,6 +1914,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-structure-nav': structure_nav = result
                 elif scenario == 'perf-inlay': inlay = result
                 elif scenario == 'perf-editor-view': editor_view = result
+                elif scenario == 'perf-history': history = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1899,6 +1939,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(structure_nav_readings(structure_nav))
     values.update(inlay_readings(inlay))
     values.update(editor_view_readings(editor_view))
+    values.update(history_readings(history))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

@@ -7,11 +7,16 @@ use super::git_markers::normalize_crlf;
 pub enum GitView {
     Diff(DiffTab),
     Merge(super::merge::MergeTab),
+    History(super::local_history::HistoryTab),
 }
 
 impl GitView {
     pub(crate) fn same_key(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Diff(a), Self::Diff(b)) if a.base == b.base)
+        match (self, other) {
+            (Self::Diff(a), Self::Diff(b)) => a.base == b.base,
+            (Self::History(a), Self::History(b)) => a.scope == b.scope,
+            _ => false,
+        }
     }
 }
 
@@ -20,6 +25,7 @@ pub enum DiffBase {
     HeadVsWorktree,
     IndexVsHead,
     WorktreeVsIndex,
+    LocalHistory,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,11 +59,15 @@ impl DiffBase {
             Self::HeadVsWorktree => "HEAD ↔ Working Tree",
             Self::IndexVsHead => "HEAD ↔ Index",
             Self::WorktreeVsIndex => "Index ↔ Working Tree",
+            Self::LocalHistory => "Revision ↔ Current",
         }
     }
 
     pub(crate) fn uses_worktree(self) -> bool {
-        matches!(self, Self::HeadVsWorktree | Self::WorktreeVsIndex)
+        matches!(
+            self,
+            Self::HeadVsWorktree | Self::WorktreeVsIndex | Self::LocalHistory
+        )
     }
 }
 

@@ -3415,3 +3415,260 @@ impl crate::foundation::Foundation {
         .size_full()
     }
 }
+
+pub(crate) fn history_list_paint(
+    count: usize,
+    scroll: gpui::UniformListScrollHandle,
+) -> impl IntoElement {
+    use gpui::Styled as _;
+
+    canvas(
+        |_, _, _| (),
+        move |_, _, _, _| {
+            let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+            let at = now();
+            record(|m| {
+                if let Some(history) = &mut m.history {
+                    history.painted(count, y, at);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_history(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        use crate::state::{
+            git_view::DiffRows,
+            local_history::{HistoryTab, Scope, file_rows},
+            measurement::HistoryReadings as Readings,
+            recent_changes,
+        };
+        use tempest_history::{Event, EventKind, FileRevision, Revision};
+
+        let root = self.canonical_file_operation_root.as_ref()?;
+        let file = std::path::PathBuf::from("perf-history.ts");
+        let mut tab = HistoryTab::new(Scope::File(file.clone()), root.join(&file));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis() as u64;
+        let revisions: Vec<_> = (1..=Readings::REVISIONS as u64)
+            .map(|id| FileRevision {
+                revision: Revision {
+                    id,
+                    saved_at_ms: now_ms.saturating_sub(id * 61_000),
+                    len: 26,
+                },
+                path: file.clone(),
+                object: format!("{id:064x}"),
+                kind: Some(EventKind::Save),
+                label: None,
+                group: Some(id),
+            })
+            .collect();
+        let mut rebuild_ms = Vec::with_capacity(Readings::OPERATION_SAMPLES);
+        for _ in 0..Readings::OPERATION_SAMPLES {
+            let started = Instant::now();
+            let rows = file_rows(&revisions, &[]);
+            rebuild_ms.push(started.elapsed().as_secs_f64() * 1000.);
+            tab.rows = rows;
+        }
+        tab.diff.content = Some(DiffRows::build(
+            b"export const version = 1;\n",
+            b"export const version = 2;\n",
+        ));
+
+        let events: Vec<_> = (0..Readings::EVENTS)
+            .map(|index| Event {
+                id: 0,
+                at_ms: now_ms.saturating_sub(index as u64),
+                kind: EventKind::External,
+                group: index as u64 + 1,
+                label: None,
+                path: Some(
+                    format!(
+                        "batch-{:02}/file-{index:05}.ts",
+                        index % Readings::OPERATION_SAMPLES
+                    )
+                    .into(),
+                ),
+                from: None,
+                index: None,
+                object: None,
+                len: 0,
+            })
+            .collect();
+        let rows = recent_changes::rows(&events);
+        let mut filter_ms = Vec::with_capacity(Readings::OPERATION_SAMPLES);
+        for sample in 0..Readings::OPERATION_SAMPLES {
+            let query = format!("batch-{sample:02}/");
+            let started = Instant::now();
+            let matches: Vec<_> = recent_changes::matching(&rows, &query).collect();
+            filter_ms.push(started.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(
+                matches.len(),
+                Readings::EVENTS / Readings::OPERATION_SAMPLES
+            );
+        }
+        record(|m| {
+            let readings = m.history.insert(Readings::default());
+            readings.rebuild_ms = rebuild_ms;
+            readings.filter_ms = filter_ms;
+            readings.event_count = events.len();
+        })?;
+        self.open_perf_history(tab, cx);
+        Some(())
+    }
+
+    pub fn scroll_perf_history(&self, step: usize, cx: &mut gpui::Context<Self>) -> Option<()> {
+        use crate::state::measurement::HistoryReadings as Readings;
+
+        // Cycle through the list without relying on the viewport height.
+        let index = (step * 137) % Readings::REVISIONS;
+        self.diff_ui(self.documents.active?)?
+            .history
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+        Some(())
+    }
+
+    pub fn measure_perf_history_external(
+        &self,
+        fixture: &HistoryPerfFixture,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+        use crate::state::measurement::HistoryReadings as Readings;
+
+        let mut samples = Vec::with_capacity(Readings::OPERATION_SAMPLES);
+        for _ in 0..Readings::OPERATION_SAMPLES {
+            let recorder = fixture.recorder.clone();
+            let changes = fixture.changes.clone();
+            let started = Instant::now();
+            self.record_watcher_history(recorder, changes);
+            samples.push(started.elapsed().as_secs_f64() * 1000.);
+        }
+        record(|m| {
+            let readings = m.history.as_mut().unwrap();
+            readings.external_change_count = fixture.changes.len();
+            readings.external_ui_ms = samples;
+        })?;
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        fixture.recorder.run_external(move |history, _| {
+            let result = history
+                .events()
+                .map_err(|error| error.to_string())
+                .and_then(|events| {
+                    let count = Readings::EXTERNAL_CHANGES * Readings::OPERATION_SAMPLES;
+                    (events.len() == count).then_some(()).ok_or_else(|| {
+                        format!("expected {count} watcher events, got {}", events.len())
+                    })
+                });
+            let _ = sender.send(result);
+        });
+        Some(receiver)
+    }
+
+    pub fn finish_perf_history(&self) -> Result<(), &'static str> {
+        record(|m| {
+            m.history
+                .as_mut()
+                .ok_or("missing History measurements")?
+                .finish()
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
+/// The disk-backed phases use isolated roots so the pinned project stays read-only.
+pub struct HistoryPerfFixture {
+    scratch: std::path::PathBuf,
+    recorder: crate::local_history::Recorder,
+    changes: std::sync::Arc<[tempest_project::ProjectChange]>,
+}
+
+impl HistoryPerfFixture {
+    pub fn prepare(scratch: std::path::PathBuf) -> Result<Self, String> {
+        use crate::{local_history::Recorder, state::measurement::HistoryReadings as Readings};
+        use std::fs;
+        use tempest_history::ProjectHistory;
+        use tempest_project::{ChangeKind, ProjectChange};
+
+        let prepare = || -> Result<Self, Box<dyn std::error::Error>> {
+            let root = scratch.join("watcher");
+            fs::create_dir(&root)?;
+            let mut changes = Vec::with_capacity(Readings::EXTERNAL_CHANGES);
+            for index in 0..Readings::EXTERNAL_CHANGES {
+                let path = std::path::PathBuf::from(format!("file-{index:05}.ts"));
+                fs::write(root.join(&path), b"export const changed = true;\n")?;
+                changes.push(ProjectChange {
+                    path,
+                    kind: ChangeKind::Changed,
+                });
+            }
+            let history =
+                ProjectHistory::open(&scratch.join("watcher-support"), &root, Default::default())?;
+            Ok(Self {
+                scratch,
+                recorder: Recorder::new(history),
+                changes: changes.into(),
+            })
+        };
+        prepare().map_err(|error| error.to_string())
+    }
+
+    pub fn snapshot_vcs(self) -> Result<(), String> {
+        use crate::{local_history::Recorder, state::measurement::HistoryReadings as Readings};
+        use std::fs;
+        use tempest_git::{Repository, discover, fixture::git};
+        use tempest_history::{EventKind, ProjectHistory};
+        use tempest_project::TrustStore;
+
+        let snapshot = || -> Result<(), Box<dyn std::error::Error>> {
+            let root = self.scratch.join("vcs");
+            let support = self.scratch.join("vcs-support");
+            fs::create_dir(&root)?;
+            git(&root, &["init", "-b", "main"])?;
+            git(&root, &["config", "core.excludesFile", "/dev/null"])?;
+            git(&root, &["config", "core.fsmonitor", "false"])?;
+            for index in 0..Readings::VCS_FILES {
+                fs::write(
+                    root.join(format!("file-{index:04}.ts")),
+                    format!("export const version = {index};\n"),
+                )?;
+            }
+            let mut trust = TrustStore::load(&support);
+            trust.trust(&root)?;
+            let found = discover(&root).ok_or("missing VCS fixture repository")?;
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let repo = Repository::open(found, &root, &trust, &path)?;
+            let history = ProjectHistory::open(&support, &root, Default::default())?;
+            let recorder = Recorder::new(history);
+
+            let started = Instant::now();
+            crate::local_history_vcs::snapshot(&repo, &recorder, "Before Checkout")?;
+            let vcs_ms = started.elapsed().as_secs_f64() * 1000.;
+            let events = recorder.history().events()?;
+            let (omitted, stored) = events.split_last().ok_or("empty VCS snapshot")?;
+            if stored.len() != 500
+                || stored
+                    .iter()
+                    .any(|event| event.kind != EventKind::Vcs || event.id == 0)
+                || omitted.kind != EventKind::Label
+                || omitted.label.as_deref() != Some("Before Checkout (500 files not stored)")
+            {
+                return Err("incomplete capped VCS snapshot".into());
+            }
+            record(|m| {
+                let readings = m.history.as_mut().unwrap();
+                readings.vcs_file_count = Readings::VCS_FILES;
+                readings.vcs_ms = Some(vcs_ms);
+            })
+            .ok_or("measurement disabled")?;
+            Ok(())
+        };
+        snapshot().map_err(|error| error.to_string())
+    }
+}

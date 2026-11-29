@@ -241,6 +241,13 @@ impl Foundation {
             return;
         };
         if let Some(input) = self.text_target() {
+            if matches!(
+                self.owned_popup(),
+                Some(crate::owned_popup::Owned::PutLabel)
+            ) && text.contains(['\r', '\n'])
+            {
+                return;
+            }
             let text = if input.multiline {
                 text.replace("\r\n", "\n").replace('\r', "\n")
             } else {

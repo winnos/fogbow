@@ -257,6 +257,16 @@ macro_rules! action_table {
             OpenInOtherSplit, "OpenInOtherSplit", "Open in Other Split", None, None, 3, Some(tree_item_selected), false;
             ColumnSelectionMode, "ColumnSelectionMode", "Column Selection Mode", None, key("*", CMD), 3, Some(caret_command), true;
             ToggleSoftWrap, "ToggleSoftWrap", "Soft Wrap", None, None, 3, Some(soft_wrap), true;
+            ShowHistory, "ShowHistory", "Show History", None, None, 4, Some(history_target), true;
+            RevertToRevision, "RevertToRevision", "Revert to This Revision", None, None, 4, Some(history_revision), true;
+            ShowHistoryForSelection, "ShowHistoryForSelection", "Show History for Selection", None, None, 4, Some(history_selection), true;
+            PutLabel, "PutLabel", "Put Label…", None, None, 4, Some(history_ready), true;
+            RecentChanges, "RecentChanges", "Recent Changes", None, key("c", ALT | SHIFT), 4, Some(can_open_recent_changes), true;
+            FilterHistory, "FilterHistory", "Filter Revisions", None, None, 4, Some(history_view), true;
+            RunFile, "RunFile", "Run File", None, key("r", CTRL | SHIFT), 4, Some(run_file), true;
+            CompileTypeScript, "CompileTypeScript", "Compile TypeScript", None, None, 4, Some(compile_typescript), true;
+            RunInstall, "RunInstall", "Run Install", None, None, 4, Some(install_available), true;
+            DismissInstallNotice, "DismissInstallNotice", "Dismiss Install Notice", None, None, 4, Some(install_notice), true;
         }
     };
 }

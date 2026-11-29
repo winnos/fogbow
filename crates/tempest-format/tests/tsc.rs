@@ -79,6 +79,7 @@ fn the_pinned_compiler_reports_the_known_error_in_a_ts() {
     );
     let rows = check_typescript_project(
         &root,
+        Path::new("tsconfig.json"),
         None,
         true,
         &env::var_os("PATH").unwrap(),
@@ -112,6 +113,7 @@ fn isolated_compiler() -> tempfile::TempDir {
 fn check_fixture(root: &Path) -> Vec<TscDiagnostic> {
     check_typescript_project(
         root,
+        Path::new("tsconfig.json"),
         None,
         true,
         &env::var_os("PATH").unwrap(),
@@ -224,6 +226,7 @@ mod unix {
         stub(dir.path(), ": > spawned");
         let result = check_typescript_project(
             dir.path(),
+            Path::new("tsconfig.json"),
             None,
             false,
             dir.path().as_os_str(),
@@ -243,6 +246,7 @@ mod unix {
         fs::write(dir.path().join("sdk/bin/tsc"), "").unwrap();
         check_typescript_project(
             dir.path(),
+            Path::new("tsconfig.json"),
             Some(Path::new("sdk/lib")),
             true,
             dir.path().as_os_str(),
@@ -273,6 +277,7 @@ wait"#,
             let finished = scope.spawn(|| {
                 check_typescript_project(
                     dir.path(),
+                    Path::new("tsconfig.json"),
                     None,
                     true,
                     dir.path().as_os_str(),
@@ -326,6 +331,7 @@ mod failure_and_scale {
     fn check(root: &Path, path_env: &Path) -> Result<Vec<TscDiagnostic>, TscError> {
         check_typescript_project(
             root,
+            Path::new("tsconfig.json"),
             None,
             true,
             path_env.as_os_str(),
@@ -452,4 +458,95 @@ kept.ts(3,3): error TS3000: last.\n";
             .collect::<Vec<_>>(),
         [("TS1000", "first."), ("TS3000", "last.")]
     );
+}
+
+#[cfg(unix)]
+mod chosen_config {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn check(root: &Path, config: &str) -> Result<Vec<TscDiagnostic>, TscError> {
+        check_typescript_project(
+            root,
+            Path::new(config),
+            None,
+            true,
+            root.as_os_str(),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+    }
+
+    fn project() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("node_modules/typescript/bin")).unwrap();
+        fs::write(root.path().join("node_modules/typescript/bin/tsc"), "").unwrap();
+        fs::create_dir_all(root.path().join("packages/api")).unwrap();
+        fs::write(root.path().join("packages/api/issue.ts"), "").unwrap();
+        fs::write(root.path().join("tsconfig.json"), "{}").unwrap();
+        let node = root.path().join("node");
+        fs::write(
+            &node,
+            r#"#!/bin/sh
+printf '%s\n' "$5" > config.used
+printf '%s\n' "$4" > compiler.used
+printf 'packages/api/issue.ts(1,2): error TS2322: invalid type\n'
+exit 2
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_nested_config_uses_its_nearest_compiler_and_resolves_rows_from_the_root() {
+        let dir = project();
+        let root = dir.path().canonicalize().unwrap();
+        let config = "packages/api/tsconfig.json";
+        fs::write(root.join(config), "{}").unwrap();
+        let compiler = root.join("packages/api/node_modules/typescript/bin/tsc");
+        fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+        fs::write(&compiler, "").unwrap();
+        let rows = check(&root, config).unwrap();
+        assert_eq!(
+            rows[0].location.as_ref().unwrap().path,
+            root.join("packages/api/issue.ts")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("config.used")).unwrap().trim(),
+            config
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("compiler.used"))
+                .unwrap()
+                .trim(),
+            compiler.to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_missing_chosen_config_never_falls_back_to_the_root_config() {
+        let dir = project();
+        assert_eq!(
+            check(dir.path(), "packages/api/tsconfig.json"),
+            Err(TscError::MissingConfig)
+        );
+        assert!(!dir.path().join("config.used").exists());
+    }
+
+    #[test]
+    fn the_root_config_still_reports_diagnostics() {
+        let dir = project();
+        assert_eq!(
+            check(dir.path(), "tsconfig.json").unwrap()[0].code,
+            "TS2322"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.used"))
+                .unwrap()
+                .trim(),
+            "tsconfig.json"
+        );
+    }
 }

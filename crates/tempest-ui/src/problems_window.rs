@@ -9,13 +9,13 @@ use crate::{
         problems_window::{
             DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
         },
-        project_problems::Status,
+        project_problems::{Source, Status},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 use tempest_lsp::lifecycle::{ServerId, State};
 
 #[derive(Default)]
@@ -100,6 +100,7 @@ impl Foundation {
                 version: doc.version,
                 revision: doc.diagnostics.revision,
                 entries: &doc.diagnostics.entries,
+                buffer: doc.buffer.as_ref(),
                 typescript_published: self.problems_window.model.has_published(generation, doc.id),
             })
             .collect::<Vec<_>>();
@@ -192,6 +193,39 @@ impl Foundation {
         window.notify_text_input_changed(&self.focus_handle);
     }
 
+    pub(crate) fn project_problems_header(&self) -> Option<String> {
+        let problems = &self.code_quality.project.problems;
+        match &problems.source {
+            Source::Compile(config) => {
+                let title = format!("Compile: {}", config.display());
+                Some(match problems.status.message() {
+                    Some(message) => format!("{title} · {message}"),
+                    None => title,
+                })
+            }
+            Source::Check => {
+                let config = self
+                    .code_quality
+                    .project
+                    .tsconfig
+                    .as_deref()
+                    .filter(|path| *path != Path::new("tsconfig.json"));
+                let message = problems.status.message();
+                if let Some(config) = config {
+                    let title = format!("Project check: {}", config.display());
+                    Some(match message {
+                        Some(message) => format!("{title} · {message}"),
+                        None => title,
+                    })
+                } else {
+                    message
+                        .map(str::to_owned)
+                        .or_else(|| (!problems.rows.is_empty()).then(|| "Project check".into()))
+                }
+            }
+        }
+    }
+
     pub(crate) fn problems_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let model = &self.problems_window.model;
         let rows = model.tree().len();
@@ -200,9 +234,18 @@ impl Foundation {
         let status = &self.code_quality.project.problems.status;
         let project_message = status.message();
         let header_message = (model.tab == Tab::Project
-            && (matches!(status, Status::Checking) || rows > 0))
-            .then_some(project_message)
+            && (matches!(status, Status::Checking)
+                || matches!(
+                    self.code_quality.project.problems.source,
+                    Source::Compile(_)
+                )
+                || rows > 0))
+            .then(|| self.project_problems_header())
             .flatten();
+        let header_selector = match self.code_quality.project.problems.source {
+            Source::Check if project_message.is_some() => "problems-project-status",
+            _ => "problems-project-source",
+        };
         let empty = match model.tab {
             Tab::File if self.problems_waiting_for_server() => "Waiting for the TypeScript server…",
             Tab::File => "No problems in this file",
@@ -251,11 +294,11 @@ impl Foundation {
                     .child(div().flex_1())
                     .children(header_message.map(|message| {
                         div()
-                            .debug_selector(|| "problems-project-status".into())
+                            .debug_selector(move || header_selector.into())
                             .min_w(length(s.space.step_0))
                             .truncate()
                             .text_color(color(c.text_muted))
-                            .child(crate::state::label::single_line(message))
+                            .child(crate::state::label::single_line(&message))
                     }))
                     .children(Filter::ALL.map(|filter| {
                         let id = match filter {
@@ -403,7 +446,9 @@ impl Foundation {
                             .flex_1()
                             .min_w(length(s.space.step_0))
                             .truncate()
-                            .child(crate::state::label::single_line(&diagnostic.message)),
+                            .child(crate::state::problems_window::row_message(
+                                &diagnostic.message,
+                            )),
                     )
                     .child(
                         div()
@@ -434,7 +479,7 @@ impl Foundation {
                             .flex_1()
                             .min_w(length(s.space.step_0))
                             .truncate()
-                            .child(crate::state::label::single_line(&row.message)),
+                            .child(crate::state::problems_window::row_message(&row.message)),
                     )
                     .child(
                         div()

@@ -834,6 +834,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_history_events(&project, cx);
         self.reset_git_project();
         self.project = Some(project);
         cx.notify();
@@ -2987,6 +2988,7 @@ impl Render for Foundation {
             .children(self.render_clone_dialog(a, cx))
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
+            .children(self.render_install_notice(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

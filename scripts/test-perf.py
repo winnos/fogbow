@@ -2349,6 +2349,105 @@ class EditorViewTests(unittest.TestCase):
             self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
 
 
+class HistoryTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'history': {
+            'complete': True, 'revision_count': 5000, 'event_count': 10000,
+            'external_change_count': 5000, 'vcs_file_count': 1000,
+            'rebuild_ms': list(range(1, 21)), 'scroll_ms': list(range(1, 301)),
+            'filter_ms': list(range(2, 22)), 'external_ui_ms': list(range(3, 23)),
+            'vcs_ms': 1234,
+        }}
+
+    def test_history_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'history', 'perf-history']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-history'])
+        self.assertNotIn('perf-history', perf.SCENARIOS)
+
+    def test_complete_history_workload_reports_all_five_rows(self):
+        self.assertEqual(perf.history_readings(self.record()), {
+            'history_list_rebuild_ms': 19,
+            'history_list_scroll_frame_p95': 285,
+            'recent_changes_filter_ms': 20,
+            'history_external_snapshot_ui_ms': 21,
+            'history_vcs_snapshot_ms': 1234,
+        })
+
+    def test_history_requires_complete_workload_and_valid_samples(self):
+        for field, value in [('complete', False), ('revision_count', 4999),
+                             ('event_count', 9999), ('external_change_count', 4999),
+                             ('vcs_file_count', 999), ('rebuild_ms', [1] * 19),
+                             ('scroll_ms', [1] * 299), ('filter_ms', [1] * 19),
+                             ('external_ui_ms', [1] * 19), ('vcs_ms', float('inf')),
+                             ('filter_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['history'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.history_readings(record)
+        record = self.record()
+        del record['history']['scroll_ms']
+        with self.assertRaises(RuntimeError):
+            perf.history_readings(record)
+
+    def test_history_rows_are_informational_even_above_threshold(self):
+        rows, missed = perf.compare({}, perf.history_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.split(' | ')[0] in perf.HISTORY_INFORMATIONAL_ROWS], [
+            'history_list_rebuild_ms | informational | 19.000 ms | informational; above report threshold 16 ms',
+            'history_list_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'recent_changes_filter_ms | informational | 20.000 ms | informational; above report threshold 16 ms',
+            'history_external_snapshot_ui_ms | informational | 21.000 ms | informational; above report threshold 4 ms',
+            'history_vcs_snapshot_ms | informational | 1234.000 ms | informational',
+        ])
+        rows, missed = perf.compare({}, perf.history_readings(None))
+        self.assertFalse(missed)
+        self.assertTrue(all(f'{name} | informational | n/a | NOT MEASURED' in rows
+                            for name in perf.HISTORY_INFORMATIONAL_ROWS))
+
+    def test_run_set_reports_history_alongside_tree(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').write_text('scroll_frame_p95 10 ms\n')
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+            tree = {'listings': [{'path': '/tests/baselines/reference', 'entries': 10000,
+                                  'visible': 2, 'requested': 1}],
+                    'scroll_samples': [3] * 300, 'scroll_ticks': 300, 'scroll_ticks_missed': 0,
+                    'input_samples': [1]}
+            records = {'perf-tree-large': tree, 'perf-history-large': self.record()}
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run_pair(_, destination, key, window, **kwargs):
+                return records[key]
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), \
+                    patch.object(perf, 'run_pair', side_effect=run_pair), perf.Window('history', 1) as window:
+                table, missed = perf.run_set(
+                    base, ['perf-tree', 'perf-history'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
+            self.assertFalse(missed)
+            self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
+            self.assertIn('history_list_scroll_frame_p95 | informational | 285.000 ms', table)
+            self.assertIn('history_vcs_snapshot_ms | informational | 1234.000 ms', table)
+
+
 if __name__ == '__main__':
     import sys
 

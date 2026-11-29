@@ -219,6 +219,43 @@ pub fn start(
                 .expect("existing editor view scene fixture root")
         });
         let mut view_ready_frame = None;
+        let history_run_scene = history_run_kind(scene);
+        let mut history_run_ready_frame = None;
+        let history_run_root = if let Some(kind) = history_run_scene {
+            let root = PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+            let support = trust_directory.clone();
+            Some(executor.spawn(async move {
+                let root = root.canonicalize()?;
+                tempest_ui::history_run_scenes::prepare_history_run_scene(kind, &root, &support)?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(root)
+            }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: History or Run fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        // Install scenes rewrite package metadata, so they prepare a copy the driver owns.
+        let mut install_fixture = if install_notice_scene(history_run_scene) && let Some(source) = history_run_root.clone() {
+            Some(executor.spawn(async move { install_scene_fixture(&source) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: install fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let history_run_root = install_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
+        // Run and tsconfig-chooser scenes add files, so they also prepare a copy the driver owns.
+        let mut run_fixture = if let Some(kind) = history_run_scene.filter(|kind| tempest_ui::history_run_scenes::run_scene_adds_files(*kind))
+            && let Some(source) = history_run_root.clone() {
+            Some(executor.spawn(async move { run_scene_fixture(kind, &source) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: run fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let history_run_root = run_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -283,10 +320,21 @@ pub fn start(
                         view.answer_folder_trust(true, cx);
                         return false;
                     }
+                    if install_notice_scene(history_run_scene) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene) || nav_scene.is_some() || live_worker_root.is_some(), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
+                        return false;
+                    }
+                    if let Some((_, root)) = &install_fixture
+                        && !view.open_install_notice_scene_root(root, &trust_directory, window, cx) {
+                        return false;
+                    }
+                    if let Some((_, root)) = &run_fixture
+                        && !view.open_install_notice_scene_root(root, &trust_directory, window, cx) {
                         return false;
                     }
                     arrange(scene, false, view, window, cx);
@@ -500,7 +548,7 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
+            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && (git_view_scene || history_run_scene.is_some() || view.read(cx).active_syntax_ready()) && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
@@ -687,6 +735,32 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && view_ready;
+            let history_run_ready = history_run_scene.zip(history_run_root.as_deref()).is_none_or(|(kind, root)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.history_run_scene_ready(kind) {
+                        view.arrange_history_run_scene(kind, root, window, cx);
+                    }
+                    view.history_run_scene_settled(kind, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    history_run_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *history_run_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            // An empty History tab has no diff rows, which the generic document check requires.
+            // The syntax wait of a History or Run scene is part of history_run_scene_settled.
+            let arranged = (arranged
+                || history_run_scene == Some(tempest_ui::state::history_run_scenes::HistoryRunScene::Empty))
+                && history_run_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -700,6 +774,22 @@ pub fn start(
                 }
                 if let Some(stamp) = fold_frame {
                     eprintln!("tempest-scene-fold-submitted {stamp:?}");
+                }
+                // The open install project still needs its root after the driver returns.
+                if let Some(temporary) = install_fixture.take().map(|(temporary, _)| temporary)
+                    && cx.update(|_, cx| {
+                        let mut temporary = Some(temporary);
+                        cx.on_app_quit(move |_| {
+                            let temporary = temporary.take();
+                            async move { drop(temporary) }
+                        }).detach();
+                    }).is_err() {
+                    break;
+                }
+                // The open run project still needs its root after the driver returns.
+                if let Some(temporary) = run_fixture.take().map(|(temporary, _)| temporary)
+                    && cx.update(|_, cx| keep_chrome_fixture(temporary, cx)).is_err() {
+                    break;
                 }
                 let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture, breakpoint_fixture, json_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
@@ -851,6 +941,7 @@ fn arrange(
             Step::Nav(_) => {}
             Step::Insight(_) => {}
             Step::View(_) => {}
+            Step::HistoryRun(_) => {}
         }
     }
 }
@@ -1165,6 +1256,25 @@ fn view_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::ViewScene> {
     })
 }
 
+fn history_run_kind(
+    scene: &Scene,
+) -> Option<tempest_ui::state::history_run_scenes::HistoryRunScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::HistoryRun(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn install_notice_scene(
+    kind: Option<tempest_ui::state::history_run_scenes::HistoryRunScene>,
+) -> bool {
+    use tempest_ui::state::history_run_scenes::HistoryRunScene;
+    matches!(
+        kind,
+        Some(HistoryRunScene::InstallNotice | HistoryRunScene::InstallNoticeRightDock)
+    )
+}
+
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Chrome(kind) => Some(*kind),
@@ -1299,6 +1409,31 @@ fn save_actions_fixture() -> std::io::Result<(tempfile::TempDir, std::path::Path
         .tempdir()?;
     let root = temporary.path().canonicalize()?;
     tempest_ui::quality_scenes::prepare_save_actions_fixture(&root)?;
+    Ok((temporary, root))
+}
+
+fn install_scene_fixture(source: &std::path::Path) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-install-scene-")
+        .tempdir()?;
+    // Keep the supplied project's name for the tree root and window title.
+    let name = source.file_name().unwrap_or("project".as_ref());
+    let root = temporary.path().canonicalize()?.join(name);
+    tempest_ui::history_run_scenes::prepare_install_notice_fixture(source, &root)?;
+    Ok((temporary, root))
+}
+
+fn run_scene_fixture(
+    kind: tempest_ui::state::history_run_scenes::HistoryRunScene,
+    source: &std::path::Path,
+) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let temporary = tempfile::Builder::new()
+        .prefix("tempest-run-scene-")
+        .tempdir()?;
+    // Keep the supplied project's name for the tree root and window title.
+    let name = source.file_name().unwrap_or("project".as_ref());
+    let root = temporary.path().canonicalize()?.join(name);
+    tempest_ui::history_run_scenes::prepare_run_scene_fixture(kind, source, &root)?;
     Ok((temporary, root))
 }
 
@@ -2390,5 +2525,277 @@ mod tests {
         assert!(kinds.contains(&ViewScene::SoftWrap));
         assert!(kinds.contains(&ViewScene::SoftWrapMarkdown));
         assert!(kinds.contains(&ViewScene::StickyLines));
+    }
+
+    #[test]
+    fn the_driver_reads_the_history_run_kind_from_the_scene_steps() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-file").unwrap()),
+            Some(HistoryRunScene::File)
+        );
+        assert_eq!(
+            history_run_kind(find("history-empty").unwrap()),
+            Some(HistoryRunScene::Empty)
+        );
+        assert_eq!(history_run_kind(find("shell").unwrap()), None);
+    }
+
+    #[test]
+    fn the_driver_dispatches_the_folder_history_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-folder").unwrap()),
+            Some(HistoryRunScene::Folder)
+        );
+    }
+
+    #[test]
+    fn the_driver_dispatches_the_selection_history_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-selection").unwrap()),
+            Some(HistoryRunScene::Selection)
+        );
+    }
+
+    #[test]
+    fn the_driver_dispatches_the_put_label_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-put-label").unwrap()),
+            Some(HistoryRunScene::PutLabel)
+        );
+    }
+
+    #[test]
+    fn the_driver_dispatches_both_recent_changes_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("recent-changes", HistoryRunScene::RecentChanges),
+            (
+                "recent-changes-filtered",
+                HistoryRunScene::RecentChangesFiltered,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn the_driver_dispatches_the_history_filter_scene() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("history-filter").unwrap()),
+            Some(HistoryRunScene::Filter)
+        );
+    }
+
+    #[test]
+    fn the_driver_dispatches_both_typescript_run_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("run-ts-node", HistoryRunScene::RunTsNode),
+            ("run-ts-tsx", HistoryRunScene::RunTsTsx),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn the_driver_reads_the_compile_problems_kind_from_the_scene_steps() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+        assert_eq!(
+            history_run_kind(find("compile-ts-problems").unwrap()),
+            Some(HistoryRunScene::CompileTsProblems)
+        );
+    }
+
+    #[test]
+    fn the_driver_dispatches_both_tsconfig_chooser_scenes() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("tsconfig-chooser", HistoryRunScene::TsconfigChooser),
+            (
+                "tsconfig-chooser-telex",
+                HistoryRunScene::TsconfigChooserTelex,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn the_driver_dispatches_both_install_notice_scenes_with_trust() {
+        use tempest_ui::state::{history_run_scenes::HistoryRunScene, scenes::find};
+
+        for (name, kind) in [
+            ("install-notice", HistoryRunScene::InstallNotice),
+            (
+                "install-notice-right-dock",
+                HistoryRunScene::InstallNoticeRightDock,
+            ),
+        ] {
+            assert_eq!(history_run_kind(find(name).unwrap()), Some(kind));
+            assert!(install_notice_scene(Some(kind)));
+        }
+        assert!(!install_notice_scene(Some(HistoryRunScene::File)));
+        assert!(!install_notice_scene(None));
+    }
+
+    fn tree_snapshot(
+        root: &std::path::Path,
+    ) -> Vec<(PathBuf, Option<Vec<u8>>, u64, std::time::SystemTime, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut entries = Vec::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(path) = pending.pop() {
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                pending.extend(
+                    fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+            }
+            entries.push((
+                path.clone(),
+                metadata.is_file().then(|| fs::read(&path).unwrap()),
+                metadata.len(),
+                metadata.modified().unwrap(),
+                metadata.permissions().mode(),
+            ));
+        }
+        entries.sort();
+        entries
+    }
+
+    fn caller_install_project(parent: &std::path::Path) -> PathBuf {
+        let project = parent.join("project");
+        let marker = project.join("node_modules/.package-lock.json");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::create_dir_all(project.join("src/session")).unwrap();
+        fs::write(
+            project.join("package.json"),
+            r#"{"name":"caller","scripts":{"check":"eslint ."}}"#,
+        )
+        .unwrap();
+        fs::write(project.join("package-lock.json"), "{}").unwrap();
+        fs::write(&marker, "{}").unwrap();
+        fs::write(project.join("src/session/store.ts"), "export {};\n").unwrap();
+        project
+    }
+
+    #[test]
+    fn install_scene_preparation_leaves_the_supplied_project_untouched() {
+        use tempest_ui::{
+            history_run_scenes::prepare_history_run_scene,
+            state::history_run_scenes::HistoryRunScene,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let project = caller_install_project(&parent);
+        // The file-history scenes seed revisions from this line.
+        fs::write(
+            project.join("src/session/store.ts"),
+            "const DEFAULT_RETRIES = 3;\n",
+        )
+        .unwrap();
+        let support = parent.join("support");
+        let before = tree_snapshot(&project);
+        for kind in [
+            HistoryRunScene::InstallNotice,
+            HistoryRunScene::InstallNoticeRightDock,
+            HistoryRunScene::File,
+            HistoryRunScene::Empty,
+            HistoryRunScene::Folder,
+            HistoryRunScene::Selection,
+            HistoryRunScene::PutLabel,
+            HistoryRunScene::RecentChanges,
+            HistoryRunScene::RecentChangesFiltered,
+            HistoryRunScene::Filter,
+            HistoryRunScene::RunTsNode,
+            HistoryRunScene::RunTsTsx,
+            HistoryRunScene::CompileTsProblems,
+            HistoryRunScene::TsconfigChooser,
+            HistoryRunScene::TsconfigChooserTelex,
+        ] {
+            prepare_history_run_scene(kind, &project, &support).unwrap();
+            assert_eq!(tree_snapshot(&project), before);
+        }
+    }
+
+    #[test]
+    fn run_scenes_add_their_files_to_a_copy_they_own() {
+        use tempest_ui::state::history_run_scenes::HistoryRunScene;
+
+        let temp = tempfile::tempdir().unwrap();
+        let project = caller_install_project(&temp.path().canonicalize().unwrap());
+        let before = tree_snapshot(&project);
+        for (kind, files) in [
+            (HistoryRunScene::RunTsNode, &["src/main.ts"][..]),
+            (HistoryRunScene::RunTsTsx, &["src/main.ts"]),
+            (
+                HistoryRunScene::TsconfigChooser,
+                &[
+                    "tsconfig.build.json",
+                    "tsconfig.json",
+                    "packages/api/tsconfig.json",
+                ],
+            ),
+            (
+                HistoryRunScene::TsconfigChooserTelex,
+                &[
+                    "tsconfig.build.json",
+                    "tsconfig.json",
+                    "packages/api/tsconfig.json",
+                ],
+            ),
+        ] {
+            assert!(tempest_ui::history_run_scenes::run_scene_adds_files(kind));
+            let (temporary, root) = run_scene_fixture(kind, &project).unwrap();
+            assert_eq!(tree_snapshot(&project), before);
+            assert!(root.starts_with(temporary.path().canonicalize().unwrap()));
+            assert_eq!(root.file_name(), project.file_name());
+            assert!(root.join("src/session/store.ts").is_file());
+            for file in files {
+                assert!(root.join(file).is_file(), "{kind:?} needs {file}");
+            }
+        }
+        assert!(!tempest_ui::history_run_scenes::run_scene_adds_files(
+            HistoryRunScene::File
+        ));
+    }
+
+    #[test]
+    fn the_install_scene_prepares_a_stale_copy_it_owns() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = caller_install_project(&temp.path().canonicalize().unwrap());
+        let before = tree_snapshot(&project);
+        let (temporary, root) = install_scene_fixture(&project).unwrap();
+        assert_eq!(tree_snapshot(&project), before);
+        assert!(root.starts_with(temporary.path().canonicalize().unwrap()));
+        assert_eq!(root.file_name(), project.file_name());
+        let modified = |path: &str| fs::metadata(root.join(path)).unwrap().modified().unwrap();
+        assert_eq!(
+            modified("node_modules/.package-lock.json"),
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1)
+        );
+        assert!(modified("package.json") > modified("package-lock.json"));
+        let manifest = fs::read_to_string(root.join("package.json")).unwrap();
+        assert!(
+            manifest.contains(r#""check": "tsc --noEmit""#),
+            "{manifest}"
+        );
+        assert_eq!(
+            fs::read(root.join("src/session/store.ts")).unwrap(),
+            fs::read(project.join("src/session/store.ts")).unwrap()
+        );
+        drop(temporary);
+        assert!(!root.exists());
     }
 }

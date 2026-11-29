@@ -262,7 +262,12 @@ fn palette_run_copy_copies_the_editor_selection(cx: &mut TestAppContext) {
     v.simulate_input("copy");
     assert_eq!(
         names(&owner, &v),
-        ["Copy", "Copy Reference", "Clone Repository…"]
+        [
+            "Copy",
+            "Copy Reference",
+            "Compile TypeScript",
+            "Clone Repository…",
+        ]
     );
     v.simulate_keystrokes("enter");
     v.run_until_parked();

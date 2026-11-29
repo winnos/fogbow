@@ -161,6 +161,8 @@ settings_schema! {
     soft_wrap_files: String, "editor.softWrap.files", String, "*.md; *.markdown; *.txt; *.rst".into(), None, "Wrap matching file names by default. Separate globs with semicolons.";
     sticky_lines: bool, "editor.stickyLines.enabled", Boolean, true, None, "Pin enclosing scope headers at the top of the editor while scrolling.";
     sticky_lines_max: u32, "editor.stickyLines.max", Integer, 5, Some((1.0, 10.0)), "Maximum number of pinned scope headers (1–10).";
+    local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
+    local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -399,6 +401,8 @@ mod tests {
             "editor.softWrap.files",
             "editor.stickyLines.enabled",
             "editor.stickyLines.max",
+            "localHistory.maxAgeDays",
+            "localHistory.maxSizeMB",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

@@ -409,6 +409,8 @@ tokens!(Metric {
     inlay_hint_gap: f32 => "inlay-hint.gap",
     quick_definition_width: f32 => "quick-definition.width",
     quick_definition_max_rows: f32 => "quick-definition.max-rows",
+    history_list_width: f32 => "history.list.width",
+    notice_card_width: f32 => "notice.card.width",
 
 });
 
