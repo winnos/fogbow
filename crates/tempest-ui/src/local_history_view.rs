@@ -50,6 +50,7 @@ struct Address {
 
 enum RowSelection {
     Preferred(Select),
+    OpenGroup(u64),
     GroupFile { group: u64, path: PathBuf },
 }
 
@@ -262,7 +263,10 @@ impl Foundation {
             let preferred = ui
                 .preferred
                 .take()
-                .map(RowSelection::Preferred)
+                .map(|select| match select {
+                    Select::Group(group) => RowSelection::OpenGroup(group),
+                    _ => RowSelection::Preferred(select),
+                })
                 .or_else(|| {
                     let address = ui.selection(tab)?;
                     let select = match &tab.rows[address.row] {
@@ -368,7 +372,14 @@ impl Foundation {
                         if let Some(address) = initial_selection(&tab.rows, preferred.as_ref()) {
                             tab.selected = Some(address.row);
                             ui.child = address.child;
-                            if address.child.is_some() {
+                            let expand_group = match (&preferred, &tab.rows[address.row]) {
+                                (
+                                    Some(RowSelection::OpenGroup(requested)),
+                                    Row::Group { group, files, .. },
+                                ) => requested == group && !files.is_empty(),
+                                _ => false,
+                            };
+                            if address.child.is_some() || expand_group {
                                 ui.expanded.insert(address.row);
                             }
                             Status::Ready
@@ -845,7 +856,10 @@ fn initial_selection(rows: &[Row], preferred: Option<&RowSelection>) -> Option<A
                 }
                 Row::Group { group, files, .. } => {
                     let child = match preferred {
-                        Some(RowSelection::Preferred(Select::Group(id))) if group == id => {
+                        Some(
+                            RowSelection::Preferred(Select::Group(id))
+                            | RowSelection::OpenGroup(id),
+                        ) if group == id => {
                             return Some(Address::parent(row));
                         }
                         Some(RowSelection::GroupFile { group: id, path }) if group == id => {
@@ -1791,4 +1805,5 @@ pub(crate) fn register(
             this.open_put_label(window, cx);
         }))
     })
+    .map(|el| crate::recent_changes::register(el, context, cx))
 }

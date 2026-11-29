@@ -8,11 +8,10 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Owned {
     PutLabel,
-    #[allow(dead_code)]
-    RecentChanges,
+    RecentChanges(crate::recent_changes::Load),
     #[allow(dead_code)]
     HistoryFilter(DocumentId),
     #[allow(dead_code)]
@@ -68,13 +67,19 @@ impl Foundation {
         }
         match self.owned_popup() {
             Some(Owned::PutLabel) => self.put_label_key(key, window, cx),
+            Some(Owned::RecentChanges(_)) => self.recent_changes_key(event, window, cx),
             _ => false,
         }
     }
 
     pub(crate) fn sync_owned_popup(&mut self, _cx: &mut Context<Self>) {
-        if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
-            popup.state.filter(&input.text());
+        match self.owned_popup() {
+            Some(Owned::RecentChanges(_)) => self.sync_recent_changes(),
+            _ => {
+                if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
+                    popup.state.filter(&input.text());
+                }
+            }
         }
     }
 
@@ -86,6 +91,7 @@ impl Foundation {
     ) -> Option<AnyElement> {
         match self.owned_popup()? {
             Owned::PutLabel => Some(self.render_put_label(a, window, cx)),
+            Owned::RecentChanges(load) => Some(self.render_recent_changes(load, a, window, cx)),
             _ => None,
         }
     }

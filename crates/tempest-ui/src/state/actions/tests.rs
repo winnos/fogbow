@@ -1174,6 +1174,7 @@ fn enabled_rule_table() {
             RevertToRevision,
             ShowHistoryForSelection,
             PutLabel,
+            RecentChanges,
         ]))
         .copied()
         .collect()
@@ -1490,6 +1491,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevertToRevision,
         ShowHistoryForSelection,
         PutLabel,
+        RecentChanges,
     ]
     .into_iter()
     .collect();
@@ -1719,5 +1721,36 @@ fn put_label_requires_a_history_recorder() {
     assert!(spec.enabled(&context, true));
     assert!(!spec.enabled(&context, false));
     assert!(spec.shortcut.is_none());
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn recent_changes_requires_history_and_a_free_query() {
+    let spec = ActionId::RecentChanges.spec();
+    let context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    let context = ActionContext {
+        history_ready: true,
+        ..context
+    };
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    for blocked in [
+        ActionContext {
+            popup_open: true,
+            ..context
+        },
+        ActionContext {
+            dialog_open: true,
+            ..context
+        },
+        ActionContext {
+            composing: true,
+            ..context
+        },
+    ] {
+        assert!(!spec.enabled(&blocked, true));
+    }
+    assert_eq!(spec.shortcut.unwrap().keystroke(), "alt-shift-c");
     assert!(spec.palette_listable);
 }

@@ -306,3 +306,7 @@ mod owned_popup;
 mod local_history_label;
 #[cfg(test)]
 mod owned_popup_tests;
+
+mod recent_changes;
+#[cfg(test)]
+mod recent_changes_tests;

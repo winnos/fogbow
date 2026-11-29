@@ -690,3 +690,7 @@ fn history_selection(c: &ActionContext) -> bool {
 fn history_ready(c: &ActionContext) -> bool {
     c.history_ready
 }
+
+fn can_open_recent_changes(c: &ActionContext) -> bool {
+    c.history_ready && !c.popup_open && !c.dialog_open && !c.composing
+}

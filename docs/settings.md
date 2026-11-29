@@ -446,6 +446,7 @@ expanded when recent projects are available.
 | `RevertToRevision` | Revert to This Revision | Unbound | Built |
 | `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
 | `PutLabel` | Put Label… | Unbound | Built |
+| `RecentChanges` | Recent Changes | `alt-shift-c` | Built |
 
 <!-- /actions -->
 
@@ -676,3 +677,12 @@ them. **Revert Selection** and the diff chevrons edit only the tracked lines.
 Choose **Local History** → **Put Label…** in the editor context menu or find
 **Put Label…** in the Command Palette to add a project-wide label. Type a
 single-line name and press Enter to record it, or Escape to close the card.
+
+Press ⌥⇧C or choose **Recent Changes** in the Command Palette to find project
+labels, refactorings, version control operations, reverts, and external
+changes. Type to filter by label or path. Select a result to open its revision
+or an expanded change group in Local History. Choose **Revert Group** to
+restore the stored versions of all files in that group.
+
+The default Option-Shift-C binding replaces typing **Ç** in Tempest while the
+shortcut is available. Press it again to close the popup.
