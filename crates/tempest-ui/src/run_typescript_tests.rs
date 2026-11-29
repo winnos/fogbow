@@ -291,18 +291,56 @@ fn ctrl_shift_r_reuses_an_edited_saved_command_without_probing(cx: &mut TestAppC
         view.run_configs.saved.push(tempest_run::RunConfiguration {
             name: "main.ts".into(),
             target: Target::Command {
-                line: "printf 'saved override\\n'".into(),
+                line: "node src/main.ts".into(),
                 cwd: f.project.clone(),
             },
         });
         cx.notify();
     });
     key(&f, cx);
+    assert!(done(&f, cx).1.starts_with("args:src/main.ts"));
+    update(&f, cx, |view, _, cx| {
+        view.run_configs.saved[0].target = Target::Command {
+            line: "printf 'saved override\\n'".into(),
+            cwd: f.project.clone(),
+        };
+        cx.notify();
+    });
+    key(&f, cx);
+    wait_for_second_exit(&f, cx);
     assert!(done(&f, cx).1.starts_with("saved override"));
     assert!(!f.project.join("probe.log").exists());
     f.view(cx).read_with(cx, |view, _| {
         assert_eq!(view.run_configs.selected, Some(Selection::Saved(0)))
     });
+}
+
+#[gpui::test]
+fn a_reloaded_saved_config_cannot_claim_a_different_file_with_the_same_name(
+    cx: &mut TestAppContext,
+) {
+    let f = Fixture::new(cx, true);
+    fake_node(&f, "v24.1.0");
+    source(&f, "src/main.ts");
+    let other = source(&f, "tools/main.ts");
+    tempest_run::save_configurations(
+        &f.project,
+        &[tempest_run::RunConfiguration {
+            name: "main.ts".into(),
+            target: Target::Command {
+                line: "node src/main.ts".into(),
+                cwd: f.project.clone(),
+            },
+        }],
+    )
+    .unwrap();
+    update(&f, cx, |view, _, cx| {
+        view.load_run_configurations(f.project.clone(), cx)
+    });
+    open(&f, other, cx);
+    key(&f, cx);
+    let (_, console) = done(&f, cx);
+    assert!(console.contains("args:tools/main.ts"), "{console}");
 }
 
 #[gpui::test]

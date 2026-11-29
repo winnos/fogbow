@@ -37,7 +37,7 @@ pub(crate) struct State {
 struct FileConfig {
     name: String,
     cwd: PathBuf,
-    note: Note,
+    note: Option<Note>,
 }
 
 impl State {
@@ -45,22 +45,34 @@ impl State {
         self.files
             .values()
             .find(|entry| entry.name == name && entry.cwd == cwd)
-            .map(|entry| &entry.note)
+            .and_then(|entry| entry.note.as_ref())
     }
 
-    fn select_file(&self, configs: &mut Configs, file: &RunFile) -> bool {
+    fn select_file(&mut self, configs: &mut Configs, file: &RunFile) -> bool {
         if let Some(entry) = self.files.get(&file.path)
-            && configs.select_file(&entry.name, &file.cwd)
+            && configs.select_matching(|config| {
+                config.name == entry.name
+                    && matches!(&config.target, Target::Command { line, cwd }
+                        if cwd == &entry.cwd
+                            && command_entry_point(line)
+                                .is_none_or(|target| cwd.join(target) == file.path))
+            })
         {
             return true;
         }
-        let name_is_claimed = self.files.iter().any(|(path, entry)| {
-            path != &file.path && entry.name == file.name && entry.cwd == file.cwd
+        let found = configs.select_matching(|config| {
+            let Target::Command { line, cwd } = &config.target else {
+                return false;
+            };
+            command_entry_point(line).is_some_and(|target| cwd.join(target) == file.path)
         });
-        !name_is_claimed && configs.select_file(&file.name, &file.cwd)
+        if found {
+            self.remember(configs, file.path.clone(), None);
+        }
+        found
     }
 
-    fn remember(&mut self, configs: &Configs, file: RunFile, note: Note) {
+    fn remember(&mut self, configs: &Configs, path: PathBuf, note: Option<Note>) {
         self.files.retain(|_, entry| {
             configs.saved.iter().chain(&configs.temporary).any(|config| {
                 config.name == entry.name
@@ -68,15 +80,36 @@ impl State {
             })
         });
         let entry = configs.selected().unwrap();
+        let Target::Command { cwd, .. } = &entry.target else {
+            return;
+        };
+        self.files
+            .retain(|_, file| file.name != entry.name || file.cwd != *cwd);
         self.files.insert(
-            file.path,
+            path,
             FileConfig {
                 name: entry.name.clone(),
-                cwd: file.cwd,
+                cwd: cwd.clone(),
                 note,
             },
         );
     }
+}
+
+fn command_entry_point(line: &str) -> Option<PathBuf> {
+    let words = shlex::split(line)?;
+    let program = Path::new(words.first()?).file_name()?.to_str()?;
+    let args = &words[1..];
+    let script = match (program, args) {
+        ("node", [flag, loader, script, ..]) if flag == "--loader" && loader == "ts-node/esm" => {
+            script
+        }
+        ("node", [flag, script, ..]) if flag == "--experimental-strip-types" => script,
+        ("node" | "tsx" | "ts-node", [script, ..]) if !script.starts_with('-') => script,
+        _ => return None,
+    };
+    let script = Path::new(script);
+    is_runnable(script).then(|| script.to_owned())
 }
 
 struct RunFile {
@@ -275,11 +308,11 @@ impl Foundation {
             self.run_configs.record_temporary(&file.name, target);
             self.runs.typescript.remember(
                 &self.run_configs,
-                file,
-                Note {
+                file.path,
+                Some(Note {
                     line: choice.line,
                     text: choice.note,
-                },
+                }),
             );
         }
         self.recheck_run_selection();

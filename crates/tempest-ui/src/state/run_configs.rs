@@ -52,18 +52,11 @@ impl Configs {
         }
     }
 
-    pub(crate) fn select_file(&mut self, name: &str, cwd: &Path) -> bool {
-        self.select_matching(|entry| {
-            entry.name == name
-                && matches!(&entry.target, Target::Command { cwd: dir, .. } if dir == cwd)
-        })
-    }
-
     fn select_target(&mut self, target: &Target) -> bool {
         self.select_matching(|entry| &entry.target == target)
     }
 
-    fn select_matching(&mut self, matches: impl Fn(&RunConfiguration) -> bool) -> bool {
+    pub(crate) fn select_matching(&mut self, matches: impl Fn(&RunConfiguration) -> bool) -> bool {
         if let Some(index) = self.saved.iter().position(&matches) {
             self.selected = Some(Selection::Saved(index));
             return true;
