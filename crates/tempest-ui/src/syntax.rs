@@ -205,6 +205,13 @@ impl Foundation {
                 || doc.syntax.ready(doc.version, &doc.syntax.desired())
         })
     }
+
+    pub(crate) fn complete_statement_after_accept(&mut self, cx: &mut Context<Self>) {
+        self.end_snippet(cx);
+        if !self.defer_syntax_command(SyntaxCommand::CompleteStatement.into(), cx) {
+            self.run_pending_syntax(SyntaxCommand::CompleteStatement, cx);
+        }
+    }
 }
 
 #[cfg(test)]

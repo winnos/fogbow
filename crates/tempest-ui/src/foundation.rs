@@ -243,6 +243,7 @@ pub struct Foundation {
     pub(crate) type_info: crate::state::type_info::TypeInfo,
     pub(crate) type_info_request: Option<crate::type_info::Pending>,
     pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
+    pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
 }
 
 impl Foundation {
@@ -447,6 +448,7 @@ impl Foundation {
             type_info: Default::default(),
             type_info_request: None,
             quick_definition: None,
+            complete_after_accept: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
