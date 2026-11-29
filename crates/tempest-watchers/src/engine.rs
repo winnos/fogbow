@@ -68,6 +68,7 @@ type Disabled = Arc<Mutex<BTreeSet<String>>>;
 pub struct Watchers {
     _watcher: Option<ProjectWatcher>,
     stopped: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     disabled: Disabled,
     events: Receiver<WatcherEvent>,
@@ -120,6 +121,8 @@ impl Watchers {
         let (sender, events) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
+        let paused = Arc::new(AtomicBool::new(false));
+        let pause = Arc::clone(&paused);
         let disabled = Disabled::default();
         let mut engine = Engine {
             root,
@@ -131,11 +134,12 @@ impl Watchers {
         };
         let worker = thread::Builder::new()
             .name("tool-watchers".into())
-            .spawn(move || engine.run(changes, &stop))
+            .spawn(move || engine.run(changes, &stop, &pause))
             .map_err(WatchersError::Io)?;
         Ok(Self {
             _watcher: watcher,
             stopped,
+            paused,
             worker: Some(worker),
             disabled,
             events,
@@ -152,6 +156,11 @@ impl Watchers {
 
     pub fn disabled(&self) -> Vec<String> {
         self.disabled.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Hold new launches while continuing to collect changes and poll running tools.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 }
 
@@ -174,7 +183,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn run(&mut self, changes: Receiver<ProjectEvent>, stopped: &AtomicBool) {
+    fn run(&mut self, changes: Receiver<ProjectEvent>, stopped: &AtomicBool, paused: &AtomicBool) {
         // Both upstream APIs expose std receivers. Wait on project changes and
         // service the process receivers and debounce deadlines between waits.
         while !stopped.load(Ordering::Relaxed) {
@@ -188,6 +197,9 @@ impl Engine {
                     return;
                 }
                 rule.poll(&self.root, &self.sender);
+                if paused.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let Some(job) = rule.next() else { continue };
                 let name = || rule.config.rule.name.clone();
                 let spec = rule.spec(&job, &self.root, &self.path_env);
@@ -517,5 +529,107 @@ impl Fingerprint {
             modified,
             digest: digest.finalize().into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn watcher(script: &str) -> (tempfile::TempDir, Watchers, Sender<ProjectEvent>) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("project");
+        fs::create_dir_all(root.join(".tempest")).unwrap();
+        fs::write(root.join("tool.sh"), script).unwrap();
+        fs::write(
+            root.join(CONFIG_PATH),
+            r#"{"watchers":[{"name":"check","program":"/bin/sh","args":["tool.sh"],"files":["*.ts"],"debounce_ms":0}]}"#,
+        )
+        .unwrap();
+        let mut trust = TrustStore::load(temp.path().join("state"));
+        trust.trust(&root).unwrap();
+        let (send, receive) = mpsc::channel();
+        let watchers = Watchers::with_events(&root, &trust, OsStr::new("/bin"), receive).unwrap();
+        (temp, watchers, send)
+    }
+
+    fn changed(send: &Sender<ProjectEvent>, path: &str) {
+        send.send(ProjectEvent::Changes(vec![ProjectChange {
+            path: path.into(),
+            kind: ChangeKind::Changed,
+        }]))
+        .unwrap();
+    }
+
+    fn receive(watchers: &Watchers) -> WatcherEvent {
+        watchers
+            .events()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+    }
+
+    fn quiet(watchers: &Watchers) {
+        let event = watchers.events().recv_timeout(Duration::from_millis(100));
+        assert!(matches!(event, Err(RecvTimeoutError::Timeout)), "{event:?}");
+    }
+
+    #[test]
+    fn a_paused_engine_launches_nothing_and_runs_coalesced_work_once_on_resume() {
+        let (_temp, watchers, send) = watcher("exit 0");
+        watchers.set_paused(true);
+        changed(&send, "first.ts");
+        changed(&send, "first.ts");
+        changed(&send, "second.ts");
+        send.send(ProjectEvent::Rescan).unwrap();
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::RulesReloaded(Ok(1))
+        ));
+        quiet(&watchers);
+
+        watchers.set_paused(false);
+        assert!(matches!(receive(&watchers), WatcherEvent::Started { .. }));
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::Finished {
+                status: Some(ExitStatus::Code(0)),
+                ..
+            }
+        ));
+        quiet(&watchers);
+    }
+
+    #[test]
+    fn a_running_job_finishes_while_paused() {
+        let (temp, watchers, send) = watcher("while [ ! -f release ]; do /bin/sleep 0.01; done");
+        changed(&send, "first.ts");
+        assert!(matches!(receive(&watchers), WatcherEvent::Started { .. }));
+        watchers.set_paused(true);
+        changed(&send, "second.ts");
+        send.send(ProjectEvent::Rescan).unwrap();
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::RulesReloaded(Ok(1))
+        ));
+        fs::write(temp.path().join("project/release"), "").unwrap();
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::Finished {
+                status: Some(ExitStatus::Code(0)),
+                ..
+            }
+        ));
+        quiet(&watchers);
+
+        watchers.set_paused(false);
+        assert!(matches!(receive(&watchers), WatcherEvent::Started { .. }));
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::Finished {
+                status: Some(ExitStatus::Code(0)),
+                ..
+            }
+        ));
+        quiet(&watchers);
     }
 }

@@ -92,3 +92,8 @@ Auto-disable is session-only. `enable(rule)`, a restart, or an edit that
 changes the rule clears it. Reloads happen on watcher events for the config
 file or on `Rescan`. If a changed config fails to load, the previous rules
 stay in effect.
+
+An engine host can call `Watchers::set_paused(true)` to hold tool launches.
+The engine keeps collecting and coalescing file changes while running tools
+finish. Calling `set_paused(false)` resumes launches for the queued changes.
+The editor's Power Save toggle has a hook for when the editor hosts the engine.
