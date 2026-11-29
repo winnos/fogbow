@@ -439,9 +439,9 @@ pub fn bracket_pair(tree: &TreeSnapshot, byte: usize, braces_only: bool) -> Opti
         if matches!(
             current.kind(),
             "string" | "template_string" | "comment" | "regex"
-        ) && byte < current.end_byte()
-        {
-            return None;
+        ) {
+            node = current.parent();
+            continue;
         }
         for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
             if braces_only && open != "{" {
