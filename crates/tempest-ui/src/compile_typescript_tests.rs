@@ -807,3 +807,40 @@ mod chooser {
         no_run(&f, cx);
     }
 }
+
+const HELD_COMPILE: &str = r#"trap 'wait "$child"; exit 143' TERM
+/bin/sleep 60 &
+child=$!
+printf '%s\n' "$$" >> dev.leader
+printf '%s\n' "$child" >> dev.child
+wait "$child""#;
+
+#[gpui::test]
+fn quitting_reaps_a_running_compile(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, HELD_COMPILE);
+    compile(&f, None, cx);
+    let job = f.wait_for_job("dev", 0, cx);
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn switching_projects_reaps_a_running_compile(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, HELD_COMPILE);
+    compile(&f, None, cx);
+    let job = f.wait_for_job("dev", 0, cx);
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: f.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
+    });
+    job.assert_stopped();
+}

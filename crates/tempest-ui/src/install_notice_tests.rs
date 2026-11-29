@@ -715,3 +715,21 @@ fn the_tree_menu_offers_install_only_on_the_root_package_json(cx: &mut TestAppCo
     });
     exited(&f, 0, cx);
 }
+
+#[gpui::test]
+fn switching_projects_reaps_a_running_install(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.manager(JOB);
+    dispatch_install(&f, cx);
+    let job = f.wait_for_job("", 0, cx);
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: f.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
+    });
+    job.assert_stopped();
+}

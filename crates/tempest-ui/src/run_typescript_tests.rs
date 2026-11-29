@@ -570,3 +570,53 @@ fn run_finished_reports_each_exit_and_only_the_replacement_capture_is_publishabl
         );
     });
 }
+
+const HELD_RUN: &str = r#"trap 'wait "$child"; exit 143' TERM
+/bin/sleep 60 &
+child=$!
+printf '%s\n' "$$" >> dev.leader
+printf '%s\n' "$child" >> dev.child
+wait "$child""#;
+
+fn switch_project(f: &Fixture, cx: &mut TestAppContext) {
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: f.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
+    });
+}
+
+#[gpui::test]
+fn quitting_reaps_a_typescript_file_run_by_node(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    script(
+        &f.project.with_file_name("bin").join("node"),
+        &format!("if [ \"$1\" = --version ]; then printf 'v24.1.0\\n'; exit 0; fi\n{HELD_RUN}"),
+    );
+    open(&f, source(&f, "src/main.ts"), cx);
+    key(&f, cx);
+    let job = f.wait_for_job("dev", 0, cx);
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn switching_projects_reaps_a_typescript_file_run_by_tsx(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    fake_node(&f, "v20.5.0");
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"devDependencies":{"tsx":"*"}}"#,
+    )
+    .unwrap();
+    script(&f.project.join("node_modules/.bin/tsx"), HELD_RUN);
+    open(&f, source(&f, "src/main.ts"), cx);
+    key(&f, cx);
+    let job = f.wait_for_job("dev", 0, cx);
+    switch_project(&f, cx);
+    job.assert_stopped();
+}
