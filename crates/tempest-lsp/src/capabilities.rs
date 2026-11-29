@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerCapabilities {
     pub hover: bool,
+    pub inlay_hint: bool,
     pub definition: bool,
     pub type_definition: bool,
     pub implementation: bool,
@@ -73,6 +74,7 @@ impl ServerCapabilities {
         });
         Self {
             hover: supported("hoverProvider"),
+            inlay_hint: supported("inlayHintProvider"),
             definition: supported("definitionProvider"),
             type_definition: supported("typeDefinitionProvider"),
             implementation: supported("implementationProvider"),
@@ -115,6 +117,7 @@ pub fn client() -> Value {
             "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
             "definition":{"linkSupport":true},
             "hover":{"contentFormat":["markdown","plaintext"]},
+            "inlayHint":{},
             "completion":{
                 "completionItem":{
                     "snippetSupport":true,
@@ -164,6 +167,7 @@ pub fn client() -> Value {
                 "changeAnnotationSupport":{"groupsOnLabel":false}
             },
             "fileOperations":{"willRename":true},
+            "inlayHint":{"refreshSupport":true},
             "executeCommand":{}
         },
         "window":{"workDoneProgress":true}
@@ -366,6 +370,17 @@ mod tests {
             ServerCapabilities::parse(&json!({"codeActionProvider":true,"renameProvider":true}));
         assert_eq!(caps.code_action, Some(CodeActionOptions::default()));
         assert_eq!(caps.rename, Some(RenameOptions::default()));
+    }
+
+    #[test]
+    fn inlay_hint_provider_reads_as_supported_for_true_and_for_an_object() {
+        for provider in [json!(true), json!({})] {
+            assert!(ServerCapabilities::parse(&json!({"inlayHintProvider":provider})).inlay_hint);
+        }
+        for provider in [json!(false), Value::Null, json!("true")] {
+            assert!(!ServerCapabilities::parse(&json!({"inlayHintProvider":provider})).inlay_hint);
+        }
+        assert!(!ServerCapabilities::parse(&json!({})).inlay_hint);
     }
 }
 

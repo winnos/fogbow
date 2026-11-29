@@ -77,6 +77,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
                 "definition":{"linkSupport":true},
                 "hover":{"contentFormat":["markdown","plaintext"]},
+                "inlayHint":{},
                 "completion":{
                     "completionItem":{
                         "snippetSupport":true,
@@ -122,6 +123,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                     "documentChanges":true, "resourceOperations":["create","rename"],
                     "failureHandling":"undo", "changeAnnotationSupport":{"groupsOnLabel":false}
                 },
+                "inlayHint":{"refreshSupport":true},
                 "fileOperations":{"willRename":true}, "executeCommand":{}
             },
             "window":{"workDoneProgress":true}
