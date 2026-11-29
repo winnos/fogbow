@@ -41,6 +41,7 @@ pub(super) fn prepare(
     v: &mut Viewport,
     doc: &Document,
     pane: GroupId,
+    enabled: bool,
     buffer: &Buffer,
     folds: &DisplayMap,
     preview: Option<&AppliedTransaction>,
@@ -48,15 +49,10 @@ pub(super) fn prepare(
     a: &ThemeAdapter,
     window: &Window,
 ) -> Option<Rc<WrapMap>> {
-    let view = doc.view_of(pane);
-    if !wrap::enabled(
-        false,
-        false,
-        view.extras.wrap.override_on,
-        !doc.mode.language_features_enabled(),
-    ) {
+    if !enabled {
         if v.wrap.take().is_some() {
             v.content_width = 0.;
+            v.restore_top |= v.top_text.is_some();
         }
         return None;
     }
@@ -66,7 +62,8 @@ pub(super) fn prepare(
     let width = text_width(v, a);
     let line = a.scales.typography.code_md.line;
     let resized = v.wrap.as_ref().filter(|map| map.key().width != width);
-    let anchor = if std::mem::take(&mut v.restore_top) {
+    let restore_top = std::mem::take(&mut v.restore_top);
+    let anchor = if restore_top || v.wrap.is_none() {
         v.top_text
     } else {
         resized.and_then(|map| {
@@ -351,6 +348,9 @@ impl Foundation {
         let mut viewport = doc.viewport.borrow_mut();
         viewport.wrap.as_ref()?;
         let pane = doc.views.live;
+        if !crate::soft_wrap::enabled(&self.settings, doc, pane) {
+            return None;
+        }
         let folds = self.display_map_for(doc, buffer, &doc.selections, None);
         let a = cx.global::<ThemeAdapter>();
         let cell =

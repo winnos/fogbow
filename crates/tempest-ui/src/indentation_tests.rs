@@ -124,7 +124,11 @@ fn tab_width_changes_the_displayed_tab_stop(cx: &mut TestAppContext) {
 #[gpui::test]
 fn long_line_segments_are_rebuilt_after_a_tab_width_change(cx: &mut TestAppContext) {
     let text = "a\t".repeat(crate::state::editor::LONG_LINE_BYTES);
-    let (_temp, owner, mut v) = setup(cx, &text, None, Settings::default());
+    let unwrapped = Settings {
+        soft_wrap_files: String::new(),
+        ..Default::default()
+    };
+    let (_temp, owner, mut v) = setup(cx, &text, None, unwrapped.clone());
     let (before, version) = owner.read_with(&v, |view, _| {
         let doc = view.documents.active().unwrap();
         let index = doc.viewport.borrow().segments[&0].clone();
@@ -134,7 +138,7 @@ fn long_line_segments_are_rebuilt_after_a_tab_width_change(cx: &mut TestAppConte
         view.apply_settings(
             Ok(Settings {
                 tab_size: 8,
-                ..Default::default()
+                ..unwrapped
             }),
             cx,
         );

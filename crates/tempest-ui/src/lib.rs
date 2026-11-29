@@ -337,3 +337,5 @@ mod column_tests;
 
 #[cfg(test)]
 mod soft_wrap_tests;
+
+mod soft_wrap;

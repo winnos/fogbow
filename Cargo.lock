@@ -7345,6 +7345,7 @@ dependencies = [
  "alacritty_terminal",
  "futures",
  "fuzzy-matcher",
+ "globset",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-apple",

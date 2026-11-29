@@ -486,6 +486,38 @@ pub fn enabled(setting: bool, file_matches: bool, override_on: Option<bool>, lar
     !large && override_on.unwrap_or(setting || file_matches)
 }
 
+pub fn file_matches(patterns: &str, file_name: &str) -> bool {
+    use globset::{Glob, GlobSet};
+    use std::cell::RefCell;
+
+    // Prepaint asks for the active preference in each pane. Compile the
+    // current settings value once and replace it when the patterns change.
+    thread_local! {
+        static MATCHER: RefCell<Option<(String, Option<GlobSet>)>> = const { RefCell::new(None) };
+    }
+    if patterns.is_empty() {
+        return false;
+    }
+    MATCHER.with_borrow_mut(|cached| {
+        if cached.as_ref().is_none_or(|(source, _)| source != patterns) {
+            let mut builder = GlobSet::builder();
+            for glob in patterns
+                .split(';')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .filter_map(|part| Glob::new(part).ok())
+            {
+                builder.add(glob);
+            }
+            *cached = Some((patterns.to_owned(), builder.build().ok()));
+        }
+        cached
+            .as_ref()
+            .and_then(|(_, matcher)| matcher.as_ref())
+            .is_some_and(|matcher| matcher.is_match(file_name))
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct CaretPosition {
     goal: Option<f32>,
@@ -1164,5 +1196,17 @@ mod tests {
         let changed = SelectionSet::caret(3);
         assert!(edge.for_selections(&matching).is_some());
         assert!(edge.for_selections(&changed).is_none());
+    }
+
+    #[test]
+    fn patterns_match_file_names_and_skip_invalid_ones() {
+        let patterns = &crate::state::settings::Settings::default().soft_wrap_files;
+        for name in ["notes.md", "README.markdown", "a.txt", "x.rst"] {
+            assert!(file_matches(patterns, name), "{name}");
+        }
+        assert!(!file_matches(patterns, "wrap.ts"));
+        assert!(file_matches("[; *.md", "notes.md"));
+        assert!(!file_matches(" ", "notes.md"));
+        assert!(file_matches(patterns, "x.rst"));
     }
 }

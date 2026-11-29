@@ -178,6 +178,7 @@ pub struct ActionContext {
     pub editor_group_count: usize,
     pub can_split: bool,
     pub editor_group_tab_count: Option<usize>,
+    pub can_soft_wrap: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -697,4 +698,8 @@ fn can_split_move(c: &ActionContext) -> bool {
 
 fn can_move_tab(c: &ActionContext) -> bool {
     multiple_groups(c) && can_split(c)
+}
+
+fn soft_wrap(c: &ActionContext) -> bool {
+    active(c) && c.can_soft_wrap
 }

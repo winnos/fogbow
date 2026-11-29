@@ -1750,6 +1750,10 @@ impl Foundation {
         }
         self.call_hierarchy_action_context(&mut context);
         self.editor_view_action_context(&mut context);
+        context.can_soft_wrap = self
+            .documents
+            .active()
+            .is_some_and(crate::soft_wrap::can_wrap);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2006,6 +2010,7 @@ impl Render for Foundation {
             .map(|el| crate::recent_locations::register(el, &context, cx))
             .map(|el| crate::editor_groups::register(el, &context, cx))
             .map(|el| crate::column::register(el, &context, cx))
+            .map(|el| crate::soft_wrap::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

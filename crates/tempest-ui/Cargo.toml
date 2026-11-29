@@ -35,6 +35,7 @@ shlex.workspace = true
 tempest-test = { path = "../tempest-test" }
 tempest-format = { path = "../tempest-format" }
 tempest-json = { path = "../tempest-json" }
+globset = "=0.4.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

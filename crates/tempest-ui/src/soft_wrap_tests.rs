@@ -1190,3 +1190,77 @@ fn movement_is_unchanged_when_wrap_is_off(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("cmd-right");
     assert_eq!(primary(&owner, &visual).head, 330);
 }
+
+#[gpui::test]
+fn the_setting_wraps_every_file_and_the_toggle_overrides_one_view(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, "abcdefghij ".repeat(30).as_bytes());
+    owner.update(&mut visual, |view, cx| {
+        view.settings.soft_wrap = true;
+        cx.notify();
+    });
+    draw(&mut visual);
+    assert!(
+        paint(&mut visual).panes[0]
+            .1
+            .iter()
+            .any(|row| row.continuation)
+    );
+    visual.dispatch_action(crate::actions::SplitRight);
+    visual.dispatch_action(crate::actions::ToggleSoftWrap);
+    let painted = paint(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let groups = &view.documents.groups;
+        let focused = groups.focused();
+        let other = groups.other(focused).unwrap();
+        assert_eq!(doc.views.extras.wrap.override_on, Some(false));
+        assert_eq!(doc.view_of(other).extras.wrap.override_on, None);
+        for (pane, rows) in painted.panes {
+            assert_eq!(rows.iter().any(|row| row.continuation), pane == other);
+        }
+    });
+    visual.dispatch_action(crate::actions::ToggleSoftWrap);
+    let painted = paint(&mut visual);
+    assert_eq!(painted.panes.len(), 2);
+    for (_, rows) in painted.panes {
+        assert!(rows.iter().any(|row| row.continuation));
+    }
+}
+
+#[gpui::test]
+fn large_files_never_wrap(cx: &mut TestAppContext) {
+    use crate::state::{actions::ActionId, file_policy::FILE_THRESHOLDS};
+
+    let (_temp, owner, mut visual) = setup_wrap(cx, &"abcdefghij ".repeat(30));
+    owner.update(&mut visual, |view, cx| {
+        view.settings.soft_wrap = true;
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.mode = FILE_THRESHOLDS.mode(FILE_THRESHOLDS.large_file_bytes + 1);
+        cx.notify();
+    });
+    assert!(
+        paint(&mut visual).panes[0]
+            .1
+            .iter()
+            .all(|row| !row.continuation)
+    );
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            !ActionId::ToggleSoftWrap
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .wrap
+                .is_none()
+        );
+    });
+}

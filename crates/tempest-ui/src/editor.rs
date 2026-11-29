@@ -1277,6 +1277,9 @@ impl Foundation {
             .then(|| {
                 let doc = self.documents.active()?;
                 let pane = doc.views.live;
+                if !crate::soft_wrap::enabled(&self.settings, doc, pane) {
+                    return None;
+                }
                 let map = wrap::refresh(
                     viewport, doc, pane, buffer, map, preview, cell, a, window, false,
                 )?;
@@ -1627,6 +1630,7 @@ impl Element for EditorElement {
                 &mut v,
                 doc,
                 self.pane,
+                crate::soft_wrap::enabled(&owner.settings, doc, self.pane),
                 &self.buffer,
                 display_map,
                 self.usages.preview.as_ref(),

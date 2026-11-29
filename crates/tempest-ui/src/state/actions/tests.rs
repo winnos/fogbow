@@ -445,6 +445,13 @@ fn enabled_rule_table() {
         (ready(), live.clone()),
         (
             ActionContext {
+                can_soft_wrap: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ToggleSoftWrap]).collect(),
+        ),
+        (
+            ActionContext {
                 can_split: true,
                 editor_group_count: 2,
                 editor_group_tab_count: Some(2),
@@ -1247,6 +1254,7 @@ fn enabled_rule_table() {
             UnsplitAll,
             OpenInOtherSplit,
             ColumnSelectionMode,
+            ToggleSoftWrap,
         ]))
         .copied()
         .collect()
@@ -1575,6 +1583,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         UnsplitAll,
         OpenInOtherSplit,
         ColumnSelectionMode,
+        ToggleSoftWrap,
     ]
     .into_iter()
     .collect();
