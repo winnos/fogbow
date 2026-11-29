@@ -5,11 +5,12 @@ use crate::{
         file_policy::FileMode,
         lsp::tests::{Fixture, runtime},
         markdown::Block,
-        type_info::Content,
+        requests::Ticket,
+        type_info::{Card, Content},
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -160,6 +161,19 @@ impl Harness {
         });
     }
 
+    fn pending_card(&self) -> (Card, Ticket) {
+        self.read(|view| {
+            let request = view.type_info_request.as_ref().unwrap();
+            let key = request.key.clone();
+            let card = Card {
+                anchor: key.range.start,
+                key,
+                content: Content::Empty,
+            };
+            (card, request.ticket.clone())
+        })
+    }
+
     fn shown(&self) -> bool {
         self.read(|view| view.type_info.card.is_some())
     }
@@ -262,6 +276,121 @@ fn the_card_is_hidden_until_the_hover_answer_arrives(cx: &mut TestAppContext) {
     h.release();
     h.wait_for_card();
     assert!(h.visual.debug_bounds("type-info-code-0").is_some());
+}
+
+#[gpui::test]
+fn escape_closes_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.press("escape");
+    assert!(!h.shown());
+}
+
+#[gpui::test]
+fn moving_the_caret_closes_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.press("right");
+    assert!(!h.shown());
+    assert!(h.visual.debug_bounds("type-info").is_none());
+}
+
+#[gpui::test]
+fn typing_closes_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.visual.simulate_input("x");
+    h.draw();
+    assert!(!h.shown());
+}
+
+#[gpui::test]
+fn switching_tabs_closes_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    let path = h.fixture.root.join("b.ts");
+    fs::write(&path, SOURCE).unwrap();
+    h.owner
+        .update(&mut h.visual, |view, cx| view.open_document(path, cx));
+    h.until(|h| h.read(|view| view.documents.active().unwrap().path.ends_with("b.ts")));
+    assert!(!h.shown());
+}
+
+#[gpui::test]
+fn an_answer_after_an_edit_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.request_held();
+    let (card, ticket) = h.pending_card();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.edit(
+            tempest_text::EditCommand::Insert("x"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+        view.select_at(card.anchor, false, false, cx);
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.selections, card.key.selections);
+        assert_ne!(doc.version, card.key.version);
+        assert!(!view.accept_type_info(card, &ticket, cx));
+    });
+    h.release();
+    h.until(|h| h.read(|view| view.type_info_request.is_none()));
+    assert!(!h.shown());
+    h.show();
+    assert_eq!(h.requests().len(), 2);
+}
+
+#[gpui::test]
+fn an_answer_after_a_server_restart_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.request_held();
+    let (card, ticket) = h.pending_card();
+    let epoch = h.read(|view| view.lsp_epoch);
+    h.owner.update(&mut h.visual, |view, cx| {
+        assert!(view.restart_language_server(cx));
+        assert!(!view.accept_type_info(card, &ticket, cx));
+    });
+    h.until(|h| h.read(|view| view.lsp_epoch != epoch && view.language_server_ready()));
+    h.release();
+    assert!(!h.shown());
+    h.show();
+    assert_eq!(h.requests().len(), 2);
+}
+
+#[gpui::test]
+fn escape_while_composing_clears_only_the_composition(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.show();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+            assert!(view.composition().is_some());
+        });
+    });
+    h.press("escape");
+    assert!(h.shown());
+    assert!(h.read(|view| view.composition().is_some()));
+    // The platform consumes Escape and clears the mark through the input handler.
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.replace_text_in_range(None, "", window, cx)
+        });
+    });
+    h.draw();
+    h.read(|view| {
+        assert!(view.composition().is_none());
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            SOURCE
+        );
+    });
+    assert!(h.shown());
 }
 
 #[gpui::test]

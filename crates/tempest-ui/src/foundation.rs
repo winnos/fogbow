@@ -241,7 +241,7 @@ pub struct Foundation {
     pub(crate) recent_locations: Option<crate::recent_locations::Session>,
     pub(crate) inlay: crate::inlay_hints::Host,
     pub(crate) type_info: crate::state::type_info::TypeInfo,
-    pub(crate) type_info_request: Option<gpui::Task<()>>,
+    pub(crate) type_info_request: Option<crate::type_info::Pending>,
 }
 
 impl Foundation {
@@ -1890,6 +1890,7 @@ impl Render for Foundation {
         self.sync_breadcrumbs();
         self.sync_call_hierarchy(window.viewport_size().width, cx);
         self.sync_inlay_hints(cx);
+        self.sync_type_info(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -2702,6 +2703,10 @@ impl Render for Foundation {
                 }
                 if this.hunk_popup_key(event, cx) {
                     window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.type_info_key(event, cx) {
                     cx.stop_propagation();
                     return;
                 }

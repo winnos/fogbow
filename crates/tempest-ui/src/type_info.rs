@@ -14,7 +14,13 @@ use crate::{
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
-use gpui::{Context, Div, IntoElement, Stateful, Task, Window, div, prelude::*};
+use gpui::{Context, Div, IntoElement, KeyDownEvent, Stateful, Task, Window, div, prelude::*};
+
+pub(crate) struct Pending {
+    pub(crate) key: WordKey,
+    pub(crate) ticket: Ticket,
+    _task: Task<()>,
+}
 
 pub(crate) fn register(
     element: Stateful<Div>,
@@ -84,6 +90,7 @@ impl Foundation {
             reply,
         });
 
+        let (request_key, request_ticket) = (key.clone(), ticket.clone());
         let markdown = markdown::Caller::current();
         let task = cx.spawn(async move |this, cx| {
             let content = if let Some(answer) = hover_answer(incoming.await, true) {
@@ -109,7 +116,11 @@ impl Foundation {
                 );
             });
         });
-        self.type_info_request = Some(task);
+        self.type_info_request = Some(Pending {
+            key: request_key,
+            ticket: request_ticket,
+            _task: task,
+        });
         true
     }
 
@@ -137,6 +148,32 @@ impl Foundation {
         self.type_info_request = None;
         self.type_info.slot.cancel();
         self.type_info.card = None;
+    }
+
+    pub(crate) fn sync_type_info(&mut self, cx: &mut Context<Self>) {
+        if self.type_info.card.as_ref().is_some_and(|card| {
+            self.hover_current(&card.key).is_none() || !self.language_server_ready()
+        }) || self
+            .type_info_request
+            .as_ref()
+            .is_some_and(|pending| !self.type_info_accepts(&pending.key, &pending.ticket))
+        {
+            self.clear_type_info();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn type_info_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if event.keystroke.key != "escape"
+            || !self.editor_focused()
+            || self.composition().is_some()
+            || self.type_info.card.is_none()
+        {
+            return false;
+        }
+        self.clear_type_info();
+        cx.notify();
+        true
     }
 
     pub(crate) fn render_type_info(
