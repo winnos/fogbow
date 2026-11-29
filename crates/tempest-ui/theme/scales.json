@@ -279,6 +279,8 @@
     "breadcrumbs.height": 24,
     "breadcrumbs.crumb.max-width": 180,
     "recent-locations.width": 680,
+    "inlay-hint.pad-x": 4,
+    "inlay-hint.gap": 2,
     "recent-locations.snippet.lines": 4
   }
 }
