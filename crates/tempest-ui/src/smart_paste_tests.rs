@@ -154,3 +154,21 @@ fn paste_simple_does_nothing_while_the_dock_has_focus(cx: &mut TestAppContext) {
         "the dock shortcut edited the document"
     );
 }
+
+#[gpui::test]
+fn paste_simple_of_a_whole_line_copy_inserts_it_above_verbatim(cx: &mut TestAppContext) {
+    let original = "  one\n    two\n";
+    let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+    v.simulate_keystrokes("cmd-c");
+    owner.update(&mut v, |view, cx| view.select_at(11, false, false, cx));
+    v.simulate_keystrokes("alt-shift-cmd-v");
+    assert!(
+        state(&owner, &v).0 == "  one\n  one\n    two\n",
+        "Paste Simple did not insert the copied line above, unchanged"
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert!(
+        state(&owner, &v).0 == original,
+        "one undo did not restore the document"
+    );
+}

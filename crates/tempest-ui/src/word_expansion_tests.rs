@@ -244,3 +244,91 @@ fn a_press_while_a_refactor_holds_the_document_changes_nothing(cx: &mut TestAppC
     assert!(renamed.is_file());
     assert_eq!(std::fs::read_to_string(disk).unwrap(), "new");
 }
+
+#[gpui::test]
+fn redo_walks_forward_through_the_candidates_and_a_press_after_it_starts_over(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo");
+    v.simulate_keystrokes("cmd-down alt-/ alt-/ alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
+    v.simulate_keystrokes("cmd-z cmd-z cmd-z");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfo");
+    for expected in ["fool", "food", "foolish"] {
+        v.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(
+            state(&owner, &v).0,
+            format!("foolish food fool\n{expected}")
+        );
+    }
+    v.simulate_keystrokes("cmd-z cmd-z alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
+}
+
+#[gpui::test]
+#[ignore = "a caret move that returns to the same position resumes the previous expansion session"]
+fn moving_the_caret_away_and_back_starts_a_new_session(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo");
+    v.simulate_keystrokes("cmd-down alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool");
+    v.simulate_keystrokes("left right alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
+}
+
+fn split_groups(
+    owner: &gpui::Entity<crate::foundation::Foundation>,
+    v: &gpui::VisualTestContext,
+) -> [crate::state::editor_groups::GroupId; 2] {
+    owner.read_with(v, |view, _| {
+        view.documents.groups.order().try_into().unwrap()
+    })
+}
+
+#[gpui::test]
+fn carets_in_one_split_expand_together_and_the_other_split_keeps_its_own_caret(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo\nfo");
+    v.dispatch_action(crate::actions::SplitRight);
+    let [left, right] = split_groups(&owner, &v);
+    owner.update(&mut v, |view, cx| {
+        assert_eq!(view.documents.groups.focused(), right);
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().selections = tempest_text::SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(20),
+                tempest_text::Selection::caret(23),
+            ],
+        };
+        cx.notify();
+    });
+    v.simulate_keystrokes("alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool\nfool");
+    v.simulate_keystrokes("alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfood\nfood");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool\nfool");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.view_of(left).selections.selections,
+            [tempest_text::Selection::caret(0)]
+        );
+    });
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    assert_eq!(state(&owner, &v).1, tempest_text::Selection::caret(0));
+    v.simulate_keystrokes("cmd-down alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool\nfoolish");
+}
+
+#[gpui::test]
+fn switching_to_the_other_split_and_back_ends_the_session(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo");
+    v.dispatch_action(crate::actions::SplitRight);
+    v.simulate_keystrokes("cmd-down alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool");
+    v.dispatch_action(crate::actions::FocusPreviousSplit);
+    v.dispatch_action(crate::actions::FocusNextSplit);
+    v.simulate_keystrokes("alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
+}

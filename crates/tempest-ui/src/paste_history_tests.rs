@@ -531,3 +531,106 @@ fn the_large_history_lays_out_only_visible_rows(cx: &mut TestAppContext) {
     work.press("enter");
     work.assert_text("entry 0");
 }
+
+#[gpui::test]
+fn a_history_block_pasted_into_carets_at_different_indents_reindents_at_each_caret(
+    cx: &mut TestAppContext,
+) {
+    let original = "  a\n      b";
+    let mut work = Work::new(cx, original, &["one\n  two\n    three"]);
+    work.owner.update(&mut work.visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().selections = SelectionSet {
+            selections: vec![Selection::caret(10), Selection::caret(2)],
+        };
+        cx.notify();
+    });
+    work.open();
+    work.press("enter");
+    work.assert_text("  one\n  two\n    threea\n      one\n      two\n        threeb");
+    work.press("cmd-z");
+    work.assert_text(original);
+}
+
+#[gpui::test]
+fn a_history_pick_into_a_column_block_pastes_like_cmd_v(cx: &mut TestAppContext) {
+    let original = "    first\n    second";
+    let mut work = Work::new(cx, original, &["one\n  two\n    three"]);
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.set_column_block(
+            crate::state::column::ColumnBlock {
+                anchor: (0, 4),
+                head: (1, 4),
+                set: SelectionSet {
+                    selections: vec![Selection::caret(14), Selection::caret(4)],
+                },
+                virtual_cells: vec![0, 0],
+                remeasure_corners: false,
+            },
+            false,
+            cx,
+        );
+    });
+    work.open();
+    work.press("enter");
+    work.assert_text("    one\n  two\n    threefirst\n    one\n  two\n    threesecond");
+    work.press("cmd-z");
+    work.assert_text(original);
+}
+
+#[gpui::test]
+fn an_older_whole_line_cut_picked_from_history_lands_above_the_line_at_its_indent(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Work::new(cx, "  one\n    two\n    three\n", &[]);
+    work.press("cmd-x");
+    work.assert_text("    two\n    three\n");
+    work.visual
+        .update(|_, cx| write(ClipboardItem::new_string("newer".into()), cx));
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.select_at(14, false, false, cx)
+    });
+    work.open();
+    work.press("down enter");
+    work.assert_text("    two\n    one\n    three\n");
+    work.assert_entries(&["  one\n", "newer"]);
+    work.visual.update(|_, cx| {
+        let item = cx.read_from_clipboard().unwrap();
+        assert!(
+            item.metadata()
+                .is_some_and(|metadata| metadata.contains("tempest_lines")),
+            "the picked whole-line entry lost its line metadata"
+        );
+    });
+    work.press("cmd-z");
+    work.assert_text("    two\n    three\n");
+}
+
+#[gpui::test]
+fn a_copy_reference_entry_pastes_inline_at_the_caret(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "first\nsecond", &[]);
+    let root = work.temp.path().canonicalize().unwrap();
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.project_root = Some(root);
+        cx.notify();
+    });
+    work.press("down alt-shift-cmd-c");
+    work.assert_entries(&["a.ts:2"]);
+    work.visual.update(|_, cx| {
+        assert!(
+            read(cx, |model| model
+                .entries()
+                .next()
+                .unwrap()
+                .metadata
+                .is_none())
+            .unwrap()
+        );
+    });
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.select_at(2, false, false, cx)
+    });
+    work.open();
+    work.press("enter");
+    work.assert_text("fia.ts:2rst\nsecond");
+}

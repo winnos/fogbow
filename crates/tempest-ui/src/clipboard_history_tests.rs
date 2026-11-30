@@ -569,3 +569,113 @@ fn writing_the_history_file_does_not_reload_settings(cx: &mut TestAppContext) {
         "writing history prompted a settings reload"
     );
 }
+
+fn newest_metadata(cx: &App) -> Option<serde_json::Value> {
+    read(cx, |model| {
+        model
+            .entries()
+            .next()
+            .unwrap()
+            .metadata
+            .as_deref()
+            .map(|metadata| serde_json::from_str(metadata).unwrap())
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn a_selection_cut_and_a_multi_caret_whole_line_copy_record_their_own_line_metadata(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut visual) = setup(cx, b"alpha\nbeta\ngamma\n");
+    install_fixed(&mut visual);
+    owner.update(&mut visual, |view, cx| {
+        view.select_at(0, false, false, cx);
+        view.select_at(5, true, false, cx);
+    });
+    visual.simulate_keystrokes("cmd-x");
+    visual.update(|_, cx| {
+        assert_entries(cx, &["alpha"]);
+        assert!(
+            newest_metadata(cx).is_none(),
+            "a selection cut was recorded as whole lines"
+        );
+    });
+    assert!(
+        state(&owner, &visual).0 == "\nbeta\ngamma\n",
+        "cut did not remove the selection"
+    );
+    owner.update(&mut visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        view.documents.get_mut(id).unwrap().selections = tempest_text::SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(7),
+                tempest_text::Selection::caret(1),
+            ],
+        };
+        cx.notify();
+    });
+    visual.simulate_keystrokes("cmd-c");
+    visual.update(|_, cx| {
+        assert_entries(cx, &["beta\ngamma\n", "alpha"]);
+        let metadata = newest_metadata(cx).expect("whole-line copy lost its metadata");
+        assert!(
+            metadata["tempest_lines"] == 2 && metadata["text"] == "beta\ngamma\n",
+            "whole-line metadata did not describe both lines"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_default_launch_writes_no_history_file_through_copy_cut_paste_and_quit(
+    cx: &mut TestAppContext,
+) {
+    let (temp, owner, mut visual) = setup(cx, b"first\nsecond\n");
+    let unreadable = tempfile::tempdir().unwrap();
+    let defaults = tempfile::tempdir().unwrap();
+    let loaded = crate::state::settings::load(&Settings::default(), Some("{}")).unwrap();
+    assert!(!loaded.clipboard_history_persist);
+    // The app installs the history with the parsed settings, or with none when
+    // the settings file cannot be read.
+    for (directory, settings) in [(&unreadable, None), (&defaults, Some(&loaded))] {
+        visual.update(|_, cx| {
+            install(
+                Box::new(FakeProbe::default()),
+                directory.path().to_owned(),
+                settings,
+                cx,
+            )
+        });
+        visual.simulate_keystrokes("cmd-up cmd-c down cmd-x");
+        visual.simulate_keystrokes("shift-cmd-v down enter");
+        visual.run_until_parked();
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            0,
+            "memory-only history wrote a file"
+        );
+        owner.update(&mut visual, |view, cx| {
+            view.apply_settings(
+                crate::state::settings::load(&Settings::default(), Some("{}")),
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert!(read(cx, |model| model.len()).unwrap() >= 1);
+        });
+    }
+    cx.quit();
+    for directory in [&unreadable, &defaults] {
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            0,
+            "memory-only history wrote a file"
+        );
+    }
+    let project: Vec<_> = fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(project, [std::ffi::OsString::from("a.ts")]);
+}

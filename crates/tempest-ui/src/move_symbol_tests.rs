@@ -512,3 +512,69 @@ fn the_new_path_field_takes_telex_input(cx: &mut TestAppContext) {
         assert!(work.read(|view, _| view.move_symbol().is_none()));
     });
 }
+
+#[gpui::test]
+fn the_new_path_field_refuses_each_conflict_inline_and_sends_nothing(cx: &mut TestAppContext) {
+    run(cx, &[MOVE], |work, fixture, _| {
+        work.write("geometry.ts", "export const point = 1;\n");
+        open_chooser(work);
+        work.keys("enter");
+        for (value, message) in [
+            ("", "Enter a destination file path"),
+            (
+                "notes.md",
+                "Choose a compatible TypeScript or JavaScript extension",
+            ),
+            ("shapes.ts", move_symbol::SAME_FILE),
+            (
+                "geometry.ts",
+                "A file or folder already exists at that path",
+            ),
+            ("../outside.ts", "Choose a path inside the project"),
+        ] {
+            work.keys("cmd-a backspace");
+            if !value.is_empty() {
+                work.visual.simulate_input(value);
+            }
+            work.keys("enter");
+            assert_message(work, message);
+            assert!(work.read(|view, _| view.move_symbol().unwrap().path_mode));
+        }
+        assert!(execute(fixture).is_empty());
+        assert!(!work.root.join("notes.md").exists());
+    });
+}
+
+fn applied(work: &mut Workbench) {
+    work.until("the move was applied", |work| {
+        work.read(|view, _| view.refactor.preview.is_none() && !view.file_operation)
+    });
+}
+
+#[gpui::test]
+fn applying_a_move_to_a_new_file_then_undo_removes_it_and_redo_restores_it(
+    cx: &mut TestAppContext,
+) {
+    run(cx, &[MOVE], |work, fixture, source| {
+        let id = work.read(|view, _| view.documents.active.unwrap());
+        open_chooser(work);
+        work.keys("enter");
+        let destination = work.root.join("area.ts");
+        reply_with_move(fixture, source, &destination, true);
+        work.keys("enter");
+        assert_preview(work, fixture, &destination);
+        work.click("refactor-preview-apply");
+        applied(work);
+        assert_eq!(work.text(id), "");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), SOURCE);
+        work.update(|view, window, cx| view.focus_editor(window, cx));
+        work.keys("cmd-z");
+        work.settle();
+        assert_eq!(work.text(id), SOURCE);
+        assert!(!destination.exists(), "undo left the created file behind");
+        work.keys("shift-cmd-z");
+        work.settle();
+        assert_eq!(work.text(id), "");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), SOURCE);
+    });
+}
