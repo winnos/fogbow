@@ -3434,3 +3434,22 @@ impl Foundation {
         }
     }
 }
+
+impl Foundation {
+    /// Handles a folder opened outside Tempest through the usual project switch.
+    pub fn request_opened_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_switch_project(ActionId::OpenRecent.spec(), cx) {
+            eprintln!(
+                "Ignoring open folder while Tempest is busy: {}",
+                path.display()
+            );
+            return;
+        }
+        self.request_project_switch(path, window, cx);
+    }
+}
