@@ -386,6 +386,7 @@ fn a_project_switch_cancels_a_running_style_read(cx: &mut TestAppContext) {
     });
     work.until("project switch did not reap the style process", |_| {
         (unsafe { libc::killpg(group, 0) }) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     });
     assert_reaped(group);
 }
