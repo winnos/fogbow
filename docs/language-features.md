@@ -239,7 +239,7 @@ remote error; an empty successful list says `No matching symbols` or
 open a dialog. A jump applies only while its original document, caret and
 server are still current.
 
-The server retries automatically once after a crash. Run **Restart Language
+The server retries automatically once after most crashes. Run **Restart Language
 Server** from the Command Palette to start a fresh session and reattach open
 documents with their current, unsaved text. Restart is available once folder
 trust is decided and a session exists, including a missing or stopped server;
@@ -444,3 +444,6 @@ apply** while the running server is using the previous limit.
 When a tsserver child exits unexpectedly under `typescript-language-server`
 6.1.0, the wrapper reports the exit code and signal on stderr. It throws before
 its asynchronous log writer can send the queued `window/logMessage` exit line.
+
+When Tempest detects an out-of-memory stop, it skips the automatic retry and
+the TypeScript status widget shows the limit that was in use.

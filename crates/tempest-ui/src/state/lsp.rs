@@ -617,6 +617,10 @@ pub enum Event {
         generation: u64,
         readout: super::server_memory::Readout,
     },
+    OutOfMemory {
+        server: ServerId,
+        limit_mb: u32,
+    },
 }
 
 /// Read once per app window. Never accesses the filesystem on the UI thread.
@@ -1181,6 +1185,15 @@ async fn sync_documents(
                             last_memory = Some(current);
                         }
                     }
+                }
+                ServerEvent::OutOfMemory {
+                    server: id,
+                    limit_mb,
+                } if id == server.id() => {
+                    let _ = events.send(Event::OutOfMemory {
+                        server: id,
+                        limit_mb,
+                    });
                 }
                 _ => (),
             },

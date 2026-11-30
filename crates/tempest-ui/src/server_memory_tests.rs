@@ -322,3 +322,126 @@ fn a_memory_event_before_version_keeps_the_server_ready(cx: &mut TestAppContext)
     assert!(work.bounds("status-typescript-version").is_some());
     assert!(work.bounds("status-ready-dot").is_some());
 }
+
+const INITIAL_SETTINGS: &str = "{\n  // Preserve this comment\n  \"editor.fontSize\": 14,\n  \"typescript.tsserver.maxMemory\": 4096,\n}\n";
+
+fn oom_fixture() -> Fixture {
+    let fixture = Fixture::new(false);
+    let source = std::fs::read_to_string(&fixture.server).unwrap();
+    let hook = "    if method == 'initialized':";
+    assert!(source.contains(hook));
+    let source = source.replace(hook, r#"    if method == 'textDocument/didSave' and os.path.exists(log + '.heap-abort'):
+        os.unlink(log + '.heap-abort')
+        print('FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory', file=sys.stderr, flush=True)
+        sys.exit(134)
+    if method == 'initialized':"#);
+    std::fs::write(&fixture.server, source).unwrap();
+    std::fs::write(fixture.root.join("memory.ts"), "export const value = 1;").unwrap();
+    std::fs::write(fixture.temp.path().join("settings.json"), INITIAL_SETTINGS).unwrap();
+    fixture.report_typescript_version();
+    fixture
+}
+
+fn ready_for_oom(
+    cx: &mut TestAppContext,
+    fixture: &Fixture,
+) -> (
+    gpui::Entity<crate::foundation::Foundation>,
+    gpui::VisualTestContext,
+) {
+    let (owner, mut v) = setup(cx, fixture);
+    owner.update(&mut v, |view, cx| {
+        view.config_directory = Some(fixture.temp.path().to_owned());
+        view.server_memory.override_mb = None;
+        view.open_document(fixture.root.join("memory.ts"), cx);
+        view.respond_dialog(crate::state::dialog::Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.lsp_status.typescript.is_some());
+    (owner, v)
+}
+
+fn abort_heap(
+    fixture: &Fixture,
+    owner: &gpui::Entity<crate::foundation::Foundation>,
+    v: &mut gpui::VisualTestContext,
+) {
+    std::fs::write(super::restart_marker(fixture, "heap-abort"), "").unwrap();
+    owner.update(v, |view, cx| {
+        let id = view.documents.active.unwrap();
+        view.language_server_saved(id, cx);
+    });
+    wait_owner(owner, v, |view| {
+        matches!(
+            view.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Stopped(_))
+        )
+    });
+    owner.read_with(v, |view, _| {
+        assert_eq!(
+            view.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Stopped(
+                "out of memory".into()
+            )),
+        );
+    });
+    v.update(|window, cx| window.simulate_next_frame(cx));
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn an_out_of_memory_stop_shows_a_lasting_notice_with_the_limit(cx: &mut TestAppContext) {
+    let fixture = oom_fixture();
+    let (owner, mut v) = ready_for_oom(cx, &fixture);
+    abort_heap(&fixture, &owner, &mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.out_of_memory_message().as_deref(),
+            Some("TypeScript ran out of memory (4096 MB)"),
+        );
+    });
+    assert!(v.debug_bounds("typescript-out-of-memory").is_some());
+    assert!(v.debug_bounds("status-typescript-version").is_none());
+    assert!(v.debug_bounds("status-typescript-memory").is_none());
+    assert_eq!(initialization_options(&fixture).len(), 1);
+    let trace = std::fs::read_to_string(fixture.environment.log.as_ref().unwrap()).unwrap();
+    assert!(trace.contains("FATAL ERROR: Reached heap limit"));
+    assert!(trace.contains("out_of_memory=true"));
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn the_notice_stays_after_timers_run(cx: &mut TestAppContext) {
+    let fixture = oom_fixture();
+    let (owner, mut v) = ready_for_oom(cx, &fixture);
+    abort_heap(&fixture, &owner, &mut v);
+    v.executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    v.run_until_parked();
+    assert!(v.debug_bounds("typescript-out-of-memory").is_some());
+    assert_eq!(initialization_options(&fixture).len(), 1);
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn an_out_of_memory_event_leaves_an_open_close_dialog_and_its_targets_intact(
+    cx: &mut TestAppContext,
+) {
+    let fixture = oom_fixture();
+    let (owner, mut v) = ready_for_oom(cx, &fixture);
+    v.simulate_input("// dirty");
+    v.run_until_parked();
+    let (title, targets) = owner.update(&mut v, |view, cx| {
+        view.request_close_targets(vec![view.documents.active.unwrap()], cx);
+        (
+            view.dialog.as_ref().unwrap().title.clone(),
+            view.close_targets.clone().unwrap(),
+        )
+    });
+    abort_heap(&fixture, &owner, &mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dialog.as_ref().unwrap().title, title);
+        assert_eq!(view.close_targets.as_ref(), Some(&targets));
+        assert!(view.out_of_memory_message().is_some());
+    });
+    shutdown(&owner, &mut v);
+}

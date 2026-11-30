@@ -189,6 +189,9 @@ impl Foundation {
             Event::InlayHintRefresh { generation, .. } => {
                 self.inlay_refresh_requested(generation, cx)
             }
+            Event::OutOfMemory { server, limit_mb } => {
+                self.receive_server_out_of_memory(server, limit_mb);
+            }
             _ => (),
         }
         self.restart_for_pending_tsdk(cx);
@@ -246,6 +249,9 @@ impl Foundation {
     pub(crate) fn server_status(&self, a: &crate::theme_adapter::ThemeAdapter) -> AnyElement {
         if self.is_projectless_workbench() {
             return div().into_any_element();
+        }
+        if let Some(notice) = self.out_of_memory_status(a) {
+            return notice;
         }
         use crate::theme_adapter::{color, length};
         let (mark, text) = self.lsp_status.presentation(self.server_trust());

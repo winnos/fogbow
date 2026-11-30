@@ -23,6 +23,11 @@ enum Reading {
     Seeded(Readout),
 }
 
+struct OutOfMemory {
+    epoch: u64,
+    limit_mb: u32,
+}
+
 pub(crate) struct Host {
     pub(crate) override_mb: Option<u32>,
     pub(crate) running_limit_mb: Option<u32>,
@@ -30,6 +35,7 @@ pub(crate) struct Host {
     reading: Option<Reading>,
     bounds: Rc<Cell<Rect>>,
     menu_generation: Option<usize>,
+    out_of_memory: Option<OutOfMemory>,
 }
 
 impl Host {
@@ -42,6 +48,7 @@ impl Host {
             reading: None,
             bounds: Rc::default(),
             menu_generation: None,
+            out_of_memory: None,
         }
     }
 }
@@ -201,5 +208,49 @@ impl Foundation {
                 .left(length(a.scales.space.step_0))
                 .size_full(),
             )
+    }
+
+    pub(crate) fn receive_server_out_of_memory(&mut self, server: ServerId, limit_mb: u32) {
+        if self.lsp_status.server == Some(server) {
+            self.server_memory.out_of_memory = Some(OutOfMemory {
+                epoch: self.lsp_epoch,
+                limit_mb,
+            });
+        }
+    }
+
+    pub(crate) fn out_of_memory_message(&self) -> Option<String> {
+        let notice = self
+            .server_memory
+            .out_of_memory
+            .as_ref()
+            .filter(|notice| notice.epoch == self.lsp_epoch)?;
+        let limit = if notice.limit_mb == 0 {
+            "automatic limit".into()
+        } else {
+            format!("{} MB", notice.limit_mb)
+        };
+        Some(format!("TypeScript ran out of memory ({limit})"))
+    }
+
+    pub(crate) fn out_of_memory_status(&self, a: &ThemeAdapter) -> Option<AnyElement> {
+        let message = self.out_of_memory_message()?;
+        let tint = a.theme.color.diag_error;
+        let label = div()
+            .id("language-server-status")
+            .debug_selector(|| "typescript-out-of-memory".into())
+            .pl(length(a.scales.space.step_1_5))
+            .flex()
+            .items_center()
+            .gap(length(a.scales.space.step_2))
+            .text_color(color(tint))
+            .child(
+                svg()
+                    .path("icons/server-off.svg")
+                    .text_color(color(tint))
+                    .size(length(a.scales.metric.icon_sm)),
+            )
+            .child(message);
+        Some(self.typescript_widget_click(label, a).into_any_element())
     }
 }
