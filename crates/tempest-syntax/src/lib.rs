@@ -24,6 +24,7 @@ pub mod probe;
 pub mod members;
 
 pub mod statement;
+pub mod top_level;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {
