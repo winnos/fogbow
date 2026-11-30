@@ -2365,6 +2365,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn analysis_scenes_use_the_project_tree_and_the_driver_hook(cx: &mut gpui::TestAppContext) {
+        let scene = tempest_ui::state::scenes::find("highlight-level-menu").unwrap();
+        let [Step::ShowShell, Step::MainTree, Step::Analysis(kind)] = *scene.steps else {
+            panic!("analysis scene must use the Project tree");
+        };
+        assert_eq!(analysis_kind(scene), Some(kind));
+        assert!(scene.tree_required);
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let (owner, mut visual) = analysis_test_window(root, cx);
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.prepare_analysis_scene_driver(analysis_kind(scene), cx);
+                assert!(!advance_analysis_scene(kind, view, window, cx));
+                assert!(view.open_document_ids().is_empty());
+                arrange(scene, false, view, window, cx);
+            });
+        });
+        visual.run_until_parked();
+        for _ in 0..4 {
+            let ready = visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    advance_analysis_scene(kind, view, window, cx)
+                })
+            });
+            if ready {
+                return;
+            }
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+        panic!("analysis driver hook did not reach readiness");
+    }
+
+    #[gpui::test]
     fn older_scenes_do_not_show_the_highlighting_widget(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("script.ts");

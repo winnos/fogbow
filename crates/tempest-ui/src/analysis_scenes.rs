@@ -1,5 +1,25 @@
-use crate::{foundation::Foundation, state::scenes::AnalysisScene};
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        analysis::{Level, SYNTAX_SERVER},
+        diagnostics::{Diagnostic, Severity},
+        dock::ToolWindowId,
+        documents::Document,
+        lsp::InlayHint,
+        problems_window::Tab,
+        project_problems::Status,
+        scenes::AnalysisScene,
+    },
+};
 use gpui::{Context, Window};
+use std::path::PathBuf;
+use tempest_lsp::{inlay_hints::Kind, lifecycle::ServerId};
+use tempest_text::{EditCommand, EditKind};
+
+const LEVEL_FILE: &str = "src/analysis/level.ts";
+const QUIET_FILE: &str = "src/analysis/quiet.ts";
+const TYPESCRIPT: ServerId = ServerId(1);
 
 impl Foundation {
     pub fn prepare_analysis_scene_driver(
@@ -21,21 +41,316 @@ impl Foundation {
 
     pub fn arrange_analysis_scene(
         &mut self,
-        _scene: AnalysisScene,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        scene: AnalysisScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        let Some(path) = self.analysis_scene_path(scene) else {
+            return;
+        };
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return;
+        }
+
+        if !self.document_scene_ready {
+            let id = self.documents.active.unwrap();
+            self.focus_editor(window, cx);
+            match scene {
+                AnalysisScene::SyntaxOnly | AnalysisScene::LevelNone => {
+                    let doc = self.documents.active().unwrap();
+                    let text = doc.buffer.as_ref().unwrap().to_string();
+                    let call = text.find("formatReading(18").expect("scene fixture call");
+                    let close = call + text[call..].find(");").expect("scene fixture close");
+                    self.select_at(close, false, false, cx);
+                    self.edit(EditCommand::Delete, EditKind::Isolated, cx);
+                    seed_typescript(
+                        self.documents.get_mut(id).unwrap(),
+                        call..call + "formatReading".len(),
+                    );
+                    self.set_highlighting_level(
+                        if scene == AnalysisScene::SyntaxOnly {
+                            Level::Syntax
+                        } else {
+                            Level::None
+                        },
+                        cx,
+                    );
+                }
+                AnalysisScene::PowerSave => {
+                    let doc = self.documents.get_mut(id).unwrap();
+                    let buffer = doc.buffer.as_ref().unwrap();
+                    let argument = buffer
+                        .to_string()
+                        .find("28")
+                        .expect("scene fixture argument");
+                    doc.inlay_hints.replace(
+                        0..buffer.len_bytes(),
+                        vec![InlayHint {
+                            byte: argument,
+                            label: "temperature:".into(),
+                            kind: Kind::Parameter,
+                            padding_left: false,
+                            padding_right: true,
+                        }],
+                    );
+                    seed_typescript(doc, argument..argument + 2);
+                    self.set_power_save(true, cx);
+                }
+                AnalysisScene::ProjectErrorsRefresh => {
+                    self.sync_project_errors(cx);
+                    let report = vec![tempest_format::TscDiagnostic {
+                        location: Some(tempest_format::TscLocation {
+                            path: self
+                                .canonical_file_operation_root
+                                .as_ref()
+                                .unwrap()
+                                .join(LEVEL_FILE),
+                            line: 5,
+                            column: 38,
+                        }),
+                        code: "TS2322".into(),
+                        message: "Type 'string' is not assignable to type 'number'.".into(),
+                    }];
+                    let project = &mut self.code_quality.project;
+                    project.problems.replace(report.clone());
+                    project.raw_problems = report;
+                    project.problems.status = Status::Done;
+                    self.problems_window.model.tab = Tab::Project;
+                    if !self.problems_window_showing() {
+                        self.toggle_tool_window(ToolWindowId::Problems, window, cx);
+                    }
+                    self.sync_problems_window();
+                }
+                _ => {}
+            }
+            self.flush_analysis();
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+            cx.notify();
+        }
+        if scene == AnalysisScene::LevelMenu && self.menu.is_none() {
+            self.toggle_highlighting_menu(cx);
+            if let Some(menu) = &mut self.menu {
+                menu.animate = false;
+            }
+        }
     }
 
-    pub fn analysis_scene_ready(&self, _scene: AnalysisScene) -> bool {
-        false
+    pub fn analysis_scene_ready(&self, scene: AnalysisScene) -> bool {
+        let Some(path) = self.analysis_scene_path(scene) else {
+            return false;
+        };
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            return false;
+        };
+        if !self.document_scene_ready
+            || !self.syntax_errors_settled()
+            || !self.inlay_hints_settled()
+        {
+            return false;
+        }
+        let showing = &doc.diagnostics.entries;
+        let held = &doc.held.entries;
+        let type_error_held = held.iter().any(|row| row.server == TYPESCRIPT);
+        match scene {
+            AnalysisScene::LevelMenu => {
+                self.highlighting_level() == Some(Level::All)
+                    && self
+                        .menu
+                        .as_ref()
+                        .filter(|menu| !menu.animate)
+                        .and_then(|menu| menu.state.levels.first())
+                        .is_some_and(|level| {
+                            let rows = &level.rows;
+                            rows.iter().any(|row| {
+                                row.action == Some(ActionId::HighlightAllProblems)
+                                    && row.annotation == Some("✓")
+                            }) && rows
+                                .iter()
+                                .any(|row| row.action == Some(ActionId::TogglePowerSave))
+                        })
+            }
+            AnalysisScene::SyntaxOnly => {
+                self.highlighting_level() == Some(Level::Syntax)
+                    && type_error_held
+                    && showing.len() == 1
+                    && showing[0].server == SYNTAX_SERVER
+            }
+            AnalysisScene::LevelNone => {
+                self.highlighting_level() == Some(Level::None)
+                    && type_error_held
+                    && held.iter().any(|row| row.server == SYNTAX_SERVER)
+                    && showing.is_empty()
+            }
+            AnalysisScene::PowerSave => {
+                self.power_save()
+                    && self.highlighting_level() == Some(Level::All)
+                    && type_error_held
+                    && showing.is_empty()
+                    && doc.inlay_hints.snapshot().is_empty()
+            }
+            AnalysisScene::ProjectErrorsRefresh => {
+                self.power_save()
+                    && self.project_errors_available()
+                    && self.problems_window_showing()
+                    && self.problems_window.model.tab == Tab::Project
+                    && !self.problems_window.model.tree().is_empty()
+                    && self.code_quality.project.problems.status == Status::Done
+            }
+            _ => false,
+        }
     }
+
+    fn analysis_scene_path(&self, scene: AnalysisScene) -> Option<PathBuf> {
+        let file = match scene {
+            AnalysisScene::LevelMenu | AnalysisScene::SyntaxOnly | AnalysisScene::LevelNone => {
+                LEVEL_FILE
+            }
+            AnalysisScene::PowerSave | AnalysisScene::ProjectErrorsRefresh => QUIET_FILE,
+            _ => return None,
+        };
+        Some(self.canonical_file_operation_root.as_ref()?.join(file))
+    }
+}
+
+fn seed_typescript(doc: &mut Document, range: std::ops::Range<usize>) {
+    let row = Diagnostic::local(
+        TYPESCRIPT,
+        range,
+        Severity::Error,
+        "typescript",
+        Some("2322".into()),
+        "Type 'string' is not assignable to type 'number'.".into(),
+    );
+    let version = doc.version;
+    doc.diagnostic_store(TYPESCRIPT)
+        .receive_local(TYPESCRIPT, vec![row], version, version);
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{refactor_test_support::Workbench, state::scenes::AnalysisScene};
+    use crate::{
+        refactor_test_support::Workbench,
+        state::scenes::{AnalysisScene, SCENES, Step},
+        theme_adapter::ThemeAdapter,
+    };
     use gpui::TestAppContext;
+    use std::{path::Path, time::Duration};
+
+    #[gpui::test]
+    fn each_built_scene_reaches_idle_with_no_timer_or_request_outstanding(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+        let root = tempfile::tempdir().unwrap();
+        for file in [
+            "src/session/store.ts",
+            "src/analysis/level.ts",
+            "src/analysis/quiet.ts",
+        ] {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(file), path).unwrap();
+        }
+        for scene in SCENES {
+            let [Step::ShowShell, Step::MainTree, Step::Analysis(kind)] = *scene.steps else {
+                continue;
+            };
+            let mut work = Workbench::new(root.path(), cx);
+            let support = tempfile::tempdir().unwrap();
+            work.update(|view, _, cx| {
+                view.prepare_analysis_scene_driver(Some(kind), cx);
+                view.begin_folder_trust(support.path().to_owned(), cx);
+                view.arrange_tree(crate::tree::TreeScene::Main, cx);
+            });
+            work.settle();
+            work.update(|view, _, cx| view.answer_folder_trust(true, cx));
+            work.settle();
+            assert_eq!(work.read(|view, _| view.server_trust()), Some(true));
+            assert!(work.read(|view, cx| view.tree_scene_ready(cx)));
+
+            let syntax_delay = work.read(|_, cx| {
+                cx.global::<ThemeAdapter>()
+                    .scales
+                    .motion
+                    .syntax_error_delay_ms as u64
+            });
+            for _ in 0..4 {
+                work.update(|view, window, cx| {
+                    if !view.analysis_scene_ready(kind) {
+                        view.arrange_analysis_scene(kind, window, cx);
+                    }
+                });
+                work.settle();
+                work.visual
+                    .update(|window, cx| window.simulate_next_frame(cx));
+                work.settle();
+            }
+
+            if matches!(kind, AnalysisScene::SyntaxOnly | AnalysisScene::LevelNone) {
+                assert!(work.read(|view, _| view.active_syntax_ready()));
+                assert!(!work.read(|view, _| view.syntax_errors_settled()));
+                assert!(!work.read(|view, _| view.analysis_scene_ready(kind)));
+                work.visual
+                    .executor()
+                    .advance_clock(Duration::from_millis(syntax_delay));
+                work.settle();
+            }
+
+            work.read(|view, _| {
+                assert!(
+                    view.syntax_errors_settled(),
+                    "{}: syntax debounce",
+                    scene.name
+                );
+                assert!(view.inlay_hints_settled(), "{}: inlay work", scene.name);
+                assert!(view.lsp_session.is_none(), "{}: live server", scene.name);
+                assert!(
+                    view.analysis_scene_ready(kind),
+                    "{}: readiness (arranged={}, level={:?}, menu={}, dialog={})",
+                    scene.name,
+                    view.document_scene_ready,
+                    view.highlighting_level(),
+                    view.menu.is_some(),
+                    view.action_context().dialog_open,
+                );
+            });
+            assert!(
+                work.bounds("highlighting-level").is_some(),
+                "{}",
+                scene.name
+            );
+            match kind {
+                AnalysisScene::LevelMenu => {
+                    assert!(work.bounds("menu-annotation-0-0").is_some());
+                    assert!(work.bounds("menu-row-0-4").is_some());
+                }
+                AnalysisScene::SyntaxOnly | AnalysisScene::LevelNone => {
+                    assert!(work.bounds("highlighting-level-label").is_some());
+                }
+                AnalysisScene::PowerSave => {
+                    assert!(work.bounds("power-save-indicator").is_some());
+                    assert!(work.bounds("highlighting-level-label").is_none());
+                }
+                AnalysisScene::ProjectErrorsRefresh => {
+                    assert!(work.bounds("problems-project-paused").is_some());
+                    assert!(work.bounds("refresh-project-errors").is_some());
+                }
+                _ => {}
+            }
+        }
+    }
 
     #[gpui::test]
     fn an_unbuilt_scene_is_never_ready(cx: &mut TestAppContext) {

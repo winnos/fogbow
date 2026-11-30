@@ -1537,3 +1537,18 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `quick-definition-multi` | Squall Light | The first declaration of `Manifest` appears with **1 of 2**, previous and next chevrons, and **Open**. | pending-manager |
 | `quick-definition-empty` | Squall Dark | The popup at the number literal shows **No definition found**. | pending-manager |
 | `quick-definition-empty` | Squall Light | The popup at the number literal shows **No definition found**. | pending-manager |
+
+## Highlighting level and Power Save Mode
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `highlight-level-menu` | Squall Dark | The status widget opens the level menu with a check beside **All problems** and a **Power Save Mode** row. | pending-manager |
+| `highlight-level-menu` | Squall Light | The status widget opens the level menu with a check beside **All problems** and a **Power Save Mode** row. | pending-manager |
+| `highlight-syntax-only` | Squall Dark | The editor shows one syntax squiggle with matching gutter and stripe marks. The status reads **Syntax only**. | pending-manager |
+| `highlight-syntax-only` | Squall Light | The editor shows one syntax squiggle with matching gutter and stripe marks. The status reads **Syntax only**. | pending-manager |
+| `highlight-none` | Squall Dark | The same edited buffer retains syntax colours. The gutter, stripe and editor show no error marks. The status reads **None**. | pending-manager |
+| `highlight-none` | Squall Light | The same edited buffer retains syntax colours. The gutter, stripe and editor show no error marks. The status reads **None**. | pending-manager |
+| `power-save-on` | Squall Dark | The editor has no inlay hints or error marks. **Power Save** is visible beside the dimmed highlighting icon. | pending-manager |
+| `power-save-on` | Squall Light | The editor has no inlay hints or error marks. **Power Save** is visible beside the dimmed highlighting icon. | pending-manager |
+| `project-errors-refresh` | Squall Dark | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
+| `project-errors-refresh` | Squall Light | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
